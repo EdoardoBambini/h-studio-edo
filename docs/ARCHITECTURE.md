@@ -1,0 +1,72 @@
+# Architecture
+
+Llama Deck is a local model runner with a desktop control room. Each release includes its pinned llama.cpp inference runtime. The application code uses the MIT license; model files, llama.cpp and operating system components retain their own licenses.
+
+## Shared implementation
+
+| Layer | Choice | Responsibility |
+|---|---|---|
+| Desktop shell | Tauri 2 | Native window, file selection, tray and login startup integration. |
+| Interface | React, TypeScript, Vite | Status, model library, discovery, and connection instructions. |
+| Core | Rust | Settings, filesystem scanning, GGUF headers, HTTP, downloads, process ownership and telemetry. |
+| Inference | Bundled, pinned `llama-server` executable | Model execution and the OpenAI-compatible API on loopback port 8082. |
+
+The same Rust core and interface sources are built for Linux, Windows and macOS. Platform-specific adapters handle the small parts that differ, rather than maintaining three separate applications. Tauri uses the operating system WebView; it does not bundle Chromium. See the [Tauri architecture](https://v2.tauri.app/concept/architecture/).
+
+Model weights remain outside the application bundle. After installing a release, the user downloads or scans a model and starts it; no separate inference executable needs to be installed or selected. The build script compiles the pinned llama.cpp revision and packages the resulting runtime, its libraries and license notices. Changes to that revision are application release changes.
+
+## Runner ownership
+
+The GUI owns its bundled inference process and starts it with structured arguments, not a shell command assembled from model names. It binds to `127.0.0.1:8082` by default. External coding harnesses connect to this endpoint. Llama Deck does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
+
+Start, stop and state are explicit; an HTTP health result alone cannot prove that model weights are loaded or that inference is using the GPU.
+
+The integration boundary is llama.cpp's [server API](https://github.com/ggml-org/llama.cpp/tree/master/tools/server). Endpoint availability and response shapes vary by runner revision. Unavailable statistics are displayed as unavailable, rather than converted to zero or fabricated. Router health, model readiness, request activity and process ownership are separate facts.
+
+## Model library and exposure
+
+The library is an index of paths selected by the user. Scanning reads GGUF headers and file metadata; it does not copy, move or modify model weights. Adding the LM Studio model directory is therefore a useful interoperability path. Permissions still apply: a system service with `ProtectHome=true` cannot read an ordinary home-directory library merely because a desktop scanner can.
+
+Discovery is not a compatibility certificate. Draft models, multimodal projectors and individual shards are not independent chat models. A profile must point to the right complete artifact set and use settings supported by the bundled runner. Context allocation, KV cache, backend, GPU layers and speculative decoding belong to a runnable profile, not to a directory name.
+
+Disk capacity and VRAM are tracked separately. Multiple models can remain on disk while only one fits on a 24 GB GPU. Closing a chat or unloading a model does not delete its files.
+
+## Discovery without another app's marketplace
+
+The public catalog integration queries Hugging Face directly. LM Studio's documented Discover flow also uses Hugging Face; embedding LM Studio's proprietary interface or relying on an undocumented private catalog is unnecessary. Existing LM Studio GGUF downloads remain ordinary local files. See [LM Studio's download workflow](https://lmstudio.ai/docs/app/basics/download-model) and [app terms](https://lmstudio.ai/app-terms).
+
+The intended public Hub flow is:
+
+1. Search model repositories through `/api/models` with a GGUF filter.
+2. Read a repository's resolved commit and file metadata, including sizes and LFS SHA-256 where available.
+3. Select an artifact explicitly; pin the resolved revision in its download URL.
+4. Stream into a temporary file, verify the size and published SHA-256, then rename it into the library.
+
+A Git blob ID or Xet hash is not necessarily the SHA-256 of the downloaded bytes. Missing verification metadata must be reported rather than invented. Private/gated repositories and license acceptance are separate account flows; the public catalog does not bypass them. Sources: [Hub API](https://huggingface.co/docs/hub/api), [repository file metadata](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api), [file downloads](https://huggingface.co/docs/huggingface_hub/en/package_reference/file_download).
+
+## Telemetry and sessions
+
+Machine telemetry describes the computer running Llama Deck. A remote HTTP endpoint does not automatically expose the remote host's RAM, GPU temperature or process list. Such fields remain unavailable without a separately implemented host adapter.
+
+The application can observe inference activity and timings returned by its runner and requests observed by the runner. It cannot reconstruct all conversations, tool executions or project names from a llama.cpp slot. External agents own their history. A model's decode rate, prompt-processing rate, time to first token and total request duration are different measurements; the interface must label them separately.
+
+## Startup and shutdown
+
+GUI startup, window visibility and runner startup are independent choices:
+
+- **Open the app at login** registers a per-user desktop startup entry.
+- **Start minimized** starts its window hidden, with an explicit tray action to reopen it.
+- **Start the runner with the app** starts the bundled inference process after login.
+- **Run before graphical login** requires an operating system service. It is distinct from app autostart and must not be promised by a login switch.
+
+The [Tauri autostart plugin](https://v2.tauri.app/plugin/autostart/) supports the three desktop platforms. [Tray events differ on Linux](https://v2.tauri.app/learn/system-tray/), so a tray context menu is the portable way to show the window or quit. Desktop environments may require an AppIndicator extension. The app must remain usable from its normal launcher when a tray is unavailable.
+
+Version 0.1 does not install a privileged service before graphical login. Its background mode keeps this application and its bundled engine running in the user session; it does not connect to another runner.
+
+## Trust boundaries
+
+The frontend receives structured data and invokes a small set of Rust commands. It does not receive an unrestricted terminal, filesystem or remote administration capability. The native core validates paths and inputs at the boundary. Remote model descriptions are data; they are not shell instructions or frontend HTML.
+
+Public downloads contact Hugging Face only when invoked. External harnesses contact the app's inference endpoint. The design has no required account, analytics service, automatic model update or online license check. An optional catalog can become unavailable without invalidating local GGUF files or the installed app. See [offline operation](OFFLINE.md) for what must be archived to reproduce an installation.
+
+The application has no embedded chat or coding harness, terminal or project file tools. External harnesses retain their own workspaces and permission controls. Running a harness on the same Linux machine requires only its normal installation and the local provider connection.

@@ -1,0 +1,154 @@
+name: Build release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag, for example v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: linux-x64
+            os: ubuntu-24.04
+            bundles: deb,appimage
+          - id: windows-x64
+            os: windows-2022
+            bundles: nsis
+          - id: macos-arm64
+            os: macos-15
+            bundles: app,dmg
+          - id: macos-x64
+            os: macos-15-intel
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      CARGO_TERM_COLOR: always
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Verify version and tag
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+          if (process.env.RELEASE_TAG !== `v${version}`) throw new Error('Tag and package version differ');
+          JS
+          git rev-parse --verify "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$RELEASE_TAG")"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf cmake ninja-build libvulkan-dev glslc spirv-headers libfuse2t64 xdg-utils
+      - name: Windows Vulkan SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "VulkanSDK-Installer.exe"
+          curl.exe --fail --location --retry 3 --output $installer "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'LunarG') { throw "Unexpected Vulkan SDK signature" }
+          $install = Start-Process -FilePath $installer -ArgumentList '--accept-licenses','--default-answer','--confirm-command','install' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Vulkan SDK installer failed: $($install.ExitCode)" }
+          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - name: Build bundled llama.cpp runtime
+        run: npm run runtime:prepare
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Build native installers
+        run: npm run tauri -- build --bundles ${{ matrix.bundles }}
+      - name: Collect installers and checksums
+        env:
+          PLATFORM_ID: ${{ matrix.id }}
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import crypto from 'node:crypto';
+          const output = 'release-assets';
+          fs.mkdirSync(output, { recursive: true });
+          const sums = [];
+          async function visit(directory) {
+            for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+              const file = path.join(directory, entry.name);
+              if (entry.isDirectory() && !entry.name.endsWith('.app')) await visit(file);
+              else if (entry.isFile() && /\.(deb|AppImage|dmg|exe)$/.test(entry.name)) {
+                const name = `${process.env.PLATFORM_ID}-${entry.name}`;
+                fs.copyFileSync(file, path.join(output, name));
+                const hash = crypto.createHash('sha256');
+                for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+                sums.push(`${hash.digest('hex')}  ${name}`);
+              }
+            }
+          }
+          await visit('src-tauri/target/release/bundle');
+          if (!sums.length) throw new Error('No installer artifacts found');
+          fs.writeFileSync(path.join(output, `SHA256SUMS-${process.env.PLATFORM_ID}.txt`), sums.join('\n') + '\n');
+          JS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ matrix.id }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    name: Assemble draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: release-assets
+      - name: Create or update draft
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
+            test "$(jq -r .isDraft release-state.json)" = true || { echo 'Refusing to overwrite a published release'; exit 1; }
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Llama Deck $RELEASE_TAG" --notes 'Includes the pinned llama.cpp runtime. Model weights are downloaded separately. These builds are unsigned and not notarized. Verify the supplied SHA-256 manifests; see docs/RELEASES.md for platform requirements and validation limits.'
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber

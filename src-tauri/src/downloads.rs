@@ -1,0 +1,573 @@
+use futures_util::StreamExt;
+use reqwest::{header, Client};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Instant,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadJob {
+    pub id: String,
+    pub repo: String,
+    pub file: String,
+    pub revision: String,
+    #[serde(rename = "path")]
+    pub destination: String,
+    #[serde(rename = "state")]
+    pub status: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub bytes_per_second: f64,
+    pub sha256: String,
+    pub error: Option<String>,
+}
+pub struct Downloads {
+    pub jobs: Mutex<HashMap<String, DownloadJob>>,
+    pub cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+impl Default for Downloads {
+    fn default() -> Self {
+        Self {
+            jobs: Mutex::new(HashMap::new()),
+            cancellations: Mutex::new(HashMap::new()),
+        }
+    }
+}
+fn lock_err<T>(_: std::sync::PoisonError<T>) -> String {
+    "Download state is unavailable".into()
+}
+
+pub fn validate_repo(repo: &str) -> Result<(), String> {
+    let pieces: Vec<_> = repo.split('/').collect();
+    if pieces.len() != 2
+        || pieces.iter().any(|s| {
+            s.is_empty()
+                || s.len() > 96
+                || s.starts_with('.')
+                || s.chars()
+                    .any(|c| !c.is_ascii_alphanumeric() && !"-_.".contains(c))
+        })
+    {
+        return Err("Use a Hugging Face repository in owner/name format".into());
+    }
+    Ok(())
+}
+pub fn validate_file(file: &str) -> Result<(), String> {
+    if file.len() > 512
+        || file.contains(['\\', '\0', '\n', '\r'])
+        || Path::new(file)
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+        || !file.to_lowercase().ends_with(".gguf")
+    {
+        return Err("Select a valid GGUF file path from the repository".into());
+    }
+    Ok(())
+}
+pub async fn search(client: &Client, query: &str) -> Result<Value, String> {
+    if query.trim().len() > 200 {
+        return Err("Search query is too long".into());
+    }
+    let r = client
+        .get("https://huggingface.co/api/models")
+        .query(&[
+            ("search", query.trim()),
+            ("filter", "gguf"),
+            ("limit", "20"),
+            ("sort", "downloads"),
+            ("direction", "-1"),
+        ])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let data: Vec<Value> = r
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(json!(data.into_iter().map(|m|json!({"id":m["id"],"downloads":m["downloads"].as_u64().unwrap_or(0),"likes":m["likes"].as_u64().unwrap_or(0),"lastModified":m["lastModified"],"tags":m["tags"].as_array().cloned().unwrap_or_default(),"private":m["private"],"gated":m["gated"]})).collect::<Vec<_>>()))
+}
+pub async fn repository(
+    client: &Client,
+    repo: &str,
+    revision: Option<&str>,
+) -> Result<Value, String> {
+    validate_repo(repo)?;
+    let mut url = url::Url::parse("https://huggingface.co/api/models/").unwrap();
+    {
+        let mut seg = url.path_segments_mut().map_err(|_| "Invalid API URL")?;
+        seg.pop_if_empty();
+        for p in repo.split('/') {
+            seg.push(p);
+        }
+        if let Some(rev) = revision {
+            seg.push("revision");
+            seg.push(rev);
+        }
+    }
+    let r = client
+        .get(url)
+        .query(&[("blobs", "true")])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let m: Value = r
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let revision = m["sha"]
+        .as_str()
+        .ok_or("Repository response has no immutable revision")?;
+    let files=m["siblings"].as_array().ok_or("Repository response has no file list")?.iter().filter_map(|f|{
+        let name=f["rfilename"].as_str()?; if !name.to_lowercase().ends_with(".gguf") {return None;}
+        let split=crate::library::is_split_gguf(name);
+        let auxiliary=["mmproj","dflash","drafter","mtp-only","projector"].iter().any(|s|name.to_lowercase().contains(s));
+        Some(json!({"name":name,"sizeBytes":f["lfs"]["size"].as_u64().or(f["size"].as_u64()),"sha256":f["lfs"]["sha256"],"revision":revision,"isAuxiliary":auxiliary||split,"unsupportedReason":if split{Some("Import a complete split GGUF folder; individual shard downloads are disabled")}else{None}}))
+    }).collect::<Vec<_>>();
+    Ok(
+        json!({"repo":repo,"revision":revision,"files":files,"license":m["cardData"]["license"],"gated":m["gated"]}),
+    )
+}
+fn update(downloads: &Downloads, id: &str, f: impl FnOnce(&mut DownloadJob)) {
+    if let Ok(mut jobs) = downloads.jobs.lock() {
+        if let Some(job) = jobs.get_mut(id) {
+            f(job);
+        }
+    }
+}
+pub async fn start(
+    downloads: Arc<Downloads>,
+    client: Client,
+    directory: PathBuf,
+    repo: String,
+    file: String,
+    revision: String,
+) -> Result<DownloadJob, String> {
+    validate_repo(&repo)?;
+    validate_file(&file)?;
+    if crate::library::is_split_gguf(&file) {
+        return Err("Split GGUF downloads are not supported in this version. Download all shards externally, then scan their complete folder".into());
+    }
+    if revision.len() != 40 || !revision.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Download must use the immutable revision returned by the catalog".into());
+    }
+    let metadata = repository(&client, &repo, Some(&revision)).await?;
+    let info = metadata["files"]
+        .as_array()
+        .and_then(|a| a.iter().find(|v| v["name"] == file))
+        .ok_or("File was not found in that repository revision")?;
+    let total = info["sizeBytes"]
+        .as_u64()
+        .ok_or("The repository did not provide the file size")?;
+    let expected = info["sha256"]
+        .as_str()
+        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
+        .ok_or("A published SHA-256 is required for verified GGUF downloads")?
+        .to_lowercase();
+    let destination = directory.join(repo.replace('/', "--")).join(&file);
+    if destination.exists() {
+        return Err("The destination already exists; it will not be overwritten".into());
+    }
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|e| e.to_string())?;
+    let partial = destination.with_extension(format!("gguf.{}.part", &expected[..16]));
+    let partial_bytes = tokio::fs::metadata(&partial)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0)
+        .min(total);
+    let job = DownloadJob {
+        id: uuid::Uuid::new_v4().to_string(),
+        repo: repo.clone(),
+        file: file.clone(),
+        revision: revision.clone(),
+        destination: destination.to_string_lossy().to_string(),
+        status: "queued".into(),
+        downloaded_bytes: partial_bytes,
+        total_bytes: total,
+        bytes_per_second: 0.0,
+        sha256: expected.clone(),
+        error: None,
+    };
+    let cancellation = Arc::new(AtomicBool::new(false));
+    {
+        let mut jobs = downloads.jobs.lock().map_err(lock_err)?;
+        if jobs
+            .values()
+            .any(|j| j.destination == job.destination && active(&j.status))
+        {
+            return Err("This model is already downloading".into());
+        }
+        if jobs.values().filter(|j| active(&j.status)).count() >= 2 {
+            return Err("Wait for one of the two active downloads to finish".into());
+        }
+        let reserved = reserved_bytes(&jobs);
+        let required = total
+            .saturating_sub(partial_bytes)
+            .saturating_add(reserved)
+            .saturating_add(SPACE_MARGIN);
+        let free = fs2::available_space(&directory)
+            .map_err(|e| format!("Cannot determine free disk space: {e}"))?;
+        if free < required {
+            return Err(format!("Insufficient disk space: {:.1} GiB available, {:.1} GiB required including other downloads and a 2 GiB reserve",free as f64/1073741824.0,required as f64/1073741824.0));
+        }
+        jobs.insert(job.id.clone(), job.clone());
+    }
+    downloads
+        .cancellations
+        .lock()
+        .map_err(lock_err)?
+        .insert(job.id.clone(), cancellation.clone());
+    let id = job.id.clone();
+    let state = downloads.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = transfer(
+            &state,
+            &id,
+            &client,
+            &destination,
+            &repo,
+            &file,
+            &revision,
+            total,
+            &expected,
+            &cancellation,
+        )
+        .await;
+        if let Err(e) = result {
+            update(&state, &id, |j| {
+                j.status = if cancellation.load(Ordering::Relaxed) {
+                    "paused"
+                } else {
+                    "failed"
+                }
+                .into();
+                j.error = Some(e);
+                j.bytes_per_second = 0.0;
+            });
+        }
+        if let Ok(mut c) = state.cancellations.lock() {
+            c.remove(&id);
+        }
+    });
+    Ok(job)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn transfer(
+    downloads: &Downloads,
+    id: &str,
+    client: &Client,
+    destination: &Path,
+    repo: &str,
+    file: &str,
+    revision: &str,
+    total: u64,
+    expected: &str,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    tokio::fs::create_dir_all(destination.parent().ok_or("Invalid destination")?)
+        .await
+        .map_err(|e| e.to_string())?;
+    // Include the full immutable content hash in the partial name: a new upstream
+    // revision can never accidentally resume bytes from another model.
+    let partial = destination.with_extension(format!("gguf.{}.part", &expected[..16]));
+    let partial_lock = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&partial)
+        .map_err(|e| e.to_string())?;
+    fs2::FileExt::try_lock_exclusive(&partial_lock)
+        .map_err(|_| "This partial file is locked by another app instance")?;
+    let mut position = tokio::fs::metadata(&partial)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if position > total {
+        return Err(
+            "Partial file is larger than the published model; remove the .part file and retry"
+                .into(),
+        );
+    }
+    let mut url = url::Url::parse("https://huggingface.co/").unwrap();
+    {
+        let mut seg = url
+            .path_segments_mut()
+            .map_err(|_| "Invalid download URL")?;
+        seg.pop_if_empty();
+        for p in repo.split('/') {
+            seg.push(p);
+        }
+        seg.push("resolve");
+        seg.push(revision);
+        for p in file.split('/') {
+            seg.push(p);
+        }
+    }
+    let started = Instant::now();
+    let initial = position;
+    let mut last_space_check = Instant::now();
+    if position < total {
+        let mut request = client.get(url);
+        if position > 0 {
+            request = request.header(header::RANGE, format!("bytes={position}-"));
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| format!("Download failed; retry to resume: {e}"))?;
+        if position > 0 {
+            if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                let content_range = response
+                    .headers()
+                    .get(header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if !content_range.starts_with(&format!("bytes {position}-")) {
+                    return Err("Server returned an invalid resume range".into());
+                }
+            } else if response.status().is_success() {
+                position = 0;
+            } else {
+                return Err(format!("Download HTTP {}", response.status()));
+            }
+        } else if !response.status().is_success() {
+            return Err(format!("Download HTTP {}", response.status()));
+        }
+        let mut options = tokio::fs::OpenOptions::new();
+        options.create(true).write(true);
+        if position > 0 {
+            options.append(true);
+        } else {
+            options.truncate(true);
+        }
+        let mut output = options.open(&partial).await.map_err(|e| e.to_string())?;
+        let mut stream = response.bytes_stream();
+        update(downloads, id, |j| {
+            j.status = "downloading".into();
+            j.downloaded_bytes = position;
+        });
+        while let Some(chunk) = stream.next().await {
+            if cancel.load(Ordering::Relaxed) {
+                output.sync_data().await.map_err(|e| e.to_string())?;
+                return Err("Paused; retry the same file to resume".into());
+            }
+            let chunk =
+                chunk.map_err(|e| format!("Connection interrupted; retry to resume: {e}"))?;
+            position = position
+                .checked_add(chunk.len() as u64)
+                .ok_or("Download size overflow")?;
+            if position > total {
+                return Err("Download exceeds its published size".into());
+            }
+            if last_space_check.elapsed().as_secs() >= 2 {
+                let reserved = downloads
+                    .jobs
+                    .lock()
+                    .map_err(lock_err)
+                    .map(|jobs| reserved_bytes(&jobs))?;
+                let free = fs2::available_space(destination.parent().ok_or("Invalid destination")?)
+                    .map_err(|e| e.to_string())?;
+                if free < reserved.saturating_add(SPACE_MARGIN) {
+                    output.sync_data().await.map_err(|e| e.to_string())?;
+                    return Err("Disk reserve became too low. Download paused before filling the disk; free space and retry to resume".into());
+                }
+                last_space_check = Instant::now();
+            }
+            output
+                .write_all(&chunk)
+                .await
+                .map_err(|e| format!("Cannot write model: {e}"))?;
+            update(downloads, id, |j| {
+                j.downloaded_bytes = position;
+                j.bytes_per_second = position.saturating_sub(initial) as f64
+                    / started.elapsed().as_secs_f64().max(0.01);
+            });
+        }
+        output.sync_all().await.map_err(|e| e.to_string())?;
+    }
+    if position != total {
+        return Err(format!(
+            "Incomplete download ({position}/{total} bytes); retry to resume"
+        ));
+    }
+    update(downloads, id, |j| {
+        j.status = "verifying".into();
+        j.bytes_per_second = 0.0;
+    });
+    let mut input = tokio::fs::File::open(&partial)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Verification paused; retry to resume".into());
+        }
+        let n = input.read(&mut buffer).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    let actual = format!("{:x}", hash.finalize());
+    if actual != expected {
+        return Err("SHA-256 verification failed. The .part file was retained for inspection; delete it before retrying".into());
+    }
+    if destination.exists() {
+        return Err(
+            "Destination appeared during download; verified partial retained, no file overwritten"
+                .into(),
+        );
+    }
+    tokio::fs::hard_link(&partial, destination)
+        .await
+        .map_err(|e| {
+            format!("Cannot promote verified model without overwriting existing files: {e}")
+        })?;
+    tokio::fs::remove_file(&partial)
+        .await
+        .map_err(|e| format!("Model verified and saved; cannot remove partial link: {e}"))?;
+    drop(partial_lock);
+    let receipt = json!({"repo":repo,"file":file,"revision":revision,"sha256":expected,"sizeBytes":total,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":"Hugging Face"});
+    if let Ok(mut receipt_file) = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(destination.with_extension("gguf.source.json"))
+        .await
+    {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&receipt) {
+            let _ = receipt_file.write_all(&bytes).await;
+            let _ = receipt_file.sync_all().await;
+        }
+    }
+    update(downloads, id, |j| {
+        j.status = "completed".into();
+        j.downloaded_bytes = total;
+        j.bytes_per_second = 0.0;
+        j.error = None;
+    });
+    Ok(())
+}
+
+const SPACE_MARGIN: u64 = 2 * 1024 * 1024 * 1024;
+fn active(status: &str) -> bool {
+    ["queued", "downloading", "verifying"].contains(&status)
+}
+fn reserved_bytes(jobs: &HashMap<String, DownloadJob>) -> u64 {
+    jobs.values()
+        .filter(|j| active(&j.status))
+        .fold(0u64, |acc, j| {
+            acc.saturating_add(j.total_bytes.saturating_sub(j.downloaded_bytes))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_traversal_and_untrusted_catalog_paths() {
+        assert!(validate_repo("ggml-org/model-GGUF").is_ok());
+        assert!(validate_repo("../secret").is_err());
+        for bad in [
+            "../x.gguf",
+            "/x.gguf",
+            "a/../../x.gguf",
+            "a\\x.gguf",
+            "model.exe",
+        ] {
+            assert!(validate_file(bad).is_err(), "{bad}");
+        }
+        assert!(validate_file("Q4_K_M/model-00001-of-00003.gguf").is_ok());
+    }
+
+    #[test]
+    #[ignore = "Downloads a pinned 1.2 MB public GGUF to verify the real catalog, resume, and SHA-256 path"]
+    fn verified_network_download_resumes_and_never_overwrites() {
+        tauri::async_runtime::block_on(async {
+            let root =
+                std::env::temp_dir().join(format!("llama-deck-download-{}", uuid::Uuid::new_v4()));
+            let repo = "ggml-org/models";
+            let file = "tinyllamas/stories260K.gguf";
+            let revision = "499bc8821c6b12b4e53c5bffcb21ec206f212d81";
+            let expected = "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d";
+            let destination = root.join("ggml-org--models").join(file);
+            tokio::fs::create_dir_all(destination.parent().unwrap())
+                .await
+                .unwrap();
+            let client = Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .build()
+                .unwrap();
+            let url = format!("https://huggingface.co/{repo}/resolve/{revision}/{file}");
+            let response = client
+                .get(url)
+                .header(header::RANGE, "bytes=0-65535")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let data = response.bytes().await.unwrap();
+            assert!(data.len() >= 65536);
+            let partial = destination.with_extension(format!("gguf.{}.part", &expected[..16]));
+            tokio::fs::write(&partial, &data[..65536]).await.unwrap();
+            let state = Arc::new(Downloads::default());
+            let job = start(
+                state.clone(),
+                client.clone(),
+                root.clone(),
+                repo.into(),
+                file.into(),
+                revision.into(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(job.downloaded_bytes, 65536);
+            let started = Instant::now();
+            loop {
+                let job = state.jobs.lock().unwrap().get(&job.id).unwrap().clone();
+                if job.status == "completed" {
+                    break;
+                }
+                assert_ne!(job.status, "failed", "{:?}", job.error);
+                assert!(started.elapsed().as_secs() < 120, "Download timed out");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert_eq!(
+                tokio::fs::metadata(&destination).await.unwrap().len(),
+                1185376
+            );
+            assert!(!partial.exists());
+            assert!(destination.with_extension("gguf.source.json").is_file());
+            let error = start(
+                state,
+                client,
+                root.clone(),
+                repo.into(),
+                file.into(),
+                revision.into(),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("already exists"));
+            tokio::fs::remove_dir_all(root).await.unwrap();
+        });
+    }
+}

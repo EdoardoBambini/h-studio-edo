@@ -1,0 +1,243 @@
+import type { CSSProperties } from "react";
+export type IconName =
+  | "layers"
+  | "grid"
+  | "folder"
+  | "compass"
+  | "message"
+  | "plug"
+  | "settings"
+  | "chevron"
+  | "chevronDown"
+  | "arrow"
+  | "arrowUp"
+  | "arrowRight"
+  | "refresh"
+  | "play"
+  | "stop"
+  | "plus"
+  | "close"
+  | "check"
+  | "search"
+  | "download"
+  | "cpu"
+  | "memory"
+  | "gpu"
+  | "activity"
+  | "bolt"
+  | "shield"
+  | "copy"
+  | "terminal"
+  | "globe"
+  | "external"
+  | "file"
+  | "harddrive"
+  | "clock"
+  | "info"
+  | "alert"
+  | "minus"
+  | "sun"
+  | "dots"
+  | "upload";
+const paths: Record<IconName, React.ReactNode> = {
+  layers: (
+    <>
+      <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+      <path d="m3 12 9 5 9-5M3 16l9 5 9-5" />
+    </>
+  ),
+  grid: (
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1.5" />
+      <rect x="14" y="3" width="7" height="7" rx="1.5" />
+      <rect x="3" y="14" width="7" height="7" rx="1.5" />
+      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+    </>
+  ),
+  folder: <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3V7Z" />,
+  compass: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="m16 8-2.5 5.5L8 16l2.5-5.5L16 8Z" />
+    </>
+  ),
+  message: (
+    <path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 21l1.9-5.4A8.5 8.5 0 1 1 21 11.5Z" />
+  ),
+  plug: (
+    <>
+      <path d="m8 3 1 4m7-4-1 4M6 7h12v5a6 6 0 0 1-6 6v3m-6-11h12" />
+    </>
+  ),
+  settings: (
+    <>
+      <path d="m9 3 1 3h4l1-3 3 2-1 3 2 3 3 1-1 4-3 1-2 3-3-1-3 1-3-2 1-3-2-3-3-1 1-4 3-1 2-3Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  chevron: <path d="m9 5 7 7-7 7" />,
+  chevronDown: <path d="m6 9 6 6 6-6" />,
+  arrow: (
+    <>
+      <path d="m7 17 10-10M7 7h10v10" />
+    </>
+  ),
+  arrowUp: (
+    <>
+      <path d="M12 20V4m-6 6 6-6 6 6" />
+    </>
+  ),
+  arrowRight: (
+    <>
+      <path d="M4 12h16m-6-6 6 6-6 6" />
+    </>
+  ),
+  refresh: (
+    <>
+      <path d="M20 8a8 8 0 0 0-14-2L3 9m0-6v6h6m-5 7a8 8 0 0 0 14 2l3-3m0 6v-6h-6" />
+    </>
+  ),
+  play: <path d="m8 4 12 8-12 8V4Z" />,
+  stop: <rect x="5" y="5" width="14" height="14" rx="1" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  close: <path d="m6 6 12 12M6 18 18 6" />,
+  check: <path d="m5 12 4 4L19 6" />,
+  search: (
+    <>
+      <circle cx="10.5" cy="10.5" r="6.5" />
+      <path d="m16 16 5 5" />
+    </>
+  ),
+  download: (
+    <>
+      <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
+    </>
+  ),
+  cpu: (
+    <>
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <rect x="9" y="9" width="6" height="6" rx="1" />
+      <path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4" />
+    </>
+  ),
+  memory: (
+    <>
+      <rect x="3" y="6" width="18" height="12" rx="1.5" />
+      <path d="M7 10v4m5-4v4m5-4v4M6 18v3m4-3v3m4-3v3m4-3v3" />
+    </>
+  ),
+  gpu: (
+    <>
+      <rect x="3" y="6" width="18" height="12" rx="1.5" />
+      <circle cx="13" cy="12" r="4" />
+      <path d="M3 10h4m-4 4h4m0 4v3m4-3v3m4-3v3m-2-13v8m-4-4h8" />
+    </>
+  ),
+  activity: <path d="M2 12h5l3-8 4 16 3-8h5" />,
+  bolt: <path d="m13 2-9 12h7l-1 8 10-12h-7l1-8Z" />,
+  shield: (
+    <>
+      <path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z" />
+      <path d="m8 12 3 3 5-6" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="8" y="8" width="12" height="13" rx="2" />
+      <path d="M16 8V3H3v13h5" />
+    </>
+  ),
+  terminal: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="m7 9 3 3-3 3m6 0h4" />
+    </>
+  ),
+  globe: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18Z" />
+    </>
+  ),
+  external: (
+    <>
+      <path d="M14 3h7v7m0-7L10 14m0-10H3v17h17v-7" />
+    </>
+  ),
+  file: (
+    <>
+      <path d="M14 3H5v18h14V8l-5-5Z" />
+      <path d="M14 3v5h5M8 13h8m-8 4h5" />
+    </>
+  ),
+  harddrive: (
+    <>
+      <path d="m5 4-3 12v4h20v-4L19 4H5Z" />
+      <path d="M2 15h20m-6 3h1m2 0h1" />
+    </>
+  ),
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v6m0-10v1" />
+    </>
+  ),
+  alert: (
+    <>
+      <path d="m12 3 10 18H2L12 3Z" />
+      <path d="M12 9v5m0 3v1" />
+    </>
+  ),
+  minus: <path d="M5 12h14" />,
+  sun: (
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+    </>
+  ),
+  dots: (
+    <>
+      <circle cx="5" cy="12" r="1" />
+      <circle cx="12" cy="12" r="1" />
+      <circle cx="19" cy="12" r="1" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5" />
+    </>
+  ),
+};
+export function Icon({
+  name,
+  className,
+  style,
+}: {
+  name: IconName;
+  className?: string;
+  style?: CSSProperties;
+}) {
+  return (
+    <svg
+      className={className}
+      style={style}
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {paths[name]}
+    </svg>
+  );
+}
