@@ -12,7 +12,7 @@ Use Node.js 22 LTS, npm, a current Rust stable toolchain (at least 1.90), Git, C
 |---|---|---|
 | Linux x64 | GCC/Clang, WebKitGTK 4.1, GTK/AppIndicator dependencies, Vulkan development headers and `glslc` | Vulkan + CPU |
 | Windows x64 | Visual Studio C++ build tools, Windows SDK, WebView2, Vulkan SDK | Vulkan + CPU |
-| macOS arm64 / x64 | Xcode command line tools and macOS SDK | Metal + CPU |
+| macOS arm64 (Apple Silicon) | Xcode command line tools and macOS SDK | Metal + CPU |
 
 The Vulkan SDK is a build dependency; it is not a substitute for an installed GPU driver on the user's machine. A CPU path does not imply that every model fits in available system memory. CUDA and ROCm builds are not part of this initial matrix. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and [llama.cpp build instructions](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
 
@@ -51,12 +51,11 @@ For frontend-only development, `npm run dev` provides the interface. Native file
 
 ## GitHub workflows
 
-`.github/workflows/ci.yml` checks pull requests and pushes to `main` / `codex/**`. Four native jobs run frontend checks, Rust tests, real CPU inference through the bundled runner, and a desktop compile without installers:
+`.github/workflows/ci.yml` checks pull requests and pushes to `main` / `codex/**`. Three native jobs run frontend checks, Rust tests, real CPU inference through the bundled runner, and a desktop compile without installers:
 
 - Ubuntu 24.04 x64.
 - Windows Server 2022 x64.
 - macOS 15 arm64.
-- macOS 15 Intel.
 
 The compiled runtime and its build tree are cached by operating system, architecture and the hash of `runtime.lock.json` plus its build script. A UI edit can reuse that exact engine; changing the pinned revision or build recipe produces a new cache key. Runtime resources are still verified before tests and packaging. The pinned smoke model has a separate content-verified cache shared across platforms. Cache misses rebuild or download normally. Each native inference test saves a small validation report as a workflow artifact; no model weights are attached to the release.
 
@@ -64,7 +63,7 @@ The compiled runtime and its build tree are cached by operating system, architec
 
 The build jobs have read-only repository access; only the final draft assembly job has `contents: write`. There are no model host keys or signing secrets required. The workflow must exist in the GitHub repository before it can run; writing these YAML files locally does not execute remote CI or publish a repository.
 
-Native jobs avoid cross-architecture confusion between the GUI and its bundled inference executable. Runner labels were checked against [GitHub's supported images](https://github.com/actions/runner-images); availability can change. Linux ARM64 and Windows ARM64 are not included in this matrix.
+Native jobs avoid cross-architecture confusion between the GUI and its bundled inference executable. Runner labels were checked against [GitHub's supported images](https://github.com/actions/runner-images); availability can change. Intel Macs, Linux ARM64 and Windows ARM64 are not included in this release matrix.
 
 ## Make a release
 

@@ -272,6 +272,31 @@ pub async fn start(
     Ok(job)
 }
 
+struct PartialFileLock(std::fs::File);
+
+impl PartialFileLock {
+    fn acquire(path: &Path) -> Result<Self, String> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        fs2::FileExt::try_lock_exclusive(&file)
+            .map_err(|_| "This partial file is locked by another app instance")?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for PartialFileLock {
+    fn drop(&mut self) {
+        // Closing one descriptor need not release a lock if a duplicated or
+        // briefly inherited descriptor is still alive. Release it explicitly.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn transfer(
     downloads: &Downloads,
@@ -295,15 +320,7 @@ async fn transfer(
     // process. Lock a persistent sidecar, leaving data handles free to stream
     // and hash; never delete the sidecar and risk locking different inodes.
     let lock_path = partial.with_extension("part.lock");
-    let partial_lock = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|e| e.to_string())?;
-    fs2::FileExt::try_lock_exclusive(&partial_lock)
-        .map_err(|_| "This partial file is locked by another app instance")?;
+    let partial_lock = PartialFileLock::acquire(&lock_path)?;
     let mut position = tokio::fs::metadata(&partial)
         .await
         .map(|m| m.len())
@@ -563,6 +580,20 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_unlocks_while_a_duplicated_descriptor_is_still_open() {
+        let path = std::env::temp_dir().join(format!("llama-deck-lock-{}", uuid::Uuid::new_v4()));
+        let owner = PartialFileLock::acquire(&path).unwrap();
+        let duplicate = owner.0.try_clone().unwrap();
+        assert!(PartialFileLock::acquire(&path).is_err());
+        drop(owner);
+        let replacement = PartialFileLock::acquire(&path)
+            .expect("Explicit unlock must release even while a cloned descriptor remains open");
+        drop(replacement);
+        drop(duplicate);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn invalid_partials_are_preserved_without_poisoning_gui_retry() {
         tauri::async_runtime::block_on(async {
             let root = std::env::temp_dir()
@@ -600,6 +631,7 @@ mod tests {
             .unwrap_err();
             assert!(contention.contains("locked by another app"));
             assert_eq!(tokio::fs::read(&partial).await.unwrap(), b"bad");
+            fs2::FileExt::unlock(&owner).unwrap();
             drop(owner);
             let error = transfer(
                 &state,
@@ -615,7 +647,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-            assert!(error.contains("Retry will start a fresh"));
+            assert!(error.contains("Retry will start a fresh"), "{error}");
             assert!(!partial.exists());
             assert!(!destination.exists());
             tokio::fs::write(&partial, b"oversized").await.unwrap();
@@ -633,7 +665,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-            assert!(error.contains("oversized"));
+            assert!(error.contains("oversized"), "{error}");
             assert!(!partial.exists());
             assert!(!destination.exists());
             let mut files = tokio::fs::read_dir(&root).await.unwrap();

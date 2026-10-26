@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { version } from "../package.json";
 import { api, DEFAULT_SETTINGS, isNative } from "./lib/bridge";
 import type {
   AppSnapshot,
@@ -339,7 +340,7 @@ export default function App() {
           </div>
           <Icon
             name="chevronDown"
-            style={{ width: 12, height: 12, color: "#708264" }}
+            style={{ width: 12, height: 12, color: "#7b7b7b" }}
           />
         </div>
         <div className="nav-label">Workspace</div>
@@ -383,7 +384,7 @@ export default function App() {
           </div>
           <div className="version-line">
             <span>Llama Deck</span>
-            <span>v0.1.0</span>
+            <span>v{version}</span>
           </div>
         </div>
       </aside>
@@ -526,7 +527,7 @@ export default function App() {
                     icon="layers"
                     className="runner-panel"
                     action={
-                      <Badge tone={running ? "" : "neutral"}>
+                      <Badge tone={running ? "success" : "neutral"}>
                         <span className={`dot ${running ? "" : "gray"}`} />
                         {runnerState}
                       </Badge>
@@ -549,7 +550,7 @@ export default function App() {
                                 : "A bundled llama.cpp runtime, managed by Llama Deck."}
                           </p>
                         </div>
-                        {activeModel && <Badge>Loaded</Badge>}
+                        {activeModel && <Badge tone="success">Loaded</Badge>}
                       </div>
                       <dl className="info-grid">
                         <div>
@@ -571,7 +572,9 @@ export default function App() {
                         </div>
                       </dl>
                       <div className="runner-footer">
-                        <span className="status-inline">
+                        <span
+                          className={`status-inline ${running ? "success" : ""}`}
+                        >
                           <span className={`dot ${running ? "" : "gray"}`} />
                           {running
                             ? `Listening locally${runner?.pid ? ` · PID ${runner.pid}` : ""}`
@@ -1025,7 +1028,13 @@ export default function App() {
                 <Panel
                   title="Downloads"
                   icon="download"
-                  action={<Badge>{activeDownloads.length} active</Badge>}
+                  action={
+                    <Badge
+                      tone={activeDownloads.length ? "success" : "neutral"}
+                    >
+                      {activeDownloads.length} active
+                    </Badge>
+                  }
                 >
                   <div className="panel-body downloads-list">
                     {snapshot?.downloads.map((job) => (

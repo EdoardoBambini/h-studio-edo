@@ -1,6 +1,6 @@
 [package]
 name = "llama-deck"
-version = "0.1.0"
+version = "0.1.1"
 description = "An independent local model runner with bundled llama.cpp"
 authors = ["Llama Deck contributors"]
 edition = "2021"

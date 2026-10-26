@@ -89,7 +89,7 @@ export function Sessions({
                         ["processing", "generating", "busy"].includes(
                           slot.state,
                         )
-                          ? ""
+                          ? "success"
                           : "neutral"
                       }
                     >
@@ -99,7 +99,7 @@ export function Sessions({
                   <div className="slot-detail">
                     <div
                       style={{
-                        color: "#c1d0b5",
+                        color: "#cdcdcd",
                         marginBottom: 10,
                         overflowWrap: "anywhere",
                       }}
@@ -187,12 +187,12 @@ export function Sessions({
           <div className="log-list">
             {snapshot.logs.slice(-100).map((entry, i) => (
               <div key={`${entry.timestamp}-${i}`}>
-                <span style={{ color: "#64735a" }}>
+                <span style={{ color: "#707070" }}>
                   {new Date(entry.timestamp).toLocaleTimeString()}{" "}
                 </span>
                 <span
                   style={{
-                    color: entry.level === "error" ? "#eab6a8" : "#95aa80",
+                    color: entry.level === "error" ? "#eab6a8" : "#a3a3a3",
                   }}
                 >
                   [{entry.level}]{" "}

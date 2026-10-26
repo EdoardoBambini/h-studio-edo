@@ -11,7 +11,7 @@ Llama Deck is a local model runner with a desktop control room. Each release inc
 | Core | Rust | Settings, filesystem scanning, GGUF headers, HTTP, downloads, process ownership and telemetry. |
 | Inference | Bundled, pinned `llama-server` executable | Model execution and the OpenAI-compatible API on loopback port 8082. |
 
-The same Rust core and interface sources are built for Linux, Windows and macOS. Platform-specific adapters handle the small parts that differ, rather than maintaining three separate applications. Tauri uses the operating system WebView; it does not bundle Chromium. See the [Tauri architecture](https://v2.tauri.app/concept/architecture/).
+The same Rust core and interface sources are built for Linux x64, Windows x64 and macOS on Apple Silicon (arm64). These are the three release targets; Intel Macs are outside the release matrix. Platform-specific adapters handle the small parts that differ, rather than maintaining separate applications. Tauri uses the operating system WebView; it does not bundle Chromium. See the [Tauri architecture](https://v2.tauri.app/concept/architecture/).
 
 Model weights remain outside the application bundle. After installing a release, the user downloads or scans a model and starts it; no separate inference executable needs to be installed or selected. The build script compiles the pinned llama.cpp revision and packages the resulting runtime, its libraries and license notices. Changes to that revision are application release changes.
 
