@@ -38,7 +38,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "shortDescription": "Your local model runtime, under your control.",
+    "shortDescription": "Desktop model runner with bundled llama.cpp.",
     "category": "DeveloperTool",
     "linux": {
       "deb": {

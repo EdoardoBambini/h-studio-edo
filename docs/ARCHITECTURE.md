@@ -13,13 +13,13 @@ Llama Deck is a local model runner with a desktop control room. Each release inc
 
 The same Rust core and interface sources are built for Linux x64, Windows x64 and macOS on Apple Silicon (arm64). These are the three release targets; Intel Macs are outside the release matrix. Platform-specific adapters handle the small parts that differ, rather than maintaining separate applications. Tauri uses the operating system WebView; it does not bundle Chromium. See the [Tauri architecture](https://v2.tauri.app/concept/architecture/).
 
-Model weights remain outside the application bundle. After installing a release, the user downloads or scans a model and starts it; no separate inference executable needs to be installed or selected. The build script compiles the pinned llama.cpp revision and packages the resulting runtime, its libraries and license notices. Changes to that revision are application release changes.
+Model weights remain outside the application bundle. After installing a release, the user downloads or scans a model, exposes its API profile and starts the router; no separate inference executable needs to be installed or selected. The build script compiles the pinned llama.cpp revision and packages the resulting runtime, its libraries and license notices. Changes to that revision are application release changes.
 
 ## Runner ownership
 
 The GUI owns its bundled inference process and starts it with structured arguments, not a shell command assembled from model names. It binds to `127.0.0.1:8082` by default. External coding harnesses connect to this endpoint. Llama Deck does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
 
-Start, stop and state are explicit; an HTTP health result alone cannot prove that model weights are loaded or that inference is using the GPU.
+The router starts without preloading weights. Enabled API profile aliases are its catalog; inference requests select and load a profile, with one main profile resident at a time. There is no manual GUI load/unload action. Start, stop and state are explicit; an HTTP health result alone cannot prove that model weights are loaded or that inference is using the GPU.
 
 The integration boundary is llama.cpp's [server API](https://github.com/ggml-org/llama.cpp/tree/master/tools/server). Endpoint availability and response shapes vary by runner revision. Unavailable statistics are displayed as unavailable, rather than converted to zero or fabricated. Router health, model readiness, request activity and process ownership are separate facts.
 
@@ -61,7 +61,7 @@ GUI startup, window visibility and runner startup are independent choices:
 
 The [Tauri autostart plugin](https://v2.tauri.app/plugin/autostart/) supports the three desktop platforms. [Tray events differ on Linux](https://v2.tauri.app/learn/system-tray/), so a tray context menu is the portable way to show the window or quit. Desktop environments may require an AppIndicator extension. The app must remain usable from its normal launcher when a tray is unavailable.
 
-Version 0.1 does not install a privileged service before graphical login. Its background mode keeps this application and its bundled engine running in the user session; it does not connect to another runner.
+On Linux, the optional systemd service starts this same application in headless mode as the normal user, after disk unlock and before graphical login. A private Unix socket accepts commands only from that user. The desktop forwards control to this owned process instead of starting a second runner; closing the GUI leaves the service running. Installing the unit requires an OS administrator prompt. Other platforms currently use desktop-login startup. See [Linux setup](LINUX_SOURCE.md).
 
 ## Trust boundaries
 
@@ -70,3 +70,11 @@ The frontend receives structured data and invokes a small set of Rust commands. 
 Public downloads contact Hugging Face only when invoked. External harnesses contact the app's inference endpoint. The design has no required account, analytics service, automatic model update or online license check. An optional catalog can become unavailable without invalidating local GGUF files or the installed app. See [offline operation](OFFLINE.md) for what must be archived to reproduce an installation.
 
 The application has no embedded chat or coding harness, terminal or project file tools. External harnesses retain their own workspaces and permission controls. Running a harness on the same Linux machine requires only its normal installation and the local provider connection.
+
+## HTTPS inference boundary
+
+The optional Rustls gateway owns a separate HTTPS listener with a CSPRNG Bearer key. It forwards only explicit OpenAI inference routes to the private loopback engine. Admin/control routes and the private Unix socket are never forwarded. Credential material is separate from settings and excluded from snapshots and provider exports. Local CA trust and external routing are explicit setup steps; see [remote access](REMOTE_ACCESS.md).
+
+Filesystem scans and process transitions run on blocking workers. Brief state locks and independent frontend busy states keep navigation and unrelated operations responsive. Changing a running router's catalog requires stopping it, because llama.cpp reads its profile INI at startup. The app preserves profile configuration when a model directory is temporarily unavailable.
+
+Per-profile INI sections use llama.cpp's native router options, including `ctx-size`, sampling, `model-draft`, `spec-type` and speculative draft settings. Baseline allocations use batch 512, micro-batch 256, f16 KV caches and fit disabled, so automatic memory fitting does not silently shrink the configured context. Profiles can override flash attention and fit; DFlash defaults to flash attention enabled. These are operational defaults, not a guarantee that every model/context fits a device.

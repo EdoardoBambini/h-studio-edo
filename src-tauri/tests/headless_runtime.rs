@@ -1,0 +1,242 @@
+//! Opt-in real binary test. Never changes systemd, startup entries or user data.
+#![cfg(unix)]
+use llama_deck_lib::{
+    service,
+    settings::{self, ModelProfile, Settings},
+};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+struct Process(Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            unsafe {
+                libc::kill(self.0.id() as i32, libc::SIGTERM);
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if self.0.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+async fn control<T: serde::de::DeserializeOwned>(data: &Path, method: &str, params: Value) -> T {
+    service::forward(data, method, params)
+        .await
+        .expect("Headless control socket missing")
+        .unwrap()
+}
+async fn ready(client: &reqwest::Client, base: &str, data: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
+        {
+            return;
+        }
+        if Instant::now() > deadline {
+            let snapshot: Value = control(data, "get_snapshot", json!({})).await;
+            panic!("Headless runner did not become ready: {snapshot}");
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+async fn infer(client: &reqwest::Client, base: &str, alias: &str) -> Value {
+    let response=client.post(format!("{base}/v1/chat/completions")).json(&json!({"model":alias,"messages":[{"role":"user","content":"Say hello."}],"max_tokens":8,"temperature":0,"stream":false})).timeout(Duration::from_secs(120)).send().await.unwrap();
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    assert!(
+        status.is_success(),
+        "Inference {alias} HTTP {status}: {body}"
+    );
+    assert!(
+        body["usage"]["completion_tokens"].as_u64().unwrap_or(0) > 0,
+        "{body}"
+    );
+    body
+}
+
+#[tokio::test]
+#[ignore = "Requires LLAMA_DECK_TEST_MODEL and the bundled native runtime"]
+async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_display() {
+    let model = PathBuf::from(
+        std::env::var_os("LLAMA_DECK_TEST_MODEL").expect("LLAMA_DECK_TEST_MODEL is required"),
+    )
+    .canonicalize()
+    .unwrap();
+    let resources = std::env::var_os("LLAMA_DECK_TEST_RESOURCES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"))
+        .canonicalize()
+        .unwrap();
+    let data = PathBuf::from("/tmp").join(format!("ld-headless-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&data).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let configuration = Settings {
+        api_port: port,
+        context_size: 2048,
+        gpu_layers: "0".into(),
+        download_directory: data.join("downloads").to_string_lossy().into(),
+        model_directories: vec![model.parent().unwrap().to_string_lossy().into()],
+        model_profiles: vec![
+            ModelProfile {
+                id: "smoke-a".into(),
+                api_alias: "smoke-a".into(),
+                name: "First profile".into(),
+                model_path: model.to_string_lossy().into(),
+                context_size: Some(2048),
+                ..ModelProfile::default()
+            },
+            ModelProfile {
+                id: "smoke-b".into(),
+                api_alias: "smoke-b".into(),
+                name: "Second profile".into(),
+                model_path: model.to_string_lossy().into(),
+                context_size: Some(4096),
+                ..ModelProfile::default()
+            },
+        ],
+        runner_before_login: true,
+        ..Settings::default()
+    };
+    settings::save(&data.join("settings.json"), &configuration).unwrap();
+    let log = fs::File::create(data.join("headless.log")).unwrap();
+    let mut process = Process(
+        Command::new(env!("CARGO_BIN_EXE_llama-deck"))
+            .arg("--headless")
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--resources")
+            .arg(&resources)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !service::daemon_available(&data) {
+        assert!(
+            process.0.try_wait().unwrap().is_none(),
+            "Headless process exited: {}",
+            fs::read_to_string(data.join("headless.log")).unwrap()
+        );
+        assert!(
+            Instant::now() < deadline,
+            "Private IPC did not start: {}",
+            fs::read_to_string(data.join("headless.log")).unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    ready(&client, &base, &data).await;
+    let saved: Settings = control(&data, "get_settings", json!({})).await;
+    assert_eq!(saved.model_profiles.len(), 2);
+    let scanned: Value = control(&data, "scan_models", json!({})).await;
+    assert!(scanned
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["path"] == model.to_string_lossy().as_ref()));
+    let snapshot: Value = control(&data, "get_snapshot", json!({})).await;
+    assert_eq!(snapshot["models"].as_array().unwrap().len(), 2);
+    assert!(
+        snapshot["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["state"] == "unloaded"),
+        "The model catalog must not preload weights: {snapshot}"
+    );
+    let first = infer(&client, &base, "smoke-a").await;
+    let second = infer(&client, &base, "smoke-b").await;
+    let switched: Value = control(&data, "get_snapshot", json!({})).await;
+    let profiles = switched["models"].as_array().unwrap();
+    assert_eq!(
+        profiles
+            .iter()
+            .find(|entry| entry["id"] == "smoke-a")
+            .unwrap()["state"],
+        "unloaded"
+    );
+    let active = profiles
+        .iter()
+        .find(|entry| entry["id"] == "smoke-b")
+        .unwrap();
+    assert_eq!(active["state"], "loaded");
+    assert_eq!(active["contextSize"], 4096);
+    // A manual Stop must stay stopped even though the daemon itself remains active.
+    control::<()>(&data, "stop_runner", json!({})).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+        "The watchdog restarted after explicit Stop"
+    );
+    control::<()>(&data, "start_runner", json!({})).await;
+    ready(&client, &base, &data).await;
+    let restarted: Value = control(&data, "get_snapshot", json!({})).await;
+    let router_pid = restarted["runner"]["pid"].as_u64().unwrap();
+    // Unexpected router loss is recovered while desired=true, without another GUI.
+    assert_eq!(
+        unsafe { libc::kill(-(router_pid as i32), libc::SIGTERM) },
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let current: Value = control(&data, "get_snapshot", json!({})).await;
+        if current["runner"]["state"] == "ready"
+            && current["runner"]["pid"].as_u64() != Some(router_pid)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Watchdog did not recover: {current}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let artifacts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    fs::write(artifacts.join("headless-smoke.json"),serde_json::to_vec_pretty(&json!({"passed":true,"noDisplay":true,"twoProfiles":true,"loadedByRequestsOnly":true,"profileSwap":true,"contextOverride":4096,"manualStopCancelsWatchdog":true,"watchdogRecoversRouter":true,"completionTokens":[first["usage"]["completion_tokens"],second["usage"]["completion_tokens"]]})).unwrap()).unwrap();
+    assert_eq!(
+        unsafe { libc::kill(process.0.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(status) = process.0.try_wait().unwrap() {
+            assert!(status.success(), "Headless shutdown failed: {status}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "Headless shutdown timed out");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!data.join("service/control.sock").exists());
+    assert!(!service::daemon_available(&data));
+    let _free = std::net::TcpListener::bind(("127.0.0.1", port))
+        .expect("Headless shutdown left the API port occupied");
+    drop(process);
+    let _ = fs::remove_dir_all(data);
+}

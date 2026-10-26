@@ -1868,3 +1868,233 @@ select {
 .toast.error > svg {
   color: var(--danger);
 }
+.brand-image {
+  width: 31px;
+  height: 31px;
+  display: block;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+.control-hint {
+  display: inline-flex;
+  position: relative;
+  max-width: 100%;
+}
+.control-tooltip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  width: max-content;
+  max-width: 260px;
+  border: 1px solid #4a4a4a;
+  border-radius: 7px;
+  padding: 7px 9px;
+  color: #dedede;
+  background: #252525;
+  box-shadow: 0 5px 15px #0005;
+  font-size: 10px;
+  line-height: 1.6;
+  font-weight: 400;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s;
+}
+.control-hint:hover > .control-tooltip,
+.control-hint:focus > .control-tooltip,
+.control-hint:focus-within > .control-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+.control-hint:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+.locked-section {
+  position: relative;
+  min-width: 0;
+}
+.locked-content {
+  min-width: 0;
+  transition:
+    filter 0.15s,
+    opacity 0.15s;
+}
+.locked-section.is-locked > .locked-content {
+  filter: blur(3px);
+  opacity: 0.32;
+  pointer-events: none;
+  user-select: none;
+}
+.section-lock {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 25px;
+  background: #17171755;
+  border: 1px solid #3a3a3a;
+  border-radius: 15px;
+  min-height: 170px;
+}
+.section-lock-copy {
+  width: 100%;
+  max-width: 400px;
+  text-align: center;
+  padding: 18px 21px;
+  background: #202020eb;
+  border: 1px solid #424242;
+  box-shadow: 0 8px 24px #0003;
+  border-radius: 11px;
+}
+.section-lock-copy > svg {
+  margin: 0 auto 11px;
+  color: #b7b7b7;
+}
+.section-lock-copy h3 {
+  color: #eeeeee;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.section-lock-copy p {
+  color: #a5a5a5;
+  font-size: 10px;
+  line-height: 1.7;
+  margin-bottom: 13px;
+}
+.model-actions-heading {
+  text-align: right !important;
+}
+.model-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+.model-details-button {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.model-table td:last-child {
+  min-width: 180px;
+}
+.profile-aliases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  margin-top: 6px;
+  color: #bababa;
+  font-family: monospace;
+  font-size: 9px;
+  max-width: 380px;
+  overflow-wrap: anywhere;
+}
+.model-error {
+  color: var(--danger);
+  font-size: 10px;
+  margin-top: 6px;
+  line-height: 1.6;
+  max-width: 350px;
+}
+.profile-catalog-row {
+  padding: 16px 20px;
+  border-bottom: 1px solid #353535;
+}
+.profile-catalog-row:last-child {
+  border-bottom: 0;
+}
+.profile-catalog-row > strong {
+  display: block;
+  font-size: 11px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  color: #e0e0e0;
+}
+.profile-catalog-row > span {
+  display: block;
+  font-size: 10px;
+  color: #999999;
+  margin-top: 5px;
+}
+.profile-catalog-row > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 11px;
+}
+.catalog-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.catalog-summary strong {
+  font-size: 29px;
+  font-weight: 500;
+  letter-spacing: -1px;
+}
+.catalog-summary span {
+  font-size: 10px;
+  color: #999999;
+}
+.advanced-settings {
+  margin: 4px 0 18px;
+}
+.advanced-settings summary {
+  font-size: 11px;
+  color: #bbbbbb;
+  cursor: pointer;
+  padding: 9px 0;
+}
+.revealed-key {
+  margin-top: 15px;
+  font-family: monospace;
+  font-size: 10px;
+}
+.trust-details {
+  margin-top: 23px;
+  border-top: 1px solid #363636;
+  padding-top: 18px;
+  margin-bottom: 15px;
+}
+@media (max-width: 900px) {
+  .brand-image {
+    width: 31px;
+    height: 31px;
+  }
+}
+@media (max-width: 610px) {
+  .brand-image {
+    width: 28px;
+    height: 28px;
+  }
+  .section-lock {
+    padding: 14px;
+  }
+  .section-lock-copy {
+    padding: 14px;
+  }
+  .section-lock-copy p {
+    font-size: 9px;
+  }
+}
+.control-tooltip {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.locked-section.is-locked {
+  min-height: 190px;
+}
+.locked-section.is-locked > .locked-content {
+  min-height: 190px;
+}
+.locked-section.is-locked > .locked-content > .panel {
+  min-height: 190px;
+}

@@ -16,7 +16,8 @@ Store these outside this source repository, on a separate backup destination:
 | Runner revision, build options and backend information | Reproduce compatible behavior, including GPU and speculative decoding options. |
 | Complete GGUF files and any required projector, shard or draft files | Avoid relying on a model host. |
 | Model cards and license files, repository IDs, pinned revisions, file sizes and SHA-256 manifests | Preserve provenance and verify copied bytes. |
-| App settings and runner profiles | Restore paths, limits and startup choices. |
+| App settings and API profiles | Restore aliases, context, draft associations, paths and startup choices. |
+| Encrypted copy of `remote-access/` when HTTPS is used | Preserve the API key and local CA identity, including private keys; clients otherwise need new trust/configuration. |
 | Service definitions and platform startup entries, if used | Restore server behavior independently of the desktop GUI. |
 | OS installer, required GPU driver/runtime and system packages | A GUI/runner archive alone does not rebuild a blank machine. |
 

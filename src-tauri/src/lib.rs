@@ -2,7 +2,9 @@ mod downloads;
 mod gguf;
 mod library;
 mod monitor;
+pub mod remote;
 mod runner;
+pub mod service;
 pub mod settings;
 
 use downloads::{DownloadJob, Downloads};
@@ -18,22 +20,33 @@ use tauri::{Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 
+#[derive(Clone)]
 pub struct CoreState {
-    pub settings: Mutex<settings::Settings>,
+    pub settings: Arc<Mutex<settings::Settings>>,
     pub data_dir: PathBuf,
     pub resources: PathBuf,
     pub client: Client,
-    runner: Mutex<runner::Runner>,
+    runner: Arc<Mutex<runner::Runner>>,
     downloads: Arc<Downloads>,
-    system: Mutex<sysinfo::System>,
-    library: Mutex<Vec<LocalModel>>,
-    tray_available: std::sync::atomic::AtomicBool,
-    library_download_count: std::sync::atomic::AtomicUsize,
+    system: Arc<Mutex<sysinfo::System>>,
+    library: Arc<Mutex<Vec<LocalModel>>>,
+    tray_available: Arc<std::sync::atomic::AtomicBool>,
+    library_download_count: Arc<std::sync::atomic::AtomicUsize>,
+    operation_gate: Arc<Mutex<()>>,
+    scan_gate: Arc<Mutex<()>>,
+    runner_transition: Arc<std::sync::atomic::AtomicU8>,
+    gui_save_gate: Arc<tokio::sync::Mutex<()>>,
 }
 impl CoreState {
     pub fn new(data_dir: PathBuf, resources: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
-        let settings = settings::load(&data_dir.join("settings.json"))?;
+        let settings_path = data_dir.join("settings.json");
+        let settings = settings::load(&settings_path)?;
+        let default = settings::Settings::default().download_directory;
+        if settings.download_directory == default {
+            std::fs::create_dir_all(&default)
+                .map_err(|e| format!("Cannot create the default model folder: {e}"))?;
+        }
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .user_agent(concat!("Llama-Deck/", env!("CARGO_PKG_VERSION")))
@@ -50,16 +63,20 @@ impl CoreState {
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self {
-            settings: Mutex::new(settings),
+            settings: Arc::new(Mutex::new(settings)),
             data_dir,
             resources,
             client,
-            runner: Mutex::new(runner::Runner::default()),
+            runner: Arc::new(Mutex::new(runner::Runner::default())),
             downloads: Arc::new(Downloads::default()),
-            system: Mutex::new(sysinfo::System::new_all()),
-            library: Mutex::new(vec![]),
-            tray_available: std::sync::atomic::AtomicBool::new(false),
-            library_download_count: std::sync::atomic::AtomicUsize::new(0),
+            system: Arc::new(Mutex::new(sysinfo::System::new())),
+            library: Arc::new(Mutex::new(vec![])),
+            tray_available: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            library_download_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            operation_gate: Arc::new(Mutex::new(())),
+            scan_gate: Arc::new(Mutex::new(())),
+            runner_transition: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            gui_save_gate: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
     pub fn settings_snapshot(&self) -> Result<settings::Settings, String> {
@@ -79,35 +96,163 @@ impl CoreState {
             .clone()
             .ok_or("Runner has no endpoint".into())
     }
+    pub fn is_runner_running(&self) -> bool {
+        self.runner.lock().map(|mut r| r.running()).unwrap_or(false)
+    }
     pub fn start_runner(&self) -> Result<(), String> {
-        let settings = self.settings_snapshot()?;
-        self.runner
+        self.start_runner_checked(|_| Ok(()))
+    }
+    fn start_desktop_runner(&self) -> Result<(), String> {
+        self.start_runner_checked(|settings| {
+            if settings.runner_before_login || service::daemon_available(&self.data_dir) {
+                return Err("The boot service owns runner startup; restart or disable it in Settings before starting the desktop runner".into());
+            }
+            Ok(())
+        })
+    }
+    fn start_runner_checked(
+        &self,
+        check: impl FnOnce(&settings::Settings) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _operation = self
+            .operation_gate
             .lock()
-            .map_err(|_| "Runner state unavailable")?
-            .start(&settings, &self.data_dir, &self.resources)
+            .map_err(|_| "Runner operation unavailable")?;
+        let settings = self.settings_snapshot()?;
+        // Check ownership after acquiring the operation lock: a queued desktop
+        // start must not outlive a completed switch to the boot service.
+        check(&settings)?;
+        let mut owned = {
+            let mut stored = self.runner.lock().map_err(|_| "Runner state unavailable")?;
+            if stored.running() {
+                return Err("The managed runner is already running".into());
+            }
+            let owned = std::mem::take(&mut *stored);
+            stored.logs = owned.logs.clone();
+            owned
+        };
+        self.runner_transition
+            .store(1, std::sync::atomic::Ordering::Release);
+        let result = owned.start(&settings, &self.data_dir, &self.resources);
+        if let Err(error) = &result {
+            owned.last_error = Some(error.clone());
+            owned.push("error", error.clone());
+        }
+        *self.runner.lock().map_err(|_| "Runner state unavailable")? = owned;
+        self.runner_transition
+            .store(0, std::sync::atomic::Ordering::Release);
+        result
     }
     pub fn stop_runner(&self) -> Result<(), String> {
-        self.runner
+        let _operation = self
+            .operation_gate
             .lock()
-            .map_err(|_| "Runner state unavailable")?
-            .stop()
+            .map_err(|_| "Runner operation unavailable")?;
+        let mut owned = {
+            let mut stored = self.runner.lock().map_err(|_| "Runner state unavailable")?;
+            let owned = std::mem::take(&mut *stored);
+            stored.logs = owned.logs.clone();
+            owned
+        };
+        self.runner_transition
+            .store(2, std::sync::atomic::Ordering::Release);
+        let result = owned.stop();
+        *self.runner.lock().map_err(|_| "Runner state unavailable")? = owned;
+        self.runner_transition
+            .store(0, std::sync::atomic::Ordering::Release);
+        result
     }
-    fn log(&self, level: &str, message: String) {
+    pub fn log(&self, level: &str, message: String) {
         if let Ok(r) = self.runner.lock() {
             r.push(level, message);
         }
     }
+    /// Pure core transaction, also used by the authenticated same-app daemon.
+    /// Saves never traverse library roots or remove temporarily unavailable profiles.
+    pub fn persist_settings(
+        &self,
+        mut next: settings::Settings,
+    ) -> Result<settings::Settings, String> {
+        let _operation = self
+            .operation_gate
+            .lock()
+            .map_err(|_| "Settings operation unavailable")?;
+        let previous = self.settings_snapshot()?;
+        if next.model_profiles.is_empty() && !previous.model_profiles.is_empty() {
+            next.exposed_model_paths.clear();
+        }
+        next.normalize_profiles();
+        next.validate()?;
+        if !next.download_directory.is_empty()
+            && !next.model_directories.contains(&next.download_directory)
+        {
+            next.model_directories.push(next.download_directory.clone());
+        }
+        if self.is_runner_running() && runtime_settings_changed(&previous, &next) {
+            return Err(
+                "Stop the runner before changing exposed profiles or runtime settings".into(),
+            );
+        }
+        settings::save(&self.data_dir.join("settings.json"), &next)?;
+        *self
+            .settings
+            .lock()
+            .map_err(|_| "Settings state unavailable")? = next.clone();
+        let mut library = self
+            .library
+            .lock()
+            .map_err(|_| "Library state unavailable")?;
+        if previous.model_directories != next.model_directories {
+            library.clear();
+        } else {
+            let exposed: std::collections::HashSet<_> = next
+                .effective_profiles()
+                .into_iter()
+                .filter(|p| p.enabled)
+                .map(|p| p.model_path)
+                .collect();
+            for model in library.iter_mut() {
+                model.exposed = exposed.contains(&model.path);
+            }
+        }
+        Ok(next)
+    }
     pub fn scan(&self) -> Result<Vec<LocalModel>, String> {
-        let result = library::scan(&self.settings_snapshot()?);
+        let _scan = self
+            .scan_gate
+            .lock()
+            .map_err(|_| "Scan state unavailable")?;
+        let scanned_settings = self.settings_snapshot()?;
+        let result = library::scan(&scanned_settings);
         for warning in result.warnings {
             self.log("warning", warning);
         }
+        let _operation = self
+            .operation_gate
+            .lock()
+            .map_err(|_| "Settings operation unavailable")?;
+        let current = self.settings_snapshot()?;
         let mut stored = self
             .library
             .lock()
             .map_err(|_| "Library state unavailable")?;
-        *stored = result.models.clone();
-        Ok(result.models)
+        if current.model_directories != scanned_settings.model_directories {
+            return Ok(stored.clone());
+        }
+        let mut models = result.models;
+        if current.effective_profiles() != scanned_settings.effective_profiles() {
+            let exposed: std::collections::HashSet<_> = current
+                .effective_profiles()
+                .into_iter()
+                .filter(|p| p.enabled)
+                .map(|p| p.model_path)
+                .collect();
+            for model in &mut models {
+                model.exposed = exposed.contains(&model.path);
+            }
+        }
+        *stored = models.clone();
+        Ok(models)
     }
     pub async fn snapshot(&self) -> Result<Value, String> {
         let settings = self.settings_snapshot()?;
@@ -168,7 +313,9 @@ impl CoreState {
                                 for m in data {
                                     let id = m["id"].as_str().unwrap_or("unknown");
                                     let state = m["status"]["value"].as_str().unwrap_or("unknown");
-                                    models.push(json!({"id":id,"name":id,"path":m["path"],"state":state,"contextSize":m["meta"]["n_ctx"].as_u64().unwrap_or(settings.context_size as u64),"sizeBytes":m["meta"]["size"]}));
+                                    let profiles = settings.effective_profiles();
+                                    let profile = profiles.iter().find(|p| p.api_alias == id);
+                                    models.push(json!({"id":id,"name":profile.map(|p|p.name.as_str()).filter(|n|!n.is_empty()).unwrap_or(id),"path":m["path"],"state":state,"contextSize":m["meta"]["n_ctx"].as_u64().unwrap_or(profile.and_then(|p|p.context_size).unwrap_or(settings.context_size) as u64),"sizeBytes":m["meta"]["size"]}));
                                 }
                             }
                         }
@@ -233,13 +380,21 @@ impl CoreState {
                 }
             }
         }
-        let system = {
-            let mut sys = self
-                .system
+        let system_state = self.system.clone();
+        let resources = self.resources.clone();
+        let runtime_settings = settings.clone();
+        let (system, runtime_path) = tauri::async_runtime::spawn_blocking(move || {
+            let mut sys = system_state
                 .lock()
                 .map_err(|_| "System telemetry unavailable")?;
-            monitor::sample(&mut sys)
-        };
+            let system = monitor::sample(&mut sys);
+            let path = runner::resolve_binary(&runtime_settings, &resources)
+                .ok()
+                .map(|p| p.to_string_lossy().to_string());
+            Ok::<_, String>((system, path))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         let gpu=system["gpus"].as_array().and_then(|a|a.iter().max_by_key(|g|g["memoryTotalBytes"].as_u64().unwrap_or(0))).map(|g|json!({"name":g["name"],"usagePercent":g["utilizationPercent"],"memoryUsedBytes":g["memoryUsedBytes"],"memoryTotalBytes":g["memoryTotalBytes"],"temperatureC":g["temperatureCelsius"],"powerWatts":null}));
         let downloads = self
             .downloads
@@ -255,7 +410,10 @@ impl CoreState {
             .swap(completed, std::sync::atomic::Ordering::Relaxed)
             != completed
         {
-            let _ = self.scan();
+            let state = self.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = state.scan();
+            });
         }
         let library = self
             .library
@@ -263,9 +421,18 @@ impl CoreState {
             .map_err(|_| "Library state unavailable")?
             .clone();
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"state":if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runner::resolve_binary(&settings,&self.resources).ok().map(|p|p.to_string_lossy().to_string())},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"library":library,"logs":logs}),
         )
     }
+}
+fn runtime_settings_changed(old: &settings::Settings, new: &settings::Settings) -> bool {
+    old.api_port != new.api_port
+        || old.runner_path != new.runner_path
+        || old.context_size != new.context_size
+        || old.gpu_layers != new.gpu_layers
+        || old.device != new.device
+        || old.amd_vulkan_workaround != new.amd_vulkan_workaround
+        || old.effective_profiles() != new.effective_profiles()
 }
 fn parse_metrics(text: &str) -> Value {
     let mut values = std::collections::HashMap::new();
@@ -285,70 +452,87 @@ fn parse_metrics(text: &str) -> Value {
 }
 
 #[tauri::command]
-fn get_settings(state: State<CoreState>) -> Result<settings::Settings, String> {
+async fn get_settings(state: State<'_, CoreState>) -> Result<settings::Settings, String> {
+    if let Some(result) = service::forward(&state.data_dir, "get_settings", json!({})).await {
+        return result;
+    }
     state.settings_snapshot()
 }
 #[tauri::command]
-fn save_settings(
+async fn save_settings(
     app: tauri::AppHandle,
-    state: State<CoreState>,
-    mut settings: settings::Settings,
+    state: State<'_, CoreState>,
+    settings: settings::Settings,
 ) -> Result<settings::Settings, String> {
-    let previous = state.settings_snapshot()?;
-    if !settings.download_directory.is_empty()
-        && !settings
-            .model_directories
-            .contains(&settings.download_directory)
-    {
-        settings
-            .model_directories
-            .push(settings.download_directory.clone());
-    }
-    let scanned = library::scan(&settings);
-    settings.exposed_model_paths.retain(|path| {
-        scanned
-            .models
-            .iter()
-            .any(|m| m.path == *path && !m.auxiliary && m.error.is_none())
-    });
-    if state
-        .runner
-        .lock()
-        .map_err(|_| "Runner unavailable")?
-        .running()
-        && (previous.api_port != settings.api_port
-            || previous.exposed_model_paths != settings.exposed_model_paths
-            || previous.context_size != settings.context_size
-            || previous.gpu_layers != settings.gpu_layers
-            || previous.device != settings.device
-            || previous.amd_vulkan_workaround != settings.amd_vulkan_workaround
-            || previous.runner_path != settings.runner_path)
-    {
-        return Err(
-            "Stop the runner before changing its port, exposed models, or runtime settings".into(),
-        );
-    }
-    settings::save(&state.data_dir.join("settings.json"), &settings)?;
-    let result = if settings.app_autostart || settings.runner_autostart {
-        app.autolaunch().enable()
-    } else {
-        app.autolaunch().disable()
+    let state = state.inner().clone();
+    let _save = state.gui_save_gate.lock().await;
+    let previous = match service::forward(&state.data_dir, "get_settings", json!({})).await {
+        Some(result) => result?,
+        None => state.settings_snapshot()?,
     };
-    if let Err(e) = result {
-        let _ = settings::save(&state.data_dir.join("settings.json"), &previous);
-        return Err(format!("Could not update login startup: {e}"));
+    let app_update = app.clone();
+    let enable = settings.app_autostart || settings.runner_autostart;
+    tauri::async_runtime::spawn_blocking(move || {
+        if enable {
+            app_update.autolaunch().enable()
+        } else {
+            app_update.autolaunch().disable()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("Could not update login startup: {e}"))?;
+    let mut local = true;
+    let result = if let Some(result) = service::forward(
+        &state.data_dir,
+        "save_settings",
+        json!({"settings":settings}),
+    )
+    .await
+    {
+        local = false;
+        result
+    } else {
+        let owned = state.clone();
+        tauri::async_runtime::spawn_blocking(move || owned.persist_settings(settings))
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    if result.is_err() {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = if previous.app_autostart || previous.runner_autostart {
+                app.autolaunch().enable()
+            } else {
+                app.autolaunch().disable()
+            };
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     }
-    *state.settings.lock().map_err(|_| "Settings unavailable")? = settings.clone();
-    state.scan()?;
-    Ok(settings)
+    if local && result.is_ok() {
+        if let Err(error) = remote::sync(&state).await {
+            state.log("error", error);
+        }
+    }
+    result
 }
 #[tauri::command]
 async fn get_snapshot(state: State<'_, CoreState>) -> Result<Value, String> {
+    if let Some(result) = service::forward(&state.data_dir, "get_snapshot", json!({})).await {
+        return result;
+    }
     state.snapshot().await
 }
 #[tauri::command]
 async fn scan_models(state: State<'_, CoreState>) -> Result<Vec<LocalModel>, String> {
-    state.scan()
+    if let Some(result) = service::forward(&state.data_dir, "scan_models", json!({})).await {
+        return result;
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.scan())
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn choose_directories(app: tauri::AppHandle) -> Result<Vec<String>, String> {
@@ -368,107 +552,126 @@ async fn choose_directories(app: tauri::AppHandle) -> Result<Vec<String>, String
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn choose_gguf_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(app
+            .dialog()
+            .file()
+            .add_filter("GGUF model", &["gguf"])
+            .blocking_pick_file()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn start_runner(state: State<'_, CoreState>) -> Result<(), String> {
-    state.start_runner()
+    let state = state.inner().clone();
+    let _operation = state.gui_save_gate.lock().await;
+    if let Some(result) = service::forward(&state.data_dir, "start_runner", json!({})).await {
+        return result;
+    }
+    if state.settings_snapshot()?.runner_before_login {
+        return Err("The boot service is unavailable; restart or disable it in Settings before starting the desktop runner".into());
+    }
+    let owned = state.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || owned.start_desktop_runner())
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Err(error) = remote::sync(&state).await {
+        state.log("error", error);
+    }
+    result
 }
 #[tauri::command]
 async fn stop_runner(state: State<'_, CoreState>) -> Result<(), String> {
-    state.stop_runner()
-}
-#[tauri::command]
-async fn model_action(
-    state: State<'_, CoreState>,
-    model_id: String,
-    action: String,
-) -> Result<(), String> {
-    if !["load", "unload"].contains(&action.as_str()) {
-        return Err("Unknown model action".into());
+    let state = state.inner().clone();
+    let _operation = state.gui_save_gate.lock().await;
+    if let Some(result) = service::forward(&state.data_dir, "stop_runner", json!({})).await {
+        return result;
     }
-    let deadline = Instant::now() + Duration::from_secs(180);
-    let endpoint = state.endpoint()?;
-    let response = state
-        .client
-        .post(format!("{endpoint}/models/{action}"))
-        .json(&json!({"model":&model_id}))
-        .timeout(Duration::from_secs(15))
-        .send()
+    let owned = state.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || owned.stop_runner())
         .await
         .map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "Model {action} failed ({status}): {}",
-            text.chars().take(1000).collect::<String>()
-        ));
+    if let Err(error) = remote::sync(&state).await {
+        state.log("error", error);
     }
-    if action == "load" {
-        let mut last_status = "waiting for model readiness".to_string();
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(format!("Model did not become ready within 180 seconds ({last_status}). Check the runner logs"));
-            }
-            // Readiness belongs to the managed child, not merely the router's
-            // acceptance response. Monitoring never autoloads another model.
-            state
-                .endpoint()
-                .map_err(|e| format!("Runner stopped while loading the model: {e}"))?;
-            match state
-                .client
-                .get(format!("{endpoint}/models"))
-                .timeout(remaining.min(Duration::from_secs(3)))
-                .send()
-                .await
-            {
-                Ok(response) if response.status().is_success() => {
-                    if let Ok(catalog) = response.json::<Value>().await {
-                        if let Some(model) = catalog["data"].as_array().and_then(|models| {
-                            models
-                                .iter()
-                                .find(|model| model["id"].as_str() == Some(model_id.as_str()))
-                        }) {
-                            let status = model["status"]["value"].as_str().unwrap_or("unknown");
-                            match status {
-                                "loaded" | "sleeping" => return Ok(()),
-                                "failed" | "error" => {
-                                    return Err(format!(
-                                        "Model failed to load: {}",
-                                        model["status"]
-                                            .to_string()
-                                            .chars()
-                                            .take(1000)
-                                            .collect::<String>()
-                                    ))
-                                }
-                                other => last_status = other.to_string(),
-                            }
-                        } else {
-                            return Err(
-                                "Model disappeared from the runner catalog while loading".into()
-                            );
-                        }
-                    }
-                }
-                Ok(response) => last_status = format!("router HTTP {}", response.status()),
-                Err(error) => last_status = error.to_string(),
-            }
-            tokio::time::sleep(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(500)),
-            )
-            .await;
-        }
-    }
-    Ok(())
+    result
 }
 #[tauri::command]
-async fn search_models(state: State<'_, CoreState>, query: String) -> Result<Value, String> {
-    downloads::search(&state.client, &query).await
+async fn get_remote_access(state: State<'_, CoreState>) -> Result<remote::RemoteStatus, String> {
+    if let Some(result) = service::forward(&state.data_dir, "get_remote_access", json!({})).await {
+        return result;
+    }
+    Ok(remote::status(&state).await)
+}
+#[tauri::command]
+async fn reveal_remote_key(state: State<'_, CoreState>) -> Result<String, String> {
+    if let Some(result) = service::forward(&state.data_dir, "reveal_remote_key", json!({})).await {
+        return result;
+    }
+    remote::reveal_key(&state).await
+}
+#[tauri::command]
+async fn rotate_remote_key(state: State<'_, CoreState>) -> Result<String, String> {
+    if let Some(result) = service::forward(&state.data_dir, "rotate_remote_key", json!({})).await {
+        return result;
+    }
+    remote::rotate_key(&state).await
+}
+#[tauri::command]
+async fn system_service_status(
+    state: State<'_, CoreState>,
+) -> Result<service::SystemServiceStatus, String> {
+    Ok(service::system_status(&state.data_dir).await)
+}
+#[tauri::command]
+async fn install_system_service(
+    state: State<'_, CoreState>,
+    enabled: bool,
+) -> Result<service::SystemServiceStatus, String> {
+    let state = state.inner().clone();
+    let _operation = state.gui_save_gate.lock().await;
+    if let Some(actual) =
+        service::forward::<settings::Settings>(&state.data_dir, "get_settings", json!({})).await
+    {
+        *state
+            .settings
+            .lock()
+            .map_err(|_| "Settings state unavailable")? = actual?;
+    }
+    service::install(state.clone(), enabled).await
+}
+#[tauri::command]
+async fn search_models(
+    state: State<'_, CoreState>,
+    query: String,
+    cursor: Option<String>,
+) -> Result<Value, String> {
+    if let Some(result) = service::forward(
+        &state.data_dir,
+        "search_models",
+        json!({"query":query,"cursor":cursor}),
+    )
+    .await
+    {
+        return result;
+    }
+    downloads::search(&state.client, &query, cursor.as_deref()).await
 }
 #[tauri::command]
 async fn list_repository_files(state: State<'_, CoreState>, repo: String) -> Result<Value, String> {
+    if let Some(result) = service::forward(
+        &state.data_dir,
+        "list_repository_files",
+        json!({"repo":repo}),
+    )
+    .await
+    {
+        return result;
+    }
     Ok(downloads::repository(&state.client, &repo, None).await?["files"].clone())
 }
 #[tauri::command]
@@ -478,6 +681,15 @@ async fn start_download(
     file: String,
     revision: String,
 ) -> Result<DownloadJob, String> {
+    if let Some(result) = service::forward(
+        &state.data_dir,
+        "start_download",
+        json!({"repo":repo,"file":file,"revision":revision}),
+    )
+    .await
+    {
+        return result;
+    }
     let directory = state.settings_snapshot()?.download_directory;
     if directory.is_empty() {
         return Err("Choose a download folder in Settings first".into());
@@ -493,7 +705,12 @@ async fn start_download(
     .await
 }
 #[tauri::command]
-fn cancel_download(state: State<CoreState>, id: String) -> Result<(), String> {
+async fn cancel_download(state: State<'_, CoreState>, id: String) -> Result<(), String> {
+    if let Some(result) =
+        service::forward(&state.data_dir, "cancel_download", json!({"id":id})).await
+    {
+        return result;
+    }
     let c = state
         .downloads
         .cancellations
@@ -524,13 +741,33 @@ pub fn run() {
             let resources = app.path().resource_dir()?;
             let state = CoreState::new(data, resources).map_err(std::io::Error::other)?;
             let settings = state.settings_snapshot().map_err(std::io::Error::other)?;
-            let _ = state.scan();
-            if settings.runner_autostart {
-                if let Err(e) = state.start_runner() {
-                    state.log("error", e);
+            app.manage(state.clone());
+            let startup_state = state.clone();
+            let start_on_launch = settings.runner_autostart && !settings.runner_before_login;
+            let daemon = service::daemon_available(&state.data_dir);
+            tauri::async_runtime::spawn(async move {
+                if daemon {
+                    return;
                 }
-            }
-            app.manage(state);
+                let owned = startup_state.clone();
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    let _ = owned.scan();
+                    if start_on_launch {
+                        owned.start_desktop_runner()
+                    } else {
+                        Ok(())
+                    }
+                })
+                .await;
+                match result {
+                    Ok(Err(error)) => startup_state.log("error", error),
+                    Err(error) => startup_state.log("error", error.to_string()),
+                    _ => {}
+                }
+                if let Err(error) = remote::sync(&startup_state).await {
+                    startup_state.log("error", error);
+                }
+            });
             let show =
                 tauri::menu::MenuItem::with_id(app, "show", "Open Llama Deck", true, None::<&str>)?;
             let quit =
@@ -548,8 +785,12 @@ pub fn run() {
                         }
                     }
                     "quit" => {
-                        let _ = app.state::<CoreState>().stop_runner();
-                        app.exit(0);
+                        let state = app.state::<CoreState>().inner().clone();
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let _ = state.stop_runner();
+                            app.exit(0);
+                        });
                     }
                     _ => {}
                 })
@@ -608,8 +849,13 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 } else {
-                    let _ = state.stop_runner();
-                    app.exit(0);
+                    api.prevent_close();
+                    let state = state.inner().clone();
+                    let app = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = state.stop_runner();
+                        app.exit(0);
+                    });
                 }
             }
         })
@@ -619,13 +865,18 @@ pub fn run() {
             get_snapshot,
             scan_models,
             choose_directories,
+            choose_gguf_file,
             start_runner,
             stop_runner,
-            model_action,
             search_models,
             list_repository_files,
             start_download,
-            cancel_download
+            cancel_download,
+            get_remote_access,
+            reveal_remote_key,
+            rotate_remote_key,
+            system_service_status,
+            install_system_service
         ]);
     let app = builder
         .build(tauri::generate_context!())
@@ -635,4 +886,142 @@ pub fn run() {
             let _ = app.state::<CoreState>().stop_runner();
         }
     });
+}
+
+#[cfg(test)]
+mod core_tests {
+    use super::*;
+
+    #[test]
+    fn queued_desktop_start_rechecks_boot_ownership_after_waiting() {
+        let root = std::env::temp_dir().join(format!(
+            "llama-deck-start-ownership-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+        let operation = state.operation_gate.lock().unwrap();
+        let worker_state = state.clone();
+        let worker = std::thread::spawn(move || worker_state.start_desktop_runner());
+        // A service-install transaction publishes this setting while a queued
+        // desktop startup is still waiting for the core operation lock.
+        state.settings.lock().unwrap().runner_before_login = true;
+        drop(operation);
+        let error = worker.join().unwrap().unwrap_err();
+        assert!(error.contains("boot service owns"), "{error}");
+        assert!(!state.is_runner_running());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn settings_transactions_preserve_unavailable_profiles_without_scanning_or_creating_mounts() {
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-persist-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+        let unavailable = root.join("not-mounted");
+        let model = unavailable.join("model.gguf");
+        let mut settings = state.settings_snapshot().unwrap();
+        settings.model_directories = vec![unavailable.to_string_lossy().to_string()];
+        settings.download_directory = unavailable.join("downloads").to_string_lossy().to_string();
+        settings.model_profiles = vec![settings::ModelProfile {
+            id: "kept".into(),
+            api_alias: "offline-model".into(),
+            model_path: model.to_string_lossy().to_string(),
+            ..settings::ModelProfile::default()
+        }];
+        state.persist_settings(settings).unwrap();
+        let mut workers = vec![];
+        for index in 0..8 {
+            let state = state.clone();
+            workers.push(std::thread::spawn(move || {
+                let mut next = state.settings_snapshot().unwrap();
+                next.model_profiles[0].name = format!("Update {index}");
+                state.persist_settings(next).unwrap();
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        let saved = settings::load(&state.data_dir.join("settings.json")).unwrap();
+        assert_eq!(saved.model_profiles.len(), 1);
+        assert_eq!(saved.model_profiles[0].api_alias, "offline-model");
+        assert_eq!(
+            saved.model_profiles,
+            state.settings_snapshot().unwrap().model_profiles
+        );
+        assert!(!unavailable.exists());
+        assert!(state.library.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_runner_shutdown_keeps_snapshot_and_settings_reads_responsive() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-responsive-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let binary = root.join("runner");
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\ntrap '' TERM\necho test-ready\nexec sleep 60\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let model = root.join("model.gguf");
+        let mut header = b"GGUF".to_vec();
+        header.extend(3u32.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        std::fs::write(&model, header).unwrap();
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+        let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+        let mut next = state.settings_snapshot().unwrap();
+        next.api_port = port;
+        next.runner_path = binary.to_string_lossy().to_string();
+        next.model_directories = vec![root.to_string_lossy().to_string()];
+        next.exposed_model_paths = vec![model.to_string_lossy().to_string()];
+        state.persist_settings(next).unwrap();
+        state.start_runner().unwrap();
+        let ready = Instant::now();
+        loop {
+            if state
+                .runner
+                .lock()
+                .unwrap()
+                .logs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.message == "test-ready")
+            {
+                break;
+            }
+            assert!(ready.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let worker_state = state.clone();
+        let worker = std::thread::spawn(move || worker_state.stop_runner().unwrap());
+        let waiting = Instant::now();
+        while state
+            .runner_transition
+            .load(std::sync::atomic::Ordering::Acquire)
+            != 2
+        {
+            assert!(waiting.elapsed() < Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        assert_eq!(state.settings_snapshot().unwrap().api_port, port);
+        assert!(state.endpoint().is_err());
+        let snapshot = tauri::async_runtime::block_on(state.snapshot()).unwrap();
+        assert_eq!(snapshot["runner"]["state"], "stopping");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "Background shutdown blocked monitoring"
+        );
+        worker.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

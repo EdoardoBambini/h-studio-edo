@@ -1,5 +1,5 @@
 use crate::{gguf, settings::Settings};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
@@ -7,7 +7,7 @@ use std::{
 };
 use walkdir::WalkDir;
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalModel {
     pub id: String,
@@ -58,6 +58,12 @@ pub fn scan(settings: &Settings) -> ScanResult {
     let mut seen = HashSet::new();
     let mut visited = 0usize;
     let mut header_bytes = 0u64;
+    let exposed_paths: HashSet<_> = settings
+        .effective_profiles()
+        .into_iter()
+        .filter(|p| p.enabled)
+        .filter_map(|p| Path::new(&p.model_path).canonicalize().ok())
+        .collect();
     for root in &settings.model_directories {
         let root_path = PathBuf::from(root);
         if !root_path.is_dir() {
@@ -143,10 +149,7 @@ pub fn scan(settings: &Settings) -> ScanResult {
                     Err(e) => error = Some(e),
                 }
             }
-            let exposed = settings
-                .exposed_model_paths
-                .iter()
-                .any(|s| Path::new(s).canonicalize().ok().as_ref() == Some(&canonical));
+            let exposed = exposed_paths.contains(&canonical);
             models.push(LocalModel {
                 id: model_id(&canonical),
                 name: meta
@@ -229,44 +232,118 @@ fn split_size(path: &Path) -> Result<u64, String> {
 }
 
 pub fn generate_preset(settings: &Settings) -> Result<String, String> {
-    if settings.gpu_layers != "all"
-        && settings.gpu_layers != "auto"
-        && settings.gpu_layers.parse::<u32>().is_err()
-    {
-        return Err("GPU layers must be 'all', 'auto', or a non-negative number".into());
-    }
-    if !(512..=2_097_152).contains(&settings.context_size) {
-        return Err("Invalid context size in settings".into());
-    }
-    let scan = scan(settings);
-    let selected: Vec<_> = scan
-        .models
+    settings.validate()?;
+    let profiles = settings
+        .effective_profiles()
         .into_iter()
-        .filter(|m| m.exposed && !m.auxiliary && m.error.is_none())
-        .collect();
-    if selected.is_empty() {
-        return Err(
-            "Expose at least one valid model from the library before starting the managed runner"
-                .into(),
-        );
+        .filter(|p| p.enabled)
+        .collect::<Vec<_>>();
+    if profiles.is_empty() {
+        return Err("Expose at least one model profile before starting the API runner".into());
     }
-    if selected.len() != settings.exposed_model_paths.len() {
-        return Err("An exposed model is missing, duplicated, auxiliary, or invalid; scan the library and correct the selection".into());
-    }
-    let mut ini = format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\n",settings.context_size,settings.gpu_layers);
+    // Preserve validated GPU allocation; profiles may explicitly override fit and flash.
+    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = off\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\n",settings.context_size,settings.gpu_layers);
     if !settings.device.is_empty() {
-        if settings.device.contains(['\n', '\r']) {
-            return Err("Device contains invalid characters".into());
-        }
         ini.push_str(&format!("device = {}\n", settings.device));
     }
-    for m in selected {
-        if m.path.contains(['\n', '\r']) || m.path.contains('=') {
-            return Err("Model path cannot contain a newline or '='".into());
+    // Only configured profiles are inspected. Starting the API never traverses
+    // library folders or silently promotes a drafter to a standalone model.
+    for p in profiles {
+        validate_profile_file(&p.model_path, false)
+            .map_err(|e| format!("Profile {}: {e}", p.api_alias))?;
+        ini.push_str(&format!(
+            "\n[{}]\nmodel = {}\nreasoning = {}\n",
+            p.api_alias, p.model_path, p.reasoning
+        ));
+        if let Some(value) = p.context_size {
+            ini.push_str(&format!("ctx-size = {value}\n"));
         }
-        ini.push_str(&format!("\n[{}]\nmodel = {}\n", m.id, m.path));
+        if let Some(value) = p.reasoning_budget {
+            ini.push_str(&format!("reasoning-budget = {value}\n"));
+        }
+        if let Some(value) = p.reasoning_effort {
+            ini.push_str(&format!("reasoning-effort = {value}\n"));
+        }
+        if p.reasoning == "off" {
+            ini.push_str("reasoning-format = none\n");
+        }
+        for (key, value) in [
+            ("temp", p.temperature),
+            ("top-p", p.top_p),
+            ("min-p", p.min_p),
+            ("repeat-penalty", p.repeat_penalty),
+        ] {
+            if let Some(value) = value {
+                ini.push_str(&format!("{key} = {value}\n"));
+            }
+        }
+        if let Some(value) = p.top_k {
+            ini.push_str(&format!("top-k = {value}\n"));
+        }
+        if let Some(value) = p.gpu_layers {
+            ini.push_str(&format!("n-gpu-layers = {value}\n"));
+        }
+        if let Some(value) = p.device {
+            ini.push_str(&format!("device = {value}\n"));
+        }
+        if let Some(value) = &p.flash_attention {
+            ini.push_str(&format!("flash-attn = {value}\n"));
+        }
+        if let Some(value) = p.fit {
+            ini.push_str(&format!("fit = {value}\n"));
+        }
+        if let Some(d) = p.draft {
+            validate_profile_file(&d.model_path, true)
+                .map_err(|e| format!("Draft for {}: {e}", p.api_alias))?;
+            if Path::new(&d.model_path).canonicalize().ok()
+                == Path::new(&p.model_path).canonicalize().ok()
+            {
+                return Err("Draft and primary paths resolve to the same file".into());
+            }
+            ini.push_str(&format!("spec-type = {}\nmodel-draft = {}\nspec-draft-n-max = {}\nspec-draft-sampling = {}\n",d.spec_type,d.model_path,d.draft_max,d.sampling));
+            if d.spec_type == "draft-dflash" && p.flash_attention.is_none() {
+                ini.push_str("flash-attn = on\n");
+            }
+            if let Some(value) = d.gpu_layers {
+                ini.push_str(&format!("spec-draft-ngl = {value}\n"));
+            }
+            if let Some(value) = d.device {
+                ini.push_str(&format!("spec-draft-device = {value}\n"));
+            }
+        } else {
+            ini.push_str("spec-type = none\n");
+        }
     }
     Ok(ini)
+}
+fn validate_profile_file(path: &str, allow_auxiliary: bool) -> Result<(), String> {
+    let path = Path::new(path);
+    if !path.is_file() {
+        return Err(format!("Model is unavailable: {}", path.display()));
+    }
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    if !allow_auxiliary
+        && [
+            "mmproj",
+            "dflash",
+            "draft",
+            "drafter",
+            "mtp-only",
+            "projector",
+        ]
+        .iter()
+        .any(|part| name.contains(part))
+    {
+        return Err("Auxiliary weights must be paired with a primary profile".into());
+    }
+    if is_split_gguf(&name) {
+        split_size(path)?;
+    }
+    gguf::read(path).map(|_| ())
 }
 
 #[cfg(test)]
@@ -300,6 +377,70 @@ mod tests {
         assert_eq!(result.models[0].size_bytes, 48);
         assert!(result.models[0].error.is_none());
         assert!(generate_preset(&settings).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn profiles_preserve_api_aliases_and_pair_draft_inside_one_section() {
+        use crate::settings::{DraftProfile, ModelProfile};
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-profiles-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let main = root.join("primary.gguf");
+        let draft = root.join("dflash.gguf");
+        let mut header = b"GGUF".to_vec();
+        header.extend(3u32.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        std::fs::write(&main, &header).unwrap();
+        std::fs::write(&draft, &header).unwrap();
+        let settings = Settings {
+            model_directories: vec![root
+                .join("unavailable-library")
+                .to_string_lossy()
+                .to_string()],
+            model_profiles: vec![
+                ModelProfile {
+                    id: "baseline".into(),
+                    api_alias: "qwen3.8-local".into(),
+                    model_path: main.to_string_lossy().to_string(),
+                    context_size: Some(65536),
+                    ..ModelProfile::default()
+                },
+                ModelProfile {
+                    id: "fast".into(),
+                    api_alias: "qwen3.8-dflash".into(),
+                    model_path: main.to_string_lossy().to_string(),
+                    context_size: Some(32768),
+                    reasoning: "on".into(),
+                    temperature: Some(0.6),
+                    flash_attention: Some("on".into()),
+                    fit: Some("off".into()),
+                    gpu_layers: Some("all".into()),
+                    draft: Some(DraftProfile {
+                        model_path: draft.to_string_lossy().to_string(),
+                        device: Some("Vulkan0".into()),
+                        ..DraftProfile::default()
+                    }),
+                    ..ModelProfile::default()
+                },
+            ],
+            ..Settings::default()
+        };
+        let ini = generate_preset(&settings).unwrap();
+        assert!(ini.contains("batch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = off\nflash-attn = auto"));
+        assert!(ini.contains("[qwen3.8-local]"));
+        assert!(ini.contains("[qwen3.8-dflash]"));
+        assert!(!ini.contains("[dflash]"));
+        let fast = ini.split("[qwen3.8-dflash]").nth(1).unwrap();
+        assert!(fast.contains("ctx-size = 32768"));
+        assert!(fast.contains("spec-type = draft-dflash"));
+        assert!(fast.contains("spec-draft-device = Vulkan0"));
+        assert!(fast.contains("spec-draft-n-max = 4"));
+        assert!(fast.contains("flash-attn = on"));
+        assert!(fast.contains("fit = off"));
+        assert!(fast.contains(&format!("model-draft = {}", draft.display())));
+        assert!(!root.join("unavailable-library").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

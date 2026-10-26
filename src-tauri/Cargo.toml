@@ -22,7 +22,7 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
-tokio = { version = "1", features = ["fs", "io-util", "process", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["fs", "io-util", "process", "sync", "time", "macros", "net", "signal", "rt-multi-thread"] }
 futures-util = "0.3"
 sha2 = "0.10"
 walkdir = "2"
@@ -32,4 +32,12 @@ url = "2"
 libc = "0.2"
 chrono = { version = "0.4", features = ["serde"] }
 fs2 = "0.4"
+axum = "0.8"
+axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14", features = ["x509-parser"] }
+getrandom = "0.3"
+subtle = "2"
+base64 = "0.22"
+time = "0.3"
 

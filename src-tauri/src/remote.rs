@@ -1,0 +1,816 @@
+//! TLS inference gateway. Administrative runner routes never leave loopback.
+use crate::{settings::RemoteAccessSettings, CoreState};
+use axum::{
+    body::{to_bytes, Body},
+    extract::State,
+    http::{header, Method, Request, Response, StatusCode},
+    routing::any,
+    Router,
+};
+use base64::Engine;
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Write,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+use subtle::ConstantTimeEq;
+use tokio::sync::{Mutex, RwLock};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteStatus {
+    pub running: bool,
+    pub error: Option<String>,
+    pub url: Option<String>,
+    pub certificate_fingerprint: Option<String>,
+    pub ca_certificate: Option<String>,
+    pub configured: bool,
+}
+
+#[derive(Clone)]
+struct Gateway {
+    backend: String,
+    token: Arc<RwLock<String>>,
+    client: reqwest::Client,
+}
+struct Running {
+    signature: String,
+    handle: axum_server::Handle<SocketAddr>,
+    task: tokio::task::JoinHandle<()>,
+    token: Arc<RwLock<String>>,
+    certificate_fingerprint: Option<String>,
+    ca_certificate: Option<String>,
+}
+static GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
+static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static CREDENTIALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn gateway() -> &'static Mutex<Option<Running>> {
+    GATEWAY.get_or_init(|| Mutex::new(None))
+}
+fn error_message(value: Option<String>) {
+    if let Ok(mut stored) = LAST_ERROR.lock() {
+        *stored = value;
+    }
+}
+fn remote_dir(data: &Path) -> PathBuf {
+    data.join("remote-access")
+}
+
+fn secure_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = (|| {
+        let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        fs::rename(&temporary, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+fn secret(data: &Path, replace: bool) -> Result<String, String> {
+    let _guard = CREDENTIALS
+        .lock()
+        .map_err(|_| "Credential storage unavailable")?;
+    let directory = remote_dir(data);
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    let path = directory.join("api-key");
+    if path.exists() && !replace {
+        let value = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        if value.len() != 67
+            || !value.starts_with("ld_")
+            || !value[3..].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("Stored remote API key is invalid; rotate it in Settings".into());
+        }
+        return Ok(value);
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    let value = format!(
+        "ld_{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    secure_write(&path, value.as_bytes())?;
+    Ok(value)
+}
+
+fn pem_fingerprint(pem: &str) -> Option<String> {
+    let encoded = pem
+        .lines()
+        .skip_while(|line| *line != "-----BEGIN CERTIFICATE-----")
+        .skip(1)
+        .take_while(|line| *line != "-----END CERTIFICATE-----")
+        .filter(|line| !line.starts_with("---"))
+        .collect::<String>();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    Some(
+        Sha256::digest(der)
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
+}
+
+#[derive(Serialize, Deserialize)]
+struct Identity {
+    host: String,
+    expires_at: i64,
+}
+struct Certificates {
+    certificate: PathBuf,
+    private_key: PathBuf,
+    fingerprint: Option<String>,
+    ca: Option<String>,
+}
+
+fn certificates(data: &Path, settings: &RemoteAccessSettings) -> Result<Certificates, String> {
+    let _guard = CREDENTIALS
+        .lock()
+        .map_err(|_| "Credential storage unavailable")?;
+    let directory = remote_dir(data);
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    if !settings.certificate_path.is_empty() || !settings.private_key_path.is_empty() {
+        if settings.certificate_path.is_empty() || settings.private_key_path.is_empty() {
+            return Err("A custom TLS certificate and its private key are both required".into());
+        }
+        let certificate = PathBuf::from(&settings.certificate_path);
+        let private_key = PathBuf::from(&settings.private_key_path);
+        let pem = fs::read_to_string(&certificate)
+            .map_err(|e| format!("Cannot read TLS certificate: {e}"))?;
+        return Ok(Certificates {
+            certificate,
+            private_key,
+            fingerprint: pem_fingerprint(&pem),
+            ca: None,
+        });
+    }
+    if settings.advertised_host.trim().is_empty() {
+        return Err(
+            "Set the hostname or public IP that remote clients will use before enabling HTTPS"
+                .into(),
+        );
+    }
+    let ca_path = directory.join("ca.pem");
+    let ca_key_path = directory.join("ca-key.pem");
+    if !ca_path.exists() || !ca_key_path.exists() {
+        // Never silently replace a partially lost trust anchor.
+        if ca_path.exists() || ca_key_path.exists() {
+            return Err(
+                "The local certificate authority is incomplete; restore its saved CA and key"
+                    .into(),
+            );
+        }
+        let mut parameters =
+            CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
+        parameters
+            .distinguished_name
+            .push(DnType::CommonName, "Llama Deck local certificate authority");
+        parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        parameters.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        parameters.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
+        parameters.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(3650);
+        let key = KeyPair::generate().map_err(|e| e.to_string())?;
+        let certificate = parameters.self_signed(&key).map_err(|e| e.to_string())?;
+        secure_write(&ca_key_path, key.serialize_pem().as_bytes())?;
+        secure_write(&ca_path, certificate.pem().as_bytes())?;
+    }
+    let ca = fs::read_to_string(&ca_path).map_err(|e| e.to_string())?;
+    let certificate = directory.join("server.pem");
+    let private_key = directory.join("server-key.pem");
+    let identity_path = directory.join("identity.json");
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let reusable = fs::read(&identity_path)
+        .ok()
+        .and_then(|v| serde_json::from_slice::<Identity>(&v).ok())
+        .is_some_and(|identity| {
+            identity.host == settings.advertised_host && identity.expires_at > now + 86400 * 30
+        })
+        && certificate.exists()
+        && private_key.exists();
+    if !reusable {
+        let ca_key =
+            KeyPair::from_pem(&fs::read_to_string(ca_key_path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let issuer = Issuer::from_ca_cert_pem(&ca, ca_key).map_err(|e| e.to_string())?;
+        let mut parameters = CertificateParams::new(vec![
+            settings.advertised_host.clone(),
+            "localhost".into(),
+            "127.0.0.1".into(),
+        ])
+        .map_err(|e| e.to_string())?;
+        parameters
+            .distinguished_name
+            .push(DnType::CommonName, "Llama Deck inference API");
+        parameters.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        parameters.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
+        parameters.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(365);
+        let expires_at = parameters.not_after.unix_timestamp();
+        let key = KeyPair::generate().map_err(|e| e.to_string())?;
+        let leaf = parameters
+            .signed_by(&key, &issuer)
+            .map_err(|e| e.to_string())?;
+        secure_write(&private_key, key.serialize_pem().as_bytes())?;
+        secure_write(&certificate, leaf.pem().as_bytes())?;
+        secure_write(
+            &identity_path,
+            &serde_json::to_vec(&Identity {
+                host: settings.advertised_host.clone(),
+                expires_at,
+            })
+            .map_err(|e| e.to_string())?,
+        )?;
+    }
+    Ok(Certificates {
+        fingerprint: pem_fingerprint(&fs::read_to_string(&certificate).map_err(|e| e.to_string())?),
+        certificate,
+        private_key,
+        ca: Some(ca),
+    })
+}
+
+fn url(settings: &RemoteAccessSettings) -> Option<String> {
+    if settings.advertised_host.is_empty() {
+        return None;
+    }
+    let host = if settings.advertised_host.contains(':') {
+        format!("[{}]", settings.advertised_host)
+    } else {
+        settings.advertised_host.clone()
+    };
+    Some(format!("https://{host}:{}/v1", settings.port))
+}
+
+pub async fn status(state: &CoreState) -> RemoteStatus {
+    let settings = match state.settings_snapshot() {
+        Ok(s) => s,
+        Err(error) => {
+            return RemoteStatus {
+                running: false,
+                error: Some(error),
+                url: None,
+                certificate_fingerprint: None,
+                ca_certificate: None,
+                configured: false,
+            }
+        }
+    };
+    let active = gateway()
+        .lock()
+        .await
+        .as_ref()
+        .filter(|r| !r.task.is_finished())
+        .map(|r| (r.certificate_fingerprint.clone(), r.ca_certificate.clone()));
+    if let Some((certificate_fingerprint, ca_certificate)) = active {
+        return RemoteStatus {
+            running: true,
+            error: LAST_ERROR.lock().ok().and_then(|v| v.clone()),
+            url: url(&settings.remote_access),
+            certificate_fingerprint,
+            ca_certificate,
+            configured: settings.remote_access.enabled,
+        };
+    }
+    let directory = remote_dir(&state.data_dir);
+    let custom = !settings.remote_access.certificate_path.is_empty();
+    let certificate_path = if custom {
+        PathBuf::from(&settings.remote_access.certificate_path)
+    } else {
+        directory.join("server.pem")
+    };
+    let (certificate, ca) = tokio::task::spawn_blocking(move || {
+        (
+            fs::read_to_string(certificate_path).ok(),
+            if custom {
+                None
+            } else {
+                fs::read_to_string(directory.join("ca.pem")).ok()
+            },
+        )
+    })
+    .await
+    .unwrap_or_default();
+    RemoteStatus {
+        running: false,
+        error: LAST_ERROR.lock().ok().and_then(|v| v.clone()),
+        url: url(&settings.remote_access),
+        certificate_fingerprint: certificate.as_deref().and_then(pem_fingerprint),
+        ca_certificate: ca,
+        configured: settings.remote_access.enabled,
+    }
+}
+
+pub async fn sync(state: &CoreState) -> Result<RemoteStatus, String> {
+    let settings = state.settings_snapshot()?;
+    let endpoint = state.endpoint().ok();
+    let signature =
+        serde_json::to_string(&(&settings.remote_access, settings.api_port, &state.data_dir))
+            .map_err(|e| e.to_string())?;
+    let mut current = gateway().lock().await;
+    let desired = settings.remote_access.enabled && endpoint.is_some();
+    if current
+        .as_ref()
+        .is_some_and(|r| r.signature == signature && !r.task.is_finished())
+        && desired
+    {
+        drop(current);
+        return Ok(status(state).await);
+    }
+    if let Some(previous) = current.take() {
+        previous.handle.shutdown();
+        let mut task = previous.task;
+        if tokio::time::timeout(Duration::from_secs(3), &mut task)
+            .await
+            .is_err()
+        {
+            task.abort();
+        }
+    }
+    if !desired {
+        error_message(None);
+        drop(current);
+        return Ok(status(state).await);
+    }
+    let data = state.data_dir.clone();
+    let configuration = settings.remote_access.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let key = secret(&data, false)?;
+        let identity = certificates(&data, &configuration)?;
+        Ok::<_, String>((key, identity))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let (key, identity) = match prepared {
+        Ok(value) => value,
+        Err(error) => {
+            error_message(Some(error.clone()));
+            return Err(error);
+        }
+    };
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(
+        &identity.certificate,
+        &identity.private_key,
+    )
+    .await
+    .map_err(|e| {
+        let message = format!("Invalid TLS identity: {e}");
+        error_message(Some(message.clone()));
+        message
+    })?;
+    let address: SocketAddr = format!(
+        "{}:{}",
+        if settings.remote_access.bind_address.contains(':') {
+            format!("[{}]", settings.remote_access.bind_address)
+        } else {
+            settings.remote_access.bind_address.clone()
+        },
+        settings.remote_access.port
+    )
+    .parse()
+    .map_err(|_| "Remote bind address must be an IPv4 or IPv6 address")?;
+    // Bind before returning success so an occupied port cannot appear enabled.
+    let listener = std::net::TcpListener::bind(address).map_err(|e| {
+        let message = format!("Cannot bind HTTPS listener: {e}");
+        error_message(Some(message.clone()));
+        message
+    })?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let token = Arc::new(RwLock::new(key));
+    let data = Gateway {
+        backend: endpoint.unwrap(),
+        token: token.clone(),
+        client: reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string())?,
+    };
+    let app = Router::new().fallback(any(proxy)).with_state(data);
+    let handle = axum_server::Handle::new();
+    let task_handle = handle.clone();
+    let server = axum_server::from_tcp_rustls(listener, tls).map_err(|e| e.to_string())?;
+    let task = tokio::spawn(async move {
+        if let Err(error) = server
+            .handle(task_handle)
+            .serve(app.into_make_service())
+            .await
+        {
+            error_message(Some(format!("HTTPS gateway stopped: {error}")));
+        }
+    });
+    *current = Some(Running {
+        signature,
+        handle,
+        task,
+        token,
+        certificate_fingerprint: identity.fingerprint,
+        ca_certificate: identity.ca,
+    });
+    error_message(None);
+    drop(current);
+    Ok(status(state).await)
+}
+
+pub async fn reveal_key(state: &CoreState) -> Result<String, String> {
+    let directory = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || secret(&directory, false))
+        .await
+        .map_err(|e| e.to_string())?
+}
+pub async fn rotate_key(state: &CoreState) -> Result<String, String> {
+    let directory = state.data_dir.clone();
+    let key = tokio::task::spawn_blocking(move || secret(&directory, true))
+        .await
+        .map_err(|e| e.to_string())??;
+    if let Some(current) = gateway().lock().await.as_ref() {
+        *current.token.write().await = key.clone();
+    }
+    Ok(key)
+}
+
+fn response(status: StatusCode, text: &'static str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(text))
+        .unwrap()
+}
+fn allowed(method: &Method, path: &str) -> bool {
+    (method == Method::GET && path == "/v1/models")
+        || (method == Method::POST
+            && [
+                "/v1/chat/completions",
+                "/v1/completions",
+                "/v1/embeddings",
+                "/v1/rerank",
+            ]
+            .contains(&path))
+}
+async fn proxy(State(state): State<Gateway>, request: Request<Body>) -> Response<Body> {
+    let supplied = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let supplied_hash = Sha256::digest(supplied.as_bytes());
+    let expected_hash = Sha256::digest(state.token.read().await.as_bytes());
+    if !bool::from(supplied_hash.ct_eq(&expected_hash)) {
+        return response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":{"message":"Valid Bearer API key required","type":"authentication_error"}}"#,
+        );
+    }
+    if !allowed(request.method(), request.uri().path()) {
+        return response(
+            StatusCode::NOT_FOUND,
+            r#"{"error":{"message":"Inference route not available","type":"not_found"}}"#,
+        );
+    }
+    let target = format!(
+        "{}{}",
+        state.backend,
+        request
+            .uri()
+            .path_and_query()
+            .map(|p| p.as_str())
+            .unwrap_or("/")
+    );
+    let method = request.method().clone();
+    let content_type = request.headers().get(header::CONTENT_TYPE).cloned();
+    let body = match tokio::time::timeout(
+        Duration::from_secs(30),
+        to_bytes(request.into_body(), 16 * 1024 * 1024),
+    )
+    .await
+    {
+        Ok(Ok(value)) => value,
+        Ok(Err(_)) => {
+            return response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                r#"{"error":{"message":"Request exceeds 16 MiB","type":"invalid_request_error"}}"#,
+            )
+        }
+        Err(_) => {
+            return response(
+                StatusCode::REQUEST_TIMEOUT,
+                r#"{"error":{"message":"Request body timed out","type":"invalid_request_error"}}"#,
+            )
+        }
+    };
+    let mut upstream = state.client.request(method, target).body(body);
+    if let Some(value) = content_type {
+        upstream = upstream.header(header::CONTENT_TYPE, value);
+    }
+    match upstream.send().await {
+        Ok(upstream) => {
+            let mut output = Response::builder()
+                .status(upstream.status())
+                .header(header::CACHE_CONTROL, "no-store");
+            if let Some(value) = upstream.headers().get(header::CONTENT_TYPE) {
+                output = output.header(header::CONTENT_TYPE, value);
+            }
+            output
+                .body(Body::from_stream(upstream.bytes_stream()))
+                .unwrap()
+        }
+        Err(_) => response(
+            StatusCode::BAD_GATEWAY,
+            r#"{"error":{"message":"Local runner unavailable","type":"server_error"}}"#,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    #[test]
+    fn inference_allowlist_excludes_administration_and_encoded_routes() {
+        assert!(allowed(&Method::POST, "/v1/chat/completions"));
+        for path in [
+            "/models/load",
+            "/models/unload",
+            "/props",
+            "/slots",
+            "/metrics",
+            "/v1/../models/load",
+            "/v1/%2e%2e/models/load",
+        ] {
+            assert!(!allowed(&Method::POST, path));
+        }
+    }
+    #[test]
+    fn local_ca_survives_host_changes_and_keys_are_not_in_status() {
+        let directory =
+            std::env::temp_dir().join(format!("llama-deck-remote-{}", uuid::Uuid::new_v4()));
+        let mut configuration = RemoteAccessSettings {
+            advertised_host: "localhost".into(),
+            ..Default::default()
+        };
+        let first = certificates(&directory, &configuration).unwrap();
+        let ca = fs::read(remote_dir(&directory).join("ca.pem")).unwrap();
+        let fingerprint = pem_fingerprint(&fs::read_to_string(first.certificate).unwrap());
+        let key = secret(&directory, false).unwrap();
+        assert_eq!(key, secret(&directory, false).unwrap());
+        assert_ne!(key, secret(&directory, true).unwrap());
+        configuration.advertised_host = "192.0.2.42".into();
+        let second = certificates(&directory, &configuration).unwrap();
+        assert_eq!(ca, fs::read(remote_dir(&directory).join("ca.pem")).unwrap());
+        assert_ne!(
+            fingerprint,
+            pem_fingerprint(&fs::read_to_string(second.certificate).unwrap())
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(remote_dir(&directory).join("api-key"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn real_https_requires_trust_and_key_streams_and_rotates_credentials() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let directory =
+            std::env::temp_dir().join(format!("llama-deck-tls-{}", uuid::Uuid::new_v4()));
+        let configuration = RemoteAccessSettings {
+            advertised_host: "localhost".into(),
+            ..Default::default()
+        };
+        let identity = certificates(&directory, &configuration).unwrap();
+        let key = secret(&directory, false).unwrap();
+        let tail = Arc::new(tokio::sync::Notify::new());
+        let tail_handler = tail.clone();
+        let backend = Router::new().fallback(any(move |request: Request<Body>| {
+            let tail = tail_handler.clone();
+            async move {
+                assert!(
+                    !request.headers().contains_key(header::AUTHORIZATION),
+                    "Remote credential leaked to inference engine"
+                );
+                if request.uri().path() == "/v1/models" {
+                    return Response::new(Body::from(
+                        r#"{"data":[{"id":"first"},{"id":"second"}]}"#,
+                    ));
+                }
+                let first = futures_util::stream::once(async {
+                    Ok::<_, std::io::Error>("data: first\n\n")
+                });
+                let last = futures_util::stream::once(async move {
+                    tail.notified().await;
+                    Ok::<_, std::io::Error>("data: [DONE]\n\n")
+                });
+                Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(first.chain(last)))
+                    .unwrap()
+            }
+        }));
+        let backend_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_address = backend_listener.local_addr().unwrap();
+        let backend_task =
+            tokio::spawn(async move { axum::serve(backend_listener, backend).await.unwrap() });
+        let token = Arc::new(RwLock::new(key.clone()));
+        let data = Gateway {
+            backend: format!("http://{backend_address}"),
+            token: token.clone(),
+            client: reqwest::Client::new(),
+        };
+        let app = Router::new().fallback(any(proxy)).with_state(data);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(
+            &identity.certificate,
+            &identity.private_key,
+        )
+        .await
+        .unwrap();
+        let handle = axum_server::Handle::new();
+        let task_handle = handle.clone();
+        let task = tokio::spawn(async move {
+            axum_server::from_tcp_rustls(listener, tls)
+                .unwrap()
+                .handle(task_handle)
+                .serve(app.into_make_service())
+                .await
+                .unwrap();
+        });
+        *gateway().lock().await = Some(Running {
+            signature: "test".into(),
+            handle,
+            task,
+            token,
+            certificate_fingerprint: identity.fingerprint.clone(),
+            ca_certificate: identity.ca,
+        });
+        let ca = fs::read(remote_dir(&directory).join("ca.pem")).unwrap();
+        let client = reqwest::Client::builder()
+            .add_root_certificate(reqwest::Certificate::from_pem(&ca).unwrap())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let base = format!("https://localhost:{}", address.port());
+        assert!(
+            reqwest::Client::new()
+                .get(format!("{base}/v1/models"))
+                .send()
+                .await
+                .is_err(),
+            "Untrusted local CA accepted"
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/v1/models"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/v1/models"))
+                .bearer_auth("invalid")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/models/load"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let catalog: serde_json::Value = client
+            .get(format!("{base}/v1/models"))
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(catalog["data"].as_array().unwrap().len(), 2);
+        let output = client
+            .post(format!("{base}/v1/chat/completions"))
+            .bearer_auth(&key)
+            .json(&serde_json::json!({"stream":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            output.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/event-stream"
+        );
+        let mut stream = output.bytes_stream();
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            &first[..],
+            b"data: first\n\n",
+            "Gateway buffered an unfinished response"
+        );
+        tail.notify_one();
+        assert_eq!(
+            &stream.next().await.unwrap().unwrap()[..],
+            b"data: [DONE]\n\n"
+        );
+        let state = CoreState::new(directory.clone(), directory.join("resources")).unwrap();
+        let rotated = rotate_key(&state).await.unwrap();
+        assert_ne!(rotated, key);
+        assert_eq!(
+            client
+                .get(format!("{base}/v1/models"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/v1/models"))
+                .bearer_auth(&rotated)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let status_json = serde_json::to_string(&status(&state).await).unwrap();
+        assert!(!status_json.contains(&key) && !status_json.contains(&rotated));
+        fs::write(
+            &identity.certificate,
+            "replaced certificate pending restart",
+        )
+        .unwrap();
+        assert_eq!(
+            status(&state).await.certificate_fingerprint,
+            identity.fingerprint,
+            "Status must report the certificate actually served, not a replacement on disk"
+        );
+        if let Some(running) = gateway().lock().await.take() {
+            running.handle.shutdown();
+            running.task.await.unwrap();
+        }
+        backend_task.abort();
+        drop(state);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

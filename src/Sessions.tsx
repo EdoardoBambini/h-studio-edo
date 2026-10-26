@@ -146,11 +146,10 @@ export function Sessions({
           <div className="quick-card">
             <Icon name="message" />
             <div>
-              <h3>Your harness owns the conversation</h3>
+              <h3>Client session data</h3>
               <p>
-                These are inference slots, rather than saved chats. OpenCode, Pi
-                and other clients keep their own sessions, project files and
-                conversation history.
+                Slots describe inference work. Client applications store
+                conversation history, project files and permissions.
               </p>
             </div>
           </div>

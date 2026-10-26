@@ -74,29 +74,90 @@ pub fn validate_file(file: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub async fn search(client: &Client, query: &str) -> Result<Value, String> {
+const SEARCH_PAGE_SIZE: &str = "24";
+
+fn search_url(query: &str, cursor: Option<&str>) -> Result<url::Url, String> {
+    let mut url = url::Url::parse("https://huggingface.co/api/models").unwrap();
+    let expected = [
+        ("search", query),
+        ("filter", "gguf"),
+        ("limit", SEARCH_PAGE_SIZE),
+        ("sort", "downloads"),
+        ("direction", "-1"),
+    ];
+    if let Some(cursor) = cursor {
+        if cursor.len() > 8192 {
+            return Err("The catalog pagination cursor is invalid".into());
+        }
+        url = url::Url::parse(cursor).map_err(|_| "The catalog pagination cursor is invalid")?;
+        // The cursor is a Hub-provided next-page URL, never an arbitrary fetch target.
+        if url.scheme() != "https"
+            || url.host_str() != Some("huggingface.co")
+            || url.port_or_known_default() != Some(443)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.path() != "/api/models"
+            || url.fragment().is_some()
+        {
+            return Err("The catalog pagination cursor is invalid".into());
+        }
+        let pairs: Vec<_> = url.query_pairs().collect();
+        if pairs.len() != expected.len() + 1
+            || expected.iter().any(|(key, value)| {
+                pairs.iter().filter(|(k, v)| k == key && v == value).count() != 1
+            })
+            || pairs
+                .iter()
+                .filter(|(k, v)| k == "cursor" && !v.is_empty())
+                .count()
+                != 1
+        {
+            return Err("The catalog pagination cursor does not match this search".into());
+        }
+    } else {
+        url.query_pairs_mut().extend_pairs(expected);
+    }
+    Ok(url)
+}
+
+fn next_search_page(link: Option<&str>, query: &str) -> Result<Option<String>, String> {
+    let Some(link) = link else { return Ok(None) };
+    for item in link.split(',') {
+        let mut parts = item.trim().split(';');
+        let address = parts.next().unwrap_or_default().trim();
+        if !parts.any(|part| part.trim() == "rel=\"next\"" || part.trim() == "rel=next") {
+            continue;
+        }
+        let address = address
+            .strip_prefix('<')
+            .and_then(|s| s.strip_suffix('>'))
+            .ok_or("The catalog returned an invalid pagination link")?;
+        return search_url(query, Some(address)).map(|url| Some(url.to_string()));
+    }
+    Ok(None)
+}
+
+pub async fn search(client: &Client, query: &str, cursor: Option<&str>) -> Result<Value, String> {
     if query.trim().len() > 200 {
         return Err("Search query is too long".into());
     }
+    let query = query.trim();
+    let url = search_url(query, cursor)?;
     let r = client
-        .get("https://huggingface.co/api/models")
-        .query(&[
-            ("search", query.trim()),
-            ("filter", "gguf"),
-            ("limit", "20"),
-            ("sort", "downloads"),
-            ("direction", "-1"),
-        ])
+        .get(url)
+        .timeout(std::time::Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    let data: Vec<Value> = r
-        .error_for_status()
         .map_err(|e| e.to_string())?
-        .json()
-        .await
+        .error_for_status()
         .map_err(|e| e.to_string())?;
-    Ok(json!(data.into_iter().map(|m|json!({"id":m["id"],"downloads":m["downloads"].as_u64().unwrap_or(0),"likes":m["likes"].as_u64().unwrap_or(0),"lastModified":m["lastModified"],"tags":m["tags"].as_array().cloned().unwrap_or_default(),"private":m["private"],"gated":m["gated"]})).collect::<Vec<_>>()))
+    let next = next_search_page(
+        r.headers().get(header::LINK).and_then(|v| v.to_str().ok()),
+        query,
+    )?;
+    let data: Vec<Value> = r.json().await.map_err(|e| e.to_string())?;
+    let models = data.into_iter().map(|m|json!({"id":m["id"],"downloads":m["downloads"].as_u64().unwrap_or(0),"likes":m["likes"].as_u64().unwrap_or(0),"lastModified":m["lastModified"],"tags":m["tags"].as_array().cloned().unwrap_or_default(),"private":m["private"],"gated":m["gated"]})).collect::<Vec<_>>();
+    Ok(json!({"models":models,"nextCursor":next}))
 }
 pub async fn repository(
     client: &Client,
@@ -119,6 +180,7 @@ pub async fn repository(
     let r = client
         .get(url)
         .query(&[("blobs", "true")])
+        .timeout(std::time::Duration::from_secs(20))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -134,7 +196,7 @@ pub async fn repository(
     let files=m["siblings"].as_array().ok_or("Repository response has no file list")?.iter().filter_map(|f|{
         let name=f["rfilename"].as_str()?; if !name.to_lowercase().ends_with(".gguf") {return None;}
         let split=crate::library::is_split_gguf(name);
-        let auxiliary=["mmproj","dflash","drafter","mtp-only","projector"].iter().any(|s|name.to_lowercase().contains(s));
+        let auxiliary=["mmproj","dflash","draft","mtp-only","projector"].iter().any(|s|name.to_lowercase().contains(s));
         Some(json!({"name":name,"sizeBytes":f["lfs"]["size"].as_u64().or(f["size"].as_u64()),"sha256":f["lfs"]["sha256"],"revision":revision,"isAuxiliary":auxiliary||split,"unsupportedReason":if split{Some("Import a complete split GGUF folder; individual shard downloads are disabled")}else{None}}))
     }).collect::<Vec<_>>();
     Ok(
@@ -546,6 +608,67 @@ fn reserved_bytes(jobs: &HashMap<String, DownloadJob>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_pagination_keeps_query_and_filter_and_rejects_untrusted_targets() {
+        let first = search_url("Qwen Coder", None).unwrap();
+        let mut next = first.clone();
+        next.query_pairs_mut()
+            .append_pair("cursor", "opaque+page/2=");
+        let link = format!("<{}>; rel=\"next\"", next);
+        let parsed = next_search_page(Some(&link), "Qwen Coder")
+            .unwrap()
+            .unwrap();
+        assert_eq!(search_url("Qwen Coder", Some(&parsed)).unwrap(), next);
+        assert!(search_url("a different search", Some(&parsed)).is_err());
+        assert_eq!(next_search_page(None, "Qwen Coder").unwrap(), None);
+        assert_eq!(
+            next_search_page(
+                Some("<https://huggingface.co/>; rel=\"prev\""),
+                "Qwen Coder"
+            )
+            .unwrap(),
+            None
+        );
+        for bad in [
+            parsed.replace("https://huggingface.co", "https://127.0.0.1"),
+            parsed.replace("https://", "http://"),
+            parsed.replace("huggingface.co", "huggingface.co.evil.test"),
+            parsed.replace("huggingface.co", "user@huggingface.co"),
+            parsed.replace("huggingface.co", "huggingface.co:444"),
+            parsed.replace("/api/models?", "/api/datasets?"),
+            parsed.replace("filter=gguf", "filter=anything"),
+            format!("{parsed}&search=Qwen+Coder"),
+            format!("{parsed}&unexpected=true"),
+            format!("{parsed}#fragment"),
+        ] {
+            assert!(search_url("Qwen Coder", Some(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn catalog_pagination_preserves_non_ascii_queries() {
+        let mut url = search_url("日本語 / coder", None).unwrap();
+        url.query_pairs_mut().append_pair("cursor", "next");
+        assert!(search_url("日本語 / coder", Some(url.as_str())).is_ok());
+        let malformed = format!("{}; rel=\"next\"", url);
+        assert!(next_search_page(Some(&malformed), "日本語 / coder").is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a live Hugging Face connection"]
+    fn live_catalog_pagination_follows_hub_links() {
+        tauri::async_runtime::block_on(async {
+            let client = Client::new();
+            let first = search(&client, "Qwen", None).await.unwrap();
+            assert_eq!(first["models"].as_array().unwrap().len(), 24);
+            let next = first["nextCursor"].as_str().unwrap();
+            let second = search(&client, "Qwen", Some(next)).await.unwrap();
+            assert_eq!(second["models"].as_array().unwrap().len(), 24);
+            assert_ne!(first["models"][0]["id"], second["models"][0]["id"]);
+            assert!(second["nextCursor"].as_str().is_some());
+        });
+    }
     #[test]
     fn rejects_traversal_and_untrusted_catalog_paths() {
         assert!(validate_repo("ggml-org/model-GGUF").is_ok());

@@ -1,0 +1,1007 @@
+//! Private, same-user control channel for Llama Deck's own headless process.
+//! The inference API never exposes this channel or administrator operations.
+use crate::CoreState;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+#[cfg(unix)]
+use serde_json::json;
+use serde_json::Value;
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+const IPC_VERSION: u32 = 1;
+#[cfg(unix)]
+const REQUEST_LIMIT: usize = 2 * 1024 * 1024;
+#[cfg(unix)]
+const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
+#[cfg(unix)]
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+#[cfg(target_os = "linux")]
+const SERVICE_WARNING: &str = "Keep this app binary, its runtime resources and model folders at their configured paths. Source builds require a service restart after rebuilding. An encrypted system disk still requires its boot passphrase.";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemServiceStatus {
+    pub supported: bool,
+    pub installed: bool,
+    pub enabled: bool,
+    pub active: bool,
+    pub mode: String,
+    pub reason: Option<String>,
+}
+
+pub fn daemon_available(data_dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        unix::daemon_available(data_dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = data_dir;
+        false
+    }
+}
+
+pub async fn forward<T: DeserializeOwned>(
+    data_dir: &Path,
+    method: &str,
+    params: Value,
+) -> Option<Result<T, String>> {
+    #[cfg(unix)]
+    {
+        unix::forward(data_dir, method, params).await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (data_dir, method, params);
+        None
+    }
+}
+
+/// Dispatches before any Tauri builder or GTK/WebView initialization.
+pub fn run_headless(arguments: Vec<String>) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        unix::run_headless(arguments)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = arguments;
+        Err("Headless system service mode is available on Unix platforms".into())
+    }
+}
+
+pub async fn system_status(data_dir: &Path) -> SystemServiceStatus {
+    #[cfg(target_os = "linux")]
+    {
+        linux::system_status(data_dir).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = data_dir;
+        SystemServiceStatus { supported: false, installed: false, enabled: false, active: false, mode: "desktop".into(), reason: Some("Pre-login startup is available on Linux with systemd and PolicyKit. App startup at login remains available on this platform.".into()) }
+    }
+}
+
+pub async fn install(state: CoreState, enabled: bool) -> Result<SystemServiceStatus, String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::install(state, enabled).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (state, enabled);
+        Err("Pre-login startup is available on Linux with systemd and PolicyKit".into())
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::fs::{self, File, OpenOptions};
+    use std::io;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{UnixListener, UnixStream};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        version: u32,
+        method: String,
+        params: Value,
+    }
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        version: u32,
+        result: Option<Value>,
+        error: Option<String>,
+    }
+
+    fn control_directory(data_dir: &Path) -> PathBuf {
+        data_dir.join("service")
+    }
+    fn socket_path(data_dir: &Path) -> PathBuf {
+        control_directory(data_dir).join("control.sock")
+    }
+    fn lock_path(data_dir: &Path) -> PathBuf {
+        control_directory(data_dir).join("control.lock")
+    }
+    fn uid() -> u32 {
+        unsafe { libc::geteuid() }
+    }
+    fn private_directory(directory: &Path) -> Result<(), String> {
+        fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+        let metadata = fs::symlink_metadata(directory).map_err(|e| e.to_string())?;
+        if !metadata.is_dir() || metadata.uid() != uid() || metadata.file_type().is_symlink() {
+            return Err(
+                "The service control directory must be a directory owned by the current user"
+                    .into(),
+            );
+        }
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+    }
+    fn validate_socket(data_dir: &Path) -> Result<bool, String> {
+        let path = socket_path(data_dir);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(format!(
+                    "Cannot inspect the headless control socket: {error}"
+                ))
+            }
+        };
+        let parent =
+            fs::symlink_metadata(control_directory(data_dir)).map_err(|e| e.to_string())?;
+        if !parent.is_dir()
+            || parent.uid() != uid()
+            || parent.mode() & 0o777 != 0o700
+            || !metadata.file_type().is_socket()
+            || metadata.uid() != uid()
+            || metadata.mode() & 0o777 != 0o600
+        {
+            return Err(
+                "The headless control socket must be private and owned by the current user".into(),
+            );
+        }
+        Ok(true)
+    }
+    fn open_lock(data_dir: &Path, create: bool) -> Result<File, String> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(lock_path(data_dir))
+            .map_err(|e| e.to_string())?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file() || metadata.uid() != uid() || metadata.mode() & 0o777 != 0o600 {
+            return Err(
+                "The service control lock must be a private file owned by the current user".into(),
+            );
+        }
+        Ok(file)
+    }
+    pub(super) fn daemon_available(data_dir: &Path) -> bool {
+        if !matches!(validate_socket(data_dir), Ok(true)) {
+            return false;
+        }
+        let file = match open_lock(data_dir, false) {
+            Ok(file) => file,
+            Err(_) => return false,
+        };
+        // A stale socket alone never makes the desktop adopt a nonexistent daemon.
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => {
+                let _ = fs2::FileExt::unlock(&file);
+                false
+            }
+            Err(error) => error.kind() == io::ErrorKind::WouldBlock,
+        }
+    }
+    fn peer_uid(stream: &UnixStream) -> Result<u32, String> {
+        #[cfg(target_os = "linux")]
+        {
+            let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
+            let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+            let result = unsafe {
+                libc::getsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    (&mut credentials as *mut libc::ucred).cast(),
+                    &mut length,
+                )
+            };
+            if result != 0 {
+                return Err(format!(
+                    "Cannot authenticate the local service peer: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+            Ok(credentials.uid)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut user: libc::uid_t = 0;
+            let mut group: libc::gid_t = 0;
+            let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut user, &mut group) };
+            if result != 0 {
+                return Err(format!(
+                    "Cannot authenticate the local service peer: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+            Ok(user)
+        }
+    }
+    fn authorize_peer(stream: &UnixStream) -> Result<(), String> {
+        if peer_uid(stream)? != uid() {
+            return Err(
+                "The service control peer must use the same operating-system account".into(),
+            );
+        }
+        Ok(())
+    }
+    async fn read_frame(stream: &mut UnixStream, limit: usize) -> Result<Vec<u8>, String> {
+        let size = stream.read_u32().await.map_err(|e| e.to_string())? as usize;
+        if size == 0 || size > limit {
+            return Err("The service control message exceeds its size limit".into());
+        }
+        let mut bytes = vec![0; size];
+        stream
+            .read_exact(&mut bytes)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(bytes)
+    }
+    async fn write_frame(
+        stream: &mut UnixStream,
+        bytes: &[u8],
+        limit: usize,
+    ) -> Result<(), String> {
+        if bytes.is_empty() || bytes.len() > limit {
+            return Err("The service control response exceeds its size limit".into());
+        }
+        stream
+            .write_u32(bytes.len() as u32)
+            .await
+            .map_err(|e| e.to_string())?;
+        stream.write_all(bytes).await.map_err(|e| e.to_string())?;
+        stream.flush().await.map_err(|e| e.to_string())
+    }
+    pub(super) async fn forward<T: DeserializeOwned>(
+        data_dir: &Path,
+        method: &str,
+        params: Value,
+    ) -> Option<Result<T, String>> {
+        let directory = data_dir.to_path_buf();
+        match tokio::task::spawn_blocking(move || validate_socket(&directory)).await {
+            Ok(Ok(false)) => return None,
+            Ok(Ok(true)) => {}
+            Ok(Err(error)) => return Some(Err(error)),
+            Err(error) => return Some(Err(error.to_string())),
+        }
+        let mut stream = match tokio::time::timeout(
+            Duration::from_secs(1),
+            UnixStream::connect(socket_path(data_dir)),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return None
+            }
+            Ok(Err(error)) => {
+                return Some(Err(format!(
+                    "Cannot contact the Llama Deck service: {error}"
+                )))
+            }
+            Err(_) => {
+                return Some(Err(
+                    "The Llama Deck service did not accept the control connection".into(),
+                ))
+            }
+        };
+        if let Err(error) = authorize_peer(&stream) {
+            return Some(Err(error));
+        }
+        let request = Request {
+            version: IPC_VERSION,
+            method: method.into(),
+            params,
+        };
+        let result = async {
+            let bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+            write_frame(&mut stream, &bytes, REQUEST_LIMIT).await?;
+            let bytes = read_frame(&mut stream, RESPONSE_LIMIT).await?;
+            let reply: Reply = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("Invalid service reply: {e}"))?;
+            if reply.version != IPC_VERSION {
+                return Err("The desktop and service use different control protocol versions. Restart the service after updating the app".into());
+            }
+            if let Some(error) = reply.error {
+                return Err(error);
+            }
+            serde_json::from_value(reply.result.unwrap_or(Value::Null))
+                .map_err(|e| format!("Invalid service result: {e}"))
+        };
+        Some(
+            match tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(5), result).await {
+                Ok(result) => result,
+                Err(_) => Err(
+                    "The Llama Deck service operation timed out; check Activity before retrying"
+                        .into(),
+                ),
+            },
+        )
+    }
+    fn string_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, String> {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("Missing service parameter: {key}"))
+    }
+    async fn blocking<T: Send + 'static>(
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[derive(Clone)]
+    struct ControlState {
+        core: CoreState,
+        desired: Arc<AtomicBool>,
+        shutting_down: Arc<AtomicBool>,
+    }
+    impl ControlState {
+        fn new(core: CoreState, desired: bool) -> Self {
+            Self {
+                core,
+                desired: Arc::new(AtomicBool::new(desired)),
+                shutting_down: Arc::new(AtomicBool::new(false)),
+            }
+        }
+    }
+    async fn dispatch(control: ControlState, request: Request) -> Result<Value, String> {
+        if control.shutting_down.load(Ordering::Acquire) {
+            return Err("The headless service is shutting down".into());
+        }
+        let state = control.core.clone();
+        if request.version != IPC_VERSION {
+            return Err("Unsupported service control protocol version".into());
+        }
+        if !request.params.is_object() {
+            return Err("Service parameters must be an object".into());
+        }
+        match request.method.as_str() {
+            "ping" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id()})),
+            "get_settings" => {
+                serde_json::to_value(state.settings_snapshot()?).map_err(|e| e.to_string())
+            }
+            "save_settings" => {
+                let settings = serde_json::from_value(
+                    request
+                        .params
+                        .get("settings")
+                        .cloned()
+                        .ok_or("Missing settings")?,
+                )
+                .map_err(|e| format!("Invalid settings: {e}"))?;
+                let owner = state.clone();
+                let saved = blocking(move || owner.persist_settings(settings)).await?;
+                if let Err(error) = crate::remote::sync(&state).await {
+                    state.log("error", error);
+                }
+                serde_json::to_value(saved).map_err(|e| e.to_string())
+            }
+            "get_snapshot" => state.snapshot().await,
+            "scan_models" => serde_json::to_value(blocking(move || state.scan()).await?)
+                .map_err(|e| e.to_string()),
+            "start_runner" | "stop_runner" => {
+                let start = request.method == "start_runner";
+                control.desired.store(start, Ordering::Release);
+                let owner = state.clone();
+                blocking(move || {
+                    if start {
+                        owner.start_runner()
+                    } else {
+                        owner.stop_runner()
+                    }
+                })
+                .await?;
+                if let Err(error) = crate::remote::sync(&state).await {
+                    state.log("error", error);
+                }
+                Ok(Value::Null)
+            }
+            "get_remote_access" => {
+                serde_json::to_value(crate::remote::status(&state).await).map_err(|e| e.to_string())
+            }
+            "reveal_remote_key" => crate::remote::reveal_key(&state).await.map(Value::String),
+            "rotate_remote_key" => crate::remote::rotate_key(&state).await.map(Value::String),
+            "search_models" => {
+                crate::downloads::search(
+                    &state.client,
+                    string_param(&request.params, "query")?,
+                    request.params.get("cursor").and_then(Value::as_str),
+                )
+                .await
+            }
+            "list_repository_files" => Ok(crate::downloads::repository(
+                &state.client,
+                string_param(&request.params, "repo")?,
+                None,
+            )
+            .await?["files"]
+                .clone()),
+            "start_download" => {
+                let directory = state.settings_snapshot()?.download_directory;
+                if directory.is_empty() {
+                    return Err("Choose a download folder in Settings first".into());
+                }
+                let job = crate::downloads::start(
+                    state.downloads.clone(),
+                    state.client.clone(),
+                    PathBuf::from(directory),
+                    string_param(&request.params, "repo")?.into(),
+                    string_param(&request.params, "file")?.into(),
+                    string_param(&request.params, "revision")?.into(),
+                )
+                .await?;
+                serde_json::to_value(job).map_err(|e| e.to_string())
+            }
+            "cancel_download" => {
+                let id = string_param(&request.params, "id")?;
+                let cancellations = state
+                    .downloads
+                    .cancellations
+                    .lock()
+                    .map_err(|_| "Download state unavailable")?;
+                cancellations
+                    .get(id)
+                    .ok_or("Download is not running")?
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(Value::Null)
+            }
+            _ => Err("Unknown service control operation".into()),
+        }
+    }
+    async fn serve_client(mut stream: UnixStream, state: ControlState) -> Result<(), String> {
+        authorize_peer(&stream)?;
+        let bytes = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_frame(&mut stream, REQUEST_LIMIT),
+        )
+        .await
+        .map_err(|_| "The service request was not received in time")??;
+        let result = match serde_json::from_slice::<Request>(&bytes) {
+            Ok(request) => {
+                match tokio::time::timeout(REQUEST_TIMEOUT, dispatch(state, request)).await {
+                    Ok(result) => result,
+                    Err(_) => Err(
+                        "The service operation timed out; check Activity before retrying".into(),
+                    ),
+                }
+            }
+            Err(error) => Err(format!("Invalid service request: {error}")),
+        };
+        let reply = match result {
+            Ok(value) => Reply {
+                version: IPC_VERSION,
+                result: Some(value),
+                error: None,
+            },
+            Err(error) => Reply {
+                version: IPC_VERSION,
+                result: None,
+                error: Some(error),
+            },
+        };
+        let bytes = serde_json::to_vec(&reply).map_err(|e| e.to_string())?;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            write_frame(&mut stream, &bytes, RESPONSE_LIMIT),
+        )
+        .await
+        .map_err(|_| "The service reply was not received in time")?
+    }
+    struct SocketGuard(PathBuf);
+    impl Drop for SocketGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    struct Owner {
+        _lock: File,
+        listener: UnixListener,
+        _socket: SocketGuard,
+    }
+    fn bind(data_dir: &Path) -> Result<Owner, String> {
+        private_directory(&control_directory(data_dir))?;
+        let lock = open_lock(data_dir, true)?;
+        fs2::FileExt::try_lock_exclusive(&lock)
+            .map_err(|_| "A Llama Deck headless process already owns this data directory")?;
+        let path = socket_path(data_dir);
+        let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        if path.as_os_str().as_bytes().len() >= address.sun_path.len() {
+            return Err("The data directory path is too long for a Unix control socket; choose a shorter --data-dir path".into());
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_socket() || metadata.uid() != uid() {
+                    return Err(
+                        "Refusing to replace a control path that is not this user's socket".into(),
+                    );
+                }
+                fs::remove_file(&path).map_err(|e| e.to_string())?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        let listener = std::os::unix::net::UnixListener::bind(&path)
+            .map_err(|e| format!("Cannot bind the private service control socket: {e}"))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let listener = UnixListener::from_std(listener).map_err(|e| e.to_string())?;
+        Ok(Owner {
+            _lock: lock,
+            listener,
+            _socket: SocketGuard(path),
+        })
+    }
+    #[derive(Debug)]
+    struct Arguments {
+        data_dir: PathBuf,
+        resources: PathBuf,
+        start_runner: bool,
+    }
+    fn arguments(values: Vec<String>) -> Result<Arguments, String> {
+        let mut data_dir = None;
+        let mut resources = None;
+        let mut start_runner = true;
+        let mut args = values.into_iter();
+        while let Some(argument) = args.next() {
+            match argument.as_str() {
+                "--headless" => {}
+                "--data-dir" if data_dir.is_none() => data_dir = args.next().map(PathBuf::from),
+                "--resources" if resources.is_none() => resources = args.next().map(PathBuf::from),
+                "--no-runner" => start_runner = false,
+                _ => {
+                    return Err(format!(
+                        "Unknown or duplicate headless argument: {argument}"
+                    ))
+                }
+            }
+        }
+        let data_dir = data_dir.ok_or("Headless mode requires --data-dir /absolute/path")?;
+        let resources = resources.ok_or("Headless mode requires --resources /absolute/path")?;
+        if !data_dir.is_absolute() || !resources.is_absolute() {
+            return Err("Headless data and resource paths must be absolute".into());
+        }
+        Ok(Arguments {
+            data_dir,
+            resources,
+            start_runner,
+        })
+    }
+    pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
+        if uid() == 0 {
+            return Err(
+                "Run the headless app as your normal user; the model runner must not run as root"
+                    .into(),
+            );
+        }
+        let arguments = arguments(values)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        runtime.block_on(async move {
+            let state = CoreState::new(arguments.data_dir, arguments.resources)?;
+            let owner = bind(&state.data_dir)?;
+            println!("Llama Deck headless control ready; data directory {}", state.data_dir.display());
+            let control = ControlState::new(state.clone(), arguments.start_runner);
+            let supervisor = control.clone();
+            tokio::spawn(async move {
+                let scan = supervisor.core.clone();
+                let _ = blocking(move || scan.scan()).await;
+                let mut retry = 5u64;
+                loop {
+                    if supervisor.shutting_down.load(Ordering::Acquire) { break; }
+                    if supervisor.desired.load(Ordering::Acquire)
+                        && supervisor.core.runner_transition.load(Ordering::Acquire) == 0
+                        && !supervisor.core.is_runner_running() {
+                        let worker = supervisor.clone();
+                        let result = blocking(move || {
+                            if worker.desired.load(Ordering::Acquire) && !worker.shutting_down.load(Ordering::Acquire) { worker.core.start_runner() } else { Ok(()) }
+                        }).await;
+                        if let Err(error) = result {
+                            supervisor.core.log("error", format!("Runner start failed: {error}. Automatic retry in {retry}s; Stop runner cancels retries."));
+                            tokio::time::sleep(Duration::from_secs(retry)).await;
+                            retry = (retry * 2).min(60);
+                            continue;
+                        }
+                        retry = 5;
+                        if let Err(error) = crate::remote::sync(&supervisor.core).await { supervisor.core.log("error", error); }
+                    }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            });
+            let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
+            let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e| e.to_string())?;
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = terminate.recv() => break,
+                    accepted = owner.listener.accept() => {
+                        let (stream, _) = accepted.map_err(|e| e.to_string())?;
+                        let permit = match permits.clone().try_acquire_owned() { Ok(permit) => permit, Err(_) => continue };
+                        let worker = control.clone();
+                        tokio::spawn(async move { let _permit = permit; let _ = serve_client(stream, worker).await; });
+                    }
+                }
+            }
+            control.shutting_down.store(true, Ordering::Release);
+            control.desired.store(false, Ordering::Release);
+            if let Ok(cancellations) = state.downloads.cancellations.lock() {
+                for flag in cancellations.values() { flag.store(true, std::sync::atomic::Ordering::Relaxed); }
+            }
+            let worker = state.clone();
+            let _ = blocking(move || worker.stop_runner()).await;
+            let _ = crate::remote::sync(&state).await;
+            drop(owner);
+            Ok(())
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn directory() -> PathBuf {
+            PathBuf::from("/tmp").join(format!("ld-{}", uuid::Uuid::new_v4()))
+        }
+        #[test]
+        fn headless_arguments_require_absolute_paths_and_reject_unknown_options() {
+            let parsed = arguments(vec![
+                "--headless".into(),
+                "--data-dir".into(),
+                "/data".into(),
+                "--resources".into(),
+                "/runtime".into(),
+                "--no-runner".into(),
+            ])
+            .unwrap();
+            assert!(!parsed.start_runner);
+            assert!(arguments(vec!["--headless".into()]).is_err());
+            assert!(arguments(vec![
+                "--data-dir".into(),
+                "relative".into(),
+                "--resources".into(),
+                "/runtime".into()
+            ])
+            .is_err());
+        }
+        #[test]
+        fn socket_is_private_authenticated_and_has_a_single_owner() {
+            tauri::async_runtime::block_on(async {
+                let root = directory();
+                let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+                let owner = bind(&root).unwrap();
+                assert!(daemon_available(&root));
+                assert_eq!(
+                    fs::metadata(socket_path(&root)).unwrap().mode() & 0o777,
+                    0o600
+                );
+                assert!(bind(&root).is_err());
+                let server = tokio::spawn(async move {
+                    let (stream, _) = owner.listener.accept().await.unwrap();
+                    assert_eq!(peer_uid(&stream).unwrap(), uid());
+                    serve_client(stream, ControlState::new(state, false))
+                        .await
+                        .unwrap();
+                    owner
+                });
+                let reply: Value = forward(&root, "ping", json!({})).await.unwrap().unwrap();
+                assert_eq!(reply["version"], env!("CARGO_PKG_VERSION"));
+                let owner = server.await.unwrap();
+                drop(owner);
+                assert!(!daemon_available(&root));
+                assert!(forward::<Value>(&root, "ping", json!({})).await.is_none());
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
+        #[test]
+        fn invalid_control_paths_and_oversized_messages_are_rejected() {
+            tauri::async_runtime::block_on(async {
+                let root = directory();
+                private_directory(&control_directory(&root)).unwrap();
+                fs::write(socket_path(&root), b"not a socket").unwrap();
+                assert!(bind(&root).is_err());
+                assert!(forward::<Value>(&root, "ping", json!({}))
+                    .await
+                    .unwrap()
+                    .is_err());
+                fs::remove_file(socket_path(&root)).unwrap();
+                let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+                sender.write_u32((REQUEST_LIMIT + 1) as u32).await.unwrap();
+                assert!(read_frame(&mut receiver, REQUEST_LIMIT)
+                    .await
+                    .unwrap_err()
+                    .contains("size limit"));
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
+        #[test]
+        fn control_dispatch_uses_the_same_settings_and_never_accepts_admin_methods() {
+            tauri::async_runtime::block_on(async {
+                let root = directory();
+                let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+                let mut settings = state.settings_snapshot().unwrap();
+                settings.context_size = 4096;
+                let request = Request {
+                    version: IPC_VERSION,
+                    method: "save_settings".into(),
+                    params: json!({"settings":settings}),
+                };
+                let saved = dispatch(ControlState::new(state.clone(), false), request)
+                    .await
+                    .unwrap();
+                assert_eq!(saved["contextSize"], 4096);
+                assert_eq!(
+                    crate::settings::load(&root.join("settings.json"))
+                        .unwrap()
+                        .context_size,
+                    4096
+                );
+                let request = Request {
+                    version: IPC_VERSION,
+                    method: "install_system_service".into(),
+                    params: json!({"enabled":true}),
+                };
+                assert!(dispatch(ControlState::new(state, false), request)
+                    .await
+                    .unwrap_err()
+                    .contains("Unknown"));
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    const INSTALLER: &str = include_str!("../scripts/install-system-service.sh");
+    fn uid() -> u32 {
+        unsafe { libc::geteuid() }
+    }
+    fn systemctl() -> Option<PathBuf> {
+        ["/usr/bin/systemctl", "/bin/systemctl"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+    }
+    fn pkexec() -> Option<PathBuf> {
+        ["/usr/bin/pkexec", "/bin/pkexec"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+    }
+    fn unit_name() -> String {
+        format!("llama-deck-{}.service", uid())
+    }
+    async fn check_unit(operation: &str) -> bool {
+        let Some(binary) = systemctl() else {
+            return false;
+        };
+        let mut command = tokio::process::Command::new(binary);
+        command
+            .args([operation, "--quiet", &unit_name()])
+            .kill_on_drop(true);
+        tokio::time::timeout(Duration::from_secs(3), command.output())
+            .await
+            .is_ok_and(|result| result.is_ok_and(|output| output.status.success()))
+    }
+    pub(super) async fn system_status(data_dir: &Path) -> SystemServiceStatus {
+        let data = data_dir.to_path_buf();
+        let details = tokio::task::spawn_blocking(move || {
+            let supported = uid() != 0
+                && Path::new("/run/systemd/system").is_dir()
+                && systemctl().is_some()
+                && pkexec().is_some();
+            let installed = Path::new("/etc/systemd/system").join(unit_name()).is_file();
+            (supported, installed, daemon_available(&data))
+        })
+        .await
+        .unwrap_or((false, false, false));
+        let (supported, installed, daemon) = details;
+        let (enabled, active) = if installed {
+            tokio::join!(check_unit("is-enabled"), check_unit("is-active"))
+        } else {
+            (false, false)
+        };
+        SystemServiceStatus {
+            supported,
+            installed,
+            enabled,
+            active,
+            mode: if daemon { "service" } else { "desktop" }.into(),
+            reason: Some(if supported {
+                SERVICE_WARNING.into()
+            } else {
+                "Pre-login startup requires Linux running systemd, PolicyKit (pkexec), and a normal user account.".into()
+            }),
+        }
+    }
+    fn persistent_paths(state: &CoreState) -> Result<(PathBuf, PathBuf), String> {
+        if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
+            return Err("Install a native package or build from a persistent source checkout before enabling pre-login startup; temporary AppImage mounts disappear when the app closes".into());
+        }
+        let executable = std::env::current_exe()
+            .and_then(fs::canonicalize)
+            .map_err(|e| e.to_string())?;
+        let resources = fs::canonicalize(&state.resources)
+            .map_err(|e| format!("Cannot resolve runtime resources: {e}"))?;
+        for path in [&executable, &resources, &state.data_dir] {
+            let text = path.to_string_lossy();
+            if text.contains(['\n', '\r'])
+                || ["/tmp/", "/var/tmp/", "/run/"]
+                    .iter()
+                    .any(|prefix| text.starts_with(prefix))
+                || text.contains("/.mount_")
+            {
+                return Err("The service needs persistent executable, resource and data paths outside temporary mounts".into());
+            }
+        }
+        crate::runner::resolve_binary(&state.settings_snapshot()?, &resources)?;
+        Ok((executable, resources))
+    }
+    async fn persist(
+        state: &CoreState,
+        configuration: crate::settings::Settings,
+    ) -> Result<crate::settings::Settings, String> {
+        let saved = match forward(
+            &state.data_dir,
+            "save_settings",
+            json!({"settings":configuration}),
+        )
+        .await
+        {
+            Some(result) => result?,
+            None => {
+                let worker = state.clone();
+                tokio::task::spawn_blocking(move || worker.persist_settings(configuration))
+                    .await
+                    .map_err(|e| e.to_string())??
+            }
+        };
+        let worker = state.clone();
+        let local = saved.clone();
+        tokio::task::spawn_blocking(move || worker.persist_settings(local))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok(saved)
+    }
+    pub(super) async fn install(
+        state: CoreState,
+        enabled: bool,
+    ) -> Result<SystemServiceStatus, String> {
+        if !system_status(&state.data_dir).await.supported {
+            return Err(
+                "Pre-login startup requires systemd and PolicyKit (pkexec) on Linux".into(),
+            );
+        }
+        if enabled && state.is_runner_running() {
+            return Err("Stop the desktop runner before enabling the system service".into());
+        }
+        let owner = state.clone();
+        let (executable, resources, helper) = tokio::task::spawn_blocking(move || {
+            let (executable, resources) = if enabled {
+                persistent_paths(&owner)?
+            } else {
+                (
+                    std::env::current_exe().map_err(|e| e.to_string())?,
+                    owner.resources.clone(),
+                )
+            };
+            let directory = owner.data_dir.join("service");
+            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+            let helper = directory.join("install-system-service.sh");
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o700)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&helper)
+                .map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut file, INSTALLER.as_bytes())
+                .map_err(|e| e.to_string())?;
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>((executable, resources, helper))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let previous: crate::settings::Settings =
+            match forward(&state.data_dir, "get_settings", json!({})).await {
+                Some(result) => result?,
+                None => state.settings_snapshot()?,
+            };
+        let mut configuration = previous.clone();
+        configuration.runner_before_login = enabled;
+        persist(&state, configuration).await?;
+        let mut command = tokio::process::Command::new(pkexec().ok_or("PolicyKit is unavailable")?);
+        command
+            .arg("/usr/bin/bash")
+            .arg(helper)
+            .arg(if enabled { "enable" } else { "disable" })
+            .arg(uid().to_string())
+            .arg(executable)
+            .arg(resources)
+            .arg(&state.data_dir)
+            .kill_on_drop(true);
+        let output = match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
+            Ok(Ok(output)) => output,
+            error => {
+                let _ = persist(&state, previous).await;
+                return Err(match error {
+                    Ok(Err(error)) => {
+                        format!("Cannot start the authenticated service installer: {error}")
+                    }
+                    _ => "The administrator prompt timed out; the service setting was restored"
+                        .into(),
+                });
+            }
+        };
+        if !output.status.success() {
+            let _ = persist(&state, previous).await;
+            let detail = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "System service configuration was not completed: {}",
+                if detail.trim().is_empty() {
+                    "administrator authentication was cancelled or denied"
+                } else {
+                    detail.trim()
+                }
+            ));
+        }
+        if enabled {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while tokio::time::Instant::now() < deadline {
+                if forward::<Value>(&state.data_dir, "ping", json!({}))
+                    .await
+                    .is_some_and(|value| value.is_ok())
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        Ok(system_status(&state.data_dir).await)
+    }
+}

@@ -1,64 +1,57 @@
 # Llama Deck
 
-**Your local model runtime, under your control.**
+Llama Deck is a desktop model runner for Linux, Apple Silicon macOS and Windows.
+It bundles llama.cpp and serves an OpenAI-compatible API to external coding agents.
+It has no embedded chat or coding harness.
 
-Llama Deck is a desktop model runner for Linux, macOS and Windows. It includes
-llama.cpp, manages its inference processes, and serves an OpenAI-compatible API
-to coding agents such as OpenCode, Pi and DeepSeek Harness.
+Add a model folder or download a GGUF, enable its **API profile**, and start the
+runner. Requests select the profile by its API alias. The router loads that model
+on demand and replaces the previous resident model when necessary. There is no
+manual model-loading action in the interface.
 
-Install the app, choose or download a GGUF model, then click **Use model**.
-There is no separate inference executable to install, no cloud account required
-for local inference, and no embedded coding harness.
+## Features
 
-## What it does
+- A bundled, pinned llama.cpp runtime with native Metal, Vulkan and CPU backends.
+- Folder scanning, including LM Studio downloads, without copying model weights.
+- Multiple API profiles per model, each with its own alias, context and inference
+  options; optional draft-model associations for supported speculative decoding.
+- Live Hugging Face search, pagination, quantization selection, and transparent
+  memory estimates using this computer's available RAM and VRAM.
+- Resumable, revision-pinned downloads with size, free-space and SHA-256 checks.
+- Runner state, machine telemetry, inference activity, token rates and logs.
+- Multi-model connection exports for OpenCode, Pi and DeepSeek Harness.
+- Optional HTTPS inference access with a Bearer API key and local CA or custom TLS identity.
+- Independent desktop login startup and Linux systemd startup before graphical login.
 
-- Start and stop the bundled engine; expose selected models through a local API.
-- Scan chosen folders, including LM Studio's model library, without moving weights.
-- Read GGUF metadata, identify auxiliary files, and validate complete shard groups.
-- Search Hugging Face, choose a quantization, and download an immutable revision.
-- Resume partial downloads, reserve disk space, and verify published SHA-256 hashes.
-- Show actual CPU/RAM, supported GPU telemetry, inference slots, token rates and logs.
-- Copy provider configurations for OpenCode, Pi and DeepSeek Harness, locally or via SSH.
-- Choose window-at-login, tray behavior and inference startup separately.
+Model weights and compiled application/runtime binaries are **not committed**.
+The same Rust core and React interface build natively on the three supported platforms.
 
-Model weights and generated application/runtime binaries are **not committed**.
-The same Rust core and React interface are built natively for each platform.
+## Use
 
-## Status
+1. Open **Model library** and add a GGUF folder, or use **Discover**.
+2. Enable a model's API exposure. Edit its profile to choose a stable alias,
+   context allocation or a draft model. A draft alone is not a chat model.
+3. Start the runner. Starting the router does not load model weights.
+4. Open **Connections** and copy the configuration containing all enabled profiles.
+5. Select a profile in the external harness and send a request.
 
-Version **0.1.2** is an initial implementation. The core has passed local Rust
-checks and real inference with the bundled macOS engine, including model scanning,
-allocated context, live metrics, API-origin restrictions and shutdown. The real
-Hub downloader has been tested with an immutable file, a resumed partial transfer,
-SHA verification and refusal to overwrite existing models. See
-[validation](docs/VALIDATION.md) for evidence and platform limits.
+The private API defaults to `http://127.0.0.1:8082/v1`. Keep it on loopback.
+For another computer, use the SSH connection instructions or enable the separate
+HTTPS inference listener. See [remote access](docs/REMOTE_ACCESS.md).
 
-The current server is intentionally not migrated or replaced by installing this
-repository. Llama Deck manages only the runtime it starts; its default API port is
-`8082`, and it refuses to take over an occupied port.
+Local inference works offline once the app and complete model artifacts are present.
+Search and new downloads use Hugging Face. No hosted account, license activation,
+analytics service, or automatic model/runtime updater is required.
 
-## Using a release
+Installing the app does not take over an existing runner or occupied port. Stop
+and disable an old inference service after validating this app and updating its clients.
 
-1. Install the native package for your operating system.
-2. Open **Model library** and add a folder containing GGUF files, or use **Discover**.
-3. Click **Use model**. The app exposes the model and starts its included engine.
-4. Open **Connections** and copy the configuration for your preferred harness.
+## Run from source
 
-The default API is `http://127.0.0.1:8082/v1`. A model loads on demand, with one
-main model resident at a time. For remote clients, use an SSH tunnel rather than
-exposing the administrative API to an untrusted network.
-
-Inference works without Internet once the app and model are present. Catalog
-search and new downloads contact Hugging Face only when requested. There is no
-required LM Studio installation, analytics service, account, online license check,
-or automatic model/runtime updater.
-
-## Build from source
-
-Use Node.js 22.15+ and Rust 1.90+. Install the operating-system prerequisites from
-[Tauri's documentation](https://v2.tauri.app/start/prerequisites/) and CMake.
-Linux/Windows Vulkan builds also require the Vulkan SDK/compiler; the workflows
-show the exact native build environment.
+Use Node.js 22.15+ and Rust 1.90+. Install the native prerequisites described in
+[Tauri's documentation](https://v2.tauri.app/start/prerequisites/), plus CMake.
+Linux and Windows Vulkan builds also need Vulkan development tools. The CI
+workflow records the native build dependencies.
 
 ```sh
 npm ci
@@ -66,52 +59,56 @@ npm run runtime:prepare
 npm run tauri -- dev
 ```
 
-`runtime:prepare` builds the pinned engine in `runtime.lock.json`: Metal on macOS,
-Vulkan plus CPU on Linux/Windows. Generated sources, binaries and licenses are
-kept in ignored build/resource directories. The desktop build verifies the runtime
-hashes before packaging, so an empty or wrong-platform engine cannot be shipped
-accidentally.
+`tauri dev` starts the native app with the live frontend, not a packaged release.
+`runtime:prepare` compiles the engine pinned by `runtime.lock.json`; subsequent
+runs reuse its cache. Only opening Vite in a browser does not start the Rust core.
+
+See [Linux source setup](docs/LINUX_SOURCE.md) for a complete Ubuntu setup and
+[release builds](docs/RELEASES.md) for other platforms. The supported release
+matrix is Linux x64, Windows x64 and macOS arm64; Intel Mac builds are excluded.
 
 ```sh
 npm run check
 npm test
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-npm run tauri -- build
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+npm run build
 ```
 
-Optional real inference smoke test (downloads a pinned 105 MB test model):
+Optional actual CPU inference test with the bundled engine and a pinned 105 MB model:
 
 ```sh
 npm run test:runtime
 ```
 
-See [release builds](docs/RELEASES.md) for Windows PowerShell equivalents and the
-three native GitHub Actions targets. Publisher signing and notarization require the distributor's
-certificates. Initial macOS packages are ad-hoc signed and unnotarized; Windows
-installers are unsigned.
+These source changes do not require creating a release or committing build outputs.
+See [validation](docs/VALIDATION.md) for what has actually been tested.
 
-## Deliberate boundaries in 0.1
+## Limits
 
-- Startup switches apply to the **user login session**. No privileged pre-login
-  daemon or boot service is installed.
-- Public Hub repositories are supported; gated/private model sign-in is not implemented.
-- Downloading individual split GGUF shards is disabled; import complete groups instead.
-- Download folders must support hard links (for example NTFS, APFS or ext4);
-  unsupported destinations such as exFAT are rejected before transferring weights.
-- Draft models and projectors are recognized, but per-model speculative-decoding and
-  multimodal profile editors are not implemented yet.
-- GPU statistics depend on the OS/driver. Unsupported values are shown as unavailable.
-- llama.cpp slots are inference activity, not full conversation histories owned by clients.
+- Pre-login startup currently uses Linux systemd. The service runs as the desktop
+  user; installing or removing it requires normal OS administrator authentication.
+  Encrypted disks still need unlocking during boot.
+- The public catalog supports public, ungated repositories; no Hugging Face sign-in
+  or license-acceptance flow is implemented.
+- Individual split GGUF downloads are disabled; import complete shard groups.
+- Download destinations must support hard links, such as ext4, APFS or NTFS.
+- Memory labels estimate whether weights and working memory fit. They do not
+  guarantee speed, compatibility, a specific context size or successful GPU allocation.
+- Slots describe inference work, not complete conversations or client workspaces.
+- GPU telemetry depends on OS and driver support; unavailable values remain unavailable.
 
 ## Documentation
 
 - [Architecture and trust boundaries](docs/ARCHITECTURE.md)
 - [Harness connections](docs/CONNECTIONS.md)
+- [HTTPS access and router setup](docs/REMOTE_ACCESS.md)
+- [Linux source setup](docs/LINUX_SOURCE.md)
+- [Discovery estimates](docs/DISCOVERY.md)
+- [Offline use](docs/OFFLINE.md)
 - [Release builds](docs/RELEASES.md)
-- [Offline use and reproducibility](docs/OFFLINE.md)
 - [Validation](docs/VALIDATION.md)
 
-Application source: MIT. Bundled llama.cpp and third-party components keep their
-own licenses; runtime builds include their notices. Model weights keep their
-publisher's license and are never included in the application repository.
+Application source: MIT. Bundled components retain their own licenses and notices.
+Model weights retain their publisher's license and are never included in the repository.

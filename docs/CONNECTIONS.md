@@ -2,7 +2,9 @@
 
 Llama Deck includes and runs **llama.cpp**. Agents connect to the server's OpenAI-compatible API; they do not send prompts through Hugging Face or a Llama Deck cloud service.
 
-The examples use a local server at `http://127.0.0.1:8082/v1` and the illustrative model ID `qwen3-coder-local`. Copy the actual ID from the app or `GET /v1/models`. A display name and a model ID are different things.
+Connections exports **every enabled API profile**, including unloaded profiles, with each alias and allocated context. Select a profile in the harness; its requests trigger model loading and eviction. A single GGUF can have multiple profiles, for example ordinary inference and DFlash. The auxiliary draft is selected in that profile, not separately in the harness, and may live in another folder.
+
+The examples below use `http://127.0.0.1:8082/v1` and illustrative aliases. Prefer the generated multi-profile configuration in the app or `GET /v1/models`; display names are not API aliases. For authenticated Internet access, see [HTTPS and router setup](REMOTE_ACCESS.md).
 
 ## Same computer
 
@@ -41,11 +43,12 @@ Merge this provider into `~/.config/opencode/opencode.json`; preserve existing p
       },
       "models": {
         "qwen3-coder-local": {
-          "name": "Qwen Coder (local)",
-          "limit": {
-            "context": 32768,
-            "output": 8192
-          }
+          "name": "Qwen Coder",
+          "limit": { "context": 32768, "output": 8192 }
+        },
+        "qwen3.8-dflash": {
+          "name": "Qwen with DFlash",
+          "limit": { "context": 32768, "output": 8192 }
         }
       }
     }
@@ -82,6 +85,15 @@ Merge a provider into `~/.pi/agent/models.json`:
             "cacheRead": 0,
             "cacheWrite": 0
           }
+        },
+        {
+          "id": "qwen3.8-dflash",
+          "name": "Qwen with DFlash",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 32768,
+          "maxTokens": 8192,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
         }
       ]
     }

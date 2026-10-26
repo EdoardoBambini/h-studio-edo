@@ -1,245 +1,356 @@
 import { useState } from "react";
-import { connectionConfig } from "./lib/connections";
+import type { Settings, RemoteAccessStatus } from "./lib/types";
+import {
+  connectionConfig,
+  profileContext,
+  type ConnectionMode,
+} from "./lib/connections";
 import { Icon } from "./icons";
-import { Badge, Button, Notice, PageHeading, Panel } from "./ui";
+import {
+  Badge,
+  Button,
+  Empty,
+  LockedSection,
+  Notice,
+  PageHeading,
+  Panel,
+} from "./ui";
 type Harness = "opencode" | "pi" | "deepseek" | "curl";
 export function Connections({
-  port,
-  modelId,
-  contextSize,
+  settings,
+  remoteStatus,
   onCopy,
+  onOpenSettings,
+  onOpenLibrary,
 }: {
-  port: number;
-  modelId?: string;
-  contextSize: number;
+  settings: Settings;
+  remoteStatus: RemoteAccessStatus | null;
   onCopy: (text: string) => void;
+  onOpenSettings: () => void;
+  onOpenLibrary: () => void;
 }) {
   const [harness, setHarness] = useState<Harness>("opencode");
-  const [remote, setRemote] = useState(false);
-  const {api, model, output, opencode, pi, curl} = connectionConfig(port,modelId,contextSize,remote);
-  const snippets = { opencode, pi, curl };
+  const [mode, setMode] = useState<ConnectionMode>("local");
+  const [exampleAlias, setExampleAlias] = useState("");
+  const remoteUrl =
+    remoteStatus?.url ||
+    (settings.remoteAccess.advertisedHost
+      ? `https://${settings.remoteAccess.advertisedHost.includes(":") && !settings.remoteAccess.advertisedHost.startsWith("[") ? `[${settings.remoteAccess.advertisedHost}]` : settings.remoteAccess.advertisedHost}:${settings.remoteAccess.port}`
+      : null);
+  const config = connectionConfig(
+    settings.apiPort,
+    settings.modelProfiles,
+    settings.contextSize,
+    mode,
+    remoteUrl,
+  );
+  const profiles = config.profiles;
+  const alias = profiles.some((p) => p.apiAlias === exampleAlias)
+    ? exampleAlias
+    : profiles[0]?.apiAlias || "";
+  const directLocked =
+    mode === "direct" && (!settings.remoteAccess.enabled || !remoteUrl);
+  const snippets = {
+    opencode: config.opencode,
+    pi: config.pi,
+    curl: alias ? config.curlFor(alias) : "",
+  };
   return (
     <>
       <PageHeading
         title="Connections"
-        description="Your local models, in the tools you already use."
+        description="API endpoints and provider configuration for coding clients."
       />
       <div className="connections-layout">
         <div>
-          <Panel
-            title="OpenAI-compatible API"
-            icon="plug"
-            action={<Badge>Local endpoint</Badge>}
-          >
+          <Panel title="API endpoint" icon="plug">
             <div className="panel-body">
-              <p className="status-description">
-                Llama Deck runs the model. Your coding agent connects to its API
-                and keeps control of its own workspace and tools.
-              </p>
-              <div className="endpoint-row">
-                {api}
-                <button
-                  className="icon-button"
-                  aria-label="Copy API URL"
-                  onClick={() => onCopy(api)}
-                >
-                  <Icon name="copy" />
-                </button>
+              <div className="tabs" style={{ marginBottom: 18 }}>
+                {[
+                  ["local", "This computer"],
+                  ["ssh", "SSH tunnel"],
+                  ["direct", "Remote HTTPS"],
+                ].map(([id, label]) => (
+                  <button
+                    key={id}
+                    className={`tab ${mode === id ? "active" : ""}`}
+                    onClick={() => setMode(id as ConnectionMode)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
-              <div className="tabs" style={{ marginTop: 20, marginBottom: 0 }}>
-                <button
-                  className={`tab ${!remote ? "active" : ""}`}
-                  onClick={() => setRemote(false)}
-                >
-                  On this computer
-                </button>
-                <button
-                  className={`tab ${remote ? "active" : ""}`}
-                  onClick={() => setRemote(true)}
-                >
-                  From another computer
-                </button>
-              </div>
-              {remote && (
-                <div style={{ marginTop: 18 }}>
-                  <p className="section-caption">
-                    Run this on your Mac or Windows client. Replace the user and
-                    hostname with your Linux server.
-                  </p>
-                  <div className="code-wrap">
-                    <button
-                      className="code-copy"
-                      aria-label="Copy SSH tunnel"
-                      onClick={() =>
-                        onCopy(
-                          `ssh -N -L 18082:127.0.0.1:${port} user@linux-server.local`,
-                        )
-                      }
-                    >
-                      <Icon name="copy" />
-                    </button>
-                    <pre className="code-block">{`ssh -N -L 18082:127.0.0.1:${port} user@linux-server.local`}</pre>
-                  </div>
-                  <p className="form-help" style={{ marginTop: 10 }}>
-                    Keep the terminal open while using the connection. The model
-                    runs on Linux; project files and tool execution stay on the
-                    agent’s computer.
-                  </p>
+              <LockedSection
+                locked={directLocked}
+                title="Remote HTTPS is not configured"
+                reason="Enable remote access and configure a reachable hostname or IP address in Settings."
+                action={<Button onClick={onOpenSettings}>Open Settings</Button>}
+              >
+                <div className="endpoint-row">
+                  {config.api}
+                  <button
+                    className="icon-button"
+                    aria-label="Copy API URL"
+                    onClick={() => onCopy(config.api)}
+                  >
+                    <Icon name="copy" />
+                  </button>
                 </div>
-              )}
+                {mode === "local" && (
+                  <p className="form-help" style={{ marginTop: 13 }}>
+                    Loopback endpoint for clients on this computer. A client
+                    request loads the requested API profile automatically.
+                  </p>
+                )}
+                {mode === "ssh" && (
+                  <>
+                    <p className="section-caption" style={{ marginTop: 16 }}>
+                      Run on the client computer. Replace the SSH user and
+                      server hostname.
+                    </p>
+                    <Code
+                      text={`ssh -N -L 18082:127.0.0.1:${settings.apiPort} user@linux-server.local`}
+                      onCopy={onCopy}
+                    />
+                    <p className="form-help" style={{ marginTop: 12 }}>
+                      Keep the tunnel running. Project files and tool execution
+                      remain on the computer running the coding client.
+                    </p>
+                  </>
+                )}
+                {mode === "direct" && (
+                  <>
+                    {!remoteStatus?.running && (
+                      <Notice>
+                        Start the runner in Overview to activate this HTTPS
+                        endpoint. Managed certificates are generated on first
+                        start.
+                      </Notice>
+                    )}
+                    <p className="form-help" style={{ marginTop: 13 }}>
+                      HTTPS with a Bearer API key. Only inference endpoints are
+                      available remotely; app administration stays on loopback.
+                    </p>
+                    <Notice>
+                      Set <code>LLAMA_DECK_API_KEY</code> in the client’s
+                      environment using the key revealed in Settings. Exported
+                      provider configurations contain an environment reference.
+                    </Notice>
+                    <p className="section-caption">
+                      For the app’s managed certificates, copy the CA
+                      certificate from Settings and save it on the client as{" "}
+                      <code>~/.config/llama-deck/ca.pem</code>.
+                    </p>
+                    <Code
+                      text={
+                        'export NODE_EXTRA_CA_CERTS="$HOME/.config/llama-deck/ca.pem"'
+                      }
+                      onCopy={onCopy}
+                    />
+                    <p className="form-help" style={{ marginTop: 12 }}>
+                      Start Node-based clients from this environment. For cURL,
+                      add <code>--cacert ~/.config/llama-deck/ca.pem</code>. A
+                      publicly trusted custom certificate normally needs no
+                      additional CA.
+                    </p>
+                  </>
+                )}
+              </LockedSection>
             </div>
           </Panel>
           <div style={{ height: 21 }} />
-          <Panel title="Connect a harness" icon="terminal">
-            <div className="panel-body">
-              <div className="tabs">
-                <button
-                  className={`tab ${harness === "opencode" ? "active" : ""}`}
-                  onClick={() => setHarness("opencode")}
-                >
-                  OpenCode
-                </button>
-                <button
-                  className={`tab ${harness === "pi" ? "active" : ""}`}
-                  onClick={() => setHarness("pi")}
-                >
-                  Pi agent
-                </button>
-                <button
-                  className={`tab ${harness === "deepseek" ? "active" : ""}`}
-                  onClick={() => setHarness("deepseek")}
-                >
-                  DeepSeek Harness
-                </button>
-                <button
-                  className={`tab ${harness === "curl" ? "active" : ""}`}
-                  onClick={() => setHarness("curl")}
-                >
-                  cURL
-                </button>
-              </div>
-              {!modelId && (
-                <Notice>
-                  Expose a model in the Library to get an exact model ID.
-                  Replace <code>your-model-id</code> in these examples.
-                </Notice>
-              )}
-              {harness === "deepseek" ? (
-                <>
-                  <p className="section-caption">
-                    In DeepSeek Harness, open Settings → Models → Add model
-                    provider.
-                  </p>
-                  <div className="step-list">
-                    <Step n={1} title="Choose a custom model API">
-                      Provider ID: <code>llama-deck</code> · Display name: Llama
-                      Deck.
-                    </Step>
-                    <Step n={2} title="Use OpenAI Chat Completions">
-                      Set the base URL to <code>{api}</code>. If a key is
-                      required, use <code>local</code> for this unauthenticated
-                      loopback endpoint.
-                    </Step>
-                    <Step n={3} title="Fetch and select the model">
-                      Select <code>{model}</code>. Set context to{" "}
-                      {contextSize.toLocaleString()} tokens and maximum output
-                      to {output.toLocaleString()} tokens.
-                    </Step>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p className="section-caption">
-                    {harness === "opencode" ? (
-                      <>
-                        Merge this provider into{" "}
-                        <span className="path-inline">
-                          ~/.config/opencode/opencode.json
-                        </span>
-                        .
-                      </>
-                    ) : harness === "pi" ? (
-                      <>
-                        Merge this provider into{" "}
-                        <span className="path-inline">
-                          ~/.pi/agent/models.json
-                        </span>
-                        .
-                      </>
-                    ) : (
-                      "Test the streamed chat endpoint from a terminal."
-                    )}
-                  </p>
-                  <div className="code-wrap">
+          <LockedSection
+            locked={directLocked}
+            title="Configure remote access first"
+            reason="Provider exports need the HTTPS endpoint configured in Settings."
+            action={<Button onClick={onOpenSettings}>Open Settings</Button>}
+          >
+            <Panel title="Provider configuration" icon="terminal">
+              <div className="panel-body">
+                <div className="tabs">
+                  {[
+                    ["opencode", "OpenCode"],
+                    ["pi", "Pi agent"],
+                    ["deepseek", "DeepSeek Harness"],
+                    ["curl", "cURL"],
+                  ].map(([id, label]) => (
                     <button
-                      className="code-copy"
-                      aria-label="Copy provider configuration"
-                      onClick={() => onCopy(snippets[harness])}
+                      key={id}
+                      className={`tab ${harness === id ? "active" : ""}`}
+                      onClick={() => setHarness(id as Harness)}
                     >
-                      <Icon name="copy" />
+                      {label}
                     </button>
-                    <pre className="code-block">{snippets[harness]}</pre>
-                  </div>
-                </>
-              )}
-              {harness === "pi" && (
-                <p className="form-help" style={{ marginTop: 14 }}>
-                  The example uses a non-thinking model. Match the reasoning
-                  field to your model before saving.
-                </p>
-              )}
-              {harness === "opencode" && (
-                <p className="form-help" style={{ marginTop: 14 }}>
-                  Preserve your existing providers and permissions. Use the same
-                  model for background tasks to avoid repeated GPU reloads.
-                </p>
-              )}
-            </div>
-          </Panel>
+                  ))}
+                </div>
+                {!profiles.length && (
+                  <Empty
+                    icon="layers"
+                    title="No API profiles are exposed"
+                    action={
+                      <Button onClick={onOpenLibrary}>
+                        Open model library
+                      </Button>
+                    }
+                  >
+                    Enable at least one API profile in the model library.
+                  </Empty>
+                )}
+                {profiles.length > 0 &&
+                  (harness === "deepseek" ? (
+                    <div className="step-list">
+                      <Step n={1} title="Add a custom model API">
+                        In Settings → Models, add provider{" "}
+                        <code>llama-deck</code> and select OpenAI Chat
+                        Completions.
+                      </Step>
+                      <Step n={2} title="Configure the endpoint">
+                        Base URL: <code>{config.api}</code>.{" "}
+                        {mode === "direct"
+                          ? "Use the API key from Llama Deck Settings."
+                          : "Use local as the dummy key if the client requires one."}
+                      </Step>
+                      <Step n={3} title="Fetch the API catalog">
+                        Fetch all available models. Each alias in the table has
+                        its own context allocation. Select the profile in the
+                        client; the runner loads it on demand.
+                      </Step>
+                    </div>
+                  ) : (
+                    <>
+                      {harness === "curl" ? (
+                        <div className="form-field">
+                          <label htmlFor="example-profile">
+                            Example API profile
+                          </label>
+                          <select
+                            id="example-profile"
+                            value={alias}
+                            onChange={(e) => setExampleAlias(e.target.value)}
+                          >
+                            {profiles.map((p) => (
+                              <option key={p.id} value={p.apiAlias}>
+                                {p.apiAlias}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : (
+                        <p className="section-caption">
+                          Merge this provider into{" "}
+                          <span className="path-inline">
+                            {harness === "opencode"
+                              ? "~/.config/opencode/opencode.json"
+                              : "~/.pi/agent/models.json"}
+                          </span>
+                          . It includes every enabled profile and does not force
+                          a default model.
+                        </p>
+                      )}
+                      <Code text={snippets[harness]} onCopy={onCopy} />
+                      {harness === "opencode" && (
+                        <p className="form-help" style={{ marginTop: 13 }}>
+                          Select an alias in OpenCode’s model menu. Avoid a
+                          different background-task model on a one-model GPU
+                          server, since clients can otherwise trigger repeated
+                          model switches.
+                        </p>
+                      )}
+                      {harness === "pi" && (
+                        <p className="form-help" style={{ marginTop: 13 }}>
+                          Open <code>/model</code> to reload the provider
+                          configuration and choose an alias.
+                        </p>
+                      )}
+                    </>
+                  ))}
+              </div>
+            </Panel>
+          </LockedSection>
         </div>
         <div className="stack">
-          <Panel title="Connection checklist" icon="check">
-            <div className="panel-body">
-              <div className="step-list" style={{ marginTop: 0 }}>
-                <Step n={1} title="Start Llama Deck’s runner">
-                  Use the Overview page. The app serves the models you expose in
-                  your Library.
-                </Step>
-                <Step n={2} title="Use the exact model ID">
-                  A friendly display name can differ from the API model ID.
-                  Check <code>/v1/models</code>.
-                </Step>
-                <Step n={3} title="Match the context allocation">
-                  Use the runner’s configured context, rather than the model’s
-                  theoretical maximum.
-                </Step>
+          <Panel
+            title="Exposed API profiles"
+            icon="layers"
+            action={<Badge tone="neutral">{profiles.length}</Badge>}
+          >
+            {profiles.length ? (
+              <div className="profile-catalog">
+                {profiles.map((p) => (
+                  <div className="profile-catalog-row" key={p.id}>
+                    <strong>{p.apiAlias}</strong>
+                    <span>{p.name}</span>
+                    <div>
+                      <Badge tone="neutral">
+                        {profileContext(
+                          p,
+                          settings.contextSize,
+                        ).toLocaleString()}{" "}
+                        context
+                      </Badge>
+                      <Badge tone="neutral">
+                        {p.draft
+                          ? `${p.draft.specType === "draft-dflash" ? "DFlash" : "Draft"} · ${p.draft.draftMax} tokens`
+                          : "No draft"}
+                      </Badge>
+                    </div>
+                  </div>
+                ))}
               </div>
+            ) : (
+              <Empty icon="layers" title="No exposed profiles" />
+            )}
+          </Panel>
+          <Panel title="Network requirements" icon="globe">
+            <div className="panel-body">
+              <p className="status-description">
+                On the LAN, use the server’s reachable IP or hostname. Outside
+                the LAN, direct HTTPS requires a public address and TCP port
+                forwarding, or a VPN that connects the two computers.
+              </p>
+              <p className="status-description" style={{ marginTop: 13 }}>
+                The app does not create a hosted relay or open router ports. The
+                advertised hostname must match the TLS certificate.
+              </p>
             </div>
           </Panel>
-          <div className="quick-card">
-            <Icon name="shield" />
-            <div>
-              <h3>A direct connection</h3>
-              <p>
-                No account, cloud relay or subscription. Local inference works
-                offline; model discovery and downloads use Hugging Face.
+          <Panel title="Client behavior" icon="info">
+            <div className="panel-body">
+              <p className="status-description">
+                All exposed aliases are available in the API catalog. Model
+                loading follows client requests. Draft models stay attached to
+                their target profile.
+              </p>
+              <p className="status-description" style={{ marginTop: 13 }}>
+                Tool calling and reasoning depend on the model template and the
+                client. Conversation history, files and permissions belong to
+                the coding client.
               </p>
             </div>
-          </div>
-          <div className="quick-card">
-            <Icon name="info" />
-            <div>
-              <h3>Chat and agent support differ</h3>
-              <p>
-                Tool calls depend on the model’s chat template and the harness.
-                A successful chat response alone does not establish coding-agent
-                compatibility.
-              </p>
-            </div>
-          </div>
+          </Panel>
         </div>
       </div>
     </>
+  );
+}
+function Code({
+  text,
+  onCopy,
+}: {
+  text: string;
+  onCopy: (text: string) => void;
+}) {
+  return (
+    <div className="code-wrap">
+      <button
+        className="code-copy"
+        aria-label="Copy configuration"
+        onClick={() => onCopy(text)}
+      >
+        <Icon name="copy" />
+      </button>
+      <pre className="code-block">{text}</pre>
+    </div>
   );
 }
 function Step({

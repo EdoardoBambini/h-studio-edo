@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useId, type ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
 export function Button({
   children,
@@ -10,6 +10,7 @@ export function Button({
   small = false,
   title,
   type = "button",
+  disabledReason,
 }: {
   children?: ReactNode;
   icon?: IconName;
@@ -20,18 +21,27 @@ export function Button({
   small?: boolean;
   title?: string;
   type?: "button" | "submit";
+  disabledReason?: string;
 }) {
-  return (
+  const inactive = disabled || busy;
+  const reason = disabledReason || (busy ? "Operation in progress." : title);
+  const button = (
     <button
       type={type}
       className={`button ${variant} ${small ? "small" : ""}`}
       onClick={onClick}
-      disabled={disabled || busy}
+      disabled={inactive}
       title={title}
+      aria-busy={busy || undefined}
     >
       {busy ? <span className="spinner" /> : icon ? <Icon name={icon} /> : null}
       {children}
     </button>
+  );
+  return inactive && reason ? (
+    <ControlHint reason={reason}>{button}</ControlHint>
+  ) : (
+    button
   );
 }
 export function Badge({
@@ -137,13 +147,15 @@ export function Switch({
   onChange,
   label,
   disabled = false,
+  disabledReason,
 }: {
   checked: boolean;
   onChange: () => void;
   label: string;
   disabled?: boolean;
+  disabledReason?: string;
 }) {
-  return (
+  const control = (
     <button
       type="button"
       className={`switch ${checked ? "on" : ""}`}
@@ -155,6 +167,11 @@ export function Switch({
     >
       <i />
     </button>
+  );
+  return disabled && disabledReason ? (
+    <ControlHint reason={disabledReason}>{control}</ControlHint>
+  ) : (
+    control
   );
 }
 export function StatCard({
@@ -319,4 +336,96 @@ export function relativeTime(timestamp: string | number | null | undefined) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
   return new Date(ms).toLocaleDateString();
+}
+
+export function ControlHint({
+  reason,
+  children,
+}: {
+  reason: string;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <span className="control-hint" tabIndex={0} aria-describedby={id}>
+      {children}
+      <span id={id} role="tooltip" className="control-tooltip">
+        {reason}
+      </span>
+    </span>
+  );
+}
+export function LockedSection({
+  locked,
+  title,
+  reason,
+  action,
+  children,
+  className = "",
+}: {
+  locked: boolean;
+  title: string;
+  reason: string;
+  action?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`locked-section ${locked ? "is-locked" : ""} ${className}`}>
+      <div
+        className="locked-content"
+        inert={locked || undefined}
+        aria-hidden={locked || undefined}
+      >
+        {children}
+      </div>
+      {locked && (
+        <div className="section-lock" role="note">
+          <div className="section-lock-copy">
+            <Icon name="shield" />
+            <h3>{title}</h3>
+            <p>{reason}</p>
+            {action}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+export function Field({
+  label,
+  help,
+  children,
+}: {
+  label: string;
+  help?: string;
+  children: ReactNode;
+}) {
+  const id = label.toLowerCase().replaceAll(" ", "-");
+  return (
+    <div className="form-field">
+      <label htmlFor={id}>{label}</label>
+      {children}
+      {help && <p className="form-help">{help}</p>}
+    </div>
+  );
+}
+export function Setting({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="setting-row">
+      <div className="setting-copy">
+        <h3>{title}</h3>
+        <p>{description}</p>
+      </div>
+      {children}
+    </div>
+  );
 }
