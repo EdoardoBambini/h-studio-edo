@@ -143,7 +143,7 @@ export function Connections({
                     <Step n={3} title="Fetch and select the model">
                       Select <code>{model}</code>. Set context to{" "}
                       {contextSize.toLocaleString()} tokens and maximum output
-                      to 8,192.
+                      to {output.toLocaleString()} tokens.
                     </Step>
                   </div>
                 </>

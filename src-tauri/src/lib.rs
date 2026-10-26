@@ -384,12 +384,13 @@ async fn model_action(
     if !["load", "unload"].contains(&action.as_str()) {
         return Err("Unknown model action".into());
     }
+    let deadline = Instant::now() + Duration::from_secs(180);
     let endpoint = state.endpoint()?;
     let response = state
         .client
         .post(format!("{endpoint}/models/{action}"))
-        .json(&json!({"model":model_id}))
-        .timeout(Duration::from_secs(120))
+        .json(&json!({"model":&model_id}))
+        .timeout(Duration::from_secs(15))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -400,6 +401,65 @@ async fn model_action(
             "Model {action} failed ({status}): {}",
             text.chars().take(1000).collect::<String>()
         ));
+    }
+    if action == "load" {
+        let mut last_status = "waiting for model readiness".to_string();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!("Model did not become ready within 180 seconds ({last_status}). Check the runner logs"));
+            }
+            // Readiness belongs to the managed child, not merely the router's
+            // acceptance response. Monitoring never autoloads another model.
+            state
+                .endpoint()
+                .map_err(|e| format!("Runner stopped while loading the model: {e}"))?;
+            match state
+                .client
+                .get(format!("{endpoint}/models"))
+                .timeout(remaining.min(Duration::from_secs(3)))
+                .send()
+                .await
+            {
+                Ok(response) if response.status().is_success() => {
+                    if let Ok(catalog) = response.json::<Value>().await {
+                        if let Some(model) = catalog["data"].as_array().and_then(|models| {
+                            models
+                                .iter()
+                                .find(|model| model["id"].as_str() == Some(model_id.as_str()))
+                        }) {
+                            let status = model["status"]["value"].as_str().unwrap_or("unknown");
+                            match status {
+                                "loaded" | "sleeping" => return Ok(()),
+                                "failed" | "error" => {
+                                    return Err(format!(
+                                        "Model failed to load: {}",
+                                        model["status"]
+                                            .to_string()
+                                            .chars()
+                                            .take(1000)
+                                            .collect::<String>()
+                                    ))
+                                }
+                                other => last_status = other.to_string(),
+                            }
+                        } else {
+                            return Err(
+                                "Model disappeared from the runner catalog while loading".into()
+                            );
+                        }
+                    }
+                }
+                Ok(response) => last_status = format!("router HTTP {}", response.status()),
+                Err(error) => last_status = error.to_string(),
+            }
+            tokio::time::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(500)),
+            )
+            .await;
+        }
     }
     Ok(())
 }

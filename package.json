@@ -12,7 +12,7 @@
     "tauri": "tauri",
     "runtime:prepare": "node scripts/prepare-runtime.mjs",
     "runtime:verify": "node scripts/verify-runtime.mjs",
-    "test:runtime": "node scripts/fetch-smoke-model.mjs"
+    "test:runtime": "node scripts/test-runtime.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",

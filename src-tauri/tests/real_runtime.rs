@@ -19,7 +19,9 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let data = std::env::temp_dir().join(format!("llama-deck-real-{}", uuid::Uuid::new_v4()));
-    let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let resources = std::env::var_os("LLAMA_DECK_TEST_RESOURCES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
     let state = CoreState::new(data.clone(), resources).unwrap();
     {
         let mut settings = state.settings.lock().unwrap();

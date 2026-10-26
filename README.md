@@ -83,14 +83,13 @@ npm run tauri -- build
 Optional real inference smoke test (downloads a pinned 105 MB test model):
 
 ```sh
-node scripts/fetch-smoke-model.mjs
-LLAMA_DECK_TEST_MODEL="$PWD/artifacts/models/SmolLM2-135M-Instruct.Q4_K_M.gguf" \
-  cargo test --locked --manifest-path src-tauri/Cargo.toml --test real_runtime -- --ignored
+npm run test:runtime
 ```
 
 See [release builds](docs/RELEASES.md) for Windows PowerShell equivalents and the
-four native GitHub Actions targets. Signing/notarization require the distributor's
-certificates; the initial packages must not be described as signed/notarized.
+four native GitHub Actions targets. Publisher signing and notarization require the distributor's
+certificates. Initial macOS packages are ad-hoc signed and unnotarized; Windows
+installers are unsigned.
 
 ## Deliberate boundaries in 0.1
 
@@ -98,6 +97,8 @@ certificates; the initial packages must not be described as signed/notarized.
   daemon or boot service is installed.
 - Public Hub repositories are supported; gated/private model sign-in is not implemented.
 - Downloading individual split GGUF shards is disabled; import complete groups instead.
+- Download folders must support hard links (for example NTFS, APFS or ext4);
+  unsupported destinations such as exFAT are rejected before transferring weights.
 - Draft models and projectors are recognized, but per-model speculative-decoding and
   multimodal profile editors are not implemented yet.
 - GPU statistics depend on the OS/driver. Unsupported values are shown as unavailable.

@@ -63,9 +63,52 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - name: Restore bundled runtime cache
+        id: runtime-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            .runtime-build
+            src-tauri/resources/runtimes
+          key: runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'scripts/prepare-runtime.mjs') }}
       - name: Build bundled llama.cpp runtime
         run: npm run runtime:prepare
+      - name: Verify bundled runtime resources
+        run: npm run runtime:verify
+      - name: Save bundled runtime cache
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            .runtime-build
+            src-tauri/resources/runtimes
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Verify pinned download resume and no-overwrite behavior
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib verified_network_download_resumes_and_never_overwrites -- --ignored
+      - name: Restore pinned smoke model cache
+        id: model-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: artifacts/models
+          key: smoke-model-v1-${{ hashFiles('scripts/fetch-smoke-model.mjs') }}
+          enableCrossOsArchive: true
+      - name: Exercise bundled runner with native CPU inference
+        run: npm run test:runtime
+      - name: Save pinned smoke model cache
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: artifacts/models
+          key: ${{ steps.model-cache.outputs.cache-primary-key }}
+          enableCrossOsArchive: true
+      - name: Preserve native inference validation report
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-smoke-${{ matrix.id }}
+          path: artifacts/native-smoke.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Compile desktop application
         run: npm run tauri -- build --no-bundle

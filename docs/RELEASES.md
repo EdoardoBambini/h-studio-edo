@@ -39,6 +39,7 @@ npm run check
 npm test
 npm run runtime:prepare
 cargo test --locked --manifest-path src-tauri/Cargo.toml
+npm run test:runtime
 npm run tauri -- build
 ```
 
@@ -50,12 +51,14 @@ For frontend-only development, `npm run dev` provides the interface. Native file
 
 ## GitHub workflows
 
-`.github/workflows/ci.yml` checks pull requests and pushes to `main` / `codex/**`. Four native jobs run frontend checks, Rust tests, a pinned inference runtime build and a desktop compile without installers:
+`.github/workflows/ci.yml` checks pull requests and pushes to `main` / `codex/**`. Four native jobs run frontend checks, Rust tests, real CPU inference through the bundled runner, and a desktop compile without installers:
 
 - Ubuntu 24.04 x64.
 - Windows Server 2022 x64.
 - macOS 15 arm64.
 - macOS 15 Intel.
+
+The compiled runtime and its build tree are cached by operating system, architecture and the hash of `runtime.lock.json` plus its build script. A UI edit can reuse that exact engine; changing the pinned revision or build recipe produces a new cache key. Runtime resources are still verified before tests and packaging. The pinned smoke model has a separate content-verified cache shared across platforms. Cache misses rebuild or download normally. Each native inference test saves a small validation report as a workflow artifact; no model weights are attached to the release.
 
 `.github/workflows/release.yml` runs when a `v*` tag is pushed, or when manually dispatched with an existing version tag. It verifies that the tag matches `package.json` and the checked-out commit. Each native job builds installers, creates SHA-256 manifests and uploads temporary workflow artifacts. A final job assembles a **draft** GitHub Release after every platform job succeeds. It refuses to overwrite a published release.
 
@@ -73,11 +76,11 @@ Native jobs avoid cross-architecture confusion between the GUI and its bundled i
 6. Perform real startup, model load, GPU/CPU, library, download, tray, autostart and API-client checks on the target platforms.
 7. Add the validation record and limitations to the draft. Publish it only after reviewing the resulting assets.
 
-GitHub CI compiles on hosted machines that generally do not expose a suitable dedicated GPU. A green compile is not evidence that a particular GPU/backend, tray implementation or cold boot has been tested.
+GitHub CI hosts generally do not expose a suitable dedicated GPU. The native runtime test checks real CPU inference, API context allocation, metrics and shutdown using an isolated configuration and a pinned small model. A passing run is not evidence that a particular GPU/backend, tray implementation or cold boot has been tested.
 
 ## Signing and distribution limits
 
-The initial workflow produces **unsigned** Windows installers and **unnotarized** macOS bundles. Platform trust dialogs may appear. Checksums verify downloaded bytes; they do not supply publisher identity or notarization.
+The initial workflow produces **unsigned** Windows installers. macOS bundles use **ad-hoc signing** (`signingIdentity: "-"`); they have no Developer ID signature and are **not notarized**. Ad-hoc signing supplies a local code signature, not a trusted publisher identity. Platform trust dialogs may appear. Checksums verify downloaded bytes; they do not supply publisher identity or notarization.
 
 For normal public distribution, configure Developer ID signing and Apple notarization on macOS, and an appropriate Authenticode signing process on Windows. Keep certificates and passwords in protected repository/environment secrets, never in source or build logs. No signing identities have been provisioned by this repository. See [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/) and [Windows signing](https://v2.tauri.app/distribute/sign/windows/).
 

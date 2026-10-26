@@ -1,7 +1,7 @@
 [package]
 name = "llama-deck"
 version = "0.1.0"
-description = "An independent desktop control room for llama.cpp"
+description = "An independent local model runner with bundled llama.cpp"
 authors = ["Llama Deck contributors"]
 edition = "2021"
 license = "MIT"

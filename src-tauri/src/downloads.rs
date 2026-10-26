@@ -184,6 +184,11 @@ pub async fn start(
     tokio::fs::create_dir_all(&directory)
         .await
         .map_err(|e| e.to_string())?;
+    let destination_parent = destination.parent().ok_or("Invalid download folder")?;
+    tokio::fs::create_dir_all(destination_parent)
+        .await
+        .map_err(|e| e.to_string())?;
+    ensure_hard_link_support(destination_parent)?;
     let partial = destination.with_extension(format!("gguf.{}.part", &expected[..16]));
     let partial_bytes = tokio::fs::metadata(&partial)
         .await
@@ -286,12 +291,16 @@ async fn transfer(
     // Include the full immutable content hash in the partial name: a new upstream
     // revision can never accidentally resume bytes from another model.
     let partial = destination.with_extension(format!("gguf.{}.part", &expected[..16]));
+    // Windows byte-range locks also deny I/O through other handles in this
+    // process. Lock a persistent sidecar, leaving data handles free to stream
+    // and hash; never delete the sidecar and risk locking different inodes.
+    let lock_path = partial.with_extension("part.lock");
     let partial_lock = std::fs::OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
-        .open(&partial)
+        .open(&lock_path)
         .map_err(|e| e.to_string())?;
     fs2::FileExt::try_lock_exclusive(&partial_lock)
         .map_err(|_| "This partial file is locked by another app instance")?;
@@ -300,10 +309,12 @@ async fn transfer(
         .map(|m| m.len())
         .unwrap_or(0);
     if position > total {
-        return Err(
-            "Partial file is larger than the published model; remove the .part file and retry"
-                .into(),
-        );
+        let quarantined = quarantine_partial(&partial).await?;
+        drop(partial_lock);
+        return Err(format!(
+            "The oversized partial file was quarantined as {}. Retry will start a fresh download",
+            quarantined.display()
+        ));
     }
     let mut url = url::Url::parse("https://huggingface.co/").unwrap();
     {
@@ -427,8 +438,11 @@ async fn transfer(
         hash.update(&buffer[..n]);
     }
     let actual = format!("{:x}", hash.finalize());
+    drop(input);
     if actual != expected {
-        return Err("SHA-256 verification failed. The .part file was retained for inspection; delete it before retrying".into());
+        let quarantined = quarantine_partial(&partial).await?;
+        drop(partial_lock);
+        return Err(format!("SHA-256 verification failed. The corrupt partial was quarantined as {}. Retry will start a fresh download",quarantined.display()));
     }
     if destination.exists() {
         return Err(
@@ -466,7 +480,41 @@ async fn transfer(
     Ok(())
 }
 
+async fn quarantine_partial(partial: &Path) -> Result<PathBuf, String> {
+    let quarantine = partial.with_extension(format!("{}.corrupt", uuid::Uuid::new_v4()));
+    // Both paths are in the same selected model folder. A fresh UUID avoids
+    // replacing another quarantine, and the published GGUF is never touched.
+    tokio::fs::rename(partial,&quarantine).await.map_err(|e|format!("Cannot quarantine the invalid partial file: {e}. Check the download folder permissions before retrying"))?;
+    Ok(quarantine)
+}
+
 const SPACE_MARGIN: u64 = 2 * 1024 * 1024 * 1024;
+
+fn ensure_hard_link_support(directory: &Path) -> Result<(), String> {
+    let id = uuid::Uuid::new_v4();
+    let source = directory.join(format!(".llama-deck-link-probe-{id}.tmp"));
+    let target = directory.join(format!(".llama-deck-link-probe-{id}.link"));
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&source)
+        .map_err(|e| format!("Cannot write to the selected download folder: {e}"))?;
+    drop(file);
+    let linked = std::fs::hard_link(&source, &target);
+    // Remove only paths this probe actually created. In particular, a failed
+    // hard_link must never remove a pre-existing target, even on collision.
+    let remove_target = if linked.is_ok() {
+        std::fs::remove_file(&target)
+    } else {
+        Ok(())
+    };
+    let remove_source = std::fs::remove_file(&source);
+    if let Err(error) = remove_target.and(remove_source) {
+        return Err(format!("Cannot remove a temporary probe in the selected download folder: {error}. Choose another writable folder"));
+    }
+    linked.map_err(|e|format!("This download folder cannot create the hard links required for safe model downloads ({e}). Choose a folder on NTFS, APFS, ext4, or another filesystem with hard-link support; exFAT/FAT folders are unsupported. No model download was started"))
+}
+
 fn active(status: &str) -> bool {
     ["queued", "downloading", "verifying"].contains(&status)
 }
@@ -495,6 +543,112 @@ mod tests {
             assert!(validate_file(bad).is_err(), "{bad}");
         }
         assert!(validate_file("Q4_K_M/model-00001-of-00003.gguf").is_ok());
+    }
+
+    #[test]
+    fn hard_link_probe_cleans_up_without_changing_existing_models() {
+        let root = std::env::temp_dir().join(format!(
+            "llama-deck-link-probe-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let model = root.join("existing.gguf");
+        std::fs::write(&model, b"existing model bytes").unwrap();
+        ensure_hard_link_support(&root).unwrap();
+        assert_eq!(std::fs::read(&model).unwrap(), b"existing model bytes");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        assert!(ensure_hard_link_support(&root.join("missing")).is_err());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_partials_are_preserved_without_poisoning_gui_retry() {
+        tauri::async_runtime::block_on(async {
+            let root = std::env::temp_dir()
+                .join(format!("llama-deck-quarantine-{}", uuid::Uuid::new_v4()));
+            tokio::fs::create_dir_all(&root).await.unwrap();
+            let destination = root.join("model.gguf");
+            let expected = "0".repeat(64);
+            let partial = destination.with_extension(format!("gguf.{}.part", &expected[..16]));
+            let state = Downloads::default();
+            let client = Client::new();
+            let cancel = AtomicBool::new(false);
+            tokio::fs::write(&partial, b"bad").await.unwrap();
+            let lock_path = partial.with_extension("part.lock");
+            let owner = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)
+                .unwrap();
+            fs2::FileExt::try_lock_exclusive(&owner).unwrap();
+            let contention = transfer(
+                &state,
+                "test",
+                &client,
+                &destination,
+                "owner/repo",
+                "model.gguf",
+                "revision",
+                3,
+                &expected,
+                &cancel,
+            )
+            .await
+            .unwrap_err();
+            assert!(contention.contains("locked by another app"));
+            assert_eq!(tokio::fs::read(&partial).await.unwrap(), b"bad");
+            drop(owner);
+            let error = transfer(
+                &state,
+                "test",
+                &client,
+                &destination,
+                "owner/repo",
+                "model.gguf",
+                "revision",
+                3,
+                &expected,
+                &cancel,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("Retry will start a fresh"));
+            assert!(!partial.exists());
+            assert!(!destination.exists());
+            tokio::fs::write(&partial, b"oversized").await.unwrap();
+            let error = transfer(
+                &state,
+                "test",
+                &client,
+                &destination,
+                "owner/repo",
+                "model.gguf",
+                "revision",
+                3,
+                &expected,
+                &cancel,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("oversized"));
+            assert!(!partial.exists());
+            assert!(!destination.exists());
+            let mut files = tokio::fs::read_dir(&root).await.unwrap();
+            let mut quarantined = 0;
+            while let Some(file) = files.next_entry().await.unwrap() {
+                if file.path() == lock_path {
+                    assert_eq!(file.metadata().await.unwrap().len(), 0);
+                    continue;
+                }
+                assert!(file.file_name().to_string_lossy().ends_with(".corrupt"));
+                quarantined += 1;
+            }
+            assert_eq!(quarantined, 2);
+            tokio::fs::remove_dir_all(root).await.unwrap();
+        });
     }
 
     #[test]
