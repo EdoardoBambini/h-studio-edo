@@ -37,6 +37,10 @@ reuse its cache. The native app owns the engine; no external llama.cpp installat
 is used. Keep this terminal open during development. Editing the frontend updates
 the interface; Rust changes rebuild the core.
 
+Desktop login startup is disabled in `tauri dev`: its interface depends on the
+Vite development server. Unrelated settings changes preserve any existing login
+entry. The headless Linux boot service remains available in development.
+
 For a stable executable built locally, without creating an installer/release:
 
 ```sh

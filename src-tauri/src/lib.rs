@@ -437,6 +437,19 @@ fn runtime_settings_changed(old: &settings::Settings, new: &settings::Settings) 
         || old.amd_vulkan_workaround != new.amd_vulkan_workaround
         || old.effective_profiles() != new.effective_profiles()
 }
+fn login_startup_change(
+    old: &settings::Settings,
+    new: &settings::Settings,
+    development: bool,
+) -> Result<Option<bool>, String> {
+    if old.app_autostart == new.app_autostart && old.runner_autostart == new.runner_autostart {
+        return Ok(None);
+    }
+    if development {
+        return Err("Login startup requires a stable native build; the development UI needs its Vite server. Build with `tauri build --no-bundle` and change login startup from that build".into());
+    }
+    Ok(Some(new.app_autostart || new.runner_autostart))
+}
 fn parse_metrics(text: &str) -> Value {
     let mut values = std::collections::HashMap::new();
     for line in text.lines().filter(|l| !l.starts_with('#')) {
@@ -473,18 +486,20 @@ async fn save_settings(
         Some(result) => result?,
         None => state.settings_snapshot()?,
     };
-    let app_update = app.clone();
-    let enable = settings.app_autostart || settings.runner_autostart;
-    tauri::async_runtime::spawn_blocking(move || {
-        if enable {
-            app_update.autolaunch().enable()
-        } else {
-            app_update.autolaunch().disable()
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("Could not update login startup: {e}"))?;
+    let startup_change = login_startup_change(&previous, &settings, cfg!(debug_assertions))?;
+    if let Some(enable) = startup_change {
+        let app_update = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if enable {
+                app_update.autolaunch().enable()
+            } else {
+                app_update.autolaunch().disable()
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not update login startup: {e}"))?;
+    }
     let mut local = true;
     let result = if let Some(result) = service::forward(
         &state.data_dir,
@@ -501,7 +516,7 @@ async fn save_settings(
             .await
             .map_err(|e| e.to_string())?
     };
-    if result.is_err() {
+    if result.is_err() && startup_change.is_some() {
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _ = if previous.app_autostart || previous.runner_autostart {
@@ -894,6 +909,34 @@ pub fn run() {
 #[cfg(test)]
 mod core_tests {
     use super::*;
+
+    #[test]
+    fn source_profile_saves_preserve_native_login_registration() {
+        let previous = settings::Settings {
+            app_autostart: true,
+            runner_autostart: true,
+            ..settings::Settings::default()
+        };
+        let mut next = previous.clone();
+        next.context_size = 65536;
+        next.runner_before_login = true;
+        assert_eq!(login_startup_change(&previous, &next, true).unwrap(), None);
+        assert_eq!(login_startup_change(&previous, &next, false).unwrap(), None);
+        next.app_autostart = false;
+        let error = login_startup_change(&previous, &next, true).unwrap_err();
+        assert!(error.contains("stable native build"), "{error}");
+        assert_eq!(
+            login_startup_change(&previous, &next, false).unwrap(),
+            Some(true)
+        );
+        next.runner_autostart = false;
+        assert!(login_startup_change(&previous, &next, true).is_err());
+        assert!(login_startup_change(&next, &previous, true).is_err());
+        assert_eq!(
+            login_startup_change(&previous, &next, false).unwrap(),
+            Some(false)
+        );
+    }
 
     #[test]
     fn queued_desktop_start_rechecks_boot_ownership_after_waiting() {

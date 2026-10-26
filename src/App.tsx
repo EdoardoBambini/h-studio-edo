@@ -222,6 +222,9 @@ export default function App() {
     ) || [];
   const nativeReason =
     "Open the desktop app to access local files and the runner.";
+  const loginStartupReason = import.meta.env.DEV
+    ? "Login startup requires a stable local native build. Development mode depends on Vite and cannot start by itself at login. Build with npm run tauri -- build --no-bundle, then open that app to configure startup."
+    : undefined;
   const configReason = !settingsReady
     ? "Settings are loading."
     : busy.settings
@@ -1177,9 +1180,13 @@ export default function App() {
                           appAutostart: !s.appAutostart,
                         }))
                       }
-                      disabled={!native || !!busy.settings}
+                      disabled={
+                        !native || !!loginStartupReason || !!busy.settings
+                      }
                       disabledReason={
-                        !native ? nativeReason : "Settings are being saved."
+                        !native
+                          ? nativeReason
+                          : loginStartupReason || "Settings are being saved."
                       }
                     />
                   </Setting>
@@ -1234,9 +1241,13 @@ export default function App() {
                           runnerAutostart: !s.runnerAutostart,
                         }))
                       }
-                      disabled={!native || !!busy.settings}
+                      disabled={
+                        !native || !!loginStartupReason || !!busy.settings
+                      }
                       disabledReason={
-                        !native ? nativeReason : "Settings are being saved."
+                        !native
+                          ? nativeReason
+                          : loginStartupReason || "Settings are being saved."
                       }
                     />
                   </Setting>

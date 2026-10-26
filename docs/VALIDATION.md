@@ -9,6 +9,8 @@ pinned engine:
 - Rust unit tests for legacy profile migration, alias uniqueness, INI validation,
   unavailable-folder preservation, concurrent settings saves, download safety,
   pagination cursor validation and process ownership.
+- Source-mode settings saves preserve an existing stable login entry; development
+  builds reject changes that would register a Vite-dependent debug executable.
 - A deliberately slow five-second runner shutdown while snapshots and settings
   remain responsive; process transitions do not hold the UI's state locks.
 - Real HTTPS connections: private CA trust required, missing/invalid key returns
