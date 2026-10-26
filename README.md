@@ -26,7 +26,7 @@ The same Rust core and React interface are built natively for each platform.
 
 ## Status
 
-Version **0.1.1** is an initial implementation. The core has passed local Rust
+Version **0.1.2** is an initial implementation. The core has passed local Rust
 checks and real inference with the bundled macOS engine, including model scanning,
 allocated context, live metrics, API-origin restrictions and shutdown. The real
 Hub downloader has been tested with an immutable file, a resumed partial transfer,
