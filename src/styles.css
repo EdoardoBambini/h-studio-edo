@@ -1875,44 +1875,6 @@ select {
   border-radius: 8px;
   flex-shrink: 0;
 }
-.control-hint {
-  display: inline-flex;
-  position: relative;
-  max-width: 100%;
-}
-.control-tooltip {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 80;
-  width: max-content;
-  max-width: 260px;
-  border: 1px solid #4a4a4a;
-  border-radius: 7px;
-  padding: 7px 9px;
-  color: #dedede;
-  background: #252525;
-  box-shadow: 0 5px 15px #0005;
-  font-size: 10px;
-  line-height: 1.6;
-  font-weight: 400;
-  pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.12s;
-}
-.control-hint:hover > .control-tooltip,
-.control-hint:focus > .control-tooltip,
-.control-hint:focus-within > .control-tooltip {
-  opacity: 1;
-  visibility: visible;
-}
-.control-hint:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-  border-radius: 6px;
-}
 .locked-section {
   position: relative;
   min-width: 0;
@@ -2084,11 +2046,6 @@ select {
     font-size: 9px;
   }
 }
-.control-tooltip {
-  left: auto;
-  right: 0;
-  transform: none;
-}
 .locked-section.is-locked {
   min-height: 190px;
 }
@@ -2097,4 +2054,132 @@ select {
 }
 .locked-section.is-locked > .locked-content > .panel {
   min-height: 190px;
+}
+
+/* Overlays are portalled to the document, outside scrolling/clipping panels. */
+.tooltip-trigger {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+.tooltip-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 5px;
+}
+.floating-tooltip {
+  position: fixed;
+  z-index: 1000;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid #4a4a4a;
+  border-radius: 8px;
+  padding: 8px 11px;
+  color: #e0e0e0;
+  background: #292929;
+  box-shadow: 0 6px 22px #0006;
+  font-size: 11px;
+  line-height: 1.6;
+  font-weight: 400;
+}
+.folder-path-hint {
+  flex: 1;
+}
+.model-path-hint {
+  display: flex;
+  width: fit-content;
+  max-width: 260px;
+}
+.model-path-hint .model-path {
+  display: block;
+}
+.select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #434343;
+  border-radius: 8px;
+  background: #1f1f1f;
+  color: #d2d2d2;
+  text-align: left;
+  font-size: 11px;
+  line-height: normal;
+}
+.select-trigger > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.select-trigger > svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  color: #9c9c9c;
+}
+.select-trigger:hover:not(:disabled) {
+  border-color: #666;
+  background: #242424;
+}
+.select-trigger[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+.select-trigger[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+.select-menu {
+  position: fixed;
+  z-index: 950;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid #484848;
+  border-radius: 10px;
+  background: #242424;
+  color: #dedede;
+  box-shadow: 0 10px 35px #0007;
+  scrollbar-width: thin;
+  scrollbar-color: #555 transparent;
+}
+.select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.select-option.active {
+  background: #36303f;
+  color: #f0eafb;
+}
+.select-option.selected {
+  color: #c9baff;
+}
+.select-option[aria-disabled="true"] {
+  color: #777;
+  cursor: not-allowed;
+}
+.select-option > svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }

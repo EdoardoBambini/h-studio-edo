@@ -22,6 +22,7 @@ import {
   Notice,
   PageHeading,
   Panel,
+  Tooltip,
   bytes,
   number,
 } from "./ui";
@@ -70,7 +71,7 @@ export function Discover({
   const [pending, setPending] = useState<Set<string>>(new Set());
   const pendingRef = useRef(new Set<string>());
   const activeDownloads = downloads.filter((job) =>
-    ["queued", "downloading", "verifying"].includes(job.state)
+    ["queued", "downloading", "verifying"].includes(job.state),
   );
   const selected = files?.find((file) => file.name === selectedFile);
   const selectedFit = useMemo(
@@ -78,7 +79,7 @@ export function Discover({
       selected
         ? modelFit(selected, system, settings.contextSize, settings.gpuLayers)
         : null,
-    [selected, system, settings.contextSize, settings.gpuLayers]
+    [selected, system, settings.contextSize, settings.gpuLayers],
   );
 
   useEffect(() => {
@@ -158,10 +159,12 @@ export function Discover({
         setFiles(result);
         const preferred = result.find(
           (file) =>
-            downloadable(file) && !file.isAuxiliary && /Q4_K_M/i.test(file.name)
+            downloadable(file) &&
+            !file.isAuxiliary &&
+            /Q4_K_M/i.test(file.name),
         );
         setSelectedFile(
-          preferred?.name || result.find(downloadable)?.name || ""
+          preferred?.name || result.find(downloadable)?.name || "",
         );
       })
       .catch((error) => {
@@ -175,7 +178,7 @@ export function Discover({
   const runOperation = async (
     key: string,
     operation: () => Promise<unknown>,
-    message: string
+    message: string,
   ) => {
     if (pendingRef.current.has(key)) return;
     pendingRef.current.add(key);
@@ -202,7 +205,7 @@ export function Discover({
         await api.startDownload(repo, file.name, file.revision);
         if (signal && !signal.aborted) closeRepository();
       },
-      "Download started"
+      "Download started",
     );
   };
 
@@ -262,14 +265,14 @@ export function Discover({
                         job.state === "failed"
                           ? "error"
                           : job.state === "completed"
-                          ? "success"
-                          : "neutral"
+                            ? "success"
+                            : "neutral"
                       }
                     >
                       {job.state}
                     </Badge>
                     {["queued", "downloading", "verifying"].includes(
-                      job.state
+                      job.state,
                     ) && (
                       <Button
                         small
@@ -280,7 +283,7 @@ export function Discover({
                           void runOperation(
                             `pause:${job.id}`,
                             () => api.cancelDownload(job.id),
-                            "Download paused; retry resumes the partial file"
+                            "Download paused; retry resumes the partial file",
                           )
                         }
                       >
@@ -296,7 +299,7 @@ export function Discover({
                         job.totalBytes
                           ? Math.min(
                               100,
-                              (job.downloadedBytes / job.totalBytes) * 100
+                              (job.downloadedBytes / job.totalBytes) * 100,
                             )
                           : 0
                       }%`,
@@ -311,8 +314,8 @@ export function Discover({
                     {job.bytesPerSecond
                       ? `${bytes(job.bytesPerSecond)}/s`
                       : job.state === "verifying"
-                      ? "Verifying SHA-256"
-                      : ""}
+                        ? "Verifying SHA-256"
+                        : ""}
                   </span>
                 </div>
                 {job.error && <p className="form-help">{job.error}</p>}
@@ -327,7 +330,7 @@ export function Discover({
                           `retry:${job.id}`,
                           () =>
                             api.startDownload(job.repo, job.file, job.revision),
-                          "Download resumed"
+                          "Download resumed",
                         )
                       }
                     >
@@ -501,7 +504,7 @@ export function Discover({
                     file,
                     system,
                     settings.contextSize,
-                    settings.gpuLayers
+                    settings.gpuLayers,
                   );
                   const quant = quantization(file.name);
                   const unavailable =
@@ -515,7 +518,6 @@ export function Discover({
                       className={`file-option discovery-file ${
                         selectedFile === file.name ? "selected" : ""
                       } ${unavailable ? "unavailable" : ""}`}
-                      title={unavailable || fit.reason}
                     >
                       <input
                         type="radio"
@@ -532,9 +534,13 @@ export function Discover({
                           {quant ? ` · ${quant}` : ""}
                           {unavailable ? ` · ${unavailable}` : ""}
                         </p>
-                        <span className="fit-explanation-trigger">
+                        <Tooltip
+                          content={unavailable || fit.reason}
+                          focusable
+                          className="fit-explanation-trigger"
+                        >
                           <Badge tone={fit.tone}>{fit.label}</Badge>
-                        </span>
+                        </Tooltip>
                       </div>
                     </label>
                   );

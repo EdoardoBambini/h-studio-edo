@@ -1,5 +1,8 @@
-import { useEffect, useRef, useId, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
+import { Tooltip } from "./Tooltip";
+export { Tooltip } from "./Tooltip";
+export { Select } from "./Select";
 export function Button({
   children,
   icon,
@@ -31,7 +34,6 @@ export function Button({
       className={`button ${variant} ${small ? "small" : ""}`}
       onClick={onClick}
       disabled={inactive}
-      title={title}
       aria-busy={busy || undefined}
     >
       {busy ? <span className="spinner" /> : icon ? <Icon name={icon} /> : null}
@@ -40,6 +42,8 @@ export function Button({
   );
   return inactive && reason ? (
     <ControlHint reason={reason}>{button}</ControlHint>
+  ) : title ? (
+    <Tooltip content={title}>{button}</Tooltip>
   ) : (
     button
   );
@@ -345,14 +349,10 @@ export function ControlHint({
   reason: string;
   children: ReactNode;
 }) {
-  const id = useId();
   return (
-    <span className="control-hint" tabIndex={0} aria-describedby={id}>
+    <Tooltip content={reason} focusable className="control-hint">
       {children}
-      <span id={id} role="tooltip" className="control-tooltip">
-        {reason}
-      </span>
-    </span>
+    </Tooltip>
   );
 }
 export function LockedSection({

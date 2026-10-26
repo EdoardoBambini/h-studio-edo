@@ -39,8 +39,134 @@ if [[ $passwd_uid != "$target_uid" || -z $username || $home_directory != /* ]]; 
 fi
 unit_name="llama-deck-${target_uid}.service"
 unit_path="/etc/systemd/system/${unit_name}"
+managed_marker="# Llama Deck managed service; UID=$target_uid"
+lock_directory=/run/llama-deck
+if [[ -L $lock_directory || ( -e $lock_directory && ! -d $lock_directory ) ]]; then
+  echo 'The administrator service lock directory is invalid.' >&2
+  exit 2
+fi
+install -d -o root -g root -m 0700 -- "$lock_directory"
+if [[ $(stat -c %u -- "$lock_directory") != 0 ]]; then
+  echo 'The service lock directory must be owned by root.' >&2
+  exit 2
+fi
+exec 9>"$lock_directory/install-${target_uid}.lock"
+flock -n 9 || { echo 'Another Llama Deck service installation is in progress.' >&2; exit 2; }
+
+managed_unit() {
+  local marker=
+  [[ -f $unit_path && ! -L $unit_path ]] || return 1
+  [[ $(stat -c %u -- "$unit_path") == 0 ]] || return 1
+  IFS= read -r marker < "$unit_path" || true
+  [[ $marker == "$managed_marker" ]]
+}
+if [[ -e $unit_path || -L $unit_path ]]; then
+  if ! managed_unit; then
+    echo 'The existing unit is not a regular root-owned Llama Deck unit; it will not be replaced.' >&2
+    exit 2
+  fi
+fi
+systemctl show --property=Version --value >/dev/null
+fragment=$(systemctl show --property=FragmentPath --value "$unit_name")
+if [[ -n $fragment && $fragment != "$unit_path" ]]; then
+  echo 'A unit with this name is provided by another location; it will not be changed.' >&2
+  exit 2
+fi
+before_enabled=$(systemctl is-enabled "$unit_name" 2>/dev/null || true)
+case "$before_enabled" in
+  enabled|enabled-runtime|disabled|static|indirect|not-found|'') ;;
+  *) echo "Unsupported existing unit state: $before_enabled; no changes were made." >&2; exit 2 ;;
+esac
+before_active=false
+if systemctl is-active --quiet "$unit_name"; then before_active=true; fi
+before_unit=false
+if [[ -f $unit_path ]]; then before_unit=true; fi
+if [[ $before_unit == false && ( $before_active == true || $before_enabled == enabled* ) ]]; then
+  echo 'An active or enabled unit has no managed unit file; repair that unit before changing it.' >&2
+  exit 2
+fi
+if [[ $mode == disable && $before_unit == false ]]; then exit 0; fi
+
+transaction=$(mktemp -d /etc/systemd/system/.llama-deck-change.XXXXXX)
+mutating=false
+rollback() {
+  local failed=false load_state=
+  echo 'Service configuration failed; restoring its previous unit and startup state.' >&2
+  if [[ -e $unit_path || -L $unit_path ]]; then
+    if ! managed_unit; then
+      echo 'The unit changed outside this transaction; refusing to overwrite it during rollback.' >&2
+      return 1
+    fi
+  fi
+  if load_state=$(systemctl show --property=LoadState --value "$unit_name"); then
+    if [[ $load_state != not-found && -n $load_state ]]; then
+      systemctl stop "$unit_name" || failed=true
+    fi
+  else failed=true
+  fi
+  if [[ -f $unit_path ]]; then systemctl disable "$unit_name" || failed=true; fi
+  if [[ $before_unit == true ]]; then
+    if cp -p -- "$transaction/previous.service" "$transaction/restored.service"; then
+      mv -f -- "$transaction/restored.service" "$unit_path" || failed=true
+    else failed=true
+    fi
+  elif [[ -e $unit_path || -L $unit_path ]]; then
+    if managed_unit; then rm -f -- "$unit_path" || failed=true; else failed=true; fi
+  fi
+  systemctl daemon-reload || failed=true
+  case "$before_enabled" in
+    enabled) systemctl enable "$unit_name" || failed=true ;;
+    enabled-runtime) systemctl enable --runtime "$unit_name" || failed=true ;;
+  esac
+  if [[ $before_active == true ]]; then
+    systemctl start "$unit_name" || failed=true
+    systemctl is-active --quiet "$unit_name" || failed=true
+  elif systemctl is-active --quiet "$unit_name"; then failed=true
+  fi
+  if [[ $before_unit == true ]]; then
+    cmp -s -- "$transaction/previous.service" "$unit_path" || failed=true
+  elif [[ -e $unit_path || -L $unit_path ]]; then failed=true
+  fi
+  local restored_enabled=
+  restored_enabled=$(systemctl is-enabled "$unit_name" 2>/dev/null || true)
+  if [[ $before_enabled == not-found || -z $before_enabled ]]; then
+    [[ $restored_enabled == not-found || -z $restored_enabled ]] || failed=true
+  else
+    [[ $restored_enabled == "$before_enabled" ]] || failed=true
+  fi
+  [[ $failed == false ]]
+}
+finish() {
+  local status=$?
+  trap - EXIT HUP INT TERM
+  set +e
+  if [[ $status -ne 0 && $mutating == true ]]; then
+    if rollback; then
+      status=1
+    else
+      echo 'Rollback incomplete. Keep pre-login ownership enabled and inspect the system service before starting a desktop runner.' >&2
+      status=75
+    fi
+  fi
+  rm -rf -- "$transaction"
+  exit "$status"
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [[ $before_unit == true ]]; then cp -p -- "$unit_path" "$transaction/previous.service"; fi
 if [[ $mode == disable ]]; then
+  mutating=true
   systemctl disable --now "$unit_name"
+  if systemctl is-active --quiet "$unit_name"; then
+    echo 'The service remains active after disabling it.' >&2
+    exit 1
+  fi
+  if systemctl is-enabled --quiet "$unit_name"; then
+    echo 'The service remains enabled after disabling it.' >&2
+    exit 1
+  fi
   exit 0
 fi
 executable=$(realpath -e -- "$executable")
@@ -84,9 +210,9 @@ mount_executable=$(unit_word "$executable")
 mount_resources=$(unit_word "$resources")
 mount_data=$(unit_word "$data_directory")
 quoted_home=$(unit_word "HOME=$home_directory")
-temporary=$(mktemp /etc/systemd/system/.llama-deck-unit.XXXXXX)
-trap 'rm -f -- "$temporary"' EXIT
+temporary="$transaction/new.service"
 cat > "$temporary" <<UNIT
+$managed_marker
 [Unit]
 Description=Llama Deck model runner for $username
 After=network-online.target
@@ -110,6 +236,12 @@ ProtectSystem=full
 [Install]
 WantedBy=multi-user.target
 UNIT
-install -o root -g root -m 0644 -- "$temporary" "$unit_path"
+# Stage a complete root-owned file before the atomic replacement. Ordinary
+# mutation failures are returned only after a successful rollback; exit 75 means
+# rollback was incomplete and the desktop must retain service ownership.
+install -o root -g root -m 0644 -- "$temporary" "$transaction/staged.service"
+mutating=true
+mv -f -- "$transaction/staged.service" "$unit_path"
 systemctl daemon-reload
 systemctl enable --now "$unit_name"
+systemctl is-active --quiet "$unit_name"

@@ -22,6 +22,8 @@ import {
   Notice,
   PageHeading,
   Panel,
+  Select,
+  Tooltip,
   Setting,
   StatCard,
   Switch,
@@ -381,7 +383,7 @@ export default function App() {
               key={item.id}
               className={`nav-item ${page === item.id ? "active" : ""}`}
               onClick={() => navigate(item.id)}
-              title={item.label}
+              aria-label={item.label}
               aria-current={page === item.id ? "page" : undefined}
             >
               <Icon name={item.icon} />
@@ -399,7 +401,7 @@ export default function App() {
           <button
             className={`nav-item ${page === "settings" ? "active" : ""}`}
             onClick={() => navigate("settings")}
-            title="Settings"
+            aria-label="Settings"
           >
             <Icon name="settings" />
             <span>Settings</span>
@@ -777,9 +779,15 @@ export default function App() {
                     <div className="folders" style={{ marginBottom: 0 }}>
                       {settings.modelDirectories.length ? (
                         settings.modelDirectories.map((path) => (
-                          <div className="folder-chip" key={path} title={path}>
+                          <div className="folder-chip" key={path}>
                             <Icon name="folder" />
-                            <span>{path}</span>
+                            <Tooltip
+                              content={path}
+                              focusable
+                              className="folder-path-hint"
+                            >
+                              <span>{path}</span>
+                            </Tooltip>
                             <ControlHint
                               reason={
                                 configReason ||
@@ -859,12 +867,15 @@ export default function App() {
                                       <div className="model-title">
                                         {model.name}
                                       </div>
-                                      <div
-                                        className="model-path"
-                                        title={model.path}
+                                      <Tooltip
+                                        content={model.path}
+                                        focusable
+                                        className="model-path-hint"
                                       >
-                                        {model.path}
-                                      </div>
+                                        <span className="model-path">
+                                          {model.path}
+                                        </span>
+                                      </Tooltip>
                                       {matching.length > 0 && (
                                         <div className="profile-aliases">
                                           {matching.map((p) => (
@@ -1257,7 +1268,7 @@ export default function App() {
                           label="Default context"
                           help="Profiles can override this allocation."
                         >
-                          <select
+                          <Select
                             id="default-context"
                             value={settingsDraft.contextSize}
                             onChange={(e) =>
@@ -1274,7 +1285,7 @@ export default function App() {
                                 </option>
                               ),
                             )}
-                          </select>
+                          </Select>
                         </Field>
                         <Field
                           label="GPU layers"

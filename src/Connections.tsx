@@ -14,6 +14,7 @@ import {
   Notice,
   PageHeading,
   Panel,
+  Select,
 } from "./ui";
 type Harness = "opencode" | "pi" | "deepseek" | "curl";
 export function Connections({
@@ -223,7 +224,7 @@ export function Connections({
                           <label htmlFor="example-profile">
                             Example API profile
                           </label>
-                          <select
+                          <Select
                             id="example-profile"
                             value={alias}
                             onChange={(e) => setExampleAlias(e.target.value)}
@@ -233,7 +234,7 @@ export function Connections({
                                 {p.apiAlias}
                               </option>
                             ))}
-                          </select>
+                          </Select>
                         </div>
                       ) : (
                         <p className="section-caption">

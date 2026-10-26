@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "./lib/bridge";
 import type { ModelProfile, ScannedModel, Settings } from "./lib/types";
-import { Button, Field, Modal, Notice, Switch, Setting } from "./ui";
+import { Button, Field, Modal, Notice, Switch, Setting, Select } from "./ui";
 export function newProfile(model: ScannedModel): ModelProfile {
   return {
     id: crypto.randomUUID(),
@@ -208,7 +208,7 @@ export function ProfileEditor({
             label="Reasoning mode"
             help="Auto follows the model template. On and Off request an explicit mode."
           >
-            <select
+            <Select
               id="reasoning-mode"
               value={draft.reasoning}
               onChange={(e) =>
@@ -218,7 +218,7 @@ export function ProfileEditor({
               <option value="auto">Auto</option>
               <option value="on">On</option>
               <option value="off">Off</option>
-            </select>
+            </Select>
           </Field>
           {numeric(
             "reasoningBudget",
@@ -296,7 +296,7 @@ export function ProfileEditor({
               label="Flash attention"
               help="DFlash inherits On; other profiles inherit the runtime default."
             >
-              <select
+              <Select
                 id="flash-attention"
                 value={draft.flashAttention ?? ""}
                 onChange={(e) =>
@@ -310,13 +310,13 @@ export function ProfileEditor({
                 <option value="auto">Auto</option>
                 <option value="on">On</option>
                 <option value="off">Off</option>
-              </select>
+              </Select>
             </Field>
             <Field
               label="Memory fitting"
               help="Off preserves the requested allocation. On allows the runtime to fit available memory."
             >
-              <select
+              <Select
                 id="memory-fitting"
                 value={draft.fit ?? ""}
                 onChange={(e) =>
@@ -326,7 +326,7 @@ export function ProfileEditor({
                 <option value="">Inherit default</option>
                 <option value="on">On</option>
                 <option value="off">Off</option>
-              </select>
+              </Select>
             </Field>
           </div>
           <Field
@@ -384,7 +384,7 @@ export function ProfileEditor({
           {draft.draft && (
             <div style={{ marginTop: 18 }}>
               <Field label="Draft method">
-                <select
+                <Select
                   id="draft-method"
                   value={draft.draft.specType}
                   onChange={(e) =>
@@ -398,7 +398,7 @@ export function ProfileEditor({
                 >
                   <option value="draft-dflash">DFlash</option>
                   <option value="draft-simple">Draft model</option>
-                </select>
+                </Select>
               </Field>
               <Field
                 label="Draft GGUF"
@@ -428,7 +428,7 @@ export function ProfileEditor({
               </Field>
               {library.filter((m) => m.isAuxiliary).length > 0 && (
                 <Field label="From scanned files">
-                  <select
+                  <Select
                     id="from-scanned-files"
                     value={
                       library.some((m) => m.path === draft.draft?.modelPath)
@@ -451,7 +451,7 @@ export function ProfileEditor({
                           {m.name}
                         </option>
                       ))}
-                  </select>
+                  </Select>
                 </Field>
               )}
               <div className="two-col-fields">
@@ -472,7 +472,7 @@ export function ProfileEditor({
                   />
                 </Field>
                 <Field label="Draft sampling">
-                  <select
+                  <Select
                     id="draft-sampling"
                     value={draft.draft.sampling}
                     onChange={(e) =>
@@ -484,7 +484,7 @@ export function ProfileEditor({
                   >
                     <option value="greedy">Greedy</option>
                     <option value="probabilistic">Probabilistic</option>
-                  </select>
+                  </Select>
                 </Field>
                 <Field label="Draft GPU layers">
                   <input

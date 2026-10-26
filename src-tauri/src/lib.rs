@@ -193,6 +193,9 @@ impl CoreState {
                 "Stop the runner before changing exposed profiles or runtime settings".into(),
             );
         }
+        if next.runner_before_login && !previous.runner_before_login && self.is_runner_running() {
+            return Err("Stop the desktop runner before enabling the system service".into());
+        }
         settings::save(&self.data_dir.join("settings.json"), &next)?;
         *self
             .settings

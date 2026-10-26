@@ -5,7 +5,7 @@
 Locally verified on macOS arm64, using isolated test settings and the bundled
 pinned engine:
 
-- TypeScript check, 12 frontend unit tests and production Vite build.
+- TypeScript check, 17 frontend unit tests and production Vite build.
 - Rust unit tests for legacy profile migration, alias uniqueness, INI validation,
   unavailable-folder preservation, concurrent settings saves, download safety,
   pagination cursor validation and process ownership.
@@ -33,6 +33,12 @@ pinned engine:
   settings save, live search rejects stale results, load-more appends results,
   auxiliary downloads remain usable, and compact views have no horizontal overflow
   or JavaScript errors. These are explicit test fixtures, not production fake data.
+- Eleven sandboxed installer scenarios verify rollback after partial failures,
+  previous active/enabled state restoration, foreign-unit rejection and incomplete
+  rollback reporting. The harness refuses root and never changes OS services.
+- Portalled tooltips remain visible beyond card clipping and flip/shift at window
+  edges. Themed selectors pass keyboard, outside-click and modal Escape checks;
+  numeric fields preserve decimal input and keyboard stepping.
 - Rust formatting and `cargo clippy --all-targets -- -D warnings`.
 
 `npm run test:runtime` runs both opt-in native inference tests after fetching the

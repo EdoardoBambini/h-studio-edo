@@ -40,6 +40,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+      - name: Verify service installer rollback without administrator access
+        if: runner.os == 'Linux'
+        run: python3 scripts/tests/test-system-service-helper.py
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         timeout-minutes: 12
