@@ -78,6 +78,13 @@ service diagnostic mode is not a separate running state or a reason to block Sta
 Closing to the tray hides the GUI, while **Quit Llama Deck** stops the runner and
 exits. See [Linux setup](LINUX_SOURCE.md).
 
+The tray's runner action uses that same control path. Its label changes between
+Start, Starting, Stop and Stopping, and transitions disable the action. An icon
+badge is green when ready, amber during transitions and red for an active error;
+a stopped runner has no badge. Native polling uses a lightweight private status
+request and continues independently of the webview, without scanning model files
+or collecting a full telemetry snapshot.
+
 Model search, metadata inspection, file scanning and downloads belong to the
 desktop app. A service-backed snapshot combines the runner's telemetry with the
 desktop's library and download jobs. Stopping inference does not cancel a model

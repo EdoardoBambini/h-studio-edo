@@ -577,6 +577,14 @@ mod unix {
                 snapshot["runner"]["active"] = json!(true);
                 Ok(snapshot)
             }
+            "get_runner_status" => {
+                let mut status = state.runner_status().await;
+                if status.phase == crate::tray::Phase::Stopped {
+                    status.phase = crate::tray::Phase::Starting;
+                }
+                status.active = true;
+                serde_json::to_value(status).map_err(|error| error.to_string())
+            }
             "scan_models" => serde_json::to_value(blocking(move || state.scan()).await?)
                 .map_err(|e| e.to_string()),
             "start_runner" => {

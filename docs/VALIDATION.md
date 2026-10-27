@@ -98,6 +98,10 @@ Source builds, public certificate copies, diagnostic notes and screenshots remai
   startup switches, startup-registration guards, partial failure reconciliation,
   stopped-service restart and compact layouts. No real user's OS startup or
   service configuration was modified for these tests.
+- Tray unit tests verify transition labels/disabled actions, active-error Stop
+  availability, badge colors and preservation/restoration of the original icon.
+  The real headless test verifies its lightweight ready/active status. Native tray
+  rendering/menu behavior still needs desktop-environment testing on each OS.
 
 ## Platform and deployment limits
 

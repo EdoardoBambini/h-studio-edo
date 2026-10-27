@@ -6,6 +6,7 @@ pub mod remote;
 mod runner;
 pub mod service;
 pub mod settings;
+mod tray;
 
 use downloads::{DownloadJob, Downloads};
 use library::LocalModel;
@@ -38,6 +39,7 @@ pub struct CoreState {
     gui_save_gate: Arc<tokio::sync::Mutex<()>>,
     gui_exit_state: Arc<std::sync::atomic::AtomicU8>,
     gui_launch_start_pending: Arc<std::sync::atomic::AtomicBool>,
+    gui_runner_action: Arc<std::sync::atomic::AtomicU8>,
 }
 impl CoreState {
     pub fn new(data_dir: PathBuf, resources: PathBuf) -> Result<Self, String> {
@@ -82,6 +84,7 @@ impl CoreState {
             gui_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             gui_exit_state: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             gui_launch_start_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            gui_runner_action: Arc::new(std::sync::atomic::AtomicU8::new(0)),
         })
     }
     pub fn settings_snapshot(&self) -> Result<settings::Settings, String> {
@@ -128,6 +131,56 @@ impl CoreState {
     }
     pub fn is_runner_running(&self) -> bool {
         self.runner.lock().map(|mut r| r.running()).unwrap_or(false)
+    }
+    pub(crate) async fn runner_status(&self) -> tray::Status {
+        use tray::{Phase, Status};
+        let transition = self
+            .runner_transition
+            .load(std::sync::atomic::Ordering::Acquire);
+        if transition != 0 {
+            return Status {
+                active: true,
+                phase: if transition == 1 {
+                    Phase::Starting
+                } else {
+                    Phase::Stopping
+                },
+            };
+        }
+        let (active, endpoint, error) = match self.runner.lock() {
+            Ok(mut runner) => (
+                runner.running(),
+                runner.endpoint.clone(),
+                runner.last_error.is_some(),
+            ),
+            Err(_) => {
+                return Status {
+                    active: false,
+                    phase: Phase::Error,
+                }
+            }
+        };
+        let phase = if active {
+            match endpoint {
+                Some(endpoint) => match self
+                    .client
+                    .get(format!("{endpoint}/health"))
+                    .timeout(Duration::from_secs(1))
+                    .send()
+                    .await
+                {
+                    Ok(response) if response.status().is_success() => Phase::Ready,
+                    Ok(response) if response.status().as_u16() != 503 => Phase::Error,
+                    _ => Phase::Starting,
+                },
+                None => Phase::Starting,
+            }
+        } else if error {
+            Phase::Error
+        } else {
+            Phase::Stopped
+        };
+        Status { active, phase }
     }
     pub fn start_runner(&self) -> Result<(), String> {
         self.start_runner_checked(|_| Ok(()))
@@ -699,28 +752,58 @@ async fn choose_gguf_file(app: tauri::AppHandle) -> Result<Option<String>, Strin
 }
 #[tauri::command]
 async fn start_runner(state: State<'_, CoreState>) -> Result<(), String> {
-    let state = state.inner().clone();
-    state
-        .gui_launch_start_pending
-        .store(false, std::sync::atomic::Ordering::Release);
-    let _operation = state.gui_save_gate.lock().await;
-    if state
-        .gui_exit_state
-        .load(std::sync::atomic::Ordering::Acquire)
-        != 0
-    {
-        return Err("Llama Deck is stopping the runner before quitting".into());
-    }
-    service::start(state.clone()).await
+    change_runner(state.inner().clone(), true).await
 }
 #[tauri::command]
 async fn stop_runner(state: State<'_, CoreState>) -> Result<(), String> {
-    let state = state.inner().clone();
+    change_runner(state.inner().clone(), false).await
+}
+async fn change_runner(state: CoreState, start: bool) -> Result<(), String> {
     state
         .gui_launch_start_pending
         .store(false, std::sync::atomic::Ordering::Release);
+    let _action = RunnerAction::begin(&state, start)?;
     let _operation = state.gui_save_gate.lock().await;
-    stop_owned_runner(state.clone()).await
+    execute_runner_action(&state, start).await
+}
+async fn run_runner_action(state: &CoreState, start: bool) -> Result<(), String> {
+    let _action = RunnerAction::begin(state, start)?;
+    execute_runner_action(state, start).await
+}
+struct RunnerAction(Arc<std::sync::atomic::AtomicU8>);
+impl RunnerAction {
+    fn begin(state: &CoreState, start: bool) -> Result<Self, String> {
+        state
+            .gui_runner_action
+            .compare_exchange(
+                0,
+                if start { 1 } else { 2 },
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .map_err(|_| "A runner operation is already in progress")?;
+        Ok(Self(state.gui_runner_action.clone()))
+    }
+}
+impl Drop for RunnerAction {
+    fn drop(&mut self) {
+        self.0.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+async fn execute_runner_action(state: &CoreState, start: bool) -> Result<(), String> {
+    if start
+        && state
+            .gui_exit_state
+            .load(std::sync::atomic::Ordering::Acquire)
+            != 0
+    {
+        return Err("Llama Deck is stopping the runner before quitting".into());
+    }
+    if start {
+        service::start(state.clone()).await
+    } else {
+        stop_owned_runner(state.clone()).await
+    }
 }
 #[tauri::command]
 async fn get_remote_access(state: State<'_, CoreState>) -> Result<remote::RemoteStatus, String> {
@@ -969,57 +1052,18 @@ pub fn run() {
                             .load(std::sync::atomic::Ordering::Acquire)
                             == 0
                     {
-                        if let Err(error) = service::start(startup_state.clone()).await {
+                        if let Err(error) = run_runner_action(&startup_state, true).await {
                             startup_state.log("error", error);
                         }
                     }
                 }
             });
-            let show =
-                tauri::menu::MenuItem::with_id(app, "show", "Open Llama Deck", true, None::<&str>)?;
-            let quit =
-                tauri::menu::MenuItem::with_id(app, "quit", "Quit Llama Deck", true, None::<&str>)?;
-            let menu = tauri::menu::Menu::with_items(app, &[&show, &quit])?;
-            let mut tray = tauri::tray::TrayIconBuilder::new()
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .tooltip("Llama Deck")
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
-                    "quit" => {
-                        request_app_quit(app.clone());
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if matches!(
-                        event,
-                        tauri::tray::TrayIconEvent::Click {
-                            button: tauri::tray::MouseButton::Left,
-                            button_state: tauri::tray::MouseButtonState::Up,
-                            ..
-                        }
-                    ) {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
-                });
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
-            }
-            let tray_ok = match tray.build(app) {
-                Ok(_) => true,
-                Err(e) => {
-                    app.state::<CoreState>().log(
+            let tray_ok = match tray::install(app, state.clone()) {
+                Ok(()) => true,
+                Err(error) => {
+                    state.log(
                         "warning",
-                        format!("Tray unavailable; window will remain visible: {e}"),
+                        format!("Tray unavailable; window will remain visible: {error}"),
                     );
                     false
                 }

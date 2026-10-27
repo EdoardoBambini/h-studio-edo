@@ -165,6 +165,9 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         .unwrap();
     let base = format!("http://127.0.0.1:{port}");
     ready(&client, &base, &data).await;
+    let tray_status: Value = control(&data, "get_runner_status", json!({})).await;
+    assert_eq!(tray_status["active"], true);
+    assert_eq!(tray_status["phase"], "ready");
     let saved: Settings = control(&data, "get_settings", json!({})).await;
     assert_eq!(saved.model_profiles.len(), 2);
     let scanned: Value = control(&data, "scan_models", json!({})).await;
