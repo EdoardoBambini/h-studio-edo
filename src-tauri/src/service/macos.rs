@@ -450,6 +450,12 @@ fn stage_runtime(
                 && existing_stamp.as_ref() == Some(&stamp)
                 && target.join("llama-deck").is_file()
                 && target.join("resources/runtimes/llama-server").is_file()
+                && target
+                    .join("resources/runtimes/runtime-manifest.json")
+                    .is_file()
+                && files
+                    .keys()
+                    .all(|name| target.join("resources/runtimes").join(name).is_file())
             {
                 return Ok((current.join("llama-deck"), current.join("resources")));
             }
@@ -687,6 +693,25 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
             "Stop the runner from Llama Deck's tray menu before repairing its service installation"
                 .into(),
         );
+    }
+    if existing.installed
+        && !state
+            .gui_service_uncertain
+            .load(std::sync::atomic::Ordering::Acquire)
+        && activation_ready()
+        && launchd_description().await.is_some()
+    {
+        // Missing private runtime files are the user's own data. Repair those
+        // without rewriting an already valid root-owned launchd registration.
+        let worker = state.clone();
+        tokio::task::spawn_blocking(move || persistent_paths(&worker))
+            .await
+            .map_err(|error| error.to_string())??;
+        let repaired = system_status(&state.data_dir).await;
+        if repaired.control_ready {
+            reconcile(&state, repaired.enabled).await?;
+            return Ok(repaired);
+        }
     }
     // Loading a repaired job must never start inference as an installation side
     // effect. Restore its boot preference after launchd's initial boot check.
@@ -1086,6 +1111,12 @@ mod tests {
             fs::canonicalize(first.parent().unwrap()).unwrap(),
             generation,
             "unchanged builds reuse the verified runtime copy"
+        );
+        fs::remove_file(resources.join("runtimes/runtime-manifest.json")).unwrap();
+        stage_runtime(&data, &executable, &runtime).unwrap();
+        assert!(
+            resources.join("runtimes/runtime-manifest.json").is_file(),
+            "missing private runtime files can be restored without reinstalling the OS job"
         );
         fs::write(&executable, b"second changed app binary").unwrap();
         stage_runtime(&data, &executable, &runtime).unwrap();
