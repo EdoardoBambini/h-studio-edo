@@ -24,8 +24,8 @@ pinned engine:
 - Actual native headless executable with DISPLAY/WAYLAND unset: two API aliases
   initially unloaded, real requests load and swap profiles, a 4,096-token profile
   override is observed, same-process settings/scan/snapshot control works,
-  explicit Stop stays stopped, an unexpectedly terminated runner is restarted,
-  and daemon SIGTERM releases the API port and private socket.
+  explicit Stop terminates the headless process and releases the API port and
+  private socket, and repeated Start/Stop uses the same configured runner.
 - Real CPU inference through CoreState, context allocation, token usage, metrics,
   origin restriction and owned-process cleanup.
 - Live Hugging Face pagination returns 48 repositories on two pages. The pinned
@@ -35,7 +35,7 @@ pinned engine:
   settings save, live search rejects stale results, load-more appends results,
   auxiliary downloads remain usable, and compact views have no horizontal overflow
   or JavaScript errors. These are explicit test fixtures, not production fake data.
-- Eleven sandboxed installer scenarios verify rollback after partial failures,
+- Thirty-five sandboxed installer scenarios verify rollback after partial failures,
   previous active/enabled state restoration, foreign-unit rejection and incomplete
   rollback reporting. The harness refuses root and never changes OS services.
 - Portalled tooltips remain visible beyond card clipping and flip/shift at window
@@ -74,9 +74,30 @@ store as a side effect of testing.
   checks and stale-result suppression; profile creation from either table;
   guided context/sampling and the single read-only Model default mode;
   exact field/ID clipboard contents in client setup;
-  desktop and500px layouts without overflow or JavaScript errors.
+  desktop and 500px layouts without overflow or JavaScript errors.
+- Startup fixtures verify immediate boot configuration without implicit Start/Stop,
+  all four dependent options on and locked while boot startup is enabled, preserved
+  unrelated drafts, service-authorization failure recovery, and usable Start/Stop
+  controls after a stopped daemon leaves stale diagnostic service mode.
 
 Source builds, public certificate copies, diagnostic notes and screenshots remain ignored under `artifacts/`.
+
+## Unified runner lifecycle — 27 October 2026
+
+- The real headless executable replies to Stop, terminates successfully, and
+  releases its engine, API port, control socket and ownership lock. A new process
+  starts and infers with the unchanged saved settings. Repeated Start is idempotent.
+- Start/Stop and boot enable/disable are independent operations. The sandboxed
+  installer matrix covers active/inactive and enabled/disabled states, fixed-unit
+  ownership, bounded systemd failures and complete/incomplete rollback.
+- Boot startup defaults off. Enabling it persists all four dependent startup
+  values; disabling it permits normal editing without starting inference.
+- Desktop-owned download jobs and file state survive inference Stop and remain
+  visible alongside service-owned runner telemetry.
+- Browser fixtures cover immediate boot changes with dirty drafts, forced/locked
+  startup switches, startup-registration guards, partial failure reconciliation,
+  stopped-service restart and compact layouts. No real user's OS startup or
+  service configuration was modified for these tests.
 
 ## Platform and deployment limits
 

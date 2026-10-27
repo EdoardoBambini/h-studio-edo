@@ -4,7 +4,7 @@ set -euo pipefail
 # Called through pkexec by the desktop application. The runner always uses the
 # requesting normal account; no model or application binary runs as root.
 if [[ $# -ne 5 ]]; then
-  echo 'Expected enable|disable, numeric UID, executable, resources and data directory.' >&2
+  echo 'Expected enable|disable|start|stop, numeric UID, executable, resources and data directory.' >&2
   exit 2
 fi
 mode=$1
@@ -21,7 +21,7 @@ if [[ -z $requesting_uid || $requesting_uid != "$target_uid" ]]; then
   echo 'The service account must match the authenticated requesting user.' >&2
   exit 2
 fi
-if [[ $mode != enable && $mode != disable ]]; then
+if [[ $mode != enable && $mode != disable && $mode != start && $mode != stop ]]; then
   echo 'Invalid service operation.' >&2
   exit 2
 fi
@@ -66,26 +66,47 @@ if [[ -e $unit_path || -L $unit_path ]]; then
     exit 2
   fi
 fi
-systemctl show --property=Version --value >/dev/null
-fragment=$(systemctl show --property=FragmentPath --value "$unit_name")
+# Bound all systemd calls, including rollback. The service itself has a shorter
+# shutdown limit, so a stalled system manager cannot hang the privilege helper.
+systemctl_safe() {
+  timeout --signal=TERM --kill-after=5s 45s systemctl "$@"
+}
+enabled_state() {
+  local state= status=0
+  state=$(systemctl_safe is-enabled "$unit_name" 2>/dev/null) || status=$?
+  case "$status" in
+    0|1|3|4) printf '%s' "$state" ;;
+    *) echo 'Unable to read the managed service startup state.' >&2; return 1 ;;
+  esac
+}
+active_state() {
+  local status=0
+  systemctl_safe is-active --quiet "$unit_name" || status=$?
+  case "$status" in
+    0) printf true ;;
+    3|4) printf false ;;
+    *) echo 'Unable to read the managed service runtime state.' >&2; return 1 ;;
+  esac
+}
+systemctl_safe show --property=Version --value >/dev/null
+fragment=$(systemctl_safe show --property=FragmentPath --value "$unit_name")
 if [[ -n $fragment && $fragment != "$unit_path" ]]; then
   echo 'A unit with this name is provided by another location; it will not be changed.' >&2
   exit 2
 fi
-before_enabled=$(systemctl is-enabled "$unit_name" 2>/dev/null || true)
+before_enabled=$(enabled_state)
 case "$before_enabled" in
   enabled|enabled-runtime|disabled|static|indirect|not-found|'') ;;
   *) echo "Unsupported existing unit state: $before_enabled; no changes were made." >&2; exit 2 ;;
 esac
-before_active=false
-if systemctl is-active --quiet "$unit_name"; then before_active=true; fi
+before_active=$(active_state)
 before_unit=false
 if [[ -f $unit_path ]]; then before_unit=true; fi
 if [[ $before_unit == false && ( $before_active == true || $before_enabled == enabled* ) ]]; then
   echo 'An active or enabled unit has no managed unit file; repair that unit before changing it.' >&2
   exit 2
 fi
-if [[ $mode == disable && $before_unit == false ]]; then exit 0; fi
+if [[ ( $mode == disable || $mode == stop ) && $before_unit == false ]]; then exit 0; fi
 
 transaction=$(mktemp -d /etc/systemd/system/.llama-deck-change.XXXXXX)
 mutating=false
@@ -98,13 +119,13 @@ rollback() {
       return 1
     fi
   fi
-  if load_state=$(systemctl show --property=LoadState --value "$unit_name"); then
+  if load_state=$(systemctl_safe show --property=LoadState --value "$unit_name"); then
     if [[ $load_state != not-found && -n $load_state ]]; then
-      systemctl stop "$unit_name" || failed=true
+      systemctl_safe stop "$unit_name" || failed=true
     fi
   else failed=true
   fi
-  if [[ -f $unit_path ]]; then systemctl disable "$unit_name" || failed=true; fi
+  if [[ -f $unit_path ]]; then systemctl_safe disable "$unit_name" || failed=true; fi
   if [[ $before_unit == true ]]; then
     if cp -p -- "$transaction/previous.service" "$transaction/restored.service"; then
       mv -f -- "$transaction/restored.service" "$unit_path" || failed=true
@@ -113,22 +134,25 @@ rollback() {
   elif [[ -e $unit_path || -L $unit_path ]]; then
     if managed_unit; then rm -f -- "$unit_path" || failed=true; else failed=true; fi
   fi
-  systemctl daemon-reload || failed=true
+  systemctl_safe daemon-reload || failed=true
   case "$before_enabled" in
-    enabled) systemctl enable "$unit_name" || failed=true ;;
-    enabled-runtime) systemctl enable --runtime "$unit_name" || failed=true ;;
+    enabled) systemctl_safe enable "$unit_name" || failed=true ;;
+    enabled-runtime) systemctl_safe enable --runtime "$unit_name" || failed=true ;;
   esac
   if [[ $before_active == true ]]; then
-    systemctl start "$unit_name" || failed=true
-    systemctl is-active --quiet "$unit_name" || failed=true
-  elif systemctl is-active --quiet "$unit_name"; then failed=true
+    systemctl_safe start "$unit_name" || failed=true
+  fi
+  local restored_active=
+  if restored_active=$(active_state); then
+    [[ $restored_active == "$before_active" ]] || failed=true
+  else failed=true
   fi
   if [[ $before_unit == true ]]; then
     cmp -s -- "$transaction/previous.service" "$unit_path" || failed=true
   elif [[ -e $unit_path || -L $unit_path ]]; then failed=true
   fi
   local restored_enabled=
-  restored_enabled=$(systemctl is-enabled "$unit_name" 2>/dev/null || true)
+  restored_enabled=$(enabled_state) || failed=true
   if [[ $before_enabled == not-found || -z $before_enabled ]]; then
     [[ $restored_enabled == not-found || -z $restored_enabled ]] || failed=true
   else
@@ -144,7 +168,7 @@ finish() {
     if rollback; then
       status=1
     else
-      echo 'Rollback incomplete. Keep pre-login ownership enabled and inspect the system service before starting a desktop runner.' >&2
+      echo 'Rollback incomplete. The app must refresh the managed service state before another operation.' >&2
       status=75
     fi
   fi
@@ -158,13 +182,30 @@ trap 'exit 143' TERM
 if [[ $before_unit == true ]]; then cp -p -- "$unit_path" "$transaction/previous.service"; fi
 if [[ $mode == disable ]]; then
   mutating=true
-  systemctl disable --now "$unit_name"
-  if systemctl is-active --quiet "$unit_name"; then
-    echo 'The service remains active after disabling it.' >&2
+  systemctl_safe disable "$unit_name"
+  after_enabled=$(enabled_state)
+  case "$after_enabled" in
+    disabled|static|indirect) ;;
+    *) echo 'The service remains enabled after disabling it.' >&2; exit 1 ;;
+  esac
+  after_active=$(active_state)
+  if [[ $after_active != "$before_active" ]]; then
+    echo 'Changing boot startup unexpectedly changed the running service.' >&2
     exit 1
   fi
-  if systemctl is-enabled --quiet "$unit_name"; then
-    echo 'The service remains enabled after disabling it.' >&2
+  exit 0
+fi
+if [[ $mode == stop ]]; then
+  mutating=true
+  systemctl_safe stop "$unit_name"
+  after_active=$(active_state)
+  if [[ $after_active == true ]]; then
+    echo 'The service remains active after stopping it.' >&2
+    exit 1
+  fi
+  after_enabled=$(enabled_state)
+  if [[ $after_enabled != "$before_enabled" ]]; then
+    echo 'Stopping the service unexpectedly changed its boot startup.' >&2
     exit 1
   fi
   exit 0
@@ -226,6 +267,7 @@ Environment=$quoted_home
 ExecStart=$quoted_executable --headless --data-dir $quoted_data --resources $quoted_resources
 Restart=on-failure
 RestartSec=3
+TimeoutStartSec=30
 TimeoutStopSec=15
 KillMode=control-group
 UMask=0077
@@ -242,6 +284,29 @@ UNIT
 install -o root -g root -m 0644 -- "$temporary" "$transaction/staged.service"
 mutating=true
 mv -f -- "$transaction/staged.service" "$unit_path"
-systemctl daemon-reload
-systemctl enable --now "$unit_name"
-systemctl is-active --quiet "$unit_name"
+systemctl_safe daemon-reload
+if [[ $mode == enable ]]; then
+  systemctl_safe enable "$unit_name"
+  systemctl_safe is-enabled --quiet "$unit_name"
+  after_active=$(active_state)
+  if [[ $after_active != "$before_active" ]]; then
+    echo 'Changing boot startup unexpectedly changed the running service.' >&2
+    exit 1
+  fi
+else
+  # Starting the runner never changes whether it starts at boot. This also
+  # creates a first-use unit for users who have not enabled pre-login startup.
+  systemctl_safe start "$unit_name"
+  after_active=$(active_state)
+  if [[ $after_active != true ]]; then
+    echo 'The service exited before startup completed.' >&2
+    exit 1
+  fi
+  after_enabled=$(enabled_state)
+  expected_enabled=$before_enabled
+  if [[ $before_unit == false ]]; then expected_enabled=disabled; fi
+  if [[ $after_enabled != "$expected_enabled" ]]; then
+    echo 'Starting the service unexpectedly changed its boot startup.' >&2
+    exit 1
+  fi
+fi

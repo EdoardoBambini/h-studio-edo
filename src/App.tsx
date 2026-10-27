@@ -54,6 +54,12 @@ const NAV: { id: Page; label: string; icon: IconName }[] = [
   { id: "sessions", label: "Activity", icon: "activity" },
   { id: "connections", label: "Connections", icon: "plug" },
 ];
+const STARTUP_FIELDS = [
+  "appAutostart",
+  "startMinimized",
+  "runnerAutostart",
+  "closeToTray",
+] as const;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function normalizedSettings(value: Settings): Settings {
   return {
@@ -150,6 +156,7 @@ export default function App() {
     incoming: Settings,
     reset = false,
     submitted?: Settings,
+    forceStartupValues = false,
   ) => {
     const saved = normalizedSettings(incoming);
     const previous = settingsRef.current;
@@ -168,8 +175,12 @@ export default function App() {
       const dirty = Object.fromEntries(
         Object.entries(draft).filter(
           ([key, value]) =>
+            !(
+              forceStartupValues &&
+              STARTUP_FIELDS.includes(key as (typeof STARTUP_FIELDS)[number])
+            ) &&
             JSON.stringify(value) !==
-            JSON.stringify((submitted || previous)[key as keyof Settings]),
+              JSON.stringify((submitted || previous)[key as keyof Settings]),
         ),
       );
       return { ...saved, ...dirty };
@@ -207,7 +218,7 @@ export default function App() {
     if (pending.current.has(key)) return;
     if (key === "settings" && pending.current.has("service")) {
       notify(
-        "Wait for the system service operation to finish before saving settings.",
+        "Wait for the boot startup update to finish before saving settings.",
         true,
       );
       return;
@@ -245,7 +256,9 @@ export default function App() {
     }
   };
   const runner = snapshot?.runner;
-  const running = ["running", "ready"].includes(runner?.state || "");
+  const readyState = ["running", "ready"].includes(runner?.state || "");
+  const running = runner?.active ?? readyState;
+  const runnerReady = running && readyState;
   const transitioning = ["starting", "loading", "stopping"].includes(
     runner?.state || "",
   );
@@ -272,6 +285,10 @@ export default function App() {
   const loginStartupReason = import.meta.env.DEV
     ? "Login startup requires a stable local native build. Development mode depends on Vite and cannot start by itself at login. Build with npm run tauri -- build --no-bundle, then open that app to configure startup."
     : undefined;
+  const bootLoginStartupReason =
+    import.meta.env.DEV && !settings.runnerBeforeLogin && !settings.appAutostart
+      ? "Configure desktop startup from a locally built native app. Development mode cannot register itself at login."
+      : undefined;
   const configReason = !settingsReady
     ? "Settings are loading."
     : busy.settings
@@ -297,7 +314,7 @@ export default function App() {
     if (pending.current.has("settings")) return;
     if (pending.current.has("service")) {
       setSettingsSaveError(
-        "Wait for the system service operation to finish before saving settings.",
+        "Wait for the boot startup update to finish before saving settings.",
       );
       return;
     }
@@ -383,7 +400,7 @@ export default function App() {
       disabledReason={
         transitioning
           ? "The runner is changing state."
-          : "The system service is changing."
+          : "The boot startup setting is changing."
       }
       onClick={() =>
         void action("runner", () => api.stopRunner(), "Runner stopped.")
@@ -395,10 +412,10 @@ export default function App() {
   const lockProps = {
     locked: runtimeLocked,
     title: busy.service
-      ? "System service is changing"
+      ? "Boot startup is changing"
       : "Runner configuration is locked",
     reason: busy.service
-      ? "Wait for the system service operation to finish. Other app sections remain available."
+      ? "Wait for the boot startup update to finish. Other app sections remain available."
       : "Stop the runner before changing model files, API profiles or inference settings.",
     action: busy.service ? undefined : unlock,
   };
@@ -609,9 +626,9 @@ export default function App() {
             </strong>
           </div>
           <div className="topbar-right">
-            <div className={`connection-pill ${running ? "" : "offline"}`}>
-              <span className={`dot ${running ? "" : "gray"}`} />
-              {running ? "Runner online" : runnerState}
+            <div className={`connection-pill ${runnerReady ? "" : "offline"}`}>
+              <span className={`dot ${runnerReady ? "" : "gray"}`} />
+              {runnerReady ? "Runner online" : runnerState}
             </div>
             <ControlHint
               reason={native ? "Refresh runtime status" : nativeReason}
@@ -668,7 +685,7 @@ export default function App() {
                       : transitioning
                         ? "The runner is changing state."
                         : busy.service
-                          ? "The system service is changing."
+                          ? "The boot startup setting is changing."
                           : "Wait for the settings operation to finish."
                   }
                   onClick={runnerAction}
@@ -729,13 +746,24 @@ export default function App() {
                     icon="layers"
                     className="runner-panel"
                     action={
-                      <Badge tone={running ? "success" : "neutral"}>
-                        <span className={`dot ${running ? "" : "gray"}`} />
+                      <Badge
+                        tone={
+                          runner?.state === "error"
+                            ? "warning"
+                            : runnerReady
+                              ? "success"
+                              : "neutral"
+                        }
+                      >
+                        <span className={`dot ${runnerReady ? "" : "gray"}`} />
                         {runnerState}
                       </Badge>
                     }
                   >
                     <div className="panel-body">
+                      {runner?.error && (
+                        <Notice tone="warning">{runner.error}</Notice>
+                      )}
                       <div className="runner-summary">
                         <div className="runner-model-icon">
                           <Icon name="layers" />
@@ -769,12 +797,20 @@ export default function App() {
                       </dl>
                       <div className="runner-footer">
                         <span
-                          className={`status-inline ${running ? "success" : ""}`}
+                          className={`status-inline ${
+                            runnerReady ? "success" : ""
+                          }`}
                         >
-                          <span className={`dot ${running ? "" : "gray"}`} />
-                          {running
-                            ? `Listening${runner?.pid ? ` · PID ${runner.pid}` : ""}`
-                            : "Stopped"}
+                          <span
+                            className={`dot ${runnerReady ? "" : "gray"}`}
+                          />
+                          {runnerReady
+                            ? `Listening${
+                                runner?.pid ? ` · PID ${runner.pid}` : ""
+                              }`
+                            : running
+                              ? runnerState
+                              : "Stopped"}
                         </span>
                         <Button
                           small
@@ -848,7 +884,9 @@ export default function App() {
                           }
                           right={
                             snapshot
-                              ? `${bytes(snapshot.system.memoryUsedBytes)} / ${bytes(snapshot.system.memoryTotalBytes)}`
+                              ? `${bytes(
+                                  snapshot.system.memoryUsedBytes,
+                                )} / ${bytes(snapshot.system.memoryTotalBytes)}`
                               : "—"
                           }
                         />
@@ -882,7 +920,9 @@ export default function App() {
                           <span>Prompt processing</span>
                           <strong>
                             {snapshot?.metrics.promptTokensPerSecond != null
-                              ? `${number(snapshot.metrics.promptTokensPerSecond)} tok/s`
+                              ? `${number(
+                                  snapshot.metrics.promptTokensPerSecond,
+                                )} tok/s`
                               : "—"}
                           </strong>
                         </div>
@@ -916,7 +956,9 @@ export default function App() {
               <footer className="footer-note">
                 <span>
                   {snapshot
-                    ? `Updated ${new Date(snapshot.timestamp).toLocaleTimeString()}`
+                    ? `Updated ${new Date(
+                        snapshot.timestamp,
+                      ).toLocaleTimeString()}`
                     : "No native telemetry in browser preview"}
                 </span>
                 <span>{enabledProfiles.length} API profiles exposed</span>
@@ -1208,7 +1250,12 @@ export default function App() {
                                 </td>
                                 <td>
                                   {profile.draft
-                                    ? `${profile.draft.specType === "draft-dflash" ? "DFlash" : "Draft"} · ${profile.draft.draftMax}`
+                                    ? `${
+                                        profile.draft.specType ===
+                                        "draft-dflash"
+                                          ? "DFlash"
+                                          : "Draft"
+                                      } · ${profile.draft.draftMax}`
                                     : "None"}
                                 </td>
                                 <td>
@@ -1328,7 +1375,7 @@ export default function App() {
                       !native
                         ? nativeReason
                         : busy.service
-                          ? "Wait for the system service operation to finish."
+                          ? "Wait for the boot startup update to finish."
                           : "Settings are loading."
                     }
                     onClick={() => void saveSettings()}
@@ -1345,12 +1392,81 @@ export default function App() {
               <div className="settings-layout">
                 <Panel title="Desktop startup" icon="sun">
                   <Setting
+                    title="Runner before login"
+                    description="Start the runner at boot, before desktop login. This switch applies immediately; it does not start or stop the runner now. Administrator authorization is required, and encrypted disks still need their boot passphrase."
+                  >
+                    <Switch
+                      label="Runner before login"
+                      checked={settings.runnerBeforeLogin}
+                      disabled={
+                        !native ||
+                        !serviceStatus?.supported ||
+                        !!bootLoginStartupReason ||
+                        !!busy.service ||
+                        !!busy.settings ||
+                        !!busy.runner
+                      }
+                      disabledReason={
+                        !native
+                          ? nativeReason
+                          : !serviceStatus?.supported
+                            ? serviceStatus?.reason ||
+                              "Available on Linux with systemd."
+                            : bootLoginStartupReason ||
+                              "Wait for the current startup or runner operation to finish."
+                      }
+                      onChange={() => {
+                        const enabled = !settingsRef.current.runnerBeforeLogin;
+                        void action(
+                          "service",
+                          async () => {
+                            let failed = false;
+                            let failure: unknown;
+                            try {
+                              const result =
+                                await api.installSystemService(enabled);
+                              if (result) setServiceStatus(result);
+                            } catch (error) {
+                              failed = true;
+                              failure = error;
+                            }
+                            try {
+                              const updated = await api.getSettings();
+                              adoptSettings(
+                                updated,
+                                false,
+                                undefined,
+                                updated.runnerBeforeLogin,
+                              );
+                            } catch (error) {
+                              if (!failed) throw error;
+                            } finally {
+                              await refreshServices();
+                            }
+                            if (failed) throw failure;
+                          },
+                          enabled
+                            ? "Boot startup enabled."
+                            : "Boot startup disabled.",
+                        );
+                      }}
+                    />
+                  </Setting>
+                  {settings.runnerBeforeLogin && (
+                    <p className="startup-managed-note">
+                      Runner before login keeps the desktop startup options
+                      below enabled. Turn it off to edit them.
+                    </p>
+                  )}
+                  <Setting
                     title="Open the app at login"
-                    description="Open the desktop app when you sign in. This does not require the runner to start."
+                    description="Open the desktop app when you sign in."
                   >
                     <Switch
                       label="Open the app at login"
-                      checked={settingsDraft.appAutostart}
+                      checked={
+                        settings.runnerBeforeLogin || settingsDraft.appAutostart
+                      }
                       onChange={() =>
                         setSettingsDraft((value) => ({
                           ...value,
@@ -1358,31 +1474,39 @@ export default function App() {
                         }))
                       }
                       disabled={
-                        !native || !!loginStartupReason || !!busy.settings
+                        !native ||
+                        settings.runnerBeforeLogin ||
+                        !!loginStartupReason ||
+                        !!busy.settings ||
+                        !!busy.service
                       }
                       disabledReason={
                         !native
                           ? nativeReason
-                          : loginStartupReason || "Settings are being saved."
+                          : settings.runnerBeforeLogin
+                            ? "Managed by Runner before login."
+                            : loginStartupReason ||
+                              "A startup setting is being applied."
                       }
                     />
                   </Setting>
                   <div
                     className={
-                      !settingsDraft.appAutostart
+                      !settings.runnerBeforeLogin && !settingsDraft.appAutostart
                         ? "dependent-setting is-disabled"
                         : "dependent-setting"
                     }
                   >
                     <Setting
                       title="Start in the system tray"
-                      description="Hide the window at desktop login. A manual launch always opens it."
+                      description="Hide the window at desktop login. A manual launch opens it."
                     >
                       <Switch
                         label="Start in the system tray"
                         checked={
-                          settingsDraft.appAutostart &&
-                          settingsDraft.startMinimized
+                          settings.runnerBeforeLogin ||
+                          (settingsDraft.appAutostart &&
+                            settingsDraft.startMinimized)
                         }
                         onChange={() =>
                           setSettingsDraft((value) => ({
@@ -1392,27 +1516,31 @@ export default function App() {
                         }
                         disabled={
                           !native ||
+                          settings.runnerBeforeLogin ||
                           !settingsDraft.appAutostart ||
-                          !!busy.settings
+                          !!busy.settings ||
+                          !!busy.service
                         }
                         disabledReason={
                           !native
                             ? nativeReason
-                            : !settingsDraft.appAutostart
-                              ? "Enable Open the app at login first."
-                              : "Settings are being saved."
+                            : settings.runnerBeforeLogin
+                              ? "Managed by Runner before login."
+                              : !settingsDraft.appAutostart
+                                ? "Enable Open the app at login first."
+                                : "A startup setting is being applied."
                         }
                       />
                     </Setting>
                   </div>
                   <Setting
                     title="Start runner with app"
-                    description="Start inference whenever the desktop app opens. A running system service remains the sole runner."
+                    description="Start the same runner when the desktop app opens. Reuse it if it is already running."
                   >
                     <Switch
                       label="Start runner with app"
                       checked={
-                        !settingsDraft.runnerBeforeLogin &&
+                        settings.runnerBeforeLogin ||
                         settingsDraft.runnerAutostart
                       }
                       onChange={() =>
@@ -1423,92 +1551,46 @@ export default function App() {
                       }
                       disabled={
                         !native ||
-                        settingsDraft.runnerBeforeLogin ||
+                        settings.runnerBeforeLogin ||
                         !!busy.settings ||
                         !!busy.service
                       }
                       disabledReason={
                         !native
                           ? nativeReason
-                          : settingsDraft.runnerBeforeLogin
-                            ? "Runner startup is managed by the before-login system service."
+                          : settings.runnerBeforeLogin
+                            ? "Managed by Runner before login."
                             : "A startup setting is being applied."
                       }
                     />
                   </Setting>
                   <Setting
-                    title="Run before login"
-                    description="Use the app’s Linux system service. Administrator authorization is required; encrypted disks still need their boot passphrase."
-                  >
-                    <div className="startup-service-control">
-                      <span
-                        className={`startup-service-status ${serviceStatus?.active ? "success" : ""}`}
-                      >
-                        {busy.service
-                          ? "Applying…"
-                          : serviceStatus?.active
-                            ? "Service active"
-                            : serviceStatus?.enabled
-                              ? "Enabled"
-                              : "Off"}
-                      </span>
-                      <Switch
-                        label="Run before login"
-                        checked={
-                          serviceStatus?.enabled ?? settings.runnerBeforeLogin
-                        }
-                        disabled={
-                          !native ||
-                          !serviceStatus?.supported ||
-                          runtimeLocked ||
-                          !!busy.settings ||
-                          settingsDirty
-                        }
-                        disabledReason={
-                          !native
-                            ? nativeReason
-                            : !serviceStatus?.supported
-                              ? serviceStatus?.reason ||
-                                "Available on Linux with systemd."
-                              : runtimeLocked
-                                ? "Stop the runner before changing its boot service."
-                                : settingsDirty
-                                  ? "Save or discard your current changes before changing the boot service."
-                                  : "Settings are being saved."
-                        }
-                        onChange={() =>
-                          void action(
-                            "service",
-                            async () => {
-                              const result = await api.installSystemService(
-                                !serviceStatus?.enabled,
-                              );
-                              if (result) setServiceStatus(result);
-                              adoptSettings(await api.getSettings());
-                              void refreshServices();
-                            },
-                            "System service configuration updated.",
-                          )
-                        }
-                      />
-                    </div>
-                  </Setting>
-                  <Setting
                     title="Keep running when the window closes"
-                    description="Close the window without stopping inference. Use Quit in the tray menu to exit the desktop app."
+                    description="Close the window to the tray while inference keeps running. Quit in the tray menu stops the runner and exits the app."
                   >
                     <Switch
                       label="Keep running when the window closes"
-                      checked={settingsDraft.closeToTray}
+                      checked={
+                        settings.runnerBeforeLogin || settingsDraft.closeToTray
+                      }
                       onChange={() =>
                         setSettingsDraft((value) => ({
                           ...value,
                           closeToTray: !value.closeToTray,
                         }))
                       }
-                      disabled={!native || !!busy.settings}
+                      disabled={
+                        !native ||
+                        settings.runnerBeforeLogin ||
+                        !!busy.settings ||
+                        !!busy.service
+                      }
                       disabledReason={
-                        !native ? nativeReason : "Settings are being saved."
+                        !native
+                          ? nativeReason
+                          : settings.runnerBeforeLogin
+                            ? "Managed by Runner before login."
+                            : "A startup setting is being applied."
                       }
                     />
                   </Setting>
@@ -1657,7 +1739,7 @@ export default function App() {
                   <LockedSection
                     locked={transitioning || !!busy.service}
                     title="Runner state is changing"
-                    reason="Wait for the runner or system service operation to finish."
+                    reason="Wait for the runner or boot startup update to finish."
                   >
                     <Panel
                       title="LAN access"
@@ -1795,7 +1877,7 @@ export default function App() {
                   <LockedSection
                     locked={transitioning || !!busy.service}
                     title="Runner state is changing"
-                    reason="Wait for the runner or system service operation to finish before changing network access."
+                    reason="Wait for the runner or boot startup update to finish before changing network access."
                   >
                     <Panel
                       title="Remote HTTPS access"
@@ -2175,7 +2257,7 @@ export default function App() {
                 variant="primary"
                 busy={!!busy.settings}
                 disabled={!!busy.service}
-                disabledReason="Wait for the system service operation to finish."
+                disabledReason="Wait for the boot startup update to finish."
                 onClick={() => void saveSettings(pendingNavigation)}
               >
                 Save changes

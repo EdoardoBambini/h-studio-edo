@@ -105,7 +105,14 @@ elif name == "cmp":
     assert args[:2] == ["-s", "--"]
     first, second = operands(args[2:])
     sys.exit(0 if first.read_bytes() == second.read_bytes() else 1)
+elif name == "timeout":
+    assert args[:4] == ["--signal=TERM", "--kill-after=5s", "45s", "systemctl"]
+    mocked_systemctl = pathlib.Path(sys.argv[0]).parent / "systemctl"
+    assert mocked_systemctl.resolve().is_relative_to(sandbox)
+    os.environ["QA_BOUNDED_SYSTEMCTL"] = "true"
+    os.execv(str(mocked_systemctl), [str(mocked_systemctl), *args[4:]])
 elif name == "systemctl":
+    assert os.environ.get("QA_BOUNDED_SYSTEMCTL") == "true"
     state = json.loads(state_path.read_text()); operation = args[0]
     unit = state_path.parent / "units/llama-deck-501.service"
     exists = unit.exists()
@@ -116,10 +123,15 @@ elif name == "systemctl":
         print({"Version": "259", "FragmentPath": str(unit) if exists else "", "LoadState": "loaded" if exists or state.get("active") else "not-found"}.get(prop, ""))
         save(); sys.exit(0)
     if operation == "is-enabled":
+        timed_out = state.get("fail") == "is-enabled-timeout" or state.get("fail") == "post-start-enabled-timeout" and any(call[0] == "start" for call in state["calls"])
+        if timed_out and not state.get("failed_once"):
+            state["failed_once"] = True; save(); sys.exit(124)
         enabled = state.get("enabled", "disabled") if exists else "not-found"
         if "--quiet" not in args: print(enabled)
         save(); sys.exit(0 if enabled.startswith("enabled") else 1)
     if operation == "is-active":
+        if state.get("fail") == "is-active-timeout" and not state.get("failed_once"):
+            state["failed_once"] = True; save(); sys.exit(124)
         save(); sys.exit(0 if state.get("active", False) else 3)
     if operation == "daemon-reload": pass
     elif operation == "enable":
@@ -128,13 +140,13 @@ elif name == "systemctl":
     elif operation == "disable":
         state["enabled"] = "disabled"
         if "--now" in args: state["active"] = False
-    elif operation == "start": state["active"] = True
+    elif operation == "start": state["active"] = not state.get("exits_immediately", False)
     elif operation == "stop": state["active"] = False
     else: raise AssertionError(args)
     failure = state.get("fail")
-    matches = failure == operation or failure == "enable-now" and operation == "enable" and "--now" in args or failure == "disable-now" and operation == "disable" and "--now" in args
+    matches = failure == operation or failure == "start-timeout" and operation == "start"
     if matches and not state.get("failed_once"):
-        state["failed_once"] = True; save(); sys.exit(1)
+        state["failed_once"] = True; save(); sys.exit(124 if failure == "start-timeout" else 1)
     if state.get("rollback_fail") and state.get("failed_once") and operation == "stop":
         save(); sys.exit(1)
     save()
@@ -148,7 +160,7 @@ def exercise(sandbox: Path) -> list[dict]:
     commands.mkdir()
     for name in (
         "id", "getent", "stat", "flock", "realpath", "install", "cp", "mv",
-        "rm", "mktemp", "cmp", "systemctl",
+        "rm", "mktemp", "cmp", "systemctl", "timeout",
     ):
         executable = commands / name
         executable.write_text(f"#!{sys.executable}\n" + textwrap.dedent(MOCK))
@@ -159,7 +171,7 @@ def exercise(sandbox: Path) -> list[dict]:
     def run(
         name: str, *, mode="enable", previous=False, enabled="disabled",
         active=False, fail=None, rollback_fail=False, unrecognized=False,
-        symlink=False, exits_immediately=False,
+        symlink=False, exits_immediately=False, rejected=False,
     ):
         directory = sandbox / name
         directory.mkdir()
@@ -189,7 +201,7 @@ def exercise(sandbox: Path) -> list[dict]:
             "/run/llama-deck", str(lock),
         )
         assert "/etc/systemd" not in copied_helper and "/run/llama-deck" not in copied_helper
-        assert not re.search(r"/[\w/.-]+/(?:systemctl|install|cp|mv|rm|mktemp)\b", copied_helper)
+        assert not re.search(r"/[\w/.-]+/(?:systemctl|timeout|install|cp|mv|rm|mktemp)\b", copied_helper)
         helper = directory / "helper.sh"
         helper.write_text(copied_helper)
         environment = {
@@ -203,7 +215,7 @@ def exercise(sandbox: Path) -> list[dict]:
         )
         final = json.loads(state_path.read_text())
         failure = (name, outcome.returncode, outcome.stderr, final)
-        if unrecognized or symlink:
+        if unrecognized or symlink or rejected:
             assert outcome.returncode == 2, failure
             assert not final.get("calls"), failure
         elif rollback_fail:
@@ -214,27 +226,68 @@ def exercise(sandbox: Path) -> list[dict]:
             if previous:
                 assert unit.read_text() == PREVIOUS_UNIT, failure
             assert final["enabled"] == enabled and final["active"] == active, failure
+            if fail in ("is-enabled-timeout", "is-active-timeout"):
+                assert not any(call[0] in ("enable", "disable", "start", "stop", "daemon-reload") for call in final.get("calls", [])), failure
         else:
             assert outcome.returncode == 0, failure
             if mode == "enable":
                 assert unit.read_text().startswith(MARKER), failure
-                assert final["enabled"] == "enabled" and final["active"], failure
+                assert final["enabled"] == "enabled" and final["active"] == active, failure
+            elif mode == "disable":
+                assert unit.exists() == previous, failure
+                assert final["enabled"] == "disabled" and final["active"] == active, failure
+            elif mode == "start":
+                assert unit.read_text().startswith(MARKER), failure
+                assert final["enabled"] == enabled and final["active"], failure
             else:
-                assert final["enabled"] == "disabled" and not final["active"], failure
+                assert unit.exists() == previous, failure
+                assert final["enabled"] == enabled and not final["active"], failure
+            # Startup configuration must not issue a hidden runtime operation;
+            # runtime controls must not alter persistent or runtime enablement.
+            calls = final.get("calls", [])
+            assert all("--now" not in call for call in calls), failure
+            forbidden = ("start", "stop") if mode in ("enable", "disable") else ("enable", "disable")
+            assert not any(call[0] in forbidden for call in calls), failure
+            if mode in ("disable", "stop") and previous:
+                assert unit.read_text() == PREVIOUS_UNIT, failure
         assert not list(units.glob(".llama-deck-change.*")), (name, "transaction leaked")
         results.append({"scenario": name, "exit": outcome.returncode, "passed": True})
 
-    run("enable-success")
-    run("enable-new-partial-start-failure", fail="enable-now")
+    run("enable-new-remains-stopped")
+    run("enable-configured-stopped", previous=True)
+    run("enable-running-preserved", previous=True, active=True)
+    run("enable-new-partial-failure", fail="enable")
     run("enable-new-daemon-reload-failure", fail="daemon-reload")
-    run("replace-active-service-failure", previous=True, enabled="enabled", active=True, fail="enable-now")
-    run("replace-runtime-enabled-service-failure", previous=True, enabled="enabled-runtime", active=True, fail="enable-now")
-    run("disable-success", mode="disable", previous=True, enabled="enabled", active=True)
-    run("disable-partial-failure", mode="disable", previous=True, enabled="enabled", active=True, fail="disable-now")
-    run("rollback-incomplete", fail="enable-now", rollback_fail=True)
+    run("replace-active-service-failure", previous=True, enabled="enabled", active=True, fail="enable")
+    run("replace-runtime-enabled-service-failure", previous=True, enabled="enabled-runtime", active=True, fail="enable")
+    run("disable-running-preserved", mode="disable", previous=True, enabled="enabled", active=True)
+    run("disable-stopped-preserved", mode="disable", previous=True, enabled="enabled")
+    run("disable-no-unit", mode="disable")
+    run("disable-partial-failure", mode="disable", previous=True, enabled="enabled", active=True, fail="disable")
+    run("disable-stopped-failure", mode="disable", previous=True, enabled="enabled", fail="disable")
+    run("start-new-without-enabling", mode="start")
+    run("start-disabled-configured-unit", mode="start", previous=True)
+    run("start-boot-enabled-unit", mode="start", previous=True, enabled="enabled")
+    run("start-runtime-enabled-unit", mode="start", previous=True, enabled="enabled-runtime")
+    run("start-already-running", mode="start", previous=True, enabled="enabled", active=True)
+    run("start-new-failure", mode="start", fail="start")
+    run("start-configured-failure", mode="start", previous=True, enabled="enabled", fail="start")
+    run("start-timeout-restores-state", mode="start", previous=True, enabled="enabled", fail="start-timeout")
+    run("post-start-state-timeout-restores-state", mode="start", previous=True, enabled="enabled", fail="post-start-enabled-timeout")
+    run("stop-running-retains-boot", mode="stop", previous=True, enabled="enabled", active=True)
+    run("stop-running-retains-runtime-boot", mode="stop", previous=True, enabled="enabled-runtime", active=True)
+    run("stop-disabled-unit", mode="stop", previous=True, active=True)
+    run("stop-already-stopped", mode="stop", previous=True, enabled="enabled")
+    run("stop-no-unit", mode="stop")
+    run("stop-partial-failure", mode="stop", previous=True, enabled="enabled", active=True, fail="stop")
+    run("rollback-incomplete", mode="start", fail="start", rollback_fail=True)
     run("reject-unrelated-unit", previous=True, unrecognized=True)
     run("reject-symlink-unit", symlink=True)
-    run("reject-immediately-exited-service", exits_immediately=True)
+    run("reject-immediately-exited-service", mode="start", exits_immediately=True)
+    run("startup-state-timeout-refuses-mutation", previous=True, enabled="enabled", active=True, fail="is-enabled-timeout")
+    run("runtime-state-timeout-refuses-mutation", previous=True, enabled="enabled", active=True, fail="is-active-timeout")
+    run("reject-unrecognized-operation", mode="restart", rejected=True)
+    run("reject-injected-operation", mode="start another.service", rejected=True)
     return results
 
 

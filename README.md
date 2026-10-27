@@ -46,7 +46,7 @@ Search and new downloads use Hugging Face. No hosted account, license activation
 analytics service, or automatic model/runtime updater is required.
 
 Installing the app does not take over an existing runner or occupied port. Stop
-and disable an old inference service after validating this app and updating its clients.
+any competing runner before starting Llama Deck. Configure boot startup in Settings.
 
 ## Run from source
 
@@ -89,9 +89,10 @@ See [validation](docs/VALIDATION.md) for what has actually been tested.
 
 ## Limits
 
-- Pre-login startup currently uses Linux systemd. The service runs as the desktop
-  user; installing or removing it requires normal OS administrator authentication.
-  Encrypted disks still need unlocking during boot.
+- Pre-login startup uses Linux systemd as the desktop user and requires normal
+  OS administrator authentication. It configures future boot startup without
+  starting or stopping the current runner. Start/Stop control the whole runner;
+  Quit stops it and exits. Encrypted disks still need unlocking during boot.
 - The public catalog supports public, ungated repositories; no Hugging Face sign-in
   or license-acceptance flow is implemented.
 - Individual split GGUF downloads are disabled; import complete shard groups.

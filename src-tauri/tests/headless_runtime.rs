@@ -3,6 +3,7 @@
 use llama_deck_lib::{
     service,
     settings::{self, ModelProfile, Settings},
+    CoreState,
 };
 use serde_json::{json, Value};
 use std::{
@@ -29,6 +30,46 @@ impl Drop for Process {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+}
+fn spawn_headless(data: &Path, resources: &Path, log_name: &str) -> Process {
+    let log = fs::File::create(data.join(log_name)).unwrap();
+    Process(
+        Command::new(env!("CARGO_BIN_EXE_llama-deck"))
+            .arg("--headless")
+            .arg("--data-dir")
+            .arg(data)
+            .arg("--resources")
+            .arg(resources)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    )
+}
+async fn control_ready(process: &mut Process, data: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !service::daemon_available(data) {
+        assert!(
+            process.0.try_wait().unwrap().is_none(),
+            "Headless process exited"
+        );
+        assert!(Instant::now() < deadline, "Private IPC did not start");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+async fn exited(process: &mut Process) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(status) = process.0.try_wait().unwrap() {
+            assert!(status.success(), "Headless shutdown failed: {status}");
+            return;
+        }
+        assert!(Instant::now() < deadline, "Headless shutdown timed out");
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 async fn control<T: serde::de::DeserializeOwned>(data: &Path, method: &str, params: Value) -> T {
@@ -116,36 +157,8 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         ..Settings::default()
     };
     settings::save(&data.join("settings.json"), &configuration).unwrap();
-    let log = fs::File::create(data.join("headless.log")).unwrap();
-    let mut process = Process(
-        Command::new(env!("CARGO_BIN_EXE_llama-deck"))
-            .arg("--headless")
-            .arg("--data-dir")
-            .arg(&data)
-            .arg("--resources")
-            .arg(&resources)
-            .env_remove("DISPLAY")
-            .env_remove("WAYLAND_DISPLAY")
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log.try_clone().unwrap()))
-            .stderr(Stdio::from(log))
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !service::daemon_available(&data) {
-        assert!(
-            process.0.try_wait().unwrap().is_none(),
-            "Headless process exited: {}",
-            fs::read_to_string(data.join("headless.log")).unwrap()
-        );
-        assert!(
-            Instant::now() < deadline,
-            "Private IPC did not start: {}",
-            fs::read_to_string(data.join("headless.log")).unwrap()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let mut process = spawn_headless(&data, &resources, "headless.log");
+    control_ready(&mut process, &data).await;
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(2))
         .build()
@@ -161,6 +174,10 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         .iter()
         .any(|entry| entry["path"] == model.to_string_lossy().as_ref()));
     let snapshot: Value = control(&data, "get_snapshot", json!({})).await;
+    let desktop = CoreState::new(data.clone(), resources.clone()).unwrap();
+    service::start(desktop.clone()).await.unwrap();
+    let started_again: Value = control(&data, "get_snapshot", json!({})).await;
+    assert_eq!(started_again["runner"]["pid"], snapshot["runner"]["pid"]);
     assert_eq!(snapshot["models"].as_array().unwrap().len(), 2);
     assert!(
         snapshot["models"]
@@ -187,17 +204,7 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         .unwrap();
     assert_eq!(active["state"], "loaded");
     assert_eq!(active["contextSize"], 4096);
-    // A manual Stop must stay stopped even though the daemon itself remains active.
-    control::<()>(&data, "stop_runner", json!({})).await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    assert!(
-        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
-        "The watchdog restarted after explicit Stop"
-    );
-    control::<()>(&data, "start_runner", json!({})).await;
-    ready(&client, &base, &data).await;
-    let restarted: Value = control(&data, "get_snapshot", json!({})).await;
-    let router_pid = restarted["runner"]["pid"].as_u64().unwrap();
+    let router_pid = switched["runner"]["pid"].as_u64().unwrap();
     // Unexpected router loss is recovered while desired=true, without another GUI.
     assert_eq!(
         unsafe { libc::kill(-(router_pid as i32), libc::SIGTERM) },
@@ -217,26 +224,35 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let artifacts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../artifacts");
-    fs::create_dir_all(&artifacts).unwrap();
-    fs::write(artifacts.join("headless-smoke.json"),serde_json::to_vec_pretty(&json!({"passed":true,"noDisplay":true,"twoProfiles":true,"loadedByRequestsOnly":true,"profileSwap":true,"contextOverride":4096,"manualStopCancelsWatchdog":true,"watchdogRecoversRouter":true,"completionTokens":[first["usage"]["completion_tokens"],second["usage"]["completion_tokens"]]})).unwrap()).unwrap();
+    // Stop completes the IPC reply, releases ownership, and exits the whole service.
+    let original_process = process.0.id();
+    let persisted = fs::read(data.join("settings.json")).unwrap();
+    service::stop(desktop).await.unwrap();
+    exited(&mut process).await;
+    assert!(!data.join("service/control.sock").exists());
+    assert!(!service::daemon_available(&data));
+    assert_eq!(fs::read(data.join("settings.json")).unwrap(), persisted);
+    let free = std::net::TcpListener::bind(("127.0.0.1", port))
+        .expect("Stop left the inference API occupied");
+    drop(free);
+    // A later start creates a new owner, with the same persisted profiles.
+    let mut process = spawn_headless(&data, &resources, "headless-restarted.log");
+    assert_ne!(process.0.id(), original_process);
+    control_ready(&mut process, &data).await;
+    ready(&client, &base, &data).await;
+    let third = infer(&client, &base, "smoke-a").await;
     assert_eq!(
         unsafe { libc::kill(process.0.id() as i32, libc::SIGTERM) },
         0
     );
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(status) = process.0.try_wait().unwrap() {
-            assert!(status.success(), "Headless shutdown failed: {status}");
-            break;
-        }
-        assert!(Instant::now() < deadline, "Headless shutdown timed out");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    exited(&mut process).await;
     assert!(!data.join("service/control.sock").exists());
     assert!(!service::daemon_available(&data));
     let _free = std::net::TcpListener::bind(("127.0.0.1", port))
         .expect("Headless shutdown left the API port occupied");
+    let artifacts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    fs::write(artifacts.join("headless-smoke.json"),serde_json::to_vec_pretty(&json!({"passed":true,"noDisplay":true,"twoProfiles":true,"loadedByRequestsOnly":true,"profileSwap":true,"contextOverride":4096,"manualStopExitsService":true,"restartCreatesNewOwner":true,"watchdogRecoversRouter":true,"completionTokens":[first["usage"]["completion_tokens"],second["usage"]["completion_tokens"],third["usage"]["completion_tokens"]]})).unwrap()).unwrap();
     drop(process);
     let _ = fs::remove_dir_all(data);
 }

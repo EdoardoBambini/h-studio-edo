@@ -20,7 +20,7 @@ const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 #[cfg(unix)]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 #[cfg(target_os = "linux")]
-const SERVICE_WARNING: &str = "Keep this app binary, its runtime resources and model folders at their configured paths. Source builds require a service restart after rebuilding. An encrypted system disk still requires its boot passphrase.";
+const SERVICE_WARNING: &str = "Keep this app binary, its runtime resources and model folders at their configured paths. Stop the runner before rebuilding source. An encrypted system disk still requires its boot passphrase.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +59,60 @@ pub async fn forward<T: DeserializeOwned>(
         let _ = (data_dir, method, params);
         None
     }
+}
+
+/// Start the single runner, using its configured system unit when installed.
+pub async fn start(state: CoreState) -> Result<(), String> {
+    if state.is_runner_running() {
+        return Ok(());
+    }
+    if let Some(result) = forward(&state.data_dir, "start_runner", serde_json::json!({})).await {
+        return result;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = linux::system_status(&state.data_dir).await;
+        if status.installed {
+            return linux::runner_action(state, true).await;
+        }
+        if state.settings_snapshot()?.runner_before_login {
+            return Err("The runner's boot configuration is missing. Turn Runner before login off and on in Settings to configure it, then start the runner.".into());
+        }
+    }
+    let owner = state.clone();
+    let result = tokio::task::spawn_blocking(move || owner.start_desktop_runner())
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = crate::remote::sync(&state).await {
+        state.log("error", error);
+    }
+    result
+}
+
+/// Stop inference and its headless owner; never leave an idle control daemon.
+pub async fn stop(state: CoreState) -> Result<(), String> {
+    if let Some(result) = forward::<()>(&state.data_dir, "stop_runner", serde_json::json!({})).await
+    {
+        result?;
+        #[cfg(unix)]
+        unix::wait_for_shutdown(&state.data_dir).await?;
+    } else {
+        #[cfg(target_os = "linux")]
+        {
+            let status = linux::system_status(&state.data_dir).await;
+            if status.installed && status.active {
+                linux::runner_action(state.clone(), false).await?;
+            }
+        }
+    }
+    let owner = state.clone();
+    let result = tokio::task::spawn_blocking(move || owner.stop_runner())
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = crate::remote::sync(&state).await {
+        state.log("error", error);
+    }
+    result
 }
 
 /// Disk loading remains backward compatible, but a settings write must prove
@@ -227,6 +281,38 @@ mod unix {
                 false
             }
             Err(error) => error.kind() == io::ErrorKind::WouldBlock,
+        }
+    }
+    fn shutdown_released(data_dir: &Path) -> Result<bool, String> {
+        match fs::symlink_metadata(socket_path(data_dir)) {
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        if !lock_path(data_dir).exists() {
+            return Ok(true);
+        }
+        let file = open_lock(data_dir, false)?;
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => {
+                fs2::FileExt::unlock(&file).map_err(|error| error.to_string())?;
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+    pub(super) async fn wait_for_shutdown(data_dir: &Path) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let directory = data_dir.to_path_buf();
+            if blocking(move || shutdown_released(&directory)).await? {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("The runner has not finished shutting down; its control channel or ownership lock is still active. Wait before starting it again.".into());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
     fn peer_uid(stream: &UnixStream) -> Result<u32, String> {
@@ -408,6 +494,7 @@ mod unix {
         core: CoreState,
         desired: Arc<AtomicBool>,
         shutting_down: Arc<AtomicBool>,
+        exit_after_reply: Arc<tokio::sync::Notify>,
         runner_gate: Arc<tokio::sync::Mutex<()>>,
     }
     impl ControlState {
@@ -416,6 +503,7 @@ mod unix {
                 core,
                 desired: Arc::new(AtomicBool::new(desired)),
                 shutting_down: Arc::new(AtomicBool::new(false)),
+                exit_after_reply: Arc::new(tokio::sync::Notify::new()),
                 runner_gate: Arc::new(tokio::sync::Mutex::new(())),
             }
         }
@@ -430,7 +518,7 @@ mod unix {
                 self.desired.store(desired, Ordering::Release);
             }
             let start = self.desired.load(Ordering::Acquire);
-            if requested.is_none() && (!start || self.core.is_runner_running()) {
+            if (start && self.core.is_runner_running()) || (requested.is_none() && !start) {
                 return Ok(());
             }
             let core = self.core.clone();
@@ -442,6 +530,13 @@ mod unix {
                 }
             })
             .await
+        }
+        async fn shutdown(&self) -> Result<(), String> {
+            self.shutting_down.store(true, Ordering::Release);
+            self.desired.store(false, Ordering::Release);
+            let _operation = self.runner_gate.lock().await;
+            let core = self.core.clone();
+            blocking(move || core.stop_runner()).await
         }
     }
     async fn dispatch(control: ControlState, request: Request) -> Result<Value, String> {
@@ -475,16 +570,30 @@ mod unix {
                 }
                 serde_json::to_value(saved).map_err(|e| e.to_string())
             }
-            "get_snapshot" => state.snapshot().await,
+            "get_snapshot" => {
+                let mut snapshot = state.snapshot().await?;
+                // An owned service remains stoppable while its engine is
+                // starting or being recovered after an unexpected failure.
+                snapshot["runner"]["active"] = json!(true);
+                Ok(snapshot)
+            }
             "scan_models" => serde_json::to_value(blocking(move || state.scan()).await?)
                 .map_err(|e| e.to_string()),
-            "start_runner" | "stop_runner" => {
-                let start = request.method == "start_runner";
-                control.runner_action(Some(start)).await?;
+            "start_runner" => {
+                if !state.is_runner_running() {
+                    control.runner_action(Some(true)).await?;
+                }
                 if let Err(error) = crate::remote::sync(&state).await {
                     state.log("error", error);
                 }
                 Ok(Value::Null)
+            }
+            "stop_runner" => {
+                let result = control.shutdown().await;
+                if let Err(error) = crate::remote::sync(&state).await {
+                    state.log("error", error);
+                }
+                result.map(|()| Value::Null)
             }
             "get_remote_access" => {
                 serde_json::to_value(crate::remote::status(&state).await).map_err(|e| e.to_string())
@@ -561,9 +670,12 @@ mod unix {
         )
         .await
         .map_err(|_| "The service request was not received in time")??;
+        let mut stop_request = false;
         let result = match serde_json::from_slice::<Request>(&bytes) {
             Ok(request) => {
-                match tokio::time::timeout(REQUEST_TIMEOUT, dispatch(state, request)).await {
+                stop_request = request.method == "stop_runner";
+                match tokio::time::timeout(REQUEST_TIMEOUT, dispatch(state.clone(), request)).await
+                {
                     Ok(result) => result,
                     Err(_) => Err(
                         "The service operation timed out; check Activity before retrying".into(),
@@ -585,12 +697,19 @@ mod unix {
             },
         };
         let bytes = serde_json::to_vec(&reply).map_err(|e| e.to_string())?;
-        tokio::time::timeout(
+        let written = tokio::time::timeout(
             Duration::from_secs(5),
             write_frame(&mut stream, &bytes, RESPONSE_LIMIT),
         )
         .await
-        .map_err(|_| "The service reply was not received in time")?
+        .map_err(|_| "The service reply was not received in time".to_string())
+        .and_then(|result| result);
+        // Flush the Stop reply before the main loop drops its listener/runtime.
+        // A disconnected requester must not prevent the requested shutdown.
+        if stop_request && state.shutting_down.load(Ordering::Acquire) {
+            state.exit_after_reply.notify_one();
+        }
+        written
     }
     struct SocketGuard(Option<PathBuf>);
     impl SocketGuard {
@@ -658,19 +777,16 @@ mod unix {
     struct Arguments {
         data_dir: PathBuf,
         resources: PathBuf,
-        start_runner: bool,
     }
     fn arguments(values: Vec<String>) -> Result<Arguments, String> {
         let mut data_dir = None;
         let mut resources = None;
-        let mut start_runner = true;
         let mut args = values.into_iter();
         while let Some(argument) = args.next() {
             match argument.as_str() {
                 "--headless" => {}
                 "--data-dir" if data_dir.is_none() => data_dir = args.next().map(PathBuf::from),
                 "--resources" if resources.is_none() => resources = args.next().map(PathBuf::from),
-                "--no-runner" => start_runner = false,
                 _ => {
                     return Err(format!(
                         "Unknown or duplicate headless argument: {argument}"
@@ -686,7 +802,6 @@ mod unix {
         Ok(Arguments {
             data_dir,
             resources,
-            start_runner,
         })
     }
     pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
@@ -705,7 +820,7 @@ mod unix {
             let state = CoreState::new(arguments.data_dir, arguments.resources)?;
             let owner = bind(&state.data_dir)?;
             println!("Llama Deck headless control ready; data directory {}", state.data_dir.display());
-            let control = ControlState::new(state.clone(), arguments.start_runner);
+            let control = ControlState::new(state.clone(), true);
             let supervisor = control.clone();
             tokio::spawn(async move {
                 let scan = supervisor.core.clone();
@@ -735,6 +850,7 @@ mod unix {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,
                     _ = terminate.recv() => break,
+                    _ = control.exit_after_reply.notified() => break,
                     accepted = owner.listener.accept() => {
                         let (stream, _) = accepted.map_err(|e| e.to_string())?;
                         let permit = match permits.clone().try_acquire_owned() { Ok(permit) => permit, Err(_) => continue };
@@ -781,6 +897,53 @@ mod unix {
             });
         }
         #[test]
+        fn shutdown_waits_for_both_the_socket_and_the_ownership_lock() {
+            tauri::async_runtime::block_on(async {
+                let root = directory();
+                let mut owner = bind(&root).unwrap();
+                assert!(!shutdown_released(&root).unwrap());
+                owner._socket.remove();
+                assert!(!shutdown_released(&root).unwrap());
+                drop(owner);
+                wait_for_shutdown(&root).await.unwrap();
+                assert!(shutdown_released(&root).unwrap());
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
+        #[test]
+        fn stop_delivers_its_reply_and_requests_whole_service_exit() {
+            tauri::async_runtime::block_on(async {
+                let _isolation = crate::remote::TEST_GATEWAY_LOCK.lock().await;
+                let root = directory();
+                let core = CoreState::new(root.clone(), root.join("runtime")).unwrap();
+                let control = ControlState::new(core, true);
+                let worker = control.clone();
+                let owner = bind(&root).unwrap();
+                let server = tokio::spawn(async move {
+                    let (stream, _) = owner.listener.accept().await.unwrap();
+                    serve_client(stream, worker).await.unwrap();
+                    owner
+                });
+                forward::<()>(&root, "stop_runner", json!({}))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                tokio::time::timeout(Duration::from_secs(1), control.exit_after_reply.notified())
+                    .await
+                    .unwrap();
+                assert!(!control.desired.load(Ordering::Acquire));
+                assert!(control.shutting_down.load(Ordering::Acquire));
+                assert!(control
+                    .runner_action(None)
+                    .await
+                    .unwrap_err()
+                    .contains("shutting down"));
+                drop(server.await.unwrap());
+                wait_for_shutdown(&root).await.unwrap();
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
+        #[test]
         fn queued_watchdog_retry_observes_stop_and_shutdown() {
             let root = directory();
             tauri::async_runtime::block_on(async {
@@ -816,10 +979,10 @@ mod unix {
                 "/data".into(),
                 "--resources".into(),
                 "/runtime".into(),
-                "--no-runner".into(),
             ])
             .unwrap();
-            assert!(!parsed.start_runner);
+            assert_eq!(parsed.data_dir, PathBuf::from("/data"));
+            assert!(arguments(vec!["--no-runner".into()]).is_err());
             assert!(arguments(vec!["--headless".into()]).is_err());
             assert!(arguments(vec![
                 "--data-dir".into(),
@@ -882,6 +1045,7 @@ mod unix {
         #[test]
         fn old_settings_writes_are_rejected_without_losing_enabled_lan_settings() {
             tauri::async_runtime::block_on(async {
+                let _isolation = crate::remote::TEST_GATEWAY_LOCK.lock().await;
                 let root = directory();
                 let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
                 let mut settings = state.settings_snapshot().unwrap();
@@ -987,6 +1151,7 @@ mod unix {
         #[test]
         fn control_dispatch_uses_the_same_settings_and_never_accepts_admin_methods() {
             tauri::async_runtime::block_on(async {
+                let _isolation = crate::remote::TEST_GATEWAY_LOCK.lock().await;
                 let root = directory();
                 let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
                 let mut settings = state.settings_snapshot().unwrap();
@@ -1111,6 +1276,78 @@ mod linux {
         crate::runner::resolve_binary(&state.settings_snapshot()?, &resources)?;
         Ok((executable, resources))
     }
+    fn write_helper(state: &CoreState) -> Result<PathBuf, String> {
+        let directory = state.data_dir.join("service");
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let helper = directory.join("install-system-service.sh");
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o700)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&helper)
+            .map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut file, INSTALLER.as_bytes()).map_err(|e| e.to_string())?;
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        Ok(helper)
+    }
+    pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), String> {
+        let owner = state.clone();
+        let helper = tokio::task::spawn_blocking(move || write_helper(&owner))
+            .await
+            .map_err(|error| error.to_string())??;
+        let action = if start { "start" } else { "stop" };
+        let mut command = tokio::process::Command::new(pkexec().ok_or("PolicyKit is unavailable")?);
+        command
+            .arg("/usr/bin/bash")
+            .arg(helper)
+            .arg(action)
+            .arg(uid().to_string())
+            .arg(std::env::current_exe().map_err(|error| error.to_string())?)
+            .arg(&state.resources)
+            .arg(&state.data_dir)
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(180), command.output())
+            .await
+            .map_err(|_| {
+                format!("The runner {action} operation or administrator prompt timed out")
+            })?
+            .map_err(|error| format!("Cannot {action} the runner's system service: {error}"))?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "Could not {action} the runner's system service: {}",
+                if detail.trim().is_empty() {
+                    "administrator authentication was cancelled or denied"
+                } else {
+                    detail.trim()
+                }
+            ));
+        }
+        if !start {
+            return unix::wait_for_shutdown(&state.data_dir).await;
+        }
+        tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                if let Some(Ok(snapshot)) = forward::<Value>(
+                    &state.data_dir,
+                    "get_snapshot",
+                    json!({}),
+                ).await {
+                    if snapshot["runner"]["state"] == "ready" {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        })
+        .await
+        .map_err(|_| "The runner service started but inference did not become ready within two minutes. Inspect Activity for its startup error.".into())
+    }
     async fn persist(
         state: &CoreState,
         configuration: crate::settings::Settings,
@@ -1139,27 +1376,23 @@ mod linux {
     }
     async fn installation_failed(
         state: &CoreState,
-        previous_ownership: bool,
+        mut previous: crate::settings::Settings,
         uncertain: bool,
         error: String,
     ) -> String {
-        let configuration = match forward(&state.data_dir, "get_settings", json!({})).await {
-            Some(result) => result,
-            None => state.settings_snapshot(),
-        };
-        let restore = match configuration {
-            Ok(mut configuration) => {
-                // A timed-out privileged child may still finish installing a unit.
-                // Keep desktop startup disabled until the user reconciles service state.
-                configuration.runner_before_login = uncertain || previous_ownership;
-                persist(state, configuration).await.map(|_| ())
-            }
-            Err(error) => Err(error),
-        };
+        // A timed-out privileged child may still finish enabling boot startup.
+        if uncertain {
+            previous.runner_before_login = true;
+            previous.app_autostart = true;
+            previous.start_minimized = true;
+            previous.runner_autostart = true;
+            previous.close_to_tray = true;
+        }
+        let restore = persist(state, previous).await.map(|_| ());
         match restore {
-            Err(restore) => format!("{error}. Could not reconcile runner ownership: {restore}. Check the system-service setting before starting a runner"),
-            Ok(()) if uncertain => format!("{error}. Pre-login ownership remains enabled to prevent a second runner. Retry disabling the service in Settings to reconcile its state"),
-            Ok(()) => format!("{error}. The previous runner ownership setting was restored"),
+            Err(restore) => format!("{error}. Could not restore the startup settings: {restore}. Review Runner before login in Settings"),
+            Ok(()) if uncertain => format!("{error}. Boot startup may still be enabled. Review Runner before login in Settings to reconcile its state"),
+            Ok(()) => format!("{error}. The previous startup settings were restored"),
         }
     }
     pub(super) async fn install(
@@ -1171,9 +1404,6 @@ mod linux {
                 "Pre-login startup requires systemd and PolicyKit (pkexec) on Linux".into(),
             );
         }
-        if enabled && state.is_runner_running() {
-            return Err("Stop the desktop runner before enabling the system service".into());
-        }
         let owner = state.clone();
         let (executable, resources, helper) = tokio::task::spawn_blocking(move || {
             let (executable, resources) = if enabled {
@@ -1184,23 +1414,7 @@ mod linux {
                     owner.resources.clone(),
                 )
             };
-            let directory = owner.data_dir.join("service");
-            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
-                .map_err(|e| e.to_string())?;
-            let helper = directory.join("install-system-service.sh");
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .mode(0o700)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&helper)
-                .map_err(|e| e.to_string())?;
-            std::io::Write::write_all(&mut file, INSTALLER.as_bytes())
-                .map_err(|e| e.to_string())?;
-            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))
-                .map_err(|e| e.to_string())?;
+            let helper = write_helper(&owner)?;
             Ok::<_, String>((executable, resources, helper))
         })
         .await
@@ -1212,6 +1426,12 @@ mod linux {
             };
         let mut configuration = previous.clone();
         configuration.runner_before_login = enabled;
+        if enabled {
+            configuration.app_autostart = true;
+            configuration.start_minimized = true;
+            configuration.runner_autostart = true;
+            configuration.close_to_tray = true;
+        }
         persist(&state, configuration).await?;
         let mut command = tokio::process::Command::new(pkexec().ok_or("PolicyKit is unavailable")?);
         command
@@ -1236,13 +1456,7 @@ mod linux {
                         "The administrator prompt or service installer timed out".into(),
                     ),
                 };
-                return Err(installation_failed(
-                    &state,
-                    previous.runner_before_login,
-                    uncertain,
-                    message,
-                )
-                .await);
+                return Err(installation_failed(&state, previous, uncertain, message).await);
             }
         };
         if !output.status.success() {
@@ -1261,31 +1475,73 @@ mod linux {
                 .status
                 .code()
                 .is_none_or(|code| code == 75 || code >= 128);
-            return Err(installation_failed(
-                &state,
-                previous.runner_before_login,
-                uncertain,
-                message,
-            )
-            .await);
-        }
-        if enabled {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            let mut ready = false;
-            while tokio::time::Instant::now() < deadline {
-                if forward::<Value>(&state.data_dir, "ping", json!({}))
-                    .await
-                    .is_some_and(|value| value.is_ok())
-                {
-                    ready = true;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            if !ready {
-                return Err("The unit was installed, but the headless app did not open its control channel within 10 seconds. Pre-login ownership remains enabled; inspect Activity or disable the service before starting the desktop runner".into());
-            }
+            return Err(installation_failed(&state, previous, uncertain, message).await);
         }
         Ok(system_status(&state.data_dir).await)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn failed_boot_configuration_restores_the_complete_previous_settings() {
+            tauri::async_runtime::block_on(async {
+                let root =
+                    std::env::temp_dir().join(format!("ld-restore-{}", uuid::Uuid::new_v4()));
+                let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+                let mut previous = state.settings_snapshot().unwrap();
+                previous.context_size = 8192;
+                previous.close_to_tray = false;
+                previous.lan_access.enabled = true;
+                let previous = state.persist_settings(previous).unwrap();
+                let mut candidate = previous.clone();
+                candidate.runner_before_login = true;
+                persist(&state, candidate).await.unwrap();
+                let error =
+                    installation_failed(&state, previous.clone(), false, "Denied".into()).await;
+                assert!(
+                    error.contains("previous startup settings were restored"),
+                    "{error}"
+                );
+                assert_eq!(state.settings_snapshot().unwrap(), previous);
+                assert_eq!(
+                    crate::settings::load(&root.join("settings.json")).unwrap(),
+                    previous
+                );
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
+
+        #[test]
+        fn uncertain_boot_configuration_preserves_other_settings_and_safe_startup_flags() {
+            tauri::async_runtime::block_on(async {
+                let root =
+                    std::env::temp_dir().join(format!("ld-uncertain-{}", uuid::Uuid::new_v4()));
+                let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+                let mut previous = state.settings_snapshot().unwrap();
+                previous.context_size = 8192;
+                previous.lan_access.enabled = true;
+                let previous = state.persist_settings(previous).unwrap();
+                let error =
+                    installation_failed(&state, previous.clone(), true, "Timed out".into()).await;
+                assert!(
+                    error.contains("Boot startup may still be enabled"),
+                    "{error}"
+                );
+                let mut expected = previous;
+                expected.runner_before_login = true;
+                expected.app_autostart = true;
+                expected.start_minimized = true;
+                expected.runner_autostart = true;
+                expected.close_to_tray = true;
+                assert_eq!(state.settings_snapshot().unwrap(), expected);
+                assert_eq!(
+                    crate::settings::load(&root.join("settings.json")).unwrap(),
+                    expected
+                );
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
     }
 }

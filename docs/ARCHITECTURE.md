@@ -17,7 +17,7 @@ Model weights remain outside the application bundle. After installing a release,
 
 ## Runner ownership
 
-The GUI owns its bundled inference process and starts it with structured arguments, not a shell command assembled from model names. It binds to `127.0.0.1:8082` by default. External coding harnesses connect to this endpoint. Llama Deck does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
+Llama Deck owns one runner lifecycle and starts its bundled inference process with structured arguments, not a shell command assembled from model names. The GUI's Start and Stop actions control that complete runner; a headless process is not kept idle after an explicit Stop. It binds to `127.0.0.1:8082` by default. External coding harnesses connect to this endpoint. Llama Deck does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
 
 The router starts without preloading weights. Enabled API profile aliases are its catalog; inference requests select and load a profile, with one main profile resident at a time. There is no manual GUI load/unload action. Start, stop and state are explicit; an HTTP health result alone cannot prove that model weights are loaded or that inference is using the GPU.
 
@@ -52,20 +52,36 @@ The application can observe inference activity and timings returned by its runne
 
 ## Startup and shutdown
 
-GUI startup, window visibility and runner startup are independent choices:
+**Runner before login** is the first startup setting, off by default. It applies
+immediately and controls future Linux systemd boot startup, without starting or
+stopping the current runner. While enabled, the other desktop startup values are
+true and locked: app login startup, tray startup, runner startup with the app, and
+close to tray. Disabling boot startup leaves those values true and editable.
 
-- **Open the app at login** registers a per-user desktop startup entry.
-- **Start in the system tray** applies only when app login startup is enabled; it
-  is visually off and disabled when that parent choice is off.
-- **Start the runner with the app** starts inference on manual or login app launch.
-  It does not register a login entry by itself. Before-login ownership suppresses
-  a second desktop runner. Existing obsolete runner-only login entries are removed
-  by stable native builds; source development preserves native startup registration.
-- **Run before graphical login** requires an operating system service. It is distinct from app autostart and must not be promised by a login switch.
+With boot startup off, each desktop option can be configured normally. **Start
+runner with app** does not register a login entry by itself; it invokes the same
+idempotent Start action when the app opens. **Start in the system tray** applies
+only when app login startup is enabled. Source development preserves an existing
+native startup entry instead of registering a Vite-dependent executable.
 
-The [Tauri autostart plugin](https://v2.tauri.app/plugin/autostart/) supports the three desktop platforms. [Tray events differ on Linux](https://v2.tauri.app/learn/system-tray/), so a tray context menu is the portable way to show the window or quit. Desktop environments may require an AppIndicator extension. The app must remain usable from its normal launcher when a tray is unavailable.
+The [Tauri autostart plugin](https://v2.tauri.app/plugin/autostart/) supports desktop
+login startup. [Tray events differ on Linux](https://v2.tauri.app/learn/system-tray/),
+so a tray context menu is the portable way to show the window or quit. Desktop
+environments may require an AppIndicator extension. The app remains usable from
+its normal launcher when a tray is unavailable.
 
-On Linux, the optional systemd service starts this same application in headless mode as the normal user, after disk unlock and before graphical login. A private Unix socket accepts commands only from that user. The desktop forwards control to this owned process instead of starting a second runner; closing the GUI leaves the service running. Installing the unit requires an OS administrator prompt. Other platforms currently use desktop-login startup. See [Linux setup](LINUX_SOURCE.md).
+On Linux, the installed systemd unit runs this same application in headless mode
+as the normal user. A private Unix socket accepts commands only from that user.
+The desktop reuses that process. **Stop runner** shuts down the whole process and
+releases its socket and API listeners; **Start runner** starts it again. A stale
+service diagnostic mode is not a separate running state or a reason to block Start.
+Closing to the tray hides the GUI, while **Quit Llama Deck** stops the runner and
+exits. See [Linux setup](LINUX_SOURCE.md).
+
+Model search, metadata inspection, file scanning and downloads belong to the
+desktop app. A service-backed snapshot combines the runner's telemetry with the
+desktop's library and download jobs. Stopping inference does not cancel a model
+download or discard its progress; quitting the desktop ends its download session.
 
 ## Trust boundaries
 

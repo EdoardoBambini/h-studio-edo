@@ -36,12 +36,15 @@ pub struct CoreState {
     scan_gate: Arc<Mutex<()>>,
     runner_transition: Arc<std::sync::atomic::AtomicU8>,
     gui_save_gate: Arc<tokio::sync::Mutex<()>>,
+    gui_exit_state: Arc<std::sync::atomic::AtomicU8>,
+    gui_launch_start_pending: Arc<std::sync::atomic::AtomicBool>,
 }
 impl CoreState {
     pub fn new(data_dir: PathBuf, resources: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let settings_path = data_dir.join("settings.json");
-        let settings = settings::load(&settings_path)?;
+        let mut settings = settings::load(&settings_path)?;
+        apply_startup_policy(&mut settings);
         let default = settings::Settings::default().download_directory;
         if settings.download_directory == default {
             std::fs::create_dir_all(&default)
@@ -77,6 +80,8 @@ impl CoreState {
             scan_gate: Arc::new(Mutex::new(())),
             runner_transition: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             gui_save_gate: Arc::new(tokio::sync::Mutex::new(())),
+            gui_exit_state: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            gui_launch_start_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
     pub fn settings_snapshot(&self) -> Result<settings::Settings, String> {
@@ -85,6 +90,31 @@ impl CoreState {
             .lock()
             .map_err(|_| "Settings state unavailable")?
             .clone())
+    }
+    fn adopt_settings(&self, saved: settings::Settings) -> Result<(), String> {
+        let previous = self.settings_snapshot()?;
+        *self
+            .settings
+            .lock()
+            .map_err(|_| "Settings state unavailable")? = saved.clone();
+        let mut library = self
+            .library
+            .lock()
+            .map_err(|_| "Library state unavailable")?;
+        if previous.model_directories != saved.model_directories {
+            library.clear();
+        } else {
+            let exposed: std::collections::HashSet<_> = saved
+                .effective_profiles()
+                .into_iter()
+                .filter(|profile| profile.enabled)
+                .map(|profile| profile.model_path)
+                .collect();
+            for model in library.iter_mut() {
+                model.exposed = exposed.contains(&model.path);
+            }
+        }
+        Ok(())
     }
     pub fn endpoint(&self) -> Result<String, String> {
         let mut runner = self.runner.lock().map_err(|_| "Runner state unavailable")?;
@@ -103,9 +133,9 @@ impl CoreState {
         self.start_runner_checked(|_| Ok(()))
     }
     fn start_desktop_runner(&self) -> Result<(), String> {
-        self.start_runner_checked(|settings| {
-            if settings.runner_before_login || service::daemon_available(&self.data_dir) {
-                return Err("The boot service owns runner startup; restart or disable it in Settings before starting the desktop runner".into());
+        self.start_runner_checked(|_| {
+            if service::daemon_available(&self.data_dir) {
+                return Err("The runner is already owned by Llama Deck's running service".into());
             }
             Ok(())
         })
@@ -182,7 +212,7 @@ impl CoreState {
             next.exposed_model_paths.clear();
         }
         next.normalize_profiles();
-        next.start_minimized &= next.app_autostart;
+        apply_startup_policy(&mut next);
         next.validate()?;
         if !next.download_directory.is_empty()
             && !next.model_directories.contains(&next.download_directory)
@@ -194,31 +224,8 @@ impl CoreState {
                 "Stop the runner before changing exposed profiles or runtime settings".into(),
             );
         }
-        if next.runner_before_login && !previous.runner_before_login && self.is_runner_running() {
-            return Err("Stop the desktop runner before enabling the system service".into());
-        }
         settings::save(&self.data_dir.join("settings.json"), &next)?;
-        *self
-            .settings
-            .lock()
-            .map_err(|_| "Settings state unavailable")? = next.clone();
-        let mut library = self
-            .library
-            .lock()
-            .map_err(|_| "Library state unavailable")?;
-        if previous.model_directories != next.model_directories {
-            library.clear();
-        } else {
-            let exposed: std::collections::HashSet<_> = next
-                .effective_profiles()
-                .into_iter()
-                .filter(|p| p.enabled)
-                .map(|p| p.model_path)
-                .collect();
-            for model in library.iter_mut() {
-                model.exposed = exposed.contains(&model.path);
-            }
-        }
+        self.adopt_settings(next.clone())?;
         Ok(next)
     }
     pub fn scan(&self) -> Result<Vec<LocalModel>, String> {
@@ -400,6 +407,12 @@ impl CoreState {
         .await
         .map_err(|e| e.to_string())??;
         let gpu=system["gpus"].as_array().and_then(|a|a.iter().max_by_key(|g|g["memoryTotalBytes"].as_u64().unwrap_or(0))).map(|g|json!({"name":g["name"],"usagePercent":g["utilizationPercent"],"memoryUsedBytes":g["memoryUsedBytes"],"memoryTotalBytes":g["memoryTotalBytes"],"temperatureC":g["temperatureCelsius"],"powerWatts":null}));
+        let (downloads, library) = self.file_snapshot()?;
+        Ok(
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"library":library,"logs":logs}),
+        )
+    }
+    fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
         let downloads = self
             .downloads
             .jobs
@@ -424,11 +437,98 @@ impl CoreState {
             .lock()
             .map_err(|_| "Library state unavailable")?
             .clone();
-        Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"library":library,"logs":logs}),
-        )
+        Ok((downloads, library))
+    }
+    fn merge_desktop_files(&self, snapshot: &mut Value) -> Result<(), String> {
+        // Downloads belong to the visible app, so stopping inference cannot
+        // cancel a model download or discard its progress/history.
+        let (downloads, library) = self.file_snapshot()?;
+        snapshot["downloads"] = json!(downloads);
+        snapshot["library"] = json!(library);
+        let runner = self.runner.lock().map_err(|_| "Runner state unavailable")?;
+        let local_logs = runner.logs.lock().map_err(|_| "Runner logs unavailable")?;
+        if let Some(logs) = snapshot["logs"].as_array_mut() {
+            logs.extend(local_logs.iter().map(|entry| json!(entry)));
+            logs.sort_by(|left, right| {
+                left["timestamp"].as_str().cmp(&right["timestamp"].as_str())
+            });
+            if logs.len() > 1000 {
+                logs.drain(..logs.len() - 1000);
+            }
+        }
+        Ok(())
     }
 }
+fn apply_startup_policy(settings: &mut settings::Settings) {
+    if settings.runner_before_login {
+        settings.app_autostart = true;
+        settings.start_minimized = true;
+        settings.runner_autostart = true;
+        settings.close_to_tray = true;
+    } else {
+        settings.start_minimized &= settings.app_autostart;
+    }
+}
+
+async fn stop_owned_runner(state: CoreState) -> Result<(), String> {
+    let was_service = service::daemon_available(&state.data_dir);
+    service::stop(state.clone()).await?;
+    if was_service {
+        // The runner service has gone away. The visible desktop now owns the
+        // stopped state and must retain its saved profiles and model library.
+        let owner = state.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut saved = settings::load(&owner.data_dir.join("settings.json"))?;
+            apply_startup_policy(&mut saved);
+            owner.adopt_settings(saved)?;
+            let _ = owner.scan()?;
+            Ok::<_, String>(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
+    Ok(())
+}
+
+fn request_app_quit(app: tauri::AppHandle) {
+    use std::sync::atomic::Ordering;
+    let state = app.state::<CoreState>().inner().clone();
+    state
+        .gui_launch_start_pending
+        .store(false, Ordering::Release);
+    if state
+        .gui_exit_state
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let _operation = state.gui_save_gate.lock().await;
+        match stop_owned_runner(state.clone()).await {
+            Ok(()) => {
+                state.gui_exit_state.store(2, Ordering::Release);
+                app.exit(0);
+            }
+            Err(error) => {
+                state.gui_exit_state.store(0, Ordering::Release);
+                state.log("error", format!("Could not quit: {error}"));
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                app.dialog()
+                    .message(format!(
+                        "The runner could not be stopped. Llama Deck will stay open.\n\n{error}"
+                    ))
+                    .title("Could not stop runner")
+                    .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+                    .show(|_| {});
+            }
+        }
+    });
+}
+
 fn runtime_settings_changed(old: &settings::Settings, new: &settings::Settings) -> bool {
     old.api_port != new.api_port
         || old.runner_path != new.runner_path
@@ -471,7 +571,10 @@ fn parse_metrics(text: &str) -> Value {
 #[tauri::command]
 async fn get_settings(state: State<'_, CoreState>) -> Result<settings::Settings, String> {
     if let Some(result) = service::forward(&state.data_dir, "get_settings", json!({})).await {
-        return result;
+        let mut saved: settings::Settings = result?;
+        apply_startup_policy(&mut saved);
+        state.adopt_settings(saved.clone())?;
+        return Ok(saved);
     }
     state.settings_snapshot()
 }
@@ -479,7 +582,7 @@ async fn get_settings(state: State<'_, CoreState>) -> Result<settings::Settings,
 async fn save_settings(
     app: tauri::AppHandle,
     state: State<'_, CoreState>,
-    settings: settings::Settings,
+    mut settings: settings::Settings,
 ) -> Result<settings::Settings, String> {
     let state = state.inner().clone();
     let _save = state.gui_save_gate.lock().await;
@@ -489,6 +592,10 @@ async fn save_settings(
         Some(result) => service::settings_for_write(result?)?,
         None => state.settings_snapshot()?,
     };
+    // Boot startup is applied by its own immediate OS transaction, never by
+    // saving an unrelated draft captured before that transaction completed.
+    settings.runner_before_login = previous.runner_before_login;
+    apply_startup_policy(&mut settings);
     let startup_change = login_startup_change(&previous, &settings, cfg!(debug_assertions))?;
     if let Some(enable) = startup_change {
         let app_update = app.clone();
@@ -534,10 +641,7 @@ async fn save_settings(
     if let Ok(saved) = &result {
         // A service owns persistence, but local window/startup behavior still
         // reads this desktop cache. Reconcile it without a second disk write.
-        *state
-            .settings
-            .lock()
-            .map_err(|_| "Settings state unavailable")? = saved.clone();
+        state.adopt_settings(saved.clone())?;
     }
     if local && result.is_ok() {
         if let Err(error) = remote::sync(&state).await {
@@ -549,15 +653,14 @@ async fn save_settings(
 #[tauri::command]
 async fn get_snapshot(state: State<'_, CoreState>) -> Result<Value, String> {
     if let Some(result) = service::forward(&state.data_dir, "get_snapshot", json!({})).await {
-        return result;
+        let mut snapshot: Value = result?;
+        state.merge_desktop_files(&mut snapshot)?;
+        return Ok(snapshot);
     }
     state.snapshot().await
 }
 #[tauri::command]
 async fn scan_models(state: State<'_, CoreState>) -> Result<Vec<LocalModel>, String> {
-    if let Some(result) = service::forward(&state.data_dir, "scan_models", json!({})).await {
-        return result;
-    }
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || state.scan())
         .await
@@ -597,37 +700,27 @@ async fn choose_gguf_file(app: tauri::AppHandle) -> Result<Option<String>, Strin
 #[tauri::command]
 async fn start_runner(state: State<'_, CoreState>) -> Result<(), String> {
     let state = state.inner().clone();
+    state
+        .gui_launch_start_pending
+        .store(false, std::sync::atomic::Ordering::Release);
     let _operation = state.gui_save_gate.lock().await;
-    if let Some(result) = service::forward(&state.data_dir, "start_runner", json!({})).await {
-        return result;
+    if state
+        .gui_exit_state
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
+    {
+        return Err("Llama Deck is stopping the runner before quitting".into());
     }
-    if state.settings_snapshot()?.runner_before_login {
-        return Err("The boot service is unavailable; restart or disable it in Settings before starting the desktop runner".into());
-    }
-    let owned = state.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || owned.start_desktop_runner())
-        .await
-        .map_err(|e| e.to_string())?;
-    if let Err(error) = remote::sync(&state).await {
-        state.log("error", error);
-    }
-    result
+    service::start(state.clone()).await
 }
 #[tauri::command]
 async fn stop_runner(state: State<'_, CoreState>) -> Result<(), String> {
     let state = state.inner().clone();
+    state
+        .gui_launch_start_pending
+        .store(false, std::sync::atomic::Ordering::Release);
     let _operation = state.gui_save_gate.lock().await;
-    if let Some(result) = service::forward(&state.data_dir, "stop_runner", json!({})).await {
-        return result;
-    }
-    let owned = state.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || owned.stop_runner())
-        .await
-        .map_err(|e| e.to_string())?;
-    if let Err(error) = remote::sync(&state).await {
-        state.log("error", error);
-    }
-    result
+    stop_owned_runner(state.clone()).await
 }
 #[tauri::command]
 async fn get_remote_access(state: State<'_, CoreState>) -> Result<remote::RemoteStatus, String> {
@@ -666,15 +759,6 @@ async fn inspect_repository_file(
     file: String,
     revision: String,
 ) -> Result<Value, String> {
-    if let Some(result) = service::forward(
-        &state.data_dir,
-        "inspect_repository_file",
-        json!({"repo":repo,"file":file,"revision":revision}),
-    )
-    .await
-    {
-        return result;
-    }
     downloads::inspect_repository_file(&state.client, &repo, &file, &revision).await
 }
 #[tauri::command]
@@ -699,6 +783,7 @@ async fn system_service_status(
 }
 #[tauri::command]
 async fn install_system_service(
+    app: tauri::AppHandle,
     state: State<'_, CoreState>,
     enabled: bool,
 ) -> Result<service::SystemServiceStatus, String> {
@@ -712,7 +797,46 @@ async fn install_system_service(
             .lock()
             .map_err(|_| "Settings state unavailable")? = actual?;
     }
-    service::install(state.clone(), enabled).await
+    let previous = state.settings_snapshot()?;
+    let mut next = previous.clone();
+    next.runner_before_login = enabled;
+    apply_startup_policy(&mut next);
+    let startup_change = login_startup_change(&previous, &next, cfg!(debug_assertions))?;
+    if let Some(enable) = startup_change {
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if enable {
+                handle.autolaunch().enable()
+            } else {
+                handle.autolaunch().disable()
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not update login startup: {e}"))?;
+    }
+    let result = service::install(state.clone(), enabled).await;
+    if result.is_err() && startup_change.is_some() {
+        // The installer reconciles its complete settings transaction first.
+        // Mirror that result in the OS login entry, including uncertain rollback.
+        let actual = state.settings_snapshot()?;
+        let restored = tauri::async_runtime::spawn_blocking(move || {
+            if actual.app_autostart {
+                app.autolaunch().enable()
+            } else {
+                app.autolaunch().disable()
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Err(error) = restored {
+            return Err(format!(
+                "{}. Login startup could not be restored: {error}",
+                result.unwrap_err()
+            ));
+        }
+    }
+    result
 }
 #[tauri::command]
 async fn search_models(
@@ -720,28 +844,10 @@ async fn search_models(
     query: String,
     cursor: Option<String>,
 ) -> Result<Value, String> {
-    if let Some(result) = service::forward(
-        &state.data_dir,
-        "search_models",
-        json!({"query":query,"cursor":cursor}),
-    )
-    .await
-    {
-        return result;
-    }
     downloads::search(&state.client, &query, cursor.as_deref()).await
 }
 #[tauri::command]
 async fn list_repository_files(state: State<'_, CoreState>, repo: String) -> Result<Value, String> {
-    if let Some(result) = service::forward(
-        &state.data_dir,
-        "list_repository_files",
-        json!({"repo":repo}),
-    )
-    .await
-    {
-        return result;
-    }
     Ok(downloads::repository(&state.client, &repo, None).await?["files"].clone())
 }
 #[tauri::command]
@@ -751,15 +857,6 @@ async fn start_download(
     file: String,
     revision: String,
 ) -> Result<DownloadJob, String> {
-    if let Some(result) = service::forward(
-        &state.data_dir,
-        "start_download",
-        json!({"repo":repo,"file":file,"revision":revision}),
-    )
-    .await
-    {
-        return result;
-    }
     let directory = state.settings_snapshot()?.download_directory;
     if directory.is_empty() {
         return Err("Choose a download folder in Settings first".into());
@@ -776,11 +873,6 @@ async fn start_download(
 }
 #[tauri::command]
 async fn cancel_download(state: State<'_, CoreState>, id: String) -> Result<(), String> {
-    if let Some(result) =
-        service::forward(&state.data_dir, "cancel_download", json!({"id":id})).await
-    {
-        return result;
-    }
     let c = state
         .downloads
         .cancellations
@@ -814,9 +906,10 @@ pub fn run() {
             app.manage(state.clone());
             let startup_state = state.clone();
             let login = std::env::args().any(|a| a == "--autostart");
-            let start_on_launch = settings.runner_autostart
-                && !settings.runner_before_login
-                && (!login || settings.app_autostart);
+            let start_on_launch = settings.runner_autostart && (!login || settings.app_autostart);
+            state
+                .gui_launch_start_pending
+                .store(start_on_launch, std::sync::atomic::Ordering::Release);
             if !cfg!(debug_assertions) && !settings.app_autostart {
                 // Migrate entries created by the old app||runner policy without
                 // registering this executable or touching a development launch.
@@ -849,17 +942,10 @@ pub fn run() {
             }
             let daemon = service::daemon_available(&state.data_dir);
             tauri::async_runtime::spawn(async move {
-                if daemon {
-                    return;
-                }
                 let owned = startup_state.clone();
                 let result = tauri::async_runtime::spawn_blocking(move || {
                     let _ = owned.scan();
-                    if start_on_launch {
-                        owned.start_desktop_runner()
-                    } else {
-                        Ok(())
-                    }
+                    Ok::<_, String>(())
                 })
                 .await;
                 match result {
@@ -867,8 +953,26 @@ pub fn run() {
                     Err(error) => startup_state.log("error", error.to_string()),
                     _ => {}
                 }
-                if let Err(error) = remote::sync(&startup_state).await {
-                    startup_state.log("error", error);
+                if daemon {
+                    startup_state
+                        .gui_launch_start_pending
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    return;
+                }
+                if start_on_launch {
+                    let _operation = startup_state.gui_save_gate.lock().await;
+                    if startup_state
+                        .gui_launch_start_pending
+                        .swap(false, std::sync::atomic::Ordering::AcqRel)
+                        && startup_state
+                            .gui_exit_state
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            == 0
+                    {
+                        if let Err(error) = service::start(startup_state.clone()).await {
+                            startup_state.log("error", error);
+                        }
+                    }
                 }
             });
             let show =
@@ -888,12 +992,7 @@ pub fn run() {
                         }
                     }
                     "quit" => {
-                        let state = app.state::<CoreState>().inner().clone();
-                        let app = app.clone();
-                        tauri::async_runtime::spawn_blocking(move || {
-                            let _ = state.stop_runner();
-                            app.exit(0);
-                        });
+                        request_app_quit(app.clone());
                     }
                     _ => {}
                 })
@@ -952,12 +1051,7 @@ pub fn run() {
                     let _ = window.hide();
                 } else {
                     api.prevent_close();
-                    let state = state.inner().clone();
-                    let app = app.clone();
-                    tauri::async_runtime::spawn_blocking(move || {
-                        let _ = state.stop_runner();
-                        app.exit(0);
-                    });
+                    request_app_quit(app.clone());
                 }
             }
         })
@@ -986,10 +1080,22 @@ pub fn run() {
     let app = builder
         .build(tauri::generate_context!())
         .expect("Could not start Llama Deck");
-    app.run(|app, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(|app, event| match event {
+        tauri::RunEvent::ExitRequested { api, .. } => {
+            if app
+                .state::<CoreState>()
+                .gui_exit_state
+                .load(std::sync::atomic::Ordering::Acquire)
+                != 2
+            {
+                api.prevent_exit();
+                request_app_quit(app.clone());
+            }
+        }
+        tauri::RunEvent::Exit => {
             let _ = app.state::<CoreState>().stop_runner();
         }
+        _ => {}
     });
 }
 
@@ -1037,22 +1143,101 @@ mod core_tests {
     }
 
     #[test]
-    fn queued_desktop_start_rechecks_boot_ownership_after_waiting() {
+    fn before_login_startup_immediately_forces_dependencies_and_off_restores_editability() {
         let root = std::env::temp_dir().join(format!(
-            "llama-deck-start-ownership-{}",
+            "llama-deck-startup-policy-{}",
             uuid::Uuid::new_v4()
         ));
         let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
-        let operation = state.operation_gate.lock().unwrap();
-        let worker_state = state.clone();
-        let worker = std::thread::spawn(move || worker_state.start_desktop_runner());
-        // A service-install transaction publishes this setting while a queued
-        // desktop startup is still waiting for the core operation lock.
-        state.settings.lock().unwrap().runner_before_login = true;
-        drop(operation);
-        let error = worker.join().unwrap().unwrap_err();
-        assert!(error.contains("boot service owns"), "{error}");
+        let initial = state.settings_snapshot().unwrap();
+        assert!(!initial.runner_before_login);
+        let mut next = initial;
+        next.runner_before_login = true;
+        next.app_autostart = false;
+        next.start_minimized = false;
+        next.runner_autostart = false;
+        next.close_to_tray = false;
+        let saved = state.persist_settings(next).unwrap();
+        assert!(
+            saved.app_autostart
+                && saved.start_minimized
+                && saved.runner_autostart
+                && saved.close_to_tray
+        );
+        assert!(
+            !state.is_runner_running(),
+            "Configuring boot must not start inference"
+        );
+        assert_eq!(
+            settings::load(&state.data_dir.join("settings.json")).unwrap(),
+            saved
+        );
+        let mut disabled = saved;
+        disabled.runner_before_login = false;
+        disabled.app_autostart = false;
+        disabled.runner_autostart = false;
+        disabled.close_to_tray = false;
+        let saved = state.persist_settings(disabled).unwrap();
+        assert!(
+            !saved.app_autostart
+                && !saved.start_minimized
+                && !saved.runner_autostart
+                && !saved.close_to_tray
+        );
         assert!(!state.is_runner_running());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runner_telemetry_preserves_desktop_downloads_and_files_after_stop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-file-owner-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let job = DownloadJob {
+            id: "desktop-download".into(),
+            repo: "owner/model".into(),
+            file: "model.gguf".into(),
+            revision: "1".repeat(40),
+            destination: root.join("model.gguf").to_string_lossy().into(),
+            status: "downloading".into(),
+            downloaded_bytes: 4096,
+            total_bytes: 8192,
+            bytes_per_second: 1024.0,
+            sha256: String::new(),
+            error: None,
+        };
+        state
+            .downloads
+            .jobs
+            .lock()
+            .unwrap()
+            .insert(job.id.clone(), job.clone());
+        state
+            .downloads
+            .cancellations
+            .lock()
+            .unwrap()
+            .insert(job.id.clone(), cancellation.clone());
+        let mut telemetry = json!({
+            "runner":{"state":"ready","pid":123}, "models":[{"id":"running-profile"}],
+            "downloads":[{"id":"old-headless-job"}], "library":[{"id":"old-headless-file"}], "logs":[],
+        });
+        state.merge_desktop_files(&mut telemetry).unwrap();
+        assert_eq!(telemetry["runner"]["pid"], 123);
+        assert_eq!(telemetry["models"][0]["id"], "running-profile");
+        assert_eq!(telemetry["downloads"][0]["id"], job.id);
+        assert_eq!(telemetry["downloads"][0]["downloadedBytes"], 4096);
+        assert!(telemetry["library"].as_array().unwrap().is_empty());
+        state.stop_runner().unwrap();
+        let (jobs, _) = state.file_snapshot().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].status, "downloading");
+        assert!(
+            !cancellation.load(Ordering::Acquire),
+            "Stopping inference must not cancel an app download"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

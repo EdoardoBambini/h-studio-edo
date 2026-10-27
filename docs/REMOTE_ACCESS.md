@@ -46,9 +46,9 @@ Configuration exports reference `LLAMA_DECK_API_KEY`, rather than embedding a se
 
 While the runner and HTTPS listener are active, **Check connection** makes a real
 local probe: listener, certificate chain and hostname, Bearer rejection/acceptance,
-profile catalog and upstream API health. A stopped runner is a separate state from
-the application's background service running. Enabling remote settings alone does
-not start the runner.
+profile catalog and upstream API health. **Stop runner** ends the whole runner
+process and its network listeners. Enabling remote settings or boot startup alone
+does not start the runner.
 
 This is a **local HTTPS check**, not an Internet reachability test. It connects to
 the local listener while validating the advertised identity, so it does not depend
@@ -58,7 +58,8 @@ reports external reachability as not tested.
 
 For connection problems, check these layers in order:
 
-1. Runner **Ready** and listener **Running**, not merely the app service active.
+1. Runner **Ready** and the selected listener **Running**. A boot startup switch
+   being on does not mean the runner is currently active.
 2. Correct Base URL including `/v1`, and a real API profile ID from the catalog.
 3. Matching API key. OpenCode can use its saved credential; an absent `apiKey`
    property in the config is not itself an authentication error.

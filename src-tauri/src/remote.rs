@@ -78,6 +78,10 @@ static LAN_GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
 static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static LAN_LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static CREDENTIALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// Unit fixtures share the process-wide gateway slots. IPC tests that apply
+// settings must not shut down another fixture's live TLS listener.
+#[cfg(test)]
+pub(crate) static TEST_GATEWAY_LOCK: Mutex<()> = Mutex::const_new(());
 fn gateway() -> &'static Mutex<Option<Running>> {
     GATEWAY.get_or_init(|| Mutex::new(None))
 }
@@ -1015,6 +1019,7 @@ mod tests {
 
     #[tokio::test]
     async fn real_https_requires_trust_and_key_streams_and_rotates_credentials() {
+        let _isolation = TEST_GATEWAY_LOCK.lock().await;
         let _ = rustls::crypto::ring::default_provider().install_default();
         let directory =
             std::env::temp_dir().join(format!("llama-deck-tls-{}", uuid::Uuid::new_v4()));

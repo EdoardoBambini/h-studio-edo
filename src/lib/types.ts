@@ -205,6 +205,7 @@ export interface AppSnapshot {
   timestamp: string;
   runner: {
     state: string;
+    active?: boolean;
     endpoint: string;
     version: string | null;
     pid: number | null;

@@ -2537,3 +2537,13 @@ input[type="number"]::-webkit-outer-spin-button {
     max-width: 66px;
   }
 }
+
+.startup-managed-note {
+  margin: 0;
+  padding: 14px 22px;
+  background: #252329;
+  border-bottom: 1px solid #39363e;
+  color: #bcb5c7;
+  font-size: 10px;
+  line-height: 1.7;
+}

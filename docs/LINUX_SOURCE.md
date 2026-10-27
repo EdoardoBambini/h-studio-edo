@@ -22,7 +22,9 @@ and `rustc --version` before compiling.
 
 ## Update and launch
 
-With a clean clone:
+Before updating or rebuilding the native core, click **Stop runner** in the app.
+This ends the complete runner process, including its control socket and network
+listeners. Close the old desktop app, then use the source checkout:
 
 ```sh
 cd /path/to/llama-deck
@@ -63,42 +65,38 @@ different API aliases and context/draft settings. The external harness selects t
 alias. Only one main profile is resident at a time; switching aliases can unload
 and reload weights.
 
-## Startup before graphical login
+## Runner lifecycle and startup before graphical login
 
-On a systemd Linux host, the **Runner before login** action installs Llama Deck's
-own system service after a normal polkit administrator prompt. The service runs
-as your user, with the same settings and model paths. The desktop GUI controls
-that process through a private, same-user Unix socket; it does not launch a second
-engine. Closing the GUI leaves the service running. **Stop runner** still stops
-inference explicitly.
+**Start runner** starts the app's single managed runner. On Linux, an installed
+systemd unit runs that same process. The desktop controls it through a private,
+same-user Unix socket; it does not launch a second inference engine.
+**Stop runner** terminates the whole headless process, its engine and listeners.
+No idle background controller is left behind. Starting again uses the same
+configured runner, even when its unit is installed but currently stopped.
 
-The service points to the application binary and runtime resources used at
-installation. Keep those paths available. With a source build, install the service
-from a stable build path and restart it after rebuilding. AppImage temporary
-mounts are unsuitable for a persistent boot service; use a native package or a
-stable source build. Other supported OSes currently use desktop-login startup.
+**Runner before login** is the first Desktop startup option and is off by default.
+It applies immediately after normal administrator authorization and configures
+future OS boot startup only. Changing it does not start or stop the current runner.
+When enabled, the other desktop startup options are on and locked: open the app at
+login, start in the tray, start the runner with the app, and keep running when the
+window closes. Turning boot startup off leaves those values on and editable.
+Unrelated unsaved settings remain available to save or discard separately.
 
-After updating source, restart both the desktop app and its background service
-from matching builds before saving settings. An older native desktop can still
-read status and control inference, but incompatible settings writes are rejected
-to preserve fields introduced by the newer build.
+Closing the window with **Keep running when the window closes** enabled hides it
+to the tray. **Quit Llama Deck** stops the complete runner and exits the desktop
+app. If a runner is already active when the app opens, the app reuses it.
+
+The boot unit runs as your user with the same settings and model paths. Keep the
+configured binary and runtime resources at stable paths. AppImage temporary mounts
+are unsuitable for persistent boot startup; use a native package or a stable local
+build. After source changes, use **Stop runner** before rebuilding and **Start
+runner** from the rebuilt app. No separate service restart command is needed.
 
 A LUKS-encrypted system disk must still be unlocked at boot. The service can start
 after that unlock, before the graphical desktop login; it cannot bypass encryption.
 
-## Retire an older service
+## Existing inference software
 
-First verify Llama Deck's model catalog and one actual completion, then update the
-harness base URL to Llama Deck's port/HTTPS endpoint. To disable the old service
-and its boot startup:
-
-```sh
-sudo systemctl disable --now llama-local.service
-systemctl is-enabled llama-local.service
-systemctl is-active llama-local.service
-```
-
-Expected results are `disabled` and `inactive` (those status commands return a
-nonzero exit status for these expected states). Keep old model files and working
-configuration until the replacement has been validated; disabling a service does
-not delete them.
+Before testing Llama Deck, stop any other inference runner that competes for its
+API ports or GPU memory. Keep existing weights and configuration until the new
+setup has been validated; model folders can be scanned in place.
