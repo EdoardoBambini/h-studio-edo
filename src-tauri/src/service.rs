@@ -1277,8 +1277,8 @@ mod linux {
             .map(PathBuf::from)
             .find(|p| p.is_file())
     }
-    fn pkcheck() -> Option<PathBuf> {
-        ["/usr/bin/pkcheck", "/bin/pkcheck"]
+    fn pkaction() -> Option<PathBuf> {
+        ["/usr/bin/pkaction", "/bin/pkaction"]
             .into_iter()
             .map(PathBuf::from)
             .find(|p| p.is_file())
@@ -1316,44 +1316,33 @@ mod linux {
         .iter()
         .all(|path| managed_file(path, &marker))
     }
-    fn authorization_command(
-        binary: &Path,
-        action: &str,
-        verb: Option<&str>,
-    ) -> tokio::process::Command {
+    fn policy_registration_command(binary: &Path) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(binary);
-        command.args([
-            "--action-id",
-            action,
-            "--process",
-            &std::process::id().to_string(),
-        ]);
-        if let Some(verb) = verb {
-            command.args(["--detail", "unit", &unit_name(), "--detail", "verb", verb]);
-        } else {
-            command.args(["--detail", "program"]).arg(boot_helper());
-        }
-        command.kill_on_drop(true);
+        command
+            .args(["--action-id", &format!("io.llamadeck.service.boot-{}", uid())])
+            .kill_on_drop(true);
         command
     }
-    async fn authorized(action: &str, verb: Option<&str>) -> bool {
-        let Some(binary) = pkcheck() else {
+    async fn policy_registered() -> bool {
+        let Some(binary) = pkaction() else {
             return false;
         };
-        let mut command = authorization_command(&binary, action, verb);
-        // No --allow-user-interaction: inspection must never display a prompt.
+        let mut command = policy_registration_command(&binary);
+        // PolicyKit only accepts action details from trusted mechanisms, such
+        // as systemd and pkexec. An ordinary app cannot simulate their checks
+        // with `pkcheck --detail`: current polkit rejects that request outright.
+        // Inspect the registered action and managed assets here instead. The
+        // actual operations are still authorized by those trusted mechanisms,
+        // with no prompt or fallback to administrative installation.
         tokio::time::timeout(Duration::from_secs(3), command.output())
             .await
-            .is_ok_and(|result| result.is_ok_and(|output| output.status.success()))
-    }
-    async fn controls_authorized() -> bool {
-        let boot_action = format!("io.llamadeck.service.boot-{}", uid());
-        let (start, stop, boot) = tokio::join!(
-            authorized("org.freedesktop.systemd1.manage-units", Some("start")),
-            authorized("org.freedesktop.systemd1.manage-units", Some("stop")),
-            authorized(&boot_action, None),
-        );
-        start && stop && boot
+            .is_ok_and(|result| {
+                result.is_ok_and(|output| {
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).trim()
+                            == format!("io.llamadeck.service.boot-{}", uid())
+                })
+            })
     }
     async fn check_unit(operation: &str) -> Option<bool> {
         let binary = systemctl()?;
@@ -1382,7 +1371,7 @@ mod linux {
                 && !portable
                 && systemctl().is_some()
                 && pkexec().is_some()
-                && pkcheck().is_some();
+                && pkaction().is_some();
             let installed = managed_file(
                 &Path::new("/etc/systemd/system").join(unit_name()),
                 &format!("# Llama Deck managed service; UID={}", uid()),
@@ -1419,7 +1408,7 @@ mod linux {
         let control_ready = integration_files
             && enabled.is_some()
             && active.is_some()
-            && controls_authorized().await;
+            && policy_registered().await;
         SystemServiceStatus {
             supported,
             setup_required: true,
@@ -1582,7 +1571,7 @@ mod linux {
         if !previous.installed
             && !visible_assets
             && !uncertain
-            && !authorized("org.freedesktop.systemd1.manage-units", Some("start")).await
+            && !policy_registered().await
         {
             return Ok(previous);
         }
@@ -1843,46 +1832,33 @@ mod linux {
         }
 
         #[test]
-        fn readiness_probes_are_noninteractive_and_match_the_installed_permissions() {
-            let command = authorization_command(
-                Path::new("/usr/bin/pkcheck"),
-                "org.freedesktop.systemd1.manage-units",
-                Some("start"),
-            );
+        fn readiness_inspects_registration_without_forging_privileged_action_details() {
+            let command = policy_registration_command(Path::new("/usr/bin/pkaction"));
+            let command = command.as_std();
+            assert_eq!(command.get_program(), "/usr/bin/pkaction");
             let arguments: Vec<_> = command
-                .as_std()
                 .get_args()
                 .map(|arg| arg.to_str().unwrap())
                 .collect();
             assert_eq!(
                 arguments,
-                [
-                    "--action-id",
-                    "org.freedesktop.systemd1.manage-units",
-                    "--process",
-                    &std::process::id().to_string(),
-                    "--detail",
-                    "unit",
-                    &unit_name(),
-                    "--detail",
-                    "verb",
-                    "start"
-                ]
+                ["--action-id", &format!("io.llamadeck.service.boot-{}", uid())]
             );
-            let command = authorization_command(
-                Path::new("/usr/bin/pkcheck"),
-                &format!("io.llamadeck.service.boot-{}", uid()),
-                None,
-            );
-            let arguments: Vec<_> = command
-                .as_std()
-                .get_args()
-                .map(|arg| arg.to_str().unwrap())
-                .collect();
-            assert_eq!(
-                &arguments[4..],
-                ["--detail", "program", boot_helper().to_str().unwrap()]
-            );
+            // No --detail, process impersonation, authentication interaction,
+            // or system state mutation is part of this inspection.
+        }
+
+        #[test]
+        #[ignore = "Requires an explicitly installed Llama Deck service for the current Linux user"]
+        fn installed_service_status_is_readable_with_real_polkit() {
+            assert_ne!(uid(), 0, "Run this inspection as the service owner, without sudo");
+            tauri::async_runtime::block_on(async {
+                let unused_data = std::env::temp_dir()
+                    .join(format!("ld-policy-inspection-{}", uuid::Uuid::new_v4()));
+                let status = system_status(&unused_data).await;
+                assert!(status.installed, "Install the runner service explicitly before this test");
+                assert!(status.control_ready, "Installed controls were not detected: {status:?}");
+            });
         }
 
         #[test]
