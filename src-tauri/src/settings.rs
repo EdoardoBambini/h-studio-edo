@@ -19,6 +19,7 @@ pub struct Settings {
     pub exposed_model_paths: Vec<String>,
     pub model_profiles: Vec<ModelProfile>,
     pub remote_access: RemoteAccessSettings,
+    pub lan_access: LanAccessSettings,
     pub runner_before_login: bool,
 }
 
@@ -115,6 +116,24 @@ impl Default for RemoteAccessSettings {
         }
     }
 }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LanAccessSettings {
+    pub enabled: bool,
+    pub bind_address: String,
+    pub port: u16,
+    pub advertised_host: String,
+}
+impl Default for LanAccessSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_address: "0.0.0.0".into(),
+            port: 8083,
+            advertised_host: String::new(),
+        }
+    }
+}
 impl Default for Settings {
     fn default() -> Self {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -146,6 +165,7 @@ impl Default for Settings {
             exposed_model_paths: vec![],
             model_profiles: vec![],
             remote_access: RemoteAccessSettings::default(),
+            lan_access: LanAccessSettings::default(),
             runner_before_login: false,
         }
     }
@@ -379,6 +399,31 @@ fn validate(settings: &Settings) -> Result<(), String> {
         if !path.is_empty() && !Path::new(path).is_absolute() {
             return Err("TLS certificate and key paths must be absolute".into());
         }
+    }
+    let lan = &settings.lan_access;
+    if lan.port < 1024
+        || (lan.enabled
+            && (lan.port == settings.api_port || (remote.enabled && lan.port == remote.port)))
+    {
+        return Err(
+            "LAN port must be between 1024 and 65535 and differ from private API and HTTPS ports"
+                .into(),
+        );
+    }
+    if lan.bind_address.parse::<std::net::IpAddr>().is_err() {
+        return Err("LAN bind address must be an IPv4 or IPv6 address".into());
+    }
+    if !lan.advertised_host.is_empty()
+        && lan.advertised_host.parse::<std::net::IpAddr>().is_err()
+        && (lan.advertised_host.len() > 253
+            || !lan
+                .advertised_host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c)))
+    {
+        return Err(
+            "LAN advertised host must be a hostname or IP address, without a URL or path".into(),
+        );
     }
     Ok(())
 }

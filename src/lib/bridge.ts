@@ -5,8 +5,11 @@ import type {
   ScannedModel,
   HubSearchPage,
   HubFile,
+  ModelMemoryMetadata,
   DownloadJob,
   RemoteAccessStatus,
+  LanAccessStatus,
+  RemoteHealthCheck,
   SystemServiceStatus,
 } from "./types";
 export const isNative = () =>
@@ -32,10 +35,15 @@ export const api = {
     call<HubSearchPage>("search_models", { query, cursor }),
   listRepositoryFiles: (repo: string) =>
     call<HubFile[]>("list_repository_files", { repo }),
+  inspectRepositoryFile: (repo: string, file: string, revision: string) =>
+    call<ModelMemoryMetadata>("inspect_repository_file", { repo, file, revision }),
   startDownload: (repo: string, file: string, revision: string) =>
     call<DownloadJob>("start_download", { repo, file, revision }),
   cancelDownload: (id: string) => call<void>("cancel_download", { id }),
   getRemoteAccess: () => call<RemoteAccessStatus>("get_remote_access"),
+  getLanAccess: () => call<LanAccessStatus>("get_lan_access"),
+  checkRemoteAccess: (transport: "https" | "lan") =>
+    call<RemoteHealthCheck>("check_remote_access", { transport }),
   revealRemoteKey: () => call<string>("reveal_remote_key"),
   rotateRemoteKey: () => call<string>("rotate_remote_key"),
   getSystemServiceStatus: () =>
@@ -66,5 +74,6 @@ export const DEFAULT_SETTINGS: Settings = {
     certificatePath: "",
     privateKeyPath: "",
   },
+  lanAccess: { enabled: false, bindAddress: "0.0.0.0", port: 8083, advertisedHost: "" },
   runnerBeforeLogin: false,
 };

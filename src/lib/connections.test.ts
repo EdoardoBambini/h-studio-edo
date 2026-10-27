@@ -3,7 +3,7 @@ import { connectionConfig } from "./connections";
 import type { ModelProfile } from "./types";
 const profile = (
   apiAlias: string,
-  contextSize: number | null = null,
+  contextSize: number | null = null
 ): ModelProfile => ({
   id: apiAlias,
   apiAlias,
@@ -42,12 +42,12 @@ describe("multi-model harness exports", () => {
     ]);
     expect(oc.provider["llama-deck"].models.coder.limit.context).toBe(32768);
     expect(oc.provider["llama-deck"].models["long-context"].limit.context).toBe(
-      65536,
+      65536
     );
     expect(
       pi.providers["llama-deck"].models.map(
-        (m: { contextWindow: number }) => m.contextWindow,
-      ),
+        (m: { contextWindow: number }) => m.contextWindow
+      )
     ).toEqual([32768, 65536]);
   });
   it("inherits context per profile and keeps every output budget smaller than its context", () => {
@@ -65,29 +65,53 @@ describe("multi-model harness exports", () => {
       [profile("coder")],
       32768,
       "direct",
-      "https://models.example:8443/v1",
+      "https://models.example:8443/v1"
     );
     expect(x.api).toBe("https://models.example:8443/v1");
     expect(JSON.parse(x.opencode).provider["llama-deck"].options.apiKey).toBe(
-      "{env:LLAMA_DECK_API_KEY}",
+      "{env:LLAMA_DECK_API_KEY}"
     );
     expect(JSON.parse(x.pi).providers["llama-deck"].apiKey).toBe(
-      "$LLAMA_DECK_API_KEY",
+      "$LLAMA_DECK_API_KEY"
     );
     expect(x.curlFor("coder")).toContain(
-      "Authorization: Bearer $LLAMA_DECK_API_KEY",
+      "Authorization: Bearer $LLAMA_DECK_API_KEY"
+    );
+  });
+  it("uses authenticated LAN inference without changing local or SSH URLs", () => {
+    const x = connectionConfig(
+      8082,
+      [profile("coder")],
+      32768,
+      "lan",
+      null,
+      "http://192.168.1.42:8083/v1/"
+    );
+    expect(x.api).toBe("http://192.168.1.42:8083/v1");
+    expect(JSON.parse(x.opencode).provider["llama-deck"].options.apiKey).toBe(
+      "{env:LLAMA_DECK_API_KEY}"
+    );
+    expect(JSON.parse(x.pi).providers["llama-deck"]).toMatchObject({
+      apiKey: "$LLAMA_DECK_API_KEY",
+      authHeader: true,
+    });
+    expect(x.curlFor("coder")).toContain(
+      "Authorization: Bearer $LLAMA_DECK_API_KEY"
+    );
+    expect(connectionConfig(8082, [profile("coder")], 32768).api).toBe(
+      "http://127.0.0.1:8082/v1"
     );
   });
   it("keeps the loopback SSH endpoint distinct from the direct endpoint", () => {
     expect(connectionConfig(11435, [profile("x")], 32768, "ssh").api).toBe(
-      "http://127.0.0.1:18082/v1",
+      "http://127.0.0.1:18082/v1"
     );
   });
   it("escapes shell JSON while preserving exact aliases and rejects duplicate aliases", () => {
     const x = connectionConfig(8082, [profile("publisher's-model")], 32768);
     expect(x.curlFor("publisher's-model")).toContain("publisher'\\''s-model");
     expect(() =>
-      connectionConfig(8082, [profile("same"), profile("same")], 32768),
+      connectionConfig(8082, [profile("same"), profile("same")], 32768)
     ).toThrow("unique");
   });
   it("reasoning flags stay per profile, with auto omitted instead of guessed", () => {
@@ -98,7 +122,7 @@ describe("multi-model harness exports", () => {
         profile("auto"),
         { ...profile("off"), reasoning: "off" },
       ],
-      32768,
+      32768
     );
     const models = JSON.parse(x.pi).providers["llama-deck"].models;
     expect(models[0].reasoning).toBe(true);

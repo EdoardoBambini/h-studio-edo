@@ -55,8 +55,12 @@ The application can observe inference activity and timings returned by its runne
 GUI startup, window visibility and runner startup are independent choices:
 
 - **Open the app at login** registers a per-user desktop startup entry.
-- **Start minimized** starts its window hidden, with an explicit tray action to reopen it.
-- **Start the runner with the app** starts the bundled inference process after login.
+- **Start in the system tray** applies only when app login startup is enabled; it
+  is visually off and disabled when that parent choice is off.
+- **Start the runner with the app** starts inference on manual or login app launch.
+  It does not register a login entry by itself. Before-login ownership suppresses
+  a second desktop runner. Existing obsolete runner-only login entries are removed
+  by stable native builds; source development preserves native startup registration.
 - **Run before graphical login** requires an operating system service. It is distinct from app autostart and must not be promised by a login switch.
 
 The [Tauri autostart plugin](https://v2.tauri.app/plugin/autostart/) supports the three desktop platforms. [Tray events differ on Linux](https://v2.tauri.app/learn/system-tray/), so a tray context menu is the portable way to show the window or quit. Desktop environments may require an AppIndicator extension. The app must remain usable from its normal launcher when a tray is unavailable.
@@ -71,10 +75,26 @@ Public downloads contact Hugging Face only when invoked. External harnesses cont
 
 The application has no embedded chat or coding harness, terminal or project file tools. External harnesses retain their own workspaces and permission controls. Running a harness on the same Linux machine requires only its normal installation and the local provider connection.
 
-## HTTPS inference boundary
+## LAN and HTTPS inference boundary
 
-The optional Rustls gateway owns a separate HTTPS listener with a CSPRNG Bearer key. It forwards only explicit OpenAI inference routes to the private loopback engine. Admin/control routes and the private Unix socket are never forwarded. Credential material is separate from settings and excluded from snapshots and provider exports. Local CA trust and external routing are explicit setup steps; see [remote access](REMOTE_ACCESS.md).
+The optional gateways own separate LAN HTTP and Rustls HTTPS listeners with a
+shared CSPRNG Bearer key. LAN HTTP additionally accepts only private/loopback peers,
+rejects browser-origin requests and requires explicit opt-in. It forwards only explicit OpenAI inference routes to the private loopback engine. Admin/control routes and the private Unix socket are never forwarded. Credential material is separate from settings and excluded from snapshots and provider exports. Local CA trust and external routing are explicit setup steps; see [remote access](REMOTE_ACCESS.md).
 
 Filesystem scans and process transitions run on blocking workers. Brief state locks and independent frontend busy states keep navigation and unrelated operations responsive. Changing a running router's catalog requires stopping it, because llama.cpp reads its profile INI at startup. The app preserves profile configuration when a model directory is temporarily unavailable.
 
 Per-profile INI sections use llama.cpp's native router options, including `ctx-size`, sampling, `model-draft`, `spec-type` and speculative draft settings. Baseline allocations use batch 512, micro-batch 256, f16 KV caches and fit disabled, so automatic memory fitting does not silently shrink the configured context. Profiles can override flash attention and fit; DFlash defaults to flash attention enabled. These are operational defaults, not a guarantee that every model/context fits a device.
+
+
+The Settings page keeps a separate draft. Its save bar remains visible while
+scrolling; leaving the page requires Save or Discard. Closing that dialog cancels
+navigation and retains the draft. Save failures remain on Settings, and edits
+made while saving are not overwritten by the earlier save result. Disabled
+network transports blur/inert their controls immediately from the draft, without
+pretending unsaved changes have already reached the listener.
+
+Sampling defaults are read from GGUF `general.sampling.*` metadata when available.
+Unknown values are not described as model recommendations. Null profile fields
+leave native model/runtime inheritance intact; a client request overrides profile
+fallbacks. Context allocation is separate from the model's training-context limit.
+See [profile semantics](PROFILES.md).

@@ -16,11 +16,12 @@ manual model-loading action in the interface.
 - Multiple API profiles per model, each with its own alias, context and inference
   options; optional draft-model associations for supported speculative decoding.
 - Live Hugging Face search, pagination, quantization selection, and transparent
-  memory estimates using this computer's available RAM and VRAM.
+  memory planning with separate weight, KV-cache and working-buffer estimates.
 - Resumable, revision-pinned downloads with size, free-space and SHA-256 checks.
 - Runner state, machine telemetry, inference activity, token rates and logs.
-- Multi-model connection exports for OpenCode, Pi and DeepSeek Harness.
-- Optional HTTPS inference access with a Bearer API key and local CA or custom TLS identity.
+- Field-by-field connection steps and multi-profile exports for coding clients.
+- Optional authenticated LAN inference and HTTPS with managed or custom certificates.
+- Local endpoint health checks for listener, authentication, TLS and upstream readiness.
 - Independent desktop login startup and Linux systemd startup before graphical login.
 
 Model weights and compiled application/runtime binaries are **not committed**.
@@ -29,15 +30,16 @@ The same Rust core and React interface build natively on the three supported pla
 ## Use
 
 1. Open **Model library** and add a GGUF folder, or use **Discover**.
-2. Enable a model's API exposure. Edit its profile to choose a stable alias,
-   context allocation or a draft model. A draft alone is not a chat model.
+2. Create an **API profile**, choose its model and alias, and enable the profile.
+   Profiles hold context, sampling and optional draft settings. Models themselves
+   are files, not harness entries; a draft alone is not a chat model.
 3. Start the runner. Starting the router does not load model weights.
-4. Open **Connections** and copy the configuration containing all enabled profiles.
+4. Open **Connections**, choose local/LAN/SSH/HTTPS, and follow the client’s setup steps.
 5. Select a profile in the external harness and send a request.
 
 The private API defaults to `http://127.0.0.1:8082/v1`. Keep it on loopback.
-For another computer, use the SSH connection instructions or enable the separate
-HTTPS inference listener. See [remote access](docs/REMOTE_ACCESS.md).
+For another computer, enable the LAN listener (default `8083`), use SSH, or
+configure HTTPS (default `8443`). See [remote access](docs/REMOTE_ACCESS.md).
 
 Local inference works offline once the app and complete model artifacts are present.
 Search and new downloads use Hugging Face. No hosted account, license activation,
@@ -102,6 +104,7 @@ See [validation](docs/VALIDATION.md) for what has actually been tested.
 ## Documentation
 
 - [Architecture and trust boundaries](docs/ARCHITECTURE.md)
+- [Models, profiles and defaults](docs/PROFILES.md)
 - [Harness connections](docs/CONNECTIONS.md)
 - [HTTPS access and router setup](docs/REMOTE_ACCESS.md)
 - [Linux source setup](docs/LINUX_SOURCE.md)

@@ -5,6 +5,7 @@ import type {
   DownloadJob,
   HubFile,
   HubModel,
+  ModelMemoryMetadata,
   Settings,
 } from "./lib/types";
 import {
@@ -42,6 +43,12 @@ function errorMessage(error: unknown) {
 function downloadable(file: HubFile) {
   return !file.unsupportedReason && !!file.sha256;
 }
+function inspectionKey(repo: string, file: HubFile) {
+  return `${repo}@${file.revision}/${file.name}`;
+}
+function memoryBytes(value: number | null) {
+  return value === null ? "Unknown" : `${(value / 1024 ** 3).toFixed(2)} GiB`;
+}
 
 export function Discover({
   native,
@@ -66,20 +73,40 @@ export function Discover({
   const [files, setFiles] = useState<HubFile[] | null>(null);
   const [repoError, setRepoError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState("");
+  const [estimateContext, setEstimateContext] = useState(settings.contextSize);
+  const [inspected, setInspected] = useState<
+    Record<string, ModelMemoryMetadata>
+  >({});
+  const [inspecting, setInspecting] = useState<string | null>(null);
+  const [inspectionError, setInspectionError] = useState<string | null>(null);
+  const inspectionRequest = useRef(new LatestRequest());
   const repoRequest = useRef(new LatestRequest());
   const repoSignal = useRef<AbortSignal | null>(null);
   const [pending, setPending] = useState<Set<string>>(new Set());
   const pendingRef = useRef(new Set<string>());
   const activeDownloads = downloads.filter((job) =>
-    ["queued", "downloading", "verifying"].includes(job.state),
+    ["queued", "downloading", "verifying"].includes(job.state)
   );
   const selected = files?.find((file) => file.name === selectedFile);
+  const selectedKey =
+    repository && selected ? inspectionKey(repository.id, selected) : null;
+  const selectedMetadata = selectedKey ? inspected[selectedKey] || null : null;
   const selectedFit = useMemo(
     () =>
       selected
-        ? modelFit(selected, system, settings.contextSize, settings.gpuLayers)
+        ? modelFit(
+            selected,
+            system,
+            estimateContext,
+            settings.gpuLayers,
+            selectedMetadata
+          )
         : null,
-    [selected, system, settings.contextSize, settings.gpuLayers],
+    [selected, system, estimateContext, settings.gpuLayers, selectedMetadata]
+  );
+  useEffect(
+    () => setEstimateContext(settings.contextSize),
+    [settings.contextSize]
   );
 
   useEffect(() => {
@@ -115,7 +142,48 @@ export function Discover({
       searchRequest.current.cancel();
     };
   }, [query, native, searchAttempt]);
-  useEffect(() => () => repoRequest.current.cancel(), []);
+  useEffect(
+    () => () => {
+      repoRequest.current.cancel();
+      inspectionRequest.current.cancel();
+    },
+    []
+  );
+
+  const selectFile = (name: string) => {
+    inspectionRequest.current.cancel();
+    setInspecting(null);
+    setInspectionError(null);
+    setSelectedFile(name);
+  };
+  const inspectSelected = async () => {
+    if (
+      !native ||
+      !repository ||
+      !selected ||
+      !selectedKey ||
+      selected.isAuxiliary ||
+      selected.unsupportedReason
+    )
+      return;
+    const key = selectedKey;
+    const signal = inspectionRequest.current.begin();
+    setInspecting(key);
+    setInspectionError(null);
+    try {
+      const metadata = await api.inspectRepositoryFile(
+        repository.id,
+        selected.name,
+        selected.revision
+      );
+      if (!signal.aborted)
+        setInspected((previous) => ({ ...previous, [key]: metadata }));
+    } catch (error) {
+      if (!signal.aborted) setInspectionError(errorMessage(error));
+    } finally {
+      if (!signal.aborted) setInspecting(null);
+    }
+  };
 
   const loadMore = async () => {
     const signal = searchSignal.current;
@@ -151,7 +219,7 @@ export function Discover({
     setRepository(model);
     setFiles(null);
     setRepoError(null);
-    setSelectedFile("");
+    selectFile("");
     void api
       .listRepositoryFiles(model.id)
       .then((result) => {
@@ -159,12 +227,10 @@ export function Discover({
         setFiles(result);
         const preferred = result.find(
           (file) =>
-            downloadable(file) &&
-            !file.isAuxiliary &&
-            /Q4_K_M/i.test(file.name),
+            downloadable(file) && !file.isAuxiliary && /Q4_K_M/i.test(file.name)
         );
         setSelectedFile(
-          preferred?.name || result.find(downloadable)?.name || "",
+          preferred?.name || result.find(downloadable)?.name || ""
         );
       })
       .catch((error) => {
@@ -173,12 +239,15 @@ export function Discover({
   };
   const closeRepository = () => {
     repoRequest.current.cancel();
+    inspectionRequest.current.cancel();
+    setInspecting(null);
+    setInspectionError(null);
     setRepository(null);
   };
   const runOperation = async (
     key: string,
     operation: () => Promise<unknown>,
-    message: string,
+    message: string
   ) => {
     if (pendingRef.current.has(key)) return;
     pendingRef.current.add(key);
@@ -205,7 +274,7 @@ export function Discover({
         await api.startDownload(repo, file.name, file.revision);
         if (signal && !signal.aborted) closeRepository();
       },
-      "Download started",
+      "Download started"
     );
   };
 
@@ -265,14 +334,14 @@ export function Discover({
                         job.state === "failed"
                           ? "error"
                           : job.state === "completed"
-                            ? "success"
-                            : "neutral"
+                          ? "success"
+                          : "neutral"
                       }
                     >
                       {job.state}
                     </Badge>
                     {["queued", "downloading", "verifying"].includes(
-                      job.state,
+                      job.state
                     ) && (
                       <Button
                         small
@@ -283,7 +352,7 @@ export function Discover({
                           void runOperation(
                             `pause:${job.id}`,
                             () => api.cancelDownload(job.id),
-                            "Download paused; retry resumes the partial file",
+                            "Download paused; retry resumes the partial file"
                           )
                         }
                       >
@@ -299,7 +368,7 @@ export function Discover({
                         job.totalBytes
                           ? Math.min(
                               100,
-                              (job.downloadedBytes / job.totalBytes) * 100,
+                              (job.downloadedBytes / job.totalBytes) * 100
                             )
                           : 0
                       }%`,
@@ -314,8 +383,8 @@ export function Discover({
                     {job.bytesPerSecond
                       ? `${bytes(job.bytesPerSecond)}/s`
                       : job.state === "verifying"
-                        ? "Verifying SHA-256"
-                        : ""}
+                      ? "Verifying SHA-256"
+                      : ""}
                   </span>
                 </div>
                 {job.error && <p className="form-help">{job.error}</p>}
@@ -330,7 +399,7 @@ export function Discover({
                           `retry:${job.id}`,
                           () =>
                             api.startDownload(job.repo, job.file, job.revision),
-                          "Download resumed",
+                          "Download resumed"
                         )
                       }
                     >
@@ -495,16 +564,17 @@ export function Discover({
           ) : files.length ? (
             <>
               <p className="section-caption">
-                Memory guidance uses this computer's current RAM / VRAM and the
-                default context of {number(settings.contextSize)} tokens.
+                File sizes below are disk sizes. Inspect a selected file's GGUF
+                header for a memory estimate at your chosen context.
               </p>
               <div className="file-options">
                 {files.map((file) => {
                   const fit = modelFit(
                     file,
                     system,
-                    settings.contextSize,
+                    estimateContext,
                     settings.gpuLayers,
+                    inspected[inspectionKey(repository.id, file)] || null
                   );
                   const quant = quantization(file.name);
                   const unavailable =
@@ -524,13 +594,13 @@ export function Discover({
                         name="gguf-file"
                         value={file.name}
                         checked={selectedFile === file.name}
-                        onChange={() => setSelectedFile(file.name)}
+                        onChange={() => selectFile(file.name)}
                         disabled={!downloadable(file)}
                       />
                       <div className="file-copy">
                         <strong>{file.name}</strong>
                         <p>
-                          {bytes(file.sizeBytes)}
+                          Disk: {bytes(file.sizeBytes)}
                           {quant ? ` · ${quant}` : ""}
                           {unavailable ? ` · ${unavailable}` : ""}
                         </p>
@@ -546,16 +616,168 @@ export function Discover({
                   );
                 })}
               </div>
-              {selectedFit && (
-                <details className="fit-explanation">
-                  <summary>How this estimate is calculated</summary>
-                  <p>{selectedFit.reason}</p>
-                  <p>
-                    File size alone does not establish runtime compatibility or
-                    generation speed. Architecture support is checked when
-                    llama.cpp loads the file.
-                  </p>
-                </details>
+              {selectedFit && selected && (
+                <section
+                  className="memory-estimate"
+                  aria-label="Selected file memory estimate"
+                >
+                  <div className="memory-estimate-heading">
+                    <div>
+                      <h3>Memory estimate</h3>
+                      <p>
+                        One sequence · f16 KV cache ·{" "}
+                        {settings.gpuLayers === "0"
+                          ? "CPU only"
+                          : settings.gpuLayers === "all"
+                          ? "All GPU layers"
+                          : `GPU layers: ${settings.gpuLayers}`}
+                      </p>
+                    </div>
+                    <label className="estimate-context">
+                      Context tokens
+                      <input
+                        type="number"
+                        min={1}
+                        max={2097152}
+                        step={256}
+                        value={estimateContext || ""}
+                        onChange={(event) =>
+                          setEstimateContext(Number(event.target.value))
+                        }
+                      />
+                    </label>
+                  </div>
+                  {!selected.isAuxiliary && !selected.unsupportedReason && (
+                    <div className="memory-inspection">
+                      {selectedMetadata ? (
+                        <p>
+                          Header inspected ·{" "}
+                          {selectedMetadata.architecture ||
+                            "Unknown architecture"}
+                          . This preview does not change a profile.
+                        </p>
+                      ) : (
+                        <>
+                          <Button
+                            small
+                            icon="search"
+                            busy={inspecting === selectedKey}
+                            disabled={!native}
+                            onClick={() => void inspectSelected()}
+                          >
+                            Estimate memory
+                          </Button>
+                          <p>
+                            Reads a header prefix of up to 32 MiB, without
+                            loading the model. Full file verification happens
+                            after download.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {inspectionError && (
+                    <Notice tone="warning" icon="alert">
+                      {inspectionError}
+                    </Notice>
+                  )}
+                  {selected.isAuxiliary || selected.unsupportedReason ? (
+                    <p className="form-help">{selectedFit.reason}</p>
+                  ) : (
+                    <>
+                      <dl className="memory-components">
+                        <div>
+                          <dt>
+                            Encoded weights{" "}
+                            <small>
+                              {selectedFit.weightsSource === "tensor-data"
+                                ? "tensor data"
+                                : "GGUF disk proxy"}
+                            </small>
+                          </dt>
+                          <dd>{memoryBytes(selectedFit.weightsBytes)}</dd>
+                        </div>
+                        <div>
+                          <dt>
+                            KV cache{" "}
+                            <small>
+                              {number(estimateContext)} tokens · f16
+                            </small>
+                          </dt>
+                          <dd>{memoryBytes(selectedFit.kvCacheBytes)}</dd>
+                        </div>
+                        <div>
+                          <dt>
+                            Working buffers{" "}
+                            <small>planning reserve, not measured</small>
+                          </dt>
+                          <dd>
+                            {memoryBytes(selectedFit.runtimeReserveBytes)}
+                          </dd>
+                        </div>
+                        <div className="memory-total">
+                          <dt>Estimated working set</dt>
+                          <dd>
+                            {selectedFit.estimatedBytes === null
+                              ? "Incomplete"
+                              : memoryBytes(selectedFit.estimatedBytes)}
+                          </dd>
+                        </div>
+                      </dl>
+                      <Badge tone={selectedFit.tone}>{selectedFit.label}</Badge>
+                      {selectedFit.ramCapacityBytes !== null && (
+                        <div className="memory-capacity">
+                          <p>
+                            Capacity after safety reserve:{" "}
+                            <strong>
+                              {memoryBytes(selectedFit.ramCapacityBytes)} RAM
+                            </strong>
+                            {selectedFit.vramCapacityBytes !== null && (
+                              <>
+                                {" "}
+                                ·{" "}
+                                <strong>
+                                  {memoryBytes(selectedFit.vramCapacityBytes)}{" "}
+                                  VRAM
+                                </strong>
+                              </>
+                            )}
+                          </p>
+                          <p>
+                            Available now:{" "}
+                            {memoryBytes(selectedFit.ramAvailableBytes)} RAM
+                            {selectedFit.vramCapacityBytes !== null && (
+                              <>
+                                {" "}
+                                · {memoryBytes(
+                                  selectedFit.vramAvailableBytes
+                                )}{" "}
+                                VRAM
+                              </>
+                            )}
+                          </p>
+                          {selectedFit.currentHeadroomInsufficient && (
+                            <p className="memory-pressure">
+                              Available memory is below this estimate. The
+                              previous primary model is unloaded on a model
+                              switch; other applications may need to release
+                              memory.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      <details className="fit-explanation">
+                        <summary>Calculation and limitations</summary>
+                        <p>{selectedFit.reason}</p>
+                        <p>
+                          Memory fit does not establish architecture support or
+                          generation speed. llama.cpp checks runtime
+                          compatibility when the file is loaded.
+                        </p>
+                      </details>
+                    </>
+                  )}
+                </section>
               )}
               <p className="form-help" style={{ marginTop: 14 }}>
                 Destination:{" "}

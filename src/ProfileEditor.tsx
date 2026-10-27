@@ -1,15 +1,70 @@
-import { useState } from "react";
-import { api } from "./lib/bridge";
-import type { ModelProfile, ScannedModel, Settings } from "./lib/types";
-import { Button, Field, Modal, Notice, Switch, Setting, Select } from "./ui";
-export function newProfile(model: ScannedModel): ModelProfile {
+import { useEffect, useState } from "react";
+import { api, DEFAULT_SETTINGS } from "./lib/bridge";
+import type {
+  ModelDefaults,
+  ModelProfile,
+  ScannedModel,
+  Settings,
+} from "./lib/types";
+import {
+  Button,
+  Field,
+  Modal,
+  Notice,
+  Switch,
+  Setting,
+  Select,
+  ControlHint,
+} from "./ui";
+export const CONTEXT_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072];
+const SAMPLING_FIELDS = [
+  "temperature",
+  "topP",
+  "topK",
+  "minP",
+  "repeatPenalty",
+] as const;
+type SamplingValues = Pick<ModelProfile, (typeof SAMPLING_FIELDS)[number]>;
+export function usesModelSamplingDefaults(profile: SamplingValues) {
+  return SAMPLING_FIELDS.every((field) => profile[field] == null);
+}
+export function initialCustomSampling(
+  profile: SamplingValues,
+  defaults?: ModelDefaults,
+): SamplingValues {
+  return Object.fromEntries(
+    SAMPLING_FIELDS.map((field) => [
+      field,
+      profile[field] ?? defaults?.[field] ?? null,
+    ]),
+  ) as SamplingValues;
+}
+export function samplingProfileForSave(
+  profile: ModelProfile,
+  modelDefault: boolean,
+): ModelProfile {
+  return modelDefault
+    ? {
+        ...profile,
+        ...Object.fromEntries(SAMPLING_FIELDS.map((field) => [field, null])),
+      }
+    : profile;
+}
+export function newProfile(
+  model: ScannedModel,
+  appContext = DEFAULT_SETTINGS.contextSize,
+): ModelProfile {
+  const trainingMaximum =
+    model.contextLength && model.contextLength >= 512
+      ? model.contextLength
+      : appContext;
   return {
     id: crypto.randomUUID(),
     apiAlias: model.id,
     name: model.name,
     modelPath: model.path,
     enabled: true,
-    contextSize: null,
+    contextSize: Math.max(512, Math.min(appContext, trainingMaximum)),
     reasoning: "auto",
     reasoningBudget: null,
     reasoningEffort: null,
@@ -44,8 +99,34 @@ export function ProfileEditor({
 }) {
   const [draft, setDraft] = useState<ModelProfile>(structuredClone(profile));
   const [tab, setTab] = useState("profile");
+  const [modelDefault, setModelDefault] = useState(
+    usesModelSamplingDefaults(profile),
+  );
+  const [customSamplingInitialized, setCustomSamplingInitialized] = useState(
+    !usesModelSamplingDefaults(profile),
+  );
   const [error, setError] = useState("");
   const [choosing, setChoosing] = useState(false);
+  const [effortOverride, setEffortOverride] = useState(
+    profile.reasoningEffort != null,
+  );
+  const model = library.find((file) => file.path === profile.modelPath);
+  const modelMaximum = model?.contextLength;
+  const contextChoices = [
+    ...new Set([
+      ...CONTEXT_PRESETS,
+      ...(modelMaximum && modelMaximum >= 512 && modelMaximum <= 2097152
+        ? [modelMaximum]
+        : []),
+      ...(draft.contextSize ? [draft.contextSize] : []),
+    ]),
+  ]
+    .filter(
+      (value) =>
+        value === draft.contextSize || !modelMaximum || value <= modelMaximum,
+    )
+    .sort((a, b) => a - b);
+
   const set = <K extends keyof ModelProfile>(key: K, value: ModelProfile[K]) =>
     setDraft((p) => ({ ...p, [key]: value }));
   const chooseDraft = async () => {
@@ -75,9 +156,19 @@ export function ProfileEditor({
       setTab("draft");
       return;
     }
+    if (effortOverride && !draft.reasoningEffort?.trim()) {
+      setError(
+        "Enter an effort value supported by this model, or choose From request/model.",
+      );
+      setTab("reasoning");
+      return;
+    }
     setError("");
     onSave({
-      ...draft,
+      ...samplingProfileForSave(draft, modelDefault),
+      reasoningEffort: effortOverride
+        ? draft.reasoningEffort?.trim() || null
+        : null,
       apiAlias: draft.apiAlias.trim(),
       name: draft.name.trim() || draft.apiAlias,
     });
@@ -179,13 +270,43 @@ export function ProfileEditor({
               onChange={(e) => set("name", e.target.value)}
             />
           </Field>
-          {numeric(
-            "contextSize",
-            "Context window",
-            `Leave empty to use the global ${settings.contextSize.toLocaleString()} token allocation.`,
-            512,
-            2097152,
-          )}
+          <Field
+            label="Context window"
+            help={`App default: ${settings.contextSize.toLocaleString()} tokens. ${modelMaximum ? `This GGUF declares a training limit of ${modelMaximum.toLocaleString()} tokens.` : "This GGUF does not declare a training context limit."}`}
+          >
+            <Select
+              id="context-window"
+              value={draft.contextSize ?? ""}
+              onChange={(event) =>
+                set(
+                  "contextSize",
+                  event.target.value ? Number(event.target.value) : null,
+                )
+              }
+            >
+              <option value="">
+                App default · {settings.contextSize.toLocaleString()} tokens
+              </option>
+              {contextChoices.map((value) => (
+                <option key={value} value={value}>
+                  {value.toLocaleString()} tokens
+                  {value === modelMaximum ? " · model limit" : ""}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          {modelMaximum &&
+            (draft.contextSize ?? settings.contextSize) > modelMaximum && (
+              <Notice tone="warning">
+                This allocation exceeds the GGUF training limit. Select a
+                smaller context unless you have verified extended-context
+                settings.
+              </Notice>
+            )}
+          <p className="profile-context-note">
+            Larger contexts reserve more memory. A training limit does not
+            guarantee the allocation will fit your hardware.
+          </p>
           <Setting
             title="Expose through API"
             description="The runner loads this profile when a client requests its alias."
@@ -206,7 +327,7 @@ export function ProfileEditor({
         <>
           <Field
             label="Reasoning mode"
-            help="Auto follows the model template. On and Off request an explicit mode."
+            help="The default follows the model template. On and Off configure its thinking-mode fallback where supported."
           >
             <Select
               id="reasoning-mode"
@@ -215,7 +336,7 @@ export function ProfileEditor({
                 set("reasoning", e.target.value as ModelProfile["reasoning"])
               }
             >
-              <option value="auto">Auto</option>
+              <option value="auto">From model template</option>
               <option value="on">On</option>
               <option value="off">Off</option>
             </Select>
@@ -228,65 +349,150 @@ export function ProfileEditor({
           )}
           <Field
             label="Reasoning effort"
-            help="Use a value supported by the selected model, for example low, medium or high."
+            help="A request can set reasoning_effort. A profile fallback is used only when the request omits it."
           >
-            <input
+            <Select
               id="reasoning-effort"
-              className="text-input"
-              value={draft.reasoningEffort ?? ""}
-              placeholder="Runtime default"
-              onChange={(e) => set("reasoningEffort", e.target.value || null)}
-            />
+              value={effortOverride ? "fallback" : ""}
+              onChange={(event) => {
+                const enabled = event.target.value === "fallback";
+                setEffortOverride(enabled);
+                if (!enabled) set("reasoningEffort", null);
+              }}
+            >
+              <option value="">From request/model</option>
+              <option value="fallback">Set a profile fallback</option>
+            </Select>
           </Field>
+          {effortOverride && (
+            <Field
+              label="Fallback effort"
+              help="Use a value understood by this model’s chat template; values are model-specific."
+            >
+              <input
+                id="fallback-effort"
+                className="text-input"
+                value={draft.reasoningEffort ?? ""}
+                placeholder="Supported effort value"
+                onChange={(event) =>
+                  set("reasoningEffort", event.target.value || null)
+                }
+              />
+            </Field>
+          )}
+          {model?.capabilities?.source === "gguf-chat-template" && (
+            <div className="profile-capabilities">
+              <span>Template hints from GGUF</span>
+              <BadgeLine
+                label="Thinking toggle"
+                available={model.capabilities.thinkingToggle}
+              />
+              <BadgeLine
+                label="Effort"
+                available={model.capabilities.reasoningEffort}
+              />
+            </div>
+          )}
         </>
       )}
       {tab === "sampling" && (
         <>
-          <div className="two-col-fields">
-            {numeric(
-              "temperature",
-              "Temperature",
-              "Leave empty for the runtime default.",
-              0,
-              5,
-              0.05,
-            )}
-            {numeric(
-              "topP",
-              "Top P",
-              "Nucleus sampling probability.",
-              0,
-              1,
-              0.01,
-            )}
-            {numeric(
-              "topK",
-              "Top K",
-              "Maximum candidate tokens; 0 disables this limit.",
-              0,
-              100000,
-            )}
-            {numeric(
-              "minP",
-              "Min P",
-              "Minimum relative token probability.",
-              0,
-              1,
-              0.01,
-            )}
-            {numeric(
-              "repeatPenalty",
-              "Repeat penalty",
-              "Leave empty for the runtime default.",
-              0,
-              10,
-              0.01,
-            )}
+          <div className="sampling-mode">
+            <Setting
+              title="Model default"
+              description="Use GGUF defaults where stored, otherwise the engine fallback. Client requests can still supply their own sampling settings."
+            >
+              <Switch
+                label="Model default"
+                checked={modelDefault}
+                onChange={() => {
+                  if (modelDefault && !customSamplingInitialized) {
+                    setDraft((current) => ({
+                      ...current,
+                      ...initialCustomSampling(current, model?.modelDefaults),
+                    }));
+                    setCustomSamplingInitialized(true);
+                  }
+                  setModelDefault(!modelDefault);
+                }}
+              />
+            </Setting>
           </div>
-          <p className="form-help">
-            These are server defaults. A client may send its own generation
-            parameters.
+          <p className="sampling-intro">
+            {modelDefault
+              ? "Values and scales below are read-only. Missing GGUF values remain unknown."
+              : "Set profile fallbacks below. Leave a field empty to retain its model/runtime default; request values take priority."}
           </p>
+          <div className="sampling-controls">
+            <SamplingControl
+              label="Temperature"
+              modelDefaultMode={modelDefault}
+              value={draft.temperature}
+              modelDefault={model?.modelDefaults?.temperature}
+              min={0}
+              max={5}
+              step={0.05}
+              low="Lower randomness"
+              high="Higher randomness"
+              help="0 chooses the highest-scoring token. Higher values spread probability across candidates."
+              onChange={(value) => set("temperature", value)}
+            />
+            <SamplingControl
+              label="Top P"
+              modelDefaultMode={modelDefault}
+              value={draft.topP}
+              modelDefault={model?.modelDefaults?.topP}
+              min={0}
+              max={1}
+              step={0.01}
+              low="Smaller nucleus"
+              high="Larger nucleus"
+              help="Keep the smallest candidate set that reaches this cumulative probability."
+              onChange={(value) => set("topP", value)}
+            />
+            <SamplingControl
+              label="Top K"
+              modelDefaultMode={modelDefault}
+              value={draft.topK}
+              modelDefault={model?.modelDefaults?.topK}
+              min={0}
+              max={100000}
+              sliderMax={200}
+              step={1}
+              low="Fewer candidates"
+              high="More candidates"
+              help="0 disables this candidate cap. The slider covers 0–200; larger values can be typed."
+              onChange={(value) => set("topK", value)}
+            />
+            <SamplingControl
+              label="Min P"
+              modelDefaultMode={modelDefault}
+              value={draft.minP}
+              modelDefault={model?.modelDefaults?.minP}
+              min={0}
+              max={1}
+              step={0.01}
+              low="Keep more candidates"
+              high="Filter more candidates"
+              help="Drop tokens below this fraction of the highest token probability. 0 disables the filter."
+              onChange={(value) => set("minP", value)}
+            />
+            <SamplingControl
+              label="Repeat penalty"
+              modelDefaultMode={modelDefault}
+              value={draft.repeatPenalty}
+              modelDefault={model?.modelDefaults?.repeatPenalty}
+              min={0}
+              max={10}
+              sliderMin={0.5}
+              sliderMax={2}
+              step={0.01}
+              low="Encourage repetition"
+              high="Discourage repetition"
+              help="1 is neutral. Values above 1 penalize previously used tokens; this does not guarantee fewer repeated phrases."
+              onChange={(value) => set("repeatPenalty", value)}
+            />
+          </div>
         </>
       )}
       {tab === "gpu" && (
@@ -520,5 +726,154 @@ export function ProfileEditor({
         </>
       )}
     </Modal>
+  );
+}
+
+function BadgeLine({
+  label,
+  available,
+}: {
+  label: string;
+  available: boolean | null;
+}) {
+  return (
+    <div>
+      <span>{label}</span>
+      <strong>
+        {available == null
+          ? "Unknown"
+          : available
+            ? "Detected"
+            : "Not declared"}
+      </strong>
+    </div>
+  );
+}
+function SamplingControl({
+  label,
+  value,
+  modelDefault,
+  modelDefaultMode,
+  min,
+  max,
+  step,
+  sliderMin = min,
+  sliderMax = max,
+  low,
+  high,
+  help,
+  onChange,
+}: {
+  label: string;
+  value: number | null;
+  modelDefault?: number | null;
+  modelDefaultMode: boolean;
+  min: number;
+  max: number;
+  step: number;
+  sliderMin?: number;
+  sliderMax?: number;
+  low: string;
+  high: string;
+  help: string;
+  onChange: (value: number | null) => void;
+}) {
+  const id = label.toLowerCase().replaceAll(" ", "-");
+  const shownValue = modelDefaultMode
+    ? (modelDefault ?? null)
+    : (value ?? modelDefault ?? null);
+  const [displayValue, setDisplayValue] = useState(
+    shownValue == null ? "" : String(shownValue),
+  );
+  useEffect(
+    () => setDisplayValue(shownValue == null ? "" : String(shownValue)),
+    [shownValue, modelDefaultMode, value],
+  );
+  const lockedReason =
+    "Model default is enabled. Turn it off to edit sampling fallbacks.";
+  const unknownReason =
+    "No default is stored in this GGUF. Enter a numeric fallback to use the slider.";
+  const slider = (
+    <input
+      id={`${id}-slider`}
+      aria-label={`${label} slider`}
+      aria-valuetext={
+        shownValue == null ? "Unknown: no default stored in GGUF" : undefined
+      }
+      className={shownValue == null ? "is-unknown" : ""}
+      type="range"
+      disabled={modelDefaultMode || shownValue == null}
+      min={sliderMin}
+      max={sliderMax}
+      step={step}
+      value={
+        shownValue == null
+          ? sliderMin
+          : Math.min(sliderMax, Math.max(sliderMin, shownValue))
+      }
+      onChange={(event) => onChange(Number(event.target.value))}
+    />
+  );
+  const numeric = (
+    <input
+      className="text-input sampling-value"
+      type="number"
+      aria-label={`${label} fallback`}
+      min={min}
+      max={max}
+      step={step}
+      disabled={modelDefaultMode}
+      value={displayValue}
+      placeholder={modelDefaultMode ? "Unknown" : "Default"}
+      onChange={(event) => {
+        setDisplayValue(event.target.value);
+        if (event.target.value !== "") onChange(Number(event.target.value));
+      }}
+      onBlur={() => {
+        if (displayValue === "") onChange(null);
+      }}
+    />
+  );
+  return (
+    <section
+      className={`sampling-control ${!modelDefaultMode && value != null ? "is-custom" : ""} ${modelDefaultMode ? "is-inherited" : ""}`}
+    >
+      <div className="sampling-control-heading">
+        <div>
+          <h3>{label}</h3>
+          <p>
+            {modelDefault == null
+              ? "GGUF default not stored · engine fallback"
+              : `GGUF default · ${modelDefault}`}
+            {!modelDefaultMode && value == null && modelDefault != null
+              ? " · inherited"
+              : ""}
+          </p>
+        </div>
+      </div>
+      <div className="sampling-control-inputs">
+        <div className="sampling-range">
+          {modelDefaultMode || shownValue == null ? (
+            <ControlHint
+              reason={modelDefaultMode ? lockedReason : unknownReason}
+            >
+              {slider}
+            </ControlHint>
+          ) : (
+            slider
+          )}
+          <div className="sampling-range-labels">
+            <span>{low}</span>
+            <span>{high}</span>
+          </div>
+        </div>
+        {modelDefaultMode ? (
+          <ControlHint reason={lockedReason}>{numeric}</ControlHint>
+        ) : (
+          numeric
+        )}
+      </div>
+      <p className="sampling-control-help">{help}</p>
+    </section>
   );
 }

@@ -203,6 +203,172 @@ pub async fn repository(
         json!({"repo":repo,"revision":revision,"files":files,"license":m["cardData"]["license"],"gated":m["gated"]}),
     )
 }
+
+const MAX_INSPECTION_BYTES: u64 = 32 * 1024 * 1024;
+
+fn validate_inspection_range(
+    status: reqwest::StatusCode,
+    content_range: Option<&str>,
+    content_length: Option<u64>,
+    start: u64,
+    end: u64,
+    total: u64,
+) -> Result<u64, String> {
+    if start > end || end >= total || end >= MAX_INSPECTION_BYTES {
+        return Err("The requested GGUF header range is invalid".into());
+    }
+    if status != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(format!(
+            "Header inspection requires HTTP 206 partial content; HTTP {status} was rejected without reading the model body"
+        ));
+    }
+    let expected = format!("bytes {start}-{end}/{total}");
+    if content_range != Some(expected.as_str()) {
+        return Err("The server returned an unexpected GGUF header range".into());
+    }
+    let length = end
+        .checked_sub(start)
+        .and_then(|n| n.checked_add(1))
+        .filter(|length| *length <= MAX_INSPECTION_BYTES)
+        .ok_or("The requested GGUF header range is invalid")?;
+    if content_length.is_some_and(|value| value != length) {
+        return Err("The server returned an unexpected GGUF header length".into());
+    }
+    Ok(length)
+}
+
+struct HeaderScratch(Option<PathBuf>);
+impl Drop for HeaderScratch {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+async fn inspect_header(client: &Client, url: url::Url, total: u64) -> Result<Value, String> {
+    if total < 24 {
+        return Err("The file is too small to contain a GGUF header".into());
+    }
+    // The guard is declared before the open file so its cleanup also works on
+    // Windows, which does not permit unlinking a file that is still open.
+    let mut cleanup = HeaderScratch(None);
+    let path =
+        std::env::temp_dir().join(format!("llama-deck-header-{}.part", uuid::Uuid::new_v4()));
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut output = options.open(&path).await.map_err(|e| e.to_string())?;
+    cleanup.0 = Some(path.clone());
+    let cap = total.min(MAX_INSPECTION_BYTES);
+    let mut received = 0u64;
+    let mut target = cap.min(1024 * 1024);
+    loop {
+        let end = target - 1;
+        let response = client
+            .get(url.clone())
+            .header(header::RANGE, format!("bytes={received}-{end}"))
+            .header(header::ACCEPT_ENCODING, "identity")
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| format!("GGUF header request failed: {e}"))?;
+        let length = validate_inspection_range(
+            response.status(),
+            response
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            response.content_length(),
+            received,
+            end,
+            total,
+        )?;
+        let mut segment_bytes = 0u64;
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| e.to_string())?;
+            segment_bytes = segment_bytes
+                .checked_add(chunk.len() as u64)
+                .ok_or("GGUF header size overflow")?;
+            if segment_bytes > length {
+                return Err("The server exceeded the bounded GGUF header range".into());
+            }
+            output.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        }
+        if segment_bytes != length {
+            return Err("The GGUF header response was truncated".into());
+        }
+        received = target;
+        output.flush().await.map_err(|e| e.to_string())?;
+        let header = path.clone();
+        match tokio::task::spawn_blocking(move || crate::gguf::read(&header))
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Ok(metadata) => {
+                return serde_json::to_value(metadata.memory_metadata).map_err(|e| e.to_string())
+            }
+            Err(error) => {
+                let truncated = error == "Truncated GGUF header"
+                    || error.contains("failed to fill whole buffer")
+                    || error.contains("unexpected end of file");
+                if !truncated {
+                    return Err(format!("Cannot inspect this GGUF header: {error}"));
+                }
+                if received >= cap {
+                    return Err("The GGUF header could not be read within the 32 MiB inspection limit; memory guidance remains incomplete".into());
+                }
+                target = (target * 2).min(cap);
+            }
+        }
+    }
+}
+
+/// Read a bounded header prefix for one immutable Hub file. This does not start
+/// a model download, validate its full SHA-256, allocate tensors or load weights.
+pub async fn inspect_repository_file(
+    client: &Client,
+    repo: &str,
+    file: &str,
+    revision: &str,
+) -> Result<Value, String> {
+    validate_repo(repo)?;
+    validate_file(file)?;
+    if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Header inspection requires the immutable catalog revision".into());
+    }
+    if crate::library::is_split_gguf(file) {
+        return Err(
+            "Inspect a complete downloaded split model instead of an individual shard".into(),
+        );
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let metadata = repository(client, repo, Some(revision)).await?;
+        let total = metadata["files"]
+            .as_array()
+            .and_then(|files| files.iter().find(|info| info["name"] == file))
+            .and_then(|info| info["sizeBytes"].as_u64())
+            .ok_or("The pinned repository file has no published size")?;
+        let mut url = url::Url::parse("https://huggingface.co/").unwrap();
+        {
+            let mut parts = url
+                .path_segments_mut()
+                .map_err(|_| "Invalid inspection URL")?;
+            parts.pop_if_empty();
+            parts.extend(repo.split('/'));
+            parts.push("resolve").push(revision);
+            parts.extend(file.split('/'));
+        }
+        inspect_header(client, url, total).await
+    })
+    .await
+    .map_err(|_| {
+        "GGUF header inspection timed out; memory guidance remains incomplete".to_string()
+    })?
+}
+
 fn update(downloads: &Downloads, id: &str, f: impl FnOnce(&mut DownloadJob)) {
     if let Ok(mut jobs) = downloads.jobs.lock() {
         if let Some(job) = jobs.get_mut(id) {
@@ -608,6 +774,196 @@ fn reserved_bytes(jobs: &HashMap<String, DownloadJob>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_rejects_full_bodies_and_mismatched_or_unbounded_ranges() {
+        let partial = reqwest::StatusCode::PARTIAL_CONTENT;
+        assert_eq!(
+            validate_inspection_range(
+                partial,
+                Some("bytes 0-1023/4096"),
+                Some(1024),
+                0,
+                1023,
+                4096
+            )
+            .unwrap(),
+            1024
+        );
+        for (status, range, length, start, end, total) in [
+            (
+                reqwest::StatusCode::OK,
+                Some("bytes 0-1023/4096"),
+                Some(1024),
+                0,
+                1023,
+                4096,
+            ),
+            (
+                partial,
+                Some("bytes 1-1024/4096"),
+                Some(1024),
+                0,
+                1023,
+                4096,
+            ),
+            (
+                partial,
+                Some("bytes 0-1023/8192"),
+                Some(1024),
+                0,
+                1023,
+                4096,
+            ),
+            (partial, None, Some(1024), 0, 1023, 4096),
+            (
+                partial,
+                Some("bytes 0-1023/4096"),
+                Some(4096),
+                0,
+                1023,
+                4096,
+            ),
+            (
+                partial,
+                Some("bytes 0-1023/1024"),
+                Some(1024),
+                0,
+                1023,
+                1023,
+            ),
+            (partial, None, None, 2048, 1023, 4096),
+            (
+                partial,
+                None,
+                None,
+                0,
+                MAX_INSPECTION_BYTES,
+                MAX_INSPECTION_BYTES * 2,
+            ),
+        ] {
+            assert!(validate_inspection_range(status, range, length, start, end, total).is_err());
+        }
+    }
+
+    #[test]
+    fn inspection_appends_ranges_and_does_not_download_the_model() {
+        tauri::async_runtime::block_on(async {
+            let mut data = Vec::from(*b"GGUF");
+            data.extend(3u32.to_le_bytes());
+            data.extend(0u64.to_le_bytes());
+            data.extend(3u64.to_le_bytes());
+            let string = |data: &mut Vec<u8>, value: &[u8]| {
+                data.extend((value.len() as u64).to_le_bytes());
+                data.extend(value);
+            };
+            string(&mut data, b"general.architecture");
+            data.extend(8u32.to_le_bytes());
+            string(&mut data, b"llama");
+            string(&mut data, b"ignored.large_metadata");
+            data.extend(8u32.to_le_bytes());
+            string(&mut data, &vec![b'x'; 1024 * 1024 + 64]);
+            string(&mut data, b"llama.block_count");
+            data.extend(4u32.to_le_bytes());
+            data.extend(32u32.to_le_bytes());
+            data.resize(2 * 1024 * 1024, 0);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let mut ranges = Vec::new();
+                for _ in 0..2 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        request.push(stream.read_u8().await.unwrap());
+                        assert!(request.len() < 8192);
+                    }
+                    let text = String::from_utf8(request).unwrap();
+                    let range = text
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("range: bytes=")
+                                .map(str::to_owned)
+                        })
+                        .unwrap();
+                    let (start, end) = range.split_once('-').unwrap();
+                    let start = start.parse::<usize>().unwrap();
+                    let end = end.parse::<usize>().unwrap();
+                    ranges.push((start, end));
+                    let header = format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nConnection: close\r\n\r\n", end - start + 1, 10 * 1024 * 1024);
+                    stream.write_all(header.as_bytes()).await.unwrap();
+                    stream.write_all(&data[start..=end]).await.unwrap();
+                }
+                ranges
+            });
+            let metadata = inspect_header(
+                &Client::new(),
+                format!("http://{address}/model.gguf").parse().unwrap(),
+                10 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+            assert_eq!(metadata["architecture"], "llama");
+            assert_eq!(metadata["blockCount"], 32);
+            assert_eq!(
+                server.await.unwrap(),
+                vec![(0, 1024 * 1024 - 1), (1024 * 1024, 2 * 1024 * 1024 - 1)]
+            );
+        });
+    }
+
+    #[test]
+    fn inspection_rejects_200_before_waiting_for_a_large_body() {
+        tauri::async_runtime::block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 8192];
+                let read = stream.read(&mut request).await.unwrap();
+                assert!(read > 0);
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000000000\r\n\r\n")
+                    .await
+                    .unwrap();
+                std::future::pending::<()>().await;
+            });
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                inspect_header(
+                    &Client::new(),
+                    format!("http://{address}/model.gguf").parse().unwrap(),
+                    100_000_000_000,
+                ),
+            )
+            .await;
+            server.abort();
+            assert!(result
+                .unwrap()
+                .unwrap_err()
+                .contains("rejected without reading"));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a live Hugging Face connection; reads only a bounded pinned GGUF header"]
+    fn live_pinned_gguf_header_inspection() {
+        tauri::async_runtime::block_on(async {
+            let metadata = inspect_repository_file(
+                &Client::new(),
+                "QuantFactory/SmolLM2-135M-Instruct-GGUF",
+                "SmolLM2-135M-Instruct.Q4_K_M.gguf",
+                "476854d00ede130660aba430d15f9347ad2e7d0e",
+            )
+            .await
+            .unwrap();
+            assert_eq!(metadata["architecture"], "llama");
+            assert_eq!(metadata["blockCount"], 30);
+            assert_eq!(metadata["attentionHeadCountKv"], 3);
+            assert!(metadata["tensorDataBytes"].is_null());
+        });
+    }
 
     #[test]
     fn catalog_pagination_keeps_query_and_filter_and_rejects_untrusted_targets() {

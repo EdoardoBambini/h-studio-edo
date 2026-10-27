@@ -35,6 +35,12 @@ export interface RemoteAccessSettings {
   certificatePath: string;
   privateKeyPath: string;
 }
+export interface LanAccessSettings {
+  enabled: boolean;
+  bindAddress: string;
+  port: number;
+  advertisedHost: string;
+}
 export interface Settings {
   apiPort: number;
   runnerPath: string;
@@ -51,6 +57,7 @@ export interface Settings {
   exposedModelPaths: string[];
   modelProfiles: ModelProfile[];
   remoteAccess: RemoteAccessSettings;
+  lanAccess: LanAccessSettings;
   runnerBeforeLogin: boolean;
 }
 export interface RemoteAccessStatus {
@@ -60,6 +67,53 @@ export interface RemoteAccessStatus {
   certificateFingerprint: string | null;
   caCertificate: string | null;
   configured: boolean;
+}
+export interface LanAccessStatus {
+  running: boolean;
+  error: string | null;
+  url: string | null;
+  configured: boolean;
+  addresses: string[];
+}
+export type LanStatus = LanAccessStatus;
+export interface RemoteHealthCheck {
+  checkedAt: string;
+  transport: "https" | "lan";
+  listenerReady: boolean;
+  tlsTrusted: boolean | null;
+  authenticationValid: boolean;
+  upstreamReady: boolean;
+  advertisedHostMatches: boolean | null;
+  externalReachability: "not-tested";
+  error: string | null;
+}
+export interface ModelDefaults {
+  temperature: number | null;
+  topP: number | null;
+  topK: number | null;
+  minP: number | null;
+  repeatPenalty: number | null;
+  source: "gguf" | "unavailable";
+}
+export interface ModelCapabilities {
+  reasoning: boolean | null;
+  thinkingToggle: boolean | null;
+  reasoningEffort: boolean | null;
+  source: "gguf-chat-template" | "unavailable";
+}
+export interface ModelMemoryMetadata {
+  architecture: string | null;
+  blockCount: number | null;
+  embeddingLength: number | null;
+  attentionHeadCount: number | null;
+  attentionHeadCountKv: number | null;
+  attentionKeyLength: number | null;
+  attentionValueLength: number | null;
+  contextLength: number | null;
+  tensorDataBytes: number | null;
+  slidingWindow: number | null;
+  hasRecurrentState: boolean;
+  hasPerLayerAttention: boolean;
 }
 export interface SystemServiceStatus {
   supported: boolean;
@@ -90,6 +144,9 @@ export interface ScannedModel {
   modifiedAt: string | null;
   error?: string | null;
   split?: boolean;
+  modelDefaults?: ModelDefaults;
+  capabilities?: ModelCapabilities;
+  memoryMetadata?: ModelMemoryMetadata;
 }
 export interface Slot {
   id: number;

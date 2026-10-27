@@ -25,6 +25,12 @@ pub struct LocalModel {
     pub source_directory: String,
     pub error: Option<String>,
     pub modified_at: Option<String>,
+    #[serde(default)]
+    pub model_defaults: gguf::ModelDefaults,
+    #[serde(default)]
+    pub capabilities: gguf::ModelCapabilities,
+    #[serde(default)]
+    pub memory_metadata: gguf::MemoryMetadata,
 }
 
 #[derive(Debug, Serialize)]
@@ -161,6 +167,9 @@ pub fn scan(settings: &Settings) -> ScanResult {
                 architecture: meta.architecture,
                 context_length: meta.context_length,
                 parameter_count: meta.parameter_count,
+                model_defaults: meta.model_defaults,
+                capabilities: meta.capabilities,
+                memory_metadata: meta.memory_metadata,
                 auxiliary,
                 split,
                 exposed,

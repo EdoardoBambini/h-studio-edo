@@ -2,7 +2,7 @@
 use crate::{settings::RemoteAccessSettings, CoreState};
 use axum::{
     body::{to_bytes, Body},
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{header, Method, Request, Response, StatusCode},
     routing::any,
     Router,
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::Duration,
@@ -35,12 +35,35 @@ pub struct RemoteStatus {
     pub ca_certificate: Option<String>,
     pub configured: bool,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanStatus {
+    pub running: bool,
+    pub error: Option<String>,
+    pub url: Option<String>,
+    pub configured: bool,
+    pub addresses: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHealthCheck {
+    pub checked_at: String,
+    pub transport: String,
+    pub listener_ready: bool,
+    pub tls_trusted: Option<bool>,
+    pub authentication_valid: bool,
+    pub upstream_ready: bool,
+    pub advertised_host_matches: Option<bool>,
+    pub external_reachability: String,
+    pub error: Option<String>,
+}
 
 #[derive(Clone)]
 struct Gateway {
     backend: String,
     token: Arc<RwLock<String>>,
     client: reqwest::Client,
+    lan_only: bool,
 }
 struct Running {
     signature: String,
@@ -51,10 +74,20 @@ struct Running {
     ca_certificate: Option<String>,
 }
 static GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
+static LAN_GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
 static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static LAN_LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static CREDENTIALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn gateway() -> &'static Mutex<Option<Running>> {
     GATEWAY.get_or_init(|| Mutex::new(None))
+}
+fn lan_gateway() -> &'static Mutex<Option<Running>> {
+    LAN_GATEWAY.get_or_init(|| Mutex::new(None))
+}
+fn lan_error(value: Option<String>) {
+    if let Ok(mut stored) = LAN_LAST_ERROR.lock() {
+        *stored = value;
+    }
 }
 fn error_message(value: Option<String>) {
     if let Ok(mut stored) = LAST_ERROR.lock() {
@@ -335,7 +368,337 @@ pub async fn status(state: &CoreState) -> RemoteStatus {
     }
 }
 
+fn private_peer(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip
+            .to_ipv4_mapped()
+            .map(|v| private_peer(IpAddr::V4(v)))
+            .unwrap_or_else(|| {
+                ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+            }),
+    }
+}
+fn network_addresses() -> Vec<String> {
+    let networks = sysinfo::Networks::new_with_refreshed_list();
+    let mut addresses: Vec<_> = networks
+        .values()
+        .flat_map(|network| network.ip_networks())
+        .map(|network| network.addr)
+        .filter(|address| !address.is_loopback() && private_peer(*address))
+        .filter(|address| matches!(address, IpAddr::V4(_)))
+        .map(|address| address.to_string())
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    addresses
+}
+fn endpoint_url(scheme: &str, host: &str, port: u16) -> Option<String> {
+    if host.is_empty() {
+        return None;
+    }
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    Some(format!("{scheme}://{host}:{port}/v1"))
+}
+pub async fn lan_status(state: &CoreState) -> LanStatus {
+    let configuration = match state.settings_snapshot() {
+        Ok(settings) => settings.lan_access,
+        Err(error) => {
+            return LanStatus {
+                running: false,
+                error: Some(error),
+                url: None,
+                configured: false,
+                addresses: vec![],
+            }
+        }
+    };
+    let addresses = tokio::task::spawn_blocking(network_addresses)
+        .await
+        .unwrap_or_default();
+    let host = if !configuration.advertised_host.is_empty() {
+        configuration.advertised_host.clone()
+    } else if configuration.bind_address != "0.0.0.0" && configuration.bind_address != "::" {
+        configuration.bind_address.clone()
+    } else {
+        addresses.first().cloned().unwrap_or_default()
+    };
+    LanStatus {
+        running: lan_gateway()
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|current| !current.task.is_finished()),
+        error: LAN_LAST_ERROR.lock().ok().and_then(|value| value.clone()),
+        url: endpoint_url("http", &host, configuration.port),
+        configured: configuration.enabled,
+        addresses,
+    }
+}
+async fn sync_lan(state: &CoreState) -> Result<LanStatus, String> {
+    let settings = state.settings_snapshot()?;
+    let endpoint = state.endpoint().ok();
+    let signature =
+        serde_json::to_string(&(&settings.lan_access, settings.api_port, &state.data_dir))
+            .map_err(|e| e.to_string())?;
+    let mut current = lan_gateway().lock().await;
+    let desired = settings.lan_access.enabled && endpoint.is_some();
+    if current
+        .as_ref()
+        .is_some_and(|running| running.signature == signature && !running.task.is_finished())
+        && desired
+    {
+        drop(current);
+        return Ok(lan_status(state).await);
+    }
+    if let Some(previous) = current.take() {
+        previous.handle.shutdown();
+        let mut task = previous.task;
+        if tokio::time::timeout(Duration::from_secs(3), &mut task)
+            .await
+            .is_err()
+        {
+            task.abort();
+        }
+    }
+    if !desired {
+        lan_error(None);
+        drop(current);
+        return Ok(lan_status(state).await);
+    }
+    let data_dir = state.data_dir.clone();
+    let key = tokio::task::spawn_blocking(move || secret(&data_dir, false))
+        .await
+        .map_err(|e| e.to_string())??;
+    let address = SocketAddr::new(
+        settings
+            .lan_access
+            .bind_address
+            .parse()
+            .map_err(|_| "Invalid LAN bind address")?,
+        settings.lan_access.port,
+    );
+    let listener = std::net::TcpListener::bind(address).map_err(|error| {
+        let message = format!("Cannot bind LAN inference listener: {error}");
+        lan_error(Some(message.clone()));
+        message
+    })?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let token = Arc::new(RwLock::new(key));
+    let gateway_data = Gateway {
+        backend: endpoint.unwrap(),
+        token: token.clone(),
+        client: reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| error.to_string())?,
+        lan_only: true,
+    };
+    let app = Router::new().fallback(any(proxy)).with_state(gateway_data);
+    let server = axum_server::from_tcp(listener).map_err(|error| error.to_string())?;
+    let handle = axum_server::Handle::new();
+    let task_handle = handle.clone();
+    let task = tokio::spawn(async move {
+        if let Err(error) = server
+            .handle(task_handle)
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+            .await
+        {
+            lan_error(Some(format!("LAN inference gateway stopped: {error}")));
+        }
+    });
+    *current = Some(Running {
+        signature,
+        handle,
+        task,
+        token,
+        certificate_fingerprint: None,
+        ca_certificate: None,
+    });
+    lan_error(None);
+    drop(current);
+    Ok(lan_status(state).await)
+}
 pub async fn sync(state: &CoreState) -> Result<RemoteStatus, String> {
+    // Configure both transports independently: invalid HTTPS settings must not
+    // silently prevent an explicitly enabled LAN listener, or its shutdown.
+    let https = sync_https(state).await;
+    let lan = sync_lan(state).await;
+    https.and_then(|status| lan.map(|_| status))
+}
+
+fn certificate_matches(der: &[u8], host: &str) -> bool {
+    let certificate = rustls::pki_types::CertificateDer::from(der);
+    let Ok(parsed) = rustls::server::ParsedCertificate::try_from(&certificate) else {
+        return false;
+    };
+    let Ok(name) = rustls::pki_types::ServerName::try_from(host.to_owned()) else {
+        return false;
+    };
+    rustls::client::verify_server_name(&parsed, &name).is_ok()
+}
+
+pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthCheck, String> {
+    if !["https", "lan"].contains(&transport) {
+        return Err("Choose https or lan for the connection check".into());
+    }
+    let settings = state.settings_snapshot()?;
+    let https = transport == "https";
+    let mut result = RemoteHealthCheck {
+        checked_at: chrono::Utc::now().to_rfc3339(),
+        transport: transport.into(),
+        listener_ready: false,
+        tls_trusted: if https { Some(false) } else { None },
+        authentication_valid: false,
+        upstream_ready: false,
+        advertised_host_matches: None,
+        external_reachability: "not-tested".into(),
+        error: None,
+    };
+    let (running, bind, port, advertised_host, ca) = if https {
+        let status = status(state).await;
+        (
+            status.running,
+            settings.remote_access.bind_address,
+            settings.remote_access.port,
+            settings.remote_access.advertised_host,
+            status.ca_certificate,
+        )
+    } else {
+        let status = lan_status(state).await;
+        (
+            status.running,
+            settings.lan_access.bind_address,
+            settings.lan_access.port,
+            settings.lan_access.advertised_host,
+            None,
+        )
+    };
+    if !running {
+        result.error = Some(
+            "The app's listener is not running. Start its runner and enable this transport first"
+                .into(),
+        );
+        return Ok(result);
+    }
+    let bind_ip: IpAddr = bind.parse().map_err(|_| "Invalid listener address")?;
+    let local_ip = match bind_ip {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        other => other,
+    };
+    let address = SocketAddr::new(local_ip, port);
+    let work = async {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::TcpStream::connect(address),
+        )
+        .await
+        .map_err(|_| "Local listener connection timed out".to_owned())?
+        .map_err(|error| format!("Local listener unavailable: {error}"))?;
+        result.listener_ready = true;
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(3));
+        if https {
+            if let Some(ca) = ca {
+                builder = builder.add_root_certificate(
+                    reqwest::Certificate::from_pem(ca.as_bytes())
+                        .map_err(|error| format!("Cannot trust the saved local CA: {error}"))?,
+                );
+            }
+            // Self-probe connects only to our local bind address. The chain is
+            // verified by reqwest; the real advertised name is verified below
+            // against the actual peer certificate before transmitting a key.
+            builder = builder.danger_accept_invalid_hostnames(true).tls_info(true);
+        }
+        let client = builder.build().map_err(|error| error.to_string())?;
+        let scheme = if https { "https" } else { "http" };
+        let target = format!("{scheme}://{address}/v1/models");
+        let unauthenticated = client
+            .get(&target)
+            .send()
+            .await
+            .map_err(|error| format!("Local {scheme} check failed: {error}"))?;
+        if https {
+            let peer = unauthenticated
+                .extensions()
+                .get::<reqwest::tls::TlsInfo>()
+                .and_then(|info| info.peer_certificate());
+            let matches = peer.is_some_and(|der| {
+                !advertised_host.is_empty() && certificate_matches(der, &advertised_host)
+            });
+            result.advertised_host_matches = Some(matches);
+            result.tls_trusted = Some(matches);
+            if !matches {
+                return Err(
+                    "The peer certificate does not cover the configured advertised host".into(),
+                );
+            }
+        }
+        if unauthenticated.status() != StatusCode::UNAUTHORIZED {
+            return Err(
+                "The listener did not reject an unauthenticated request as expected".into(),
+            );
+        }
+        let key = reveal_key(state).await?;
+        let authenticated = client
+            .get(&target)
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|error| format!("Authenticated self-check failed: {error}"))?;
+        result.authentication_valid = authenticated.status() != StatusCode::UNAUTHORIZED
+            && authenticated.status() != StatusCode::FORBIDDEN;
+        if !result.authentication_valid {
+            return Err("The app's API key was rejected by its listener".into());
+        }
+        if !authenticated.status().is_success() {
+            return Err(format!(
+                "The listener accepted the key but its upstream returned HTTP {}",
+                authenticated.status()
+            ));
+        }
+        let catalog: serde_json::Value = authenticated
+            .json()
+            .await
+            .map_err(|error| format!("Invalid model catalog: {error}"))?;
+        if !catalog["data"].is_array() {
+            return Err("The upstream did not return an OpenAI-compatible model catalog".into());
+        }
+        let endpoint = state.endpoint()?;
+        let health = client
+            .get(format!("{endpoint}/health"))
+            .send()
+            .await
+            .map_err(|error| format!("Private runner health check failed: {error}"))?;
+        result.upstream_ready = health.status().is_success();
+        if !result.upstream_ready {
+            return Err(format!(
+                "Private runner health returned HTTP {}",
+                health.status()
+            ));
+        }
+        Ok::<_, String>(())
+    };
+    match tokio::time::timeout(Duration::from_secs(12), work).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => result.error = Some(error),
+        Err(_) => result.error = Some("Local connection check timed out after 12 seconds".into()),
+    }
+    Ok(result)
+}
+
+async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
     let settings = state.settings_snapshot()?;
     let endpoint = state.endpoint().ok();
     let signature =
@@ -420,6 +783,7 @@ pub async fn sync(state: &CoreState) -> Result<RemoteStatus, String> {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?,
+        lan_only: false,
     };
     let app = Router::new().fallback(any(proxy)).with_state(data);
     let handle = axum_server::Handle::new();
@@ -461,6 +825,9 @@ pub async fn rotate_key(state: &CoreState) -> Result<String, String> {
     if let Some(current) = gateway().lock().await.as_ref() {
         *current.token.write().await = key.clone();
     }
+    if let Some(current) = lan_gateway().lock().await.as_ref() {
+        *current.token.write().await = key.clone();
+    }
     Ok(key)
 }
 
@@ -484,6 +851,25 @@ fn allowed(method: &Method, path: &str) -> bool {
             .contains(&path))
 }
 async fn proxy(State(state): State<Gateway>, request: Request<Body>) -> Response<Body> {
+    // No browser origins are granted access to administration or inference.
+    // Native harnesses use direct HTTP requests and do not send Origin.
+    if request.headers().contains_key(header::ORIGIN) {
+        return response(
+            StatusCode::FORBIDDEN,
+            r#"{"error":{"message":"Browser origins are not allowed","type":"access_denied"}}"#,
+        );
+    }
+    if state.lan_only
+        && !request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|peer| private_peer(peer.0.ip()))
+    {
+        return response(
+            StatusCode::FORBIDDEN,
+            r#"{"error":{"message":"This HTTP listener accepts local-network peers only","type":"access_denied"}}"#,
+        );
+    }
     let supplied = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -576,6 +962,20 @@ mod tests {
         ] {
             assert!(!allowed(&Method::POST, path));
         }
+        for address in [
+            "127.0.0.1",
+            "192.168.1.2",
+            "10.0.0.2",
+            "172.16.1.2",
+            "::1",
+            "fd00::1",
+            "::ffff:192.168.1.2",
+        ] {
+            assert!(private_peer(address.parse().unwrap()), "{address}");
+        }
+        for address in ["8.8.8.8", "172.32.0.1", "192.0.2.1", "2606:4700::1111"] {
+            assert!(!private_peer(address.parse().unwrap()), "{address}");
+        }
     }
     #[test]
     fn local_ca_survives_host_changes_and_keys_are_not_in_status() {
@@ -660,6 +1060,7 @@ mod tests {
             backend: format!("http://{backend_address}"),
             token: token.clone(),
             client: reqwest::Client::new(),
+            lan_only: false,
         };
         let app = Router::new().fallback(any(proxy)).with_state(data);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

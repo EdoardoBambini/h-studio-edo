@@ -65,11 +65,115 @@
 .fit-explanation p {
   margin-top: 9px;
 }
+.memory-estimate {
+  margin-top: 18px;
+  padding: 16px;
+  border: 1px solid var(--border, #414141);
+  border-radius: 8px;
+  background: #202020;
+}
+.memory-estimate-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.memory-estimate-heading h3 {
+  margin: 0 0 7px;
+  font-size: 13px;
+}
+.memory-estimate p {
+  color: var(--muted, #aaa);
+  font-size: 11px;
+  line-height: 1.65;
+}
+.estimate-context {
+  flex: 0 0 150px;
+  display: grid;
+  gap: 6px;
+  color: var(--muted, #aaa);
+  font-size: 11px;
+}
+.estimate-context input {
+  min-width: 0;
+  width: 100%;
+  color: var(--text, #eee);
+  background: #292929;
+  border: 1px solid #494949;
+  border-radius: 6px;
+  padding: 8px 10px;
+  color-scheme: dark;
+}
+.memory-inspection {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+}
+.memory-inspection .button {
+  flex-shrink: 0;
+}
+.memory-components {
+  margin: 16px 0;
+  padding: 0;
+  font-size: 12px;
+}
+.memory-components > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+}
+.memory-components dt small {
+  display: block;
+  color: var(--muted, #aaa);
+  font-size: 10px;
+  font-weight: 400;
+  margin-top: 4px;
+}
+.memory-components dd {
+  flex-shrink: 0;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.memory-components .memory-total {
+  border-top: 1px solid var(--border, #414141);
+  margin-top: 5px;
+  padding-top: 13px;
+  font-weight: 600;
+}
+.memory-capacity {
+  margin-top: 13px;
+}
+.memory-capacity strong {
+  font-weight: 500;
+}
+.memory-capacity .memory-pressure {
+  color: #d7b97e;
+  margin-top: 8px;
+}
+.memory-estimate .fit-explanation {
+  padding: 0;
+  border: 0;
+  margin-top: 14px;
+}
+.memory-estimate .notice {
+  margin-top: 12px;
+}
 @media (max-width: 700px) {
   .catalog-card-footer {
     flex-wrap: wrap;
   }
   .catalog-meta {
     flex-wrap: wrap;
+  }
+}
+@media (max-width: 550px) {
+  .memory-estimate-heading,
+  .memory-inspection {
+    flex-wrap: wrap;
+  }
+  .estimate-context {
+    flex: 1 1 150px;
   }
 }

@@ -454,6 +454,21 @@ mod unix {
             "get_remote_access" => {
                 serde_json::to_value(crate::remote::status(&state).await).map_err(|e| e.to_string())
             }
+            "get_lan_access" => serde_json::to_value(crate::remote::lan_status(&state).await)
+                .map_err(|e| e.to_string()),
+            "check_remote_access" => serde_json::to_value(
+                crate::remote::check(&state, string_param(&request.params, "transport")?).await?,
+            )
+            .map_err(|e| e.to_string()),
+            "inspect_repository_file" => {
+                crate::downloads::inspect_repository_file(
+                    &state.client,
+                    string_param(&request.params, "repo")?,
+                    string_param(&request.params, "file")?,
+                    string_param(&request.params, "revision")?,
+                )
+                .await
+            }
             "reveal_remote_key" => crate::remote::reveal_key(&state).await.map(Value::String),
             "rotate_remote_key" => crate::remote::rotate_key(&state).await.map(Value::String),
             "search_models" => {

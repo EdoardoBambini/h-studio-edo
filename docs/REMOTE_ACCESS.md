@@ -5,6 +5,18 @@ listener exposes inference routes with a standard `Authorization: Bearer` API ke
 The gateway uses open-source Rustls/Axum, needs no hosted relay or subscription,
 and runs in the same Llama Deck process that owns the inference engine.
 
+## Choose the connection
+
+- **This computer / SSH:** the private loopback engine stays on port `8082`.
+- **Local network:** enable the separate HTTP+Bearer listener, default `8083`,
+  for clients on the same trusted private network. No tunnel or router forwarding
+  is needed. Its key is shared with HTTPS. See [LAN setup](CONNECTIONS.md#direct-lan-connection).
+- **Remote HTTPS:** the TLS listener, default `8443`, supports encrypted network
+  access. It still requires certificate trust, authentication and a network route.
+
+The LAN gateway accepts private/loopback peers and inference routes only. It is
+not a substitute for HTTPS on untrusted networks. Do not forward its HTTP port.
+
 ## Configure the app
 
 1. Start the runner and open **Settings → Remote access**.
@@ -15,7 +27,7 @@ and runs in the same Llama Deck process that owns the inference engine.
    server certificate. Alternatively supply a certificate chain and matching
    unencrypted private-key file that the runner user can read.
 5. Save and enable HTTPS. Verify that its status is running before forwarding ports.
-6. In **Connections**, reveal/copy the key and export the CA certificate to each
+6. In **Settings → API credentials**, reveal/copy the key and export the CA certificate to each
    trusted client. The CA certificate is public; its private key stays on the server.
 
 The advertised hostname/IP must match the certificate. Changing that field issues
@@ -29,6 +41,30 @@ API keys are generated from 32 random bytes, stored separately from app settings
 and revealed only by an explicit command. Rotation immediately invalidates the old
 key for subsequent requests; an inference stream already accepted is not revoked.
 Configuration exports reference `LLAMA_DECK_API_KEY`, rather than embedding a secret.
+
+## What the health card verifies
+
+While the runner and HTTPS listener are active, **Check connection** makes a real
+local probe: listener, certificate chain and hostname, Bearer rejection/acceptance,
+profile catalog and upstream API health. A stopped runner is a separate state from
+the application's background service running. Enabling remote settings alone does
+not start the runner.
+
+This is a **local HTTPS check**, not an Internet reachability test. It connects to
+the local listener while validating the advertised identity, so it does not depend
+on router hairpin/NAT-loopback support. Port forwarding, ISP routing and the
+client's certificate trust still need a client-side test. The result explicitly
+reports external reachability as not tested.
+
+For connection problems, check these layers in order:
+
+1. Runner **Ready** and listener **Running**, not merely the app service active.
+2. Correct Base URL including `/v1`, and a real API profile ID from the catalog.
+3. Matching API key. OpenCode can use its saved credential; an absent `apiKey`
+   property in the config is not itself an authentication error.
+4. The actual client/backend trusts the CA if using a managed certificate.
+5. The intended provider/profile is selected in the current conversation.
+6. Finally test from another network to verify forwarding and public reachability.
 
 ## Router setup for remote HTTPS
 

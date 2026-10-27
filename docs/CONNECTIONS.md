@@ -14,6 +14,58 @@ Use `http://127.0.0.1:8082/v1`. Bind the server to loopback when it is only need
 curl http://127.0.0.1:8082/v1/models
 ```
 
+## Direct LAN connection
+
+Open **Settings → Local network inference**, enable it, and save. The default
+listener is `0.0.0.0:8083`; the private engine stays on `127.0.0.1:8082`.
+Start the runner. On another device on the same private network, use the server's
+LAN IP or hostname, for example `http://server.local:8083/v1`, and the API key
+from **Settings → API credentials**. The **Local network** tab in Connections
+shows the configured URL. No SSH process or router forwarding is required.
+
+The LAN listener is an authenticated inference gateway. It does not expose engine
+admin routes. HTTP sends prompts and the key without transport encryption; use
+HTTPS on networks where encryption is needed. Do not forward this HTTP port on
+the router. A host firewall may need an inbound rule for the chosen LAN port.
+
+## Fill in the client's fields
+
+The app shows these steps before its advanced JSON exports. Use the exact **API
+profile ID**, not the display name or filename. One model file can back several
+profiles, each with its own alias and context allocation.
+
+### OpenCode Desktop / Web
+
+1. Open **Settings → Providers → Add provider → Custom provider**.
+2. Enter **Provider ID** `llama-deck`, **Display name** `Llama Deck`, and the
+   **Base URL** copied from the selected Connections tab, including `/v1`.
+3. In **API key**, paste the actual Llama Deck key for LAN/HTTPS. Localhost/SSH
+   clients can use `local` if a value is required.
+4. Add a **Model ID** and **Display name** row for every profile you want.
+   Copy each ID from Connections' exposed profile catalog; save the provider.
+5. Choose **Llama Deck → profile** in the conversation model picker. Adding a
+   provider does not automatically change an existing conversation's model.
+
+The fields above are verified against OpenCode 1.19.4's
+[custom provider form](https://github.com/anomalyco/opencode/blob/v1.19.4/packages/app/src/components/dialog-custom-provider.tsx).
+Labels and configuration schemas can differ in newer major versions. The JSON
+export currently uses OpenCode 1.x's `provider` / `npm` / `options` schema.
+
+For the Terminal interface, run `/connect`, choose **Other**, enter `llama-deck`
+and the actual key. Then register the endpoint and models in `opencode.json` and
+select one with `/models`. If authentication is stored through the form or
+`/connect`, omit `options.apiKey` so OpenCode uses its stored credential. The
+advanced export's `{env:LLAMA_DECK_API_KEY}` instead selects environment-based
+authentication; set that variable in the actual client/backend process before
+using it. These are alternative credential paths, not two required steps.
+
+Pi has no general custom-provider form: use the generated `models.json`, then
+`/model` to reload and select a profile. For authenticated endpoints the current
+Pi syntax supports `"apiKey": "$LLAMA_DECK_API_KEY"` and `authHeader: true`.
+See its [compatible endpoint documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md#configure-a-compatible-endpoint).
+DeepSeek Harness has a custom-provider form and **Fetch available models**;
+its exact fields are listed below.
+
 ## Mac or Windows client, Linux inference server
 
 Keep the server bound to Linux loopback and create a normal SSH port forward on the client:

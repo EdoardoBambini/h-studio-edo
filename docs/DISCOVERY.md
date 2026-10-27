@@ -1,38 +1,62 @@
 # Model discovery and memory guidance
 
-Discover searches public Hugging Face GGUF repositories after 300 ms without typing. The first page contains 24 repositories, sorted by downloads. **Load more repositories** follows the Hub's `Link: ... rel="next"` cursor; there is no 20-repository limit. New input invalidates both old search results and pending pagination. Native requests already in flight have a 20-second timeout; their stale results never replace the new query.
+Discover searches public Hugging Face GGUF repositories after 300 ms without typing. The first page contains 24 repositories, sorted by downloads. **Load more repositories** follows the Hub's `Link: ... rel="next"` cursor; there is no 20-repository limit. New input invalidates old search results and pending pagination. Native requests already in flight have a 20-second timeout; stale results never replace a newer query.
 
 Pagination URLs are accepted only for HTTPS `huggingface.co/api/models`, with the same search, GGUF filter, sort, direction and page size. Userinfo, fragments, alternate hosts/ports, unknown parameters and duplicate parameters are rejected. The cursor is not a general remote-fetch API.
 
-## File guidance
+## Disk size and memory are different
 
-Each downloadable file has a memory label based on its published size, current local memory readings, default context and GPU setting. It is a disclosed heuristic. It does not reproduce LM Studio's private compatibility calculation and does not predict tokens per second.
+A file's **Disk** value is its published download size in decimal GB. It is not the RAM or VRAM needed to run it. The selected file's memory panel uses **GiB** (1,024³ bytes) and separates:
 
-All quantities in the estimate use GiB (1,024³ bytes):
+- **Encoded weights:** tensor-data bytes when available; otherwise the complete GGUF file is an explicitly labelled proxy. The current header parser does not read the tensor table, so its result always uses the file proxy. Runtime repacking, padding and staging can change actual allocation. All MoE weights are counted, regardless of how many experts are active per token.
+- **KV cache:** calculated from inspected attention dimensions and the preview context, using f16 K and V and one sequence. It is unknown until sufficient metadata is available.
+- **Working buffers:** a disclosed planning reserve for graphs, allocator overhead and other runtime memory. This is not a measurement of llama.cpp's actual buffers.
+- **Estimated working set:** the sum of those three components. If KV/state cannot be calculated, the total remains **Incomplete**, rather than displaying file size as runtime memory.
+
+For supported, uniform full-attention models:
 
 ```text
-context allowance = max(1 GiB, context tokens / 32768 × 2 GiB)
-working allowance = published file size × 1.10 + 1 GiB buffers + context allowance
-RAM budget        = total RAM - used RAM - max(2 GiB, 5% of total RAM)
-VRAM budget       = total VRAM - used VRAM - max(0.5 GiB, 5% of total VRAM)
+cache tokens = ceil(context tokens / 256) × 256
+KV bytes     = cache tokens × layers × KV heads × (K head dimensions + V head dimensions) × 2
+buffer reserve = max(1 GiB, 10% of encoded weights) + 5% of known KV bytes
+working set    = encoded weights + KV bytes + buffer reserve
 ```
 
-The context allowance is a rough reserve, **not an architecture-specific KV-cache calculation**. Actual KV requirements depend on layer count, KV heads, head dimensions, cache precision, attention layout and sequence count. Drafts and vision projectors consume additional memory. A model may also use recurrent state or runtime-specific buffers that this heuristic cannot identify before loading.
+Explicit key/value head dimensions are used when present; otherwise embedding length divided by attention heads is used only when exactly divisible. Missing or inconsistent dimensions remain unknown. Recurrent/hybrid state, sliding-window attention, MLA, per-layer dimension arrays and unsupported architectures require a runtime-specific estimator and never receive a green label from this calculation. This includes Qwen3.5 hybrid models. Context beyond the model's published training context gets a separate warning; memory capacity does not establish extended-context support.
 
-- Green: the allowance fits the current VRAM budget; with no dedicated GPU telemetry, it fits the RAM budget instead and the label says so.
-- Amber: CPU/RAM offload may be required; full GPU fit is not established.
-- Red: the allowance exceeds the current combined dedicated-memory budgets. Freeing memory, reducing context or selecting another quantization may change the result.
-- Neutral: missing hardware/size information, an auxiliary file that must be paired with a primary model, or a split shard that must be imported as a complete set.
+This preview does not change profile settings. It assumes the app's current GPU-layer preference and the default f16 cache. Flash attention, batch size, multiple sequences, backend-specific allocations, drafts and vision projectors can change actual requirements. An auxiliary file therefore has no standalone fit classification. Memory guidance does not predict speed, quality, tool use or architecture support; llama.cpp checks runtime support when a client loads the model.
 
-Apple CPU/GPU shared memory is counted once. The Metal allocation limit is not measured and is called out in the explanation. CPU-only settings do not count dedicated VRAM. Already loaded models and other applications are included in the current used-memory readings, so this is deliberately conservative during inference.
+## Inspecting a file
 
-The selected file's **How this estimate is calculated** section shows its full arithmetic, budgets and limitations. The label's tooltip contains the same explanation. A green memory label does not establish architecture support, model quality, successful tool use or runtime speed; llama.cpp establishes runtime compatibility when a client first requests the model.
+Select **Estimate memory** to inspect only that selected file's GGUF metadata. No model weights are loaded: inspection requests a bounded header prefix rather than starting a full model download. Very small files may fit entirely inside that prefix. Results are cached for the immutable repository revision and file while the Discover view remains open. Selecting another file or closing the dialog invalidates pending UI work; an in-flight native request remains bounded by its timeout.
 
-Auxiliary GGUF files may be downloaded and paired with a primary model in Profiles. Individual split GGUF shards remain unavailable in the downloader: obtain the complete shard set and scan its folder. SHA-256 verification, immutable repository revisions, disk-space reservations, resumable partial files and protection against overwriting existing models apply to all downloads.
+Inspection requires a pinned 40-character repository revision and an exact published file size. Requests go to a fixed Hugging Face resolve URL. The reader fetches incremental, non-overlapping byte ranges, starting at 1 MiB and stopping as soon as the bounded GGUF parser succeeds. It transfers at most **32 MiB total**, with a 60-second overall timeout. Each response must be HTTP **206** with the exact requested `Content-Range`; HTTP 200 is rejected before the body is read. There is no fallback to downloading a whole model. Too-large or unsupported headers leave guidance incomplete and do not prevent downloading the model normally.
 
-## Primary references
+Partial metadata inspection cannot validate a complete model's SHA-256. Full SHA-256 verification happens after download. Immutable revisions, disk-space reservations, resumable partial files and protection against overwriting existing models remain part of the downloader. Individual split GGUF shards are not downloadable in this version: obtain the complete shard set and scan its folder.
 
-- [Hugging Face Hub API](https://huggingface.co/docs/hub/api)
-- [Official Hugging Face pagination implementation](https://github.com/huggingface/huggingface_hub/blob/main/src/huggingface_hub/utils/_pagination.py)
-- [Hugging Face GGUF metadata documentation](https://huggingface.co/docs/hub/gguf)
-- [LM Studio load estimates](https://lmstudio.ai/docs/cli/local-models/load): `--estimate-only` accounts for load options such as context and GPU offload; this app's pre-download labels are a separate, explicitly approximate method.
+## Capacity and current usage
+
+The panel displays both capacity after a safety reserve and current available headroom:
+
+```text
+RAM capacity   = total RAM - max(2 GiB, 5% of total RAM)
+VRAM capacity  = total VRAM - max(0.5 GiB, 5% of total VRAM)
+available now  = capacity - current used memory, clamped to zero
+```
+
+Capacity determines the estimate's compatibility label; current usage is displayed separately. A resident primary model should not make every replacement appear incompatible: the router unloads it before loading another. A current-headroom warning still identifies memory pressure; unrelated applications may need to release memory. The buffers and capacity reserves are conservative planning choices, not values supplied by LM Studio or measured allocations.
+
+- **Green — Fits GPU/RAM capacity · estimate:** the metadata-based working set fits the relevant capacity under the selected full-GPU or CPU-only placement. Full-GPU guidance also reserves host staging headroom. This remains an estimate, not a successful load test.
+- **Amber:** incomplete state metadata, unknown GPU capacity, explicit split allocation, context beyond metadata, an unmeasured Metal allocation limit, or a full-GPU estimate that needs less offload/context. Partial offload requires an explicit configuration change; it is not promised automatically.
+- **Red:** encoded weights alone, or the complete known working set, exceeds the applicable capacity. Dedicated RAM and VRAM are combined only as an upper bound for ruling out fit, never as an interchangeable pool to claim fit.
+- **Neutral:** missing size/hardware, an auxiliary that needs a primary model, or an unsupported individual split shard.
+
+Apple CPU/GPU shared memory is counted once. The Metal allocation limit is not measured, so shared-memory GPU placement stays amber. CPU-only estimates ignore dedicated VRAM. Layer counts alone cannot determine the memory split because layer and output-tensor sizes differ.
+
+## How this compares with LM Studio
+
+[LM Studio's official load documentation](https://lmstudio.ai/docs/cli/local-models/load) exposes `lms load --estimate-only`, which estimates total and GPU memory for a model and load configuration, including context/GPU options. Its [open-source CLI implementation](https://github.com/lmstudio-ai/lms/blob/main/src/subcommands/load.ts) calls `estimateResourcesUsage`; the [SDK forwards this to the runtime's `estimateModelUsage` RPC](https://github.com/lmstudio-ai/lmstudio.js/blob/main/packages/lms-client/src/modelShared/ModelNamespace.ts). The actual runtime estimator and precise GUI badge thresholds are not specified by those sources. Llama Deck does not claim to reproduce them: its pre-download guidance is a transparent, limited metadata calculation and explicit reserve.
+
+The KV arithmetic follows the K/V tensor dimensions in [llama.cpp's KV-cache implementation](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-kv-cache.cpp). Supported metadata keys are defined in [llama.cpp's GGUF constants](https://github.com/ggml-org/llama.cpp/blob/master/gguf-py/gguf/constants.py). The extra working-buffer reserve remains this app's heuristic; a runtime-specific allocation estimator would be needed for more precise backend-dependent guidance.
+
+Other primary references: [Hugging Face Hub API](https://huggingface.co/docs/hub/api), [official pagination implementation](https://github.com/huggingface/huggingface_hub/blob/main/src/huggingface_hub/utils/_pagination.py), [GGUF metadata on the Hub](https://huggingface.co/docs/hub/gguf).

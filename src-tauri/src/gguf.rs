@@ -1,5 +1,5 @@
 //! Read only the GGUF header and useful scalar metadata; tensor data stays on disk.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs::File,
@@ -18,6 +18,66 @@ pub struct Metadata {
     pub parameter_count: Option<u64>,
     pub file_type: Option<u64>,
     pub quantization: Option<String>,
+    pub model_defaults: ModelDefaults,
+    pub capabilities: ModelCapabilities,
+    pub memory_metadata: MemoryMetadata,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDefaults {
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u64>,
+    pub min_p: Option<f64>,
+    pub repeat_penalty: Option<f64>,
+    pub source: String,
+}
+impl Default for ModelDefaults {
+    fn default() -> Self {
+        Self {
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            min_p: None,
+            repeat_penalty: None,
+            source: "unavailable".into(),
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCapabilities {
+    pub reasoning: Option<bool>,
+    pub thinking_toggle: Option<bool>,
+    pub reasoning_effort: Option<bool>,
+    pub source: String,
+}
+impl Default for ModelCapabilities {
+    fn default() -> Self {
+        Self {
+            reasoning: None,
+            thinking_toggle: None,
+            reasoning_effort: None,
+            source: "unavailable".into(),
+        }
+    }
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryMetadata {
+    pub architecture: Option<String>,
+    pub block_count: Option<u64>,
+    pub embedding_length: Option<u64>,
+    pub attention_head_count: Option<u64>,
+    pub attention_head_count_kv: Option<u64>,
+    pub attention_key_length: Option<u64>,
+    pub attention_value_length: Option<u64>,
+    pub context_length: Option<u64>,
+    pub tensor_data_bytes: Option<u64>,
+    pub sliding_window: Option<u64>,
+    pub has_recurrent_state: bool,
+    pub has_per_layer_attention: bool,
 }
 
 const MAX_HEADER_BYTES: u64 = 32 * 1024 * 1024;
@@ -102,8 +162,8 @@ fn value(
         4 => Ok(Some(u32le(f)?.to_string())),
         5 => Ok(Some(i32::from_le_bytes(bytes(f)?).to_string())),
         6 => {
-            skip(f, 4)?;
-            Ok(None)
+            let value = f32::from_le_bytes(bytes(f)?);
+            Ok((capture && value.is_finite()).then(|| value.to_string()))
         }
         7 => {
             skip(f, 1)?;
@@ -144,8 +204,8 @@ fn value(
         10 => Ok(Some(u64le(f)?.to_string())),
         11 => Ok(Some(i64::from_le_bytes(bytes(f)?).to_string())),
         12 => {
-            skip(f, 8)?;
-            Ok(None)
+            let value = f64::from_le_bytes(bytes(f)?);
+            Ok((capture && value.is_finite()).then(|| value.to_string()))
         }
         _ => Err(format!("Unsupported GGUF metadata type {kind}")),
     }
@@ -174,6 +234,8 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
     }
     f.add_items(n)?;
     let mut kv = HashMap::new();
+    let mut per_layer = false;
+    let mut recurrent = false;
     for _ in 0..n {
         let key = string(&mut f)?;
         let kind = u32le(&mut f)?;
@@ -183,7 +245,26 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
                 | "general.architecture"
                 | "general.file_type"
                 | "general.parameter_count"
-        ) || key.ends_with(".context_length");
+                | "general.sampling.temp"
+                | "general.sampling.top_p"
+                | "general.sampling.top_k"
+                | "general.sampling.min_p"
+                | "general.sampling.penalty_repeat"
+                | "tokenizer.chat_template"
+        ) || [
+            ".context_length",
+            ".block_count",
+            ".embedding_length",
+            ".attention.head_count",
+            ".attention.head_count_kv",
+            ".attention.key_length",
+            ".attention.value_length",
+            ".attention.sliding_window",
+        ]
+        .iter()
+        .any(|suffix| key.ends_with(suffix));
+        per_layer |= kind == 9 && key.contains(".attention.");
+        recurrent |= key.contains(".ssm.") || key.contains(".recurrent.");
         if let Some(v) = value(&mut f, kind, 0, wanted)? {
             if wanted {
                 kv.insert(key, v);
@@ -191,6 +272,67 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
         }
     }
     let architecture = kv.get("general.architecture").cloned();
+    let architecture_number = |suffix: &str| {
+        architecture
+            .as_ref()
+            .and_then(|a| kv.get(&format!("{a}.{suffix}")))
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let context_length = architecture_number("context_length");
+    let memory_metadata = MemoryMetadata {
+        architecture: architecture.clone(),
+        block_count: architecture_number("block_count"),
+        embedding_length: architecture_number("embedding_length"),
+        attention_head_count: architecture_number("attention.head_count"),
+        attention_head_count_kv: architecture_number("attention.head_count_kv"),
+        attention_key_length: architecture_number("attention.key_length"),
+        attention_value_length: architecture_number("attention.value_length"),
+        context_length,
+        sliding_window: architecture_number("attention.sliding_window"),
+        has_recurrent_state: recurrent,
+        has_per_layer_attention: per_layer,
+        tensor_data_bytes: None,
+    };
+    let number = |key: &str, low: f64, high: f64| {
+        kv.get(key)
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= low && *v <= high)
+    };
+    let mut model_defaults = ModelDefaults {
+        temperature: number("general.sampling.temp", 0.0, 10.0),
+        top_p: number("general.sampling.top_p", 0.0, 1.0),
+        top_k: kv
+            .get("general.sampling.top_k")
+            .and_then(|v| v.parse::<u32>().ok())
+            .map(u64::from),
+        min_p: number("general.sampling.min_p", 0.0, 1.0),
+        repeat_penalty: number("general.sampling.penalty_repeat", 0.0, 10.0),
+        ..ModelDefaults::default()
+    };
+    if model_defaults.temperature.is_some()
+        || model_defaults.top_p.is_some()
+        || model_defaults.top_k.is_some()
+        || model_defaults.min_p.is_some()
+        || model_defaults.repeat_penalty.is_some()
+    {
+        model_defaults.source = "gguf".into();
+    }
+    let mut capabilities = ModelCapabilities::default();
+    if let Some(template) = kv.get("tokenizer.chat_template") {
+        capabilities.source = "gguf-chat-template".into();
+        if template.contains("<think>")
+            || template.contains("reasoning")
+            || template.contains("enable_thinking")
+        {
+            capabilities.reasoning = Some(true);
+        }
+        if template.contains("enable_thinking") {
+            capabilities.thinking_toggle = Some(true);
+        }
+        if template.contains("reasoning_effort") {
+            capabilities.reasoning_effort = Some(true);
+        }
+    }
     let file_type = kv.get("general.file_type").and_then(|v| v.parse().ok());
     let quantization = file_type
         .and_then(|v| match v {
@@ -217,16 +359,16 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
     Ok(Metadata {
         header_bytes: f.position,
         name: kv.get("general.name").cloned(),
-        context_length: architecture
-            .as_ref()
-            .and_then(|a| kv.get(&format!("{a}.context_length")))
-            .and_then(|v| v.parse().ok()),
+        context_length,
         parameter_count: kv
             .get("general.parameter_count")
             .and_then(|v| v.parse().ok()),
         architecture,
         file_type,
         quantization,
+        model_defaults,
+        capabilities,
+        memory_metadata,
     })
 }
 
@@ -234,6 +376,95 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
 mod tests {
     use super::*;
     use std::io::Write;
+    fn fixture(entries: Vec<(&str, u32, Vec<u8>)>) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("llama-deck-metadata-{}", uuid::Uuid::new_v4()));
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend((entries.len() as u64).to_le_bytes());
+        for (key, kind, value) in entries {
+            bytes.extend((key.len() as u64).to_le_bytes());
+            bytes.extend(key.as_bytes());
+            bytes.extend(kind.to_le_bytes());
+            bytes.extend(value);
+        }
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+    fn text(value: &str) -> Vec<u8> {
+        let mut bytes = (value.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(value.as_bytes());
+        bytes
+    }
+    #[test]
+    fn metadata_defaults_and_capabilities_come_from_the_file() {
+        let path = fixture(vec![
+            ("general.architecture", 8, text("llama")),
+            ("llama.context_length", 4, 131072u32.to_le_bytes().to_vec()),
+            ("llama.block_count", 4, 32u32.to_le_bytes().to_vec()),
+            ("llama.embedding_length", 4, 4096u32.to_le_bytes().to_vec()),
+            (
+                "llama.attention.head_count",
+                4,
+                32u32.to_le_bytes().to_vec(),
+            ),
+            (
+                "llama.attention.head_count_kv",
+                4,
+                8u32.to_le_bytes().to_vec(),
+            ),
+            ("general.sampling.temp", 6, 0.65f32.to_le_bytes().to_vec()),
+            ("general.sampling.top_p", 12, 0.92f64.to_le_bytes().to_vec()),
+            ("general.sampling.top_k", 4, 30u32.to_le_bytes().to_vec()),
+            (
+                "general.sampling.penalty_repeat",
+                6,
+                1.05f32.to_le_bytes().to_vec(),
+            ),
+            (
+                "tokenizer.chat_template",
+                8,
+                text("{% if enable_thinking %}<think>{{ reasoning_effort }}{% endif %}"),
+            ),
+        ]);
+        let metadata = read(&path).unwrap();
+        assert_eq!(metadata.context_length, Some(131072));
+        assert_eq!(metadata.model_defaults.source, "gguf");
+        assert!((metadata.model_defaults.temperature.unwrap() - 0.65).abs() < 0.00001);
+        assert_eq!(metadata.model_defaults.top_p, Some(0.92));
+        assert_eq!(metadata.model_defaults.top_k, Some(30));
+        assert_eq!(metadata.capabilities.reasoning, Some(true));
+        assert_eq!(metadata.capabilities.thinking_toggle, Some(true));
+        assert_eq!(metadata.capabilities.reasoning_effort, Some(true));
+        assert_eq!(metadata.memory_metadata.block_count, Some(32));
+        assert_eq!(metadata.memory_metadata.attention_head_count_kv, Some(8));
+        assert_eq!(metadata.memory_metadata.tensor_data_bytes, None);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn absent_defaults_remain_unknown_and_complex_attention_is_marked() {
+        let path = fixture(vec![]);
+        let metadata = read(&path).unwrap();
+        assert_eq!(metadata.model_defaults.source, "unavailable");
+        assert_eq!(metadata.model_defaults.temperature, None);
+        assert_eq!(metadata.context_length, None);
+        assert_eq!(metadata.capabilities.reasoning, None);
+        std::fs::remove_file(path).unwrap();
+        let mut array = 4u32.to_le_bytes().to_vec();
+        array.extend(2u64.to_le_bytes());
+        array.extend([0u8; 8]);
+        let path = fixture(vec![
+            ("hybrid.attention.head_count_kv", 9, array),
+            ("hybrid.ssm.state_size", 4, 128u32.to_le_bytes().to_vec()),
+            ("general.sampling.temp", 6, f32::NAN.to_le_bytes().to_vec()),
+        ]);
+        let metadata = read(&path).unwrap();
+        assert!(metadata.memory_metadata.has_per_layer_attention);
+        assert!(metadata.memory_metadata.has_recurrent_state);
+        assert_eq!(metadata.model_defaults.temperature, None);
+        std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn rejects_corrupted_header_without_allocating_unbounded_memory() {
         let path = std::env::temp_dir().join(format!("llama-deck-gguf-{}", std::process::id()));

@@ -1,5 +1,5 @@
 import type { ModelProfile } from "./types";
-export type ConnectionMode = "local" | "ssh" | "direct";
+export type ConnectionMode = "local" | "ssh" | "lan" | "direct";
 export function outputBudget(context: number) {
   return Math.min(8192, Math.max(256, context - 1024));
 }
@@ -19,17 +19,22 @@ export function connectionConfig(
   defaultContext: number,
   mode: ConnectionMode = "local",
   remoteUrl?: string | null,
+  lanUrl?: string | null
 ) {
   const enabled = profiles.filter((p) => p.enabled);
   const ids = enabled.map((p) => p.apiAlias);
   if (new Set(ids).size !== ids.length)
     throw new Error("API aliases must be unique.");
   const api =
-    mode === "direct"
-      ? (remoteUrl || "https://server.example:8443")
+    mode === "direct" || mode === "lan"
+      ? (mode === "lan"
+          ? lanUrl || "http://server.local:8083"
+          : remoteUrl || "https://server.example:8443"
+        )
           .replace(/\/+$/, "")
           .replace(/\/v1$/, "") + "/v1"
       : `http://127.0.0.1:${mode === "ssh" ? 18082 : port}/v1`;
+  const authenticated = mode === "direct" || mode === "lan";
   const ocModels = Object.fromEntries(
     enabled.map((p) => [
       p.apiAlias,
@@ -42,7 +47,7 @@ export function connectionConfig(
           output: outputBudget(profileContext(p, defaultContext)),
         },
       },
-    ]),
+    ])
   );
   const opencode = JSON.stringify(
     {
@@ -53,14 +58,14 @@ export function connectionConfig(
           name: "Llama Deck",
           options: {
             baseURL: api,
-            apiKey: mode === "direct" ? "{env:LLAMA_DECK_API_KEY}" : "local",
+            apiKey: authenticated ? "{env:LLAMA_DECK_API_KEY}" : "local",
           },
           models: ocModels,
         },
       },
     },
     null,
-    2,
+    2
   );
   const pi = JSON.stringify(
     {
@@ -68,8 +73,8 @@ export function connectionConfig(
         "llama-deck": {
           baseUrl: api,
           api: "openai-completions",
-          apiKey: mode === "direct" ? "$LLAMA_DECK_API_KEY" : "local",
-          ...(mode === "direct" ? { authHeader: true } : {}),
+          apiKey: authenticated ? "$LLAMA_DECK_API_KEY" : "local",
+          ...(authenticated ? { authHeader: true } : {}),
           models: enabled.map((p) => ({
             id: p.apiAlias,
             name: p.name || p.apiAlias,
@@ -85,7 +90,7 @@ export function connectionConfig(
       },
     },
     null,
-    2,
+    2
   );
   const curlFor = (alias: string) => {
     const p = enabled.find((p) => p.apiAlias === alias);
@@ -95,7 +100,13 @@ export function connectionConfig(
       messages: [{ role: "user", content: "Hello." }],
       stream: true,
     });
-    return `curl ${quoteShell(api + "/chat/completions")} \\\n  -H 'Content-Type: application/json' \\\n${mode === "direct" ? `  -H "Authorization: Bearer $LLAMA_DECK_API_KEY" \\\n` : ""}  -d ${quoteShell(payload)}`;
+    return `curl ${quoteShell(
+      api + "/chat/completions"
+    )} \\\n  -H 'Content-Type: application/json' \\\n${
+      authenticated
+        ? `  -H "Authorization: Bearer $LLAMA_DECK_API_KEY" \\\n`
+        : ""
+    }  -d ${quoteShell(payload)}`;
   };
   return { api, profiles: enabled, opencode, pi, curlFor };
 }

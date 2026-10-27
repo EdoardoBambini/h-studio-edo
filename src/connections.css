@@ -1,0 +1,103 @@
+.connection-modes {
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.connection-client-tabs {
+  margin: 14px 0 20px;
+}
+.connection-profile-picker {
+  margin: 22px 0;
+}
+.connection-copy-field {
+  min-width: 0;
+}
+.connection-copy-field > span {
+  display: block;
+  color: var(--text-muted, #929292);
+  font-size: 11px;
+  margin-bottom: 7px;
+}
+.connection-copy-field > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.connection-copy-field code {
+  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 0;
+  color: var(--text, #e8e8e8);
+  font-size: 12px;
+}
+.connection-copy-field .icon-button {
+  flex: 0 0 auto;
+}
+.connection-copy-field.prominent {
+  padding: 15px;
+  background: #181818;
+  border: 1px solid var(--border, #333);
+  border-radius: 9px;
+  margin-bottom: 16px;
+}
+.connection-copy-field.prominent code {
+  font-size: 14px;
+}
+.connection-field-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  padding: 16px;
+  background: #191919;
+  border: 1px solid var(--border, #333);
+  border-radius: 8px;
+  margin: 14px 0;
+}
+.connection-step-body {
+  color: var(--text-muted, #a1a1a1);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.connection-step-body .form-help {
+  margin-top: 12px;
+}
+.connection-details {
+  margin: 20px 0;
+  padding-top: 15px;
+  border-top: 1px solid var(--border, #333);
+}
+.connection-details > summary {
+  cursor: pointer;
+  color: #c6c6c6;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 0;
+}
+.connection-details > summary:focus-visible {
+  outline: 2px solid var(--accent, #a988eb);
+  outline-offset: 4px;
+}
+.connection-details .code-wrap {
+  margin-top: 14px;
+}
+.connection-details > .form-help {
+  margin-top: 14px;
+}
+.catalog-id-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.catalog-id-row strong {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.catalog-id-row > .icon-button {
+  flex: 0 0 auto;
+}
+.connection-help-space {
+  margin-top: 14px;
+}
+.connections-layout .step-copy { flex: 1; min-width: 0; }

@@ -8,6 +8,8 @@ import type {
   ScannedModel,
   ModelProfile,
   RemoteAccessStatus,
+  LanAccessStatus,
+  RemoteHealthCheck,
   SystemServiceStatus,
 } from "./lib/types";
 import { Icon, type IconName } from "./icons";
@@ -35,7 +37,7 @@ import {
 import { Connections } from "./Connections";
 import { Sessions } from "./Sessions";
 import { Discover } from "./Discover";
-import { ProfileEditor, newProfile } from "./ProfileEditor";
+import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
 import "./styles.css";
 type Page =
   | "overview"
@@ -59,6 +61,7 @@ function normalizedSettings(value: Settings): Settings {
     ...value,
     modelProfiles: value.modelProfiles || [],
     remoteAccess: { ...DEFAULT_SETTINGS.remoteAccess, ...value.remoteAccess },
+    lanAccess: { ...DEFAULT_SETTINGS.lanAccess, ...value.lanAccess },
   };
 }
 export default function App() {
@@ -69,10 +72,24 @@ export default function App() {
   const settingsRef = useRef(settings);
   const [settingsDraft, setSettingsDraft] =
     useState<Settings>(DEFAULT_SETTINGS);
+  const settingsDraftRef = useRef(settingsDraft);
+  settingsDraftRef.current = settingsDraft;
+  const settingsDirty =
+    JSON.stringify(settingsDraft) !== JSON.stringify(settings);
+  const pendingNavigationRef = useRef<Page | null>(null);
+  const [pendingNavigation, setPendingNavigation] = useState<Page | null>(null);
+  pendingNavigationRef.current = pendingNavigation;
+  const [settingsSaveError, setSettingsSaveError] = useState<string | null>(
+    null,
+  );
+  const [creatingProfile, setCreatingProfile] = useState(false);
+  const [profileModelPath, setProfileModelPath] = useState("");
   const [settingsReady, setSettingsReady] = useState(!native);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const pending = useRef(new Set<string>());
   const snapshotPending = useRef(false);
+  const serviceStatusRequest = useRef(0);
+  const healthEpoch = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [library, setLibrary] = useState<ScannedModel[]>([]);
@@ -84,6 +101,13 @@ export default function App() {
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(
     null,
   );
+  const [lanStatus, setLanStatus] = useState<LanAccessStatus | null>(null);
+  const automaticHealthSignatures = useRef<
+    Partial<Record<"https" | "lan", string>>
+  >({});
+  const [accessHealth, setAccessHealth] = useState<
+    Partial<Record<"https" | "lan", RemoteHealthCheck>>
+  >({});
   const [serviceStatus, setServiceStatus] =
     useState<SystemServiceStatus | null>(null);
   const [remoteKey, setRemoteKey] = useState<string | null>(null);
@@ -111,12 +135,16 @@ export default function App() {
   }, [native]);
   const refreshServices = useCallback(async () => {
     if (!native) return;
+    const request = ++serviceStatusRequest.current;
     const values = await Promise.allSettled([
       api.getRemoteAccess(),
       api.getSystemServiceStatus(),
+      api.getLanAccess(),
     ]);
+    if (request !== serviceStatusRequest.current) return;
     if (values[0].status === "fulfilled") setRemoteStatus(values[0].value);
     if (values[1].status === "fulfilled") setServiceStatus(values[1].value);
+    if (values[2].status === "fulfilled") setLanStatus(values[2].value);
   }, [native]);
   const adoptSettings = (
     incoming: Settings,
@@ -177,10 +205,23 @@ export default function App() {
     success?: string,
   ) => {
     if (pending.current.has(key)) return;
+    if (key === "settings" && pending.current.has("service")) {
+      notify(
+        "Wait for the system service operation to finish before saving settings.",
+        true,
+      );
+      return;
+    }
+    if (key === "runner") {
+      healthEpoch.current++;
+      automaticHealthSignatures.current = {};
+      setAccessHealth({});
+    }
     pending.current.add(key);
     setBusy((v) => ({ ...v, [key]: true }));
     try {
       await fn();
+      if (key === "runner") await refreshServices();
       if (success) notify(success);
       void refresh();
     } catch (e) {
@@ -209,6 +250,12 @@ export default function App() {
     runner?.state || "",
   );
   const runtimeLocked = running || transitioning || !!busy.service;
+  useEffect(() => {
+    healthEpoch.current++;
+    automaticHealthSignatures.current = {};
+    setAccessHealth({});
+    void refreshServices();
+  }, [running, runner?.pid, refreshServices]);
   const loaded =
     snapshot?.models.filter((m) => ["loaded", "running"].includes(m.state)) ||
     [];
@@ -230,9 +277,97 @@ export default function App() {
     : busy.settings
       ? "A settings operation is in progress."
       : undefined;
-  const navigate = (next: Page) => {
+  const showPage = (next: Page) => {
     setPage(next);
+    pendingNavigationRef.current = null;
+    setPendingNavigation(null);
     window.scrollTo(0, 0);
+  };
+  const navigate = (next: Page) => {
+    if (next === page) return;
+    if (page === "settings" && settingsDirty) {
+      setSettingsSaveError(null);
+      pendingNavigationRef.current = next;
+      setPendingNavigation(next);
+      return;
+    }
+    showPage(next);
+  };
+  const saveSettings = async (destination?: Page) => {
+    if (pending.current.has("settings")) return;
+    if (pending.current.has("service")) {
+      setSettingsSaveError(
+        "Wait for the system service operation to finish before saving settings.",
+      );
+      return;
+    }
+    const submitted = {
+      ...structuredClone(settingsDraftRef.current),
+      runnerBeforeLogin: settingsRef.current.runnerBeforeLogin,
+    };
+    const previous = settingsRef.current;
+    pending.current.add("settings");
+    setBusy((value) => ({ ...value, settings: true }));
+    setSettingsSaveError(null);
+    try {
+      const saved = await persist(submitted, true);
+      void refreshServices();
+      void refresh();
+      notify("Settings saved.");
+      setAccessHealth((current) => {
+        const next = { ...current };
+        if (
+          JSON.stringify(previous.remoteAccess) !==
+          JSON.stringify(saved.remoteAccess)
+        )
+          delete next.https;
+        if (
+          JSON.stringify(previous.lanAccess) !== JSON.stringify(saved.lanAccess)
+        )
+          delete next.lan;
+        return next;
+      });
+      if (destination && pendingNavigationRef.current === destination) {
+        if (
+          JSON.stringify(settingsDraftRef.current) === JSON.stringify(submitted)
+        )
+          showPage(destination);
+        else
+          setSettingsSaveError(
+            "Settings saved. Review the edits made during saving before leaving.",
+          );
+      }
+    } catch (error) {
+      setSettingsSaveError(message(error));
+      notify(message(error), true);
+    } finally {
+      pending.current.delete("settings");
+      setBusy((value) => ({ ...value, settings: false }));
+    }
+  };
+  useEffect(() => {
+    if (!settingsDirty) return;
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [settingsDirty]);
+  const availableModels = library.filter(
+    (model) => !model.isAuxiliary && !model.error,
+  );
+  const createProfile = (model: ScannedModel) => {
+    const profile = newProfile(model, settings.contextSize);
+    let suffix = 2;
+    while (profiles.some((existing) => existing.apiAlias === profile.apiAlias))
+      profile.apiAlias = `${model.id}-${suffix++}`;
+    setCreatingProfile(false);
+    setEditingProfile(profile);
+  };
+  const openProfilePicker = () => {
+    setProfileModelPath(availableModels[0]?.path || "");
+    setCreatingProfile(true);
   };
   const runnerAction = () =>
     void action(
@@ -289,24 +424,6 @@ export default function App() {
       });
       setLibrary(await api.scanModels());
     });
-  const expose = (model: ScannedModel) =>
-    void action(
-      "settings",
-      async () => {
-        const current = settingsRef.current;
-        const matching = current.modelProfiles.filter(
-          (p) => p.modelPath === model.path,
-        );
-        const enabled = matching.some((p) => p.enabled);
-        const next = matching.length
-          ? current.modelProfiles.map((p) =>
-              p.modelPath === model.path ? { ...p, enabled: !enabled } : p,
-            )
-          : [...current.modelProfiles, newProfile(model)];
-        await persist({ ...current, modelProfiles: next });
-      },
-      "API catalog updated.",
-    );
   const saveProfile = (profile: ModelProfile) =>
     void action(
       "settings",
@@ -336,6 +453,71 @@ export default function App() {
       },
       "API profile deleted.",
     );
+  const checkAccess = (transport: "https" | "lan") =>
+    void action(
+      transport === "https" ? "healthHttps" : "healthLan",
+      async () => {
+        const key = transport === "https" ? "remoteAccess" : "lanAccess";
+        const signature = JSON.stringify(settingsRef.current[key]);
+        const epoch = healthEpoch.current;
+        const result = await api.checkRemoteAccess(transport);
+        if (
+          epoch === healthEpoch.current &&
+          !pending.current.has("runner") &&
+          signature === JSON.stringify(settingsRef.current[key])
+        )
+          setAccessHealth((current) => ({ ...current, [transport]: result }));
+      },
+    );
+  useEffect(() => {
+    if (!running) {
+      automaticHealthSignatures.current = {};
+      return;
+    }
+    if (!native || page !== "settings" || busy.runner) return;
+    const endpoints = [
+      {
+        transport: "https" as const,
+        enabled:
+          settings.remoteAccess.enabled && settingsDraft.remoteAccess.enabled,
+        live: remoteStatus?.running,
+        config: settings.remoteAccess,
+      },
+      {
+        transport: "lan" as const,
+        enabled: settings.lanAccess.enabled && settingsDraft.lanAccess.enabled,
+        live: lanStatus?.running,
+        config: settings.lanAccess,
+      },
+    ];
+    for (const endpoint of endpoints) {
+      if (!endpoint.enabled || !endpoint.live) continue;
+      if (
+        pending.current.has(
+          endpoint.transport === "https" ? "healthHttps" : "healthLan",
+        )
+      )
+        continue;
+      const signature = JSON.stringify(endpoint.config);
+      if (automaticHealthSignatures.current[endpoint.transport] === signature)
+        continue;
+      automaticHealthSignatures.current[endpoint.transport] = signature;
+      checkAccess(endpoint.transport);
+    }
+  }, [
+    native,
+    page,
+    running,
+    settings.remoteAccess,
+    settings.lanAccess,
+    settingsDraft.remoteAccess.enabled,
+    settingsDraft.lanAccess.enabled,
+    remoteStatus?.running,
+    lanStatus?.running,
+    busy.healthHttps,
+    busy.healthLan,
+    busy.runner,
+  ]);
   const updateRemote = <K extends keyof Settings["remoteAccess"]>(
     key: K,
     value: Settings["remoteAccess"][K],
@@ -834,27 +1016,28 @@ export default function App() {
                 </span>
               </div>
               <LockedSection {...lockProps}>
-                <Panel>
+                <Panel
+                  title="Models"
+                  icon="harddrive"
+                  subtitle="GGUF files on disk. Create an API profile to make a model available to clients."
+                >
                   {library.length ? (
                     <div className="table-wrap">
                       <table className="model-table">
                         <thead>
                           <tr>
-                            <th>Model</th>
+                            <th>Model file</th>
                             <th>Quantization</th>
                             <th>Size</th>
-                            <th>Expose API</th>
-                            <th className="model-actions-heading">
-                              Profiles / details
-                            </th>
+                            <th>Profiles</th>
+                            <th className="model-actions-heading">Actions</th>
                           </tr>
                         </thead>
                         <tbody>
                           {filtered.map((model) => {
                             const matching = profiles.filter(
-                              (p) => p.modelPath === model.path,
+                              (profile) => profile.modelPath === model.path,
                             );
-                            const hasEnabled = matching.some((p) => p.enabled);
                             return (
                               <tr key={model.id}>
                                 <td>
@@ -879,20 +1062,6 @@ export default function App() {
                                           {model.path}
                                         </span>
                                       </Tooltip>
-                                      {matching.length > 0 && (
-                                        <div className="profile-aliases">
-                                          {matching.map((p) => (
-                                            <span
-                                              key={p.id}
-                                              className={
-                                                p.enabled ? "" : "muted"
-                                              }
-                                            >
-                                              {p.apiAlias}
-                                            </span>
-                                          ))}
-                                        </div>
-                                      )}
                                       {model.error && (
                                         <p className="model-error">
                                           {model.error}
@@ -909,31 +1078,23 @@ export default function App() {
                                 <td>{bytes(model.sizeBytes)}</td>
                                 <td>
                                   {model.isAuxiliary ? (
-                                    <Badge tone="neutral">Auxiliary</Badge>
+                                    <Badge tone="neutral">
+                                      Draft / auxiliary
+                                    </Badge>
                                   ) : (
-                                    <Switch
-                                      checked={hasEnabled}
-                                      label={`Expose ${model.name} through API`}
-                                      disabled={
-                                        !native ||
-                                        !!configReason ||
-                                        !!model.error
-                                      }
-                                      disabledReason={
-                                        !native
-                                          ? nativeReason
-                                          : model.error || configReason
-                                      }
-                                      onChange={() => expose(model)}
-                                    />
+                                    <span className="muted">
+                                      {matching.length || "None"}
+                                    </span>
                                   )}
                                 </td>
                                 <td>
-                                  <div className="model-row-actions">
+                                  <div className="model-row-actions raw-model-actions">
                                     {!model.isAuxiliary && (
                                       <Button
                                         small
-                                        icon="settings"
+                                        icon="plus"
+                                        ariaLabel={`Create API profile for ${model.name}`}
+                                        title="Create API profile"
                                         disabled={
                                           !native ||
                                           !!configReason ||
@@ -944,16 +1105,8 @@ export default function App() {
                                             ? nativeReason
                                             : model.error || configReason
                                         }
-                                        onClick={() =>
-                                          setEditingProfile(
-                                            matching[0] || newProfile(model),
-                                          )
-                                        }
-                                      >
-                                        {matching.length
-                                          ? "Edit profile"
-                                          : "Add profile"}
-                                      </Button>
+                                        onClick={() => createProfile(model)}
+                                      />
                                     )}
                                     <button
                                       className="icon-button model-details-button"
@@ -1000,10 +1153,32 @@ export default function App() {
                   )}
                 </Panel>
               </LockedSection>
-              {profiles.length > 0 && (
-                <div style={{ marginTop: 22 }}>
-                  <LockedSection {...lockProps}>
-                    <Panel title="API profiles" icon="layers">
+              <div className="library-profiles-section">
+                <LockedSection {...lockProps}>
+                  <Panel
+                    title="API profiles"
+                    icon="layers"
+                    subtitle="Only enabled profiles are exposed to your harness. Each alias has its own context and generation settings."
+                    action={
+                      <Button
+                        small
+                        icon="plus"
+                        disabled={
+                          !native || !!configReason || !availableModels.length
+                        }
+                        disabledReason={
+                          !native
+                            ? nativeReason
+                            : configReason ||
+                              "Scan a complete target model first."
+                        }
+                        onClick={openProfilePicker}
+                      >
+                        Create profile
+                      </Button>
+                    }
+                  >
+                    {profiles.length ? (
                       <div className="table-wrap">
                         <table className="model-table">
                           <thead>
@@ -1090,15 +1265,16 @@ export default function App() {
                           </tbody>
                         </table>
                       </div>
-                    </Panel>
-                  </LockedSection>
-                </div>
-              )}
-              <p className="section-caption" style={{ marginTop: 18 }}>
-                Exposing a profile publishes its alias in the API catalog. A
-                client request loads the target and its configured draft
-                automatically. Auxiliary files are not exposed independently.
-              </p>
+                    ) : (
+                      <Empty icon="layers" title="No API profiles">
+                        Create a profile from a target model. Clients request
+                        its alias; the runner loads its model and optional draft
+                        automatically.
+                      </Empty>
+                    )}
+                  </Panel>
+                </LockedSection>
+              </div>
             </>
           )}
           {page === "discover" && (
@@ -1124,6 +1300,8 @@ export default function App() {
             <Connections
               settings={settings}
               remoteStatus={remoteStatus}
+              lanStatus={lanStatus}
+              hostname={snapshot?.system.hostname}
               onCopy={(text) => void copy(text)}
               onOpenSettings={() => navigate("settings")}
               onOpenLibrary={() => navigate("library")}
@@ -1134,50 +1312,49 @@ export default function App() {
               <PageHeading
                 title="Settings"
                 description="Desktop behavior, inference defaults and network access."
-              >
-                <Button
-                  variant="primary"
-                  icon="check"
-                  busy={!!busy.settings}
-                  disabled={
-                    !native ||
-                    !settingsReady ||
-                    JSON.stringify(settings) === JSON.stringify(settingsDraft)
-                  }
-                  disabledReason={
-                    !native
-                      ? nativeReason
-                      : !settingsReady
-                        ? "Settings are loading."
-                        : "No settings have changed."
-                  }
-                  onClick={() =>
-                    void action(
-                      "settings",
-                      async () => {
-                        await persist(settingsDraft, true);
-                        void refreshServices();
-                      },
-                      "Settings saved.",
-                    )
-                  }
-                >
-                  Save changes
-                </Button>
-              </PageHeading>
+              />
+              {settingsDirty && (
+                <div className="settings-save-bar" role="status">
+                  <div>
+                    <strong>Unsaved changes</strong>
+                    <p>Save to apply these settings.</p>
+                  </div>
+                  <Button
+                    variant="primary"
+                    icon="check"
+                    busy={!!busy.settings}
+                    disabled={!native || !settingsReady || !!busy.service}
+                    disabledReason={
+                      !native
+                        ? nativeReason
+                        : busy.service
+                          ? "Wait for the system service operation to finish."
+                          : "Settings are loading."
+                    }
+                    onClick={() => void saveSettings()}
+                  >
+                    Save changes
+                  </Button>
+                </div>
+              )}
+              {settingsSaveError && !pendingNavigation && (
+                <div className="settings-save-error">
+                  <Notice tone="warning">{settingsSaveError}</Notice>
+                </div>
+              )}
               <div className="settings-layout">
                 <Panel title="Desktop startup" icon="sun">
                   <Setting
                     title="Open the app at login"
-                    description="Open Llama Deck when you sign in to this computer."
+                    description="Open the desktop app when you sign in. This does not require the runner to start."
                   >
                     <Switch
                       label="Open the app at login"
                       checked={settingsDraft.appAutostart}
                       onChange={() =>
-                        setSettingsDraft((s) => ({
-                          ...s,
-                          appAutostart: !s.appAutostart,
+                        setSettingsDraft((value) => ({
+                          ...value,
+                          appAutostart: !value.appAutostart,
                         }))
                       }
                       disabled={
@@ -1190,64 +1367,148 @@ export default function App() {
                       }
                     />
                   </Setting>
+                  <div
+                    className={
+                      !settingsDraft.appAutostart
+                        ? "dependent-setting is-disabled"
+                        : "dependent-setting"
+                    }
+                  >
+                    <Setting
+                      title="Start in the system tray"
+                      description="Hide the window at desktop login. A manual launch always opens it."
+                    >
+                      <Switch
+                        label="Start in the system tray"
+                        checked={
+                          settingsDraft.appAutostart &&
+                          settingsDraft.startMinimized
+                        }
+                        onChange={() =>
+                          setSettingsDraft((value) => ({
+                            ...value,
+                            startMinimized: !value.startMinimized,
+                          }))
+                        }
+                        disabled={
+                          !native ||
+                          !settingsDraft.appAutostart ||
+                          !!busy.settings
+                        }
+                        disabledReason={
+                          !native
+                            ? nativeReason
+                            : !settingsDraft.appAutostart
+                              ? "Enable Open the app at login first."
+                              : "Settings are being saved."
+                        }
+                      />
+                    </Setting>
+                  </div>
                   <Setting
-                    title="Start in the system tray"
-                    description="Hide the window when starting at login. A manual launch opens the window."
+                    title="Start runner with app"
+                    description="Start inference whenever the desktop app opens. A running system service remains the sole runner."
                   >
                     <Switch
-                      label="Start in the system tray"
-                      checked={settingsDraft.startMinimized}
+                      label="Start runner with app"
+                      checked={
+                        !settingsDraft.runnerBeforeLogin &&
+                        settingsDraft.runnerAutostart
+                      }
                       onChange={() =>
-                        setSettingsDraft((s) => ({
-                          ...s,
-                          startMinimized: !s.startMinimized,
+                        setSettingsDraft((value) => ({
+                          ...value,
+                          runnerAutostart: !value.runnerAutostart,
                         }))
                       }
-                      disabled={!native || !!busy.settings}
+                      disabled={
+                        !native ||
+                        settingsDraft.runnerBeforeLogin ||
+                        !!busy.settings ||
+                        !!busy.service
+                      }
                       disabledReason={
-                        !native ? nativeReason : "Settings are being saved."
+                        !native
+                          ? nativeReason
+                          : settingsDraft.runnerBeforeLogin
+                            ? "Runner startup is managed by the before-login system service."
+                            : "A startup setting is being applied."
                       }
                     />
                   </Setting>
                   <Setting
+                    title="Run before login"
+                    description="Use the app’s Linux system service. Administrator authorization is required; encrypted disks still need their boot passphrase."
+                  >
+                    <div className="startup-service-control">
+                      <span
+                        className={`startup-service-status ${serviceStatus?.active ? "success" : ""}`}
+                      >
+                        {busy.service
+                          ? "Applying…"
+                          : serviceStatus?.active
+                            ? "Service active"
+                            : serviceStatus?.enabled
+                              ? "Enabled"
+                              : "Off"}
+                      </span>
+                      <Switch
+                        label="Run before login"
+                        checked={
+                          serviceStatus?.enabled ?? settings.runnerBeforeLogin
+                        }
+                        disabled={
+                          !native ||
+                          !serviceStatus?.supported ||
+                          runtimeLocked ||
+                          !!busy.settings ||
+                          settingsDirty
+                        }
+                        disabledReason={
+                          !native
+                            ? nativeReason
+                            : !serviceStatus?.supported
+                              ? serviceStatus?.reason ||
+                                "Available on Linux with systemd."
+                              : runtimeLocked
+                                ? "Stop the runner before changing its boot service."
+                                : settingsDirty
+                                  ? "Save or discard your current changes before changing the boot service."
+                                  : "Settings are being saved."
+                        }
+                        onChange={() =>
+                          void action(
+                            "service",
+                            async () => {
+                              const result = await api.installSystemService(
+                                !serviceStatus?.enabled,
+                              );
+                              if (result) setServiceStatus(result);
+                              adoptSettings(await api.getSettings());
+                              void refreshServices();
+                            },
+                            "System service configuration updated.",
+                          )
+                        }
+                      />
+                    </div>
+                  </Setting>
+                  <Setting
                     title="Keep running when the window closes"
-                    description="Close the window without stopping the runner. Use Quit in the tray menu to exit."
+                    description="Close the window without stopping inference. Use Quit in the tray menu to exit the desktop app."
                   >
                     <Switch
                       label="Keep running when the window closes"
                       checked={settingsDraft.closeToTray}
                       onChange={() =>
-                        setSettingsDraft((s) => ({
-                          ...s,
-                          closeToTray: !s.closeToTray,
+                        setSettingsDraft((value) => ({
+                          ...value,
+                          closeToTray: !value.closeToTray,
                         }))
                       }
                       disabled={!native || !!busy.settings}
                       disabledReason={
                         !native ? nativeReason : "Settings are being saved."
-                      }
-                    />
-                  </Setting>
-                  <Setting
-                    title="Start the runner at login"
-                    description="Start inference at login, in the background if opening the app is disabled. Also starts the runner on a manual app launch."
-                  >
-                    <Switch
-                      label="Start the runner at login"
-                      checked={settingsDraft.runnerAutostart}
-                      onChange={() =>
-                        setSettingsDraft((s) => ({
-                          ...s,
-                          runnerAutostart: !s.runnerAutostart,
-                        }))
-                      }
-                      disabled={
-                        !native || !!loginStartupReason || !!busy.settings
-                      }
-                      disabledReason={
-                        !native
-                          ? nativeReason
-                          : loginStartupReason || "Settings are being saved."
                       }
                     />
                   </Setting>
@@ -1289,13 +1550,11 @@ export default function App() {
                               }))
                             }
                           >
-                            {[4096, 8192, 16384, 32768, 65536, 131072].map(
-                              (n) => (
-                                <option key={n} value={n}>
-                                  {n.toLocaleString()} tokens
-                                </option>
-                              ),
-                            )}
+                            {CONTEXT_PRESETS.map((n) => (
+                              <option key={n} value={n}>
+                                {n.toLocaleString()} tokens
+                              </option>
+                            ))}
                           </Select>
                         </Field>
                         <Field
@@ -1394,6 +1653,144 @@ export default function App() {
                     </Field>
                   </div>
                 </Panel>
+                <div id="lan-access">
+                  <LockedSection
+                    locked={transitioning || !!busy.service}
+                    title="Runner state is changing"
+                    reason="Wait for the runner or system service operation to finish."
+                  >
+                    <Panel
+                      title="LAN access"
+                      icon="plug"
+                      action={
+                        <Badge
+                          tone={lanStatus?.running ? "success" : "neutral"}
+                        >
+                          {lanStatus?.running ? "Running" : "Stopped"}
+                        </Badge>
+                      }
+                    >
+                      <Setting
+                        title="Enable LAN inference"
+                        description="Allow clients on your trusted local network to connect over HTTP with a Bearer API key."
+                      >
+                        <Switch
+                          label="Enable LAN inference"
+                          checked={settingsDraft.lanAccess.enabled}
+                          disabled={!native || !!busy.settings}
+                          disabledReason={
+                            !native ? nativeReason : "Settings are being saved."
+                          }
+                          onChange={() =>
+                            setSettingsDraft((value) => ({
+                              ...value,
+                              lanAccess: {
+                                ...value.lanAccess,
+                                enabled: !value.lanAccess.enabled,
+                              },
+                            }))
+                          }
+                        />
+                      </Setting>
+                      <LockedSection
+                        locked={!settingsDraft.lanAccess.enabled}
+                        title="LAN access is off"
+                        reason="Enable LAN inference to configure its endpoint."
+                      >
+                        <div className="panel-body network-settings-body">
+                          <Notice tone="warning">
+                            HTTP sends requests and the API key without
+                            encryption. Use this only on a trusted LAN; use
+                            HTTPS or an SSH tunnel across untrusted networks.
+                          </Notice>
+                          <div className="two-col-fields">
+                            <Field
+                              label="LAN hostname"
+                              help="Optional LAN IP or hostname advertised to clients. Empty uses a detected local address."
+                            >
+                              <input
+                                id="lan-hostname"
+                                className="text-input"
+                                placeholder="192.168.1.42"
+                                value={settingsDraft.lanAccess.advertisedHost}
+                                onChange={(event) =>
+                                  setSettingsDraft((value) => ({
+                                    ...value,
+                                    lanAccess: {
+                                      ...value.lanAccess,
+                                      advertisedHost: event.target.value,
+                                    },
+                                  }))
+                                }
+                              />
+                            </Field>
+                            <Field label="LAN port">
+                              <input
+                                id="lan-port"
+                                type="number"
+                                min={1024}
+                                max={65535}
+                                className="text-input"
+                                value={settingsDraft.lanAccess.port}
+                                onChange={(event) =>
+                                  setSettingsDraft((value) => ({
+                                    ...value,
+                                    lanAccess: {
+                                      ...value.lanAccess,
+                                      port: Number(event.target.value),
+                                    },
+                                  }))
+                                }
+                              />
+                            </Field>
+                            <Field
+                              label="LAN bind address"
+                              help="0.0.0.0 listens on all IPv4 interfaces."
+                            >
+                              <input
+                                id="lan-bind-address"
+                                className="text-input"
+                                value={settingsDraft.lanAccess.bindAddress}
+                                onChange={(event) =>
+                                  setSettingsDraft((value) => ({
+                                    ...value,
+                                    lanAccess: {
+                                      ...value.lanAccess,
+                                      bindAddress: event.target.value,
+                                    },
+                                  }))
+                                }
+                              />
+                            </Field>
+                          </div>
+                          <p className="form-help">
+                            LAN and HTTPS use the same API key. Only inference
+                            endpoints are exposed; desktop administration stays
+                            on loopback.
+                          </p>
+                          {lanStatus?.error && (
+                            <Notice tone="warning">{lanStatus.error}</Notice>
+                          )}
+                        </div>
+                      </LockedSection>
+                    </Panel>
+                  </LockedSection>
+                </div>
+                {settingsDraft.lanAccess.enabled &&
+                  settings.lanAccess.enabled &&
+                  running && (
+                    <AccessHealthPanel
+                      transport="lan"
+                      health={accessHealth.lan}
+                      endpoint={lanStatus?.url}
+                      busy={!!busy.healthLan}
+                      disabled={
+                        JSON.stringify(settingsDraft.lanAccess) !==
+                        JSON.stringify(settings.lanAccess)
+                      }
+                      onCheck={() => checkAccess("lan")}
+                    />
+                  )}
                 <div id="remote-access">
                   <LockedSection
                     locked={transitioning || !!busy.service}
@@ -1430,144 +1827,175 @@ export default function App() {
                           }
                         />
                       </Setting>
-                      <div className="panel-body">
-                        <div className="two-col-fields">
-                          <Field
-                            label="Advertised hostname"
-                            help="Reachable hostname or IP address, included in the TLS certificate."
-                          >
-                            <input
-                              id="advertised-hostname"
-                              className="text-input"
-                              value={settingsDraft.remoteAccess.advertisedHost}
-                              placeholder="models.example.com or LAN IP"
-                              onChange={(e) =>
-                                updateRemote("advertisedHost", e.target.value)
-                              }
-                            />
-                          </Field>
-                          <Field label="HTTPS port">
-                            <input
-                              id="https-port"
-                              className="text-input"
-                              type="number"
-                              min={1024}
-                              max={65535}
-                              value={settingsDraft.remoteAccess.port}
-                              onChange={(e) =>
-                                updateRemote("port", Number(e.target.value))
-                              }
-                            />
-                          </Field>
-                          <Field
-                            label="Bind address"
-                            help="0.0.0.0 listens on every IPv4 interface."
-                          >
-                            <input
-                              id="bind-address"
-                              className="text-input"
-                              value={settingsDraft.remoteAccess.bindAddress}
-                              onChange={(e) =>
-                                updateRemote("bindAddress", e.target.value)
-                              }
-                            />
-                          </Field>
-                        </div>
-                        <details className="advanced-settings">
-                          <summary>Custom TLS certificate</summary>
-                          <div
-                            className="two-col-fields"
-                            style={{ marginTop: 16 }}
-                          >
+                      <LockedSection
+                        locked={!settingsDraft.remoteAccess.enabled}
+                        title="HTTPS access is off"
+                        reason="Enable remote inference to configure HTTPS access."
+                      >
+                        <div className="panel-body network-settings-body">
+                          <div className="two-col-fields">
                             <Field
-                              label="Certificate path"
-                              help="Empty generates a managed CA and server certificate."
+                              label="Advertised hostname"
+                              help="Reachable hostname or IP address, included in the TLS certificate."
                             >
                               <input
-                                id="certificate-path"
+                                id="advertised-hostname"
                                 className="text-input"
                                 value={
-                                  settingsDraft.remoteAccess.certificatePath
+                                  settingsDraft.remoteAccess.advertisedHost
                                 }
+                                placeholder="models.example.com or LAN IP"
                                 onChange={(e) =>
-                                  updateRemote(
-                                    "certificatePath",
-                                    e.target.value,
-                                  )
+                                  updateRemote("advertisedHost", e.target.value)
+                                }
+                              />
+                            </Field>
+                            <Field label="HTTPS port">
+                              <input
+                                id="https-port"
+                                className="text-input"
+                                type="number"
+                                min={1024}
+                                max={65535}
+                                value={settingsDraft.remoteAccess.port}
+                                onChange={(e) =>
+                                  updateRemote("port", Number(e.target.value))
                                 }
                               />
                             </Field>
                             <Field
-                              label="Private key path"
-                              help="PEM file stored on this computer."
+                              label="Bind address"
+                              help="0.0.0.0 listens on every IPv4 interface."
                             >
                               <input
-                                id="private-key-path"
+                                id="bind-address"
                                 className="text-input"
-                                value={
-                                  settingsDraft.remoteAccess.privateKeyPath
-                                }
+                                value={settingsDraft.remoteAccess.bindAddress}
                                 onChange={(e) =>
-                                  updateRemote("privateKeyPath", e.target.value)
+                                  updateRemote("bindAddress", e.target.value)
                                 }
                               />
                             </Field>
                           </div>
-                        </details>
-                        <p className="form-help">
-                          Outside the LAN, use a reachable public address with
-                          TCP port forwarding, or a VPN. Llama Deck does not
-                          create a relay or change router configuration.
-                        </p>
-                        {settings.remoteAccess.enabled &&
-                          !remoteStatus?.running &&
-                          !running && (
-                            <Notice>
-                              HTTPS activates when the runner starts. Start the
-                              runner to generate the managed certificate and
-                              activate the saved endpoint.
-                              <div style={{ marginTop: 10 }}>
-                                <Button
-                                  icon="play"
-                                  busy={!!busy.runner}
-                                  disabled={
-                                    !native ||
-                                    transitioning ||
-                                    !!busy.settings ||
-                                    !!busy.service
+                          <details className="advanced-settings">
+                            <summary>Custom TLS certificate</summary>
+                            <div
+                              className="two-col-fields"
+                              style={{ marginTop: 16 }}
+                            >
+                              <Field
+                                label="Certificate path"
+                                help="Empty generates a managed CA and server certificate."
+                              >
+                                <input
+                                  id="certificate-path"
+                                  className="text-input"
+                                  value={
+                                    settingsDraft.remoteAccess.certificatePath
                                   }
-                                  disabledReason={
-                                    !native
-                                      ? nativeReason
-                                      : "Wait for the current configuration operation to finish."
-                                  }
-                                  onClick={() =>
-                                    void action(
-                                      "runner",
-                                      async () => {
-                                        await api.startRunner();
-                                        void refreshServices();
-                                      },
-                                      "Runner started.",
+                                  onChange={(e) =>
+                                    updateRemote(
+                                      "certificatePath",
+                                      e.target.value,
                                     )
                                   }
-                                >
-                                  Start runner
-                                </Button>
-                              </div>
-                            </Notice>
+                                />
+                              </Field>
+                              <Field
+                                label="Private key path"
+                                help="PEM file stored on this computer."
+                              >
+                                <input
+                                  id="private-key-path"
+                                  className="text-input"
+                                  value={
+                                    settingsDraft.remoteAccess.privateKeyPath
+                                  }
+                                  onChange={(e) =>
+                                    updateRemote(
+                                      "privateKeyPath",
+                                      e.target.value,
+                                    )
+                                  }
+                                />
+                              </Field>
+                            </div>
+                          </details>
+                          <p className="form-help">
+                            Outside the LAN, use a reachable public address with
+                            TCP port forwarding, or a VPN. Llama Deck does not
+                            create a relay or change router configuration.
+                          </p>
+                          {settings.remoteAccess.enabled &&
+                            !remoteStatus?.running &&
+                            !running && (
+                              <Notice>
+                                HTTPS activates when the runner starts. Start
+                                the runner to generate the managed certificate
+                                and activate the saved endpoint.
+                                <div style={{ marginTop: 10 }}>
+                                  <Button
+                                    icon="play"
+                                    busy={!!busy.runner}
+                                    disabled={
+                                      !native ||
+                                      transitioning ||
+                                      !!busy.settings ||
+                                      !!busy.service
+                                    }
+                                    disabledReason={
+                                      !native
+                                        ? nativeReason
+                                        : "Wait for the current configuration operation to finish."
+                                    }
+                                    onClick={() =>
+                                      void action(
+                                        "runner",
+                                        async () => {
+                                          await api.startRunner();
+                                          void refreshServices();
+                                        },
+                                        "Runner started.",
+                                      )
+                                    }
+                                  >
+                                    Start runner
+                                  </Button>
+                                </div>
+                              </Notice>
+                            )}
+                          {remoteStatus?.error && (
+                            <Notice tone="warning">{remoteStatus.error}</Notice>
                           )}
-                        {remoteStatus?.error && (
-                          <Notice tone="warning">{remoteStatus.error}</Notice>
-                        )}
-                      </div>
+                        </div>
+                      </LockedSection>
                     </Panel>
                   </LockedSection>
                 </div>
+                {settingsDraft.remoteAccess.enabled &&
+                  settings.remoteAccess.enabled &&
+                  running && (
+                    <AccessHealthPanel
+                      transport="https"
+                      health={accessHealth.https}
+                      endpoint={remoteStatus?.url}
+                      busy={!!busy.healthHttps}
+                      disabled={
+                        JSON.stringify(settingsDraft.remoteAccess) !==
+                        JSON.stringify(settings.remoteAccess)
+                      }
+                      onCheck={() => checkAccess("https")}
+                    />
+                  )}
                 <LockedSection
-                  locked={!remoteStatus?.configured}
-                  title="Remote credentials are not configured"
-                  reason="Enable HTTPS access and save the remote settings. The managed certificate is generated when the runner starts."
+                  locked={
+                    !(
+                      settingsDraft.remoteAccess.enabled ||
+                      settingsDraft.lanAccess.enabled
+                    ) || !(remoteStatus?.configured || lanStatus?.configured)
+                  }
+                  title="Remote credentials are unavailable"
+                  reason="Enable LAN or HTTPS access, save your settings and start the runner to generate credentials."
                   action={
                     <Button
                       onClick={() =>
@@ -1583,7 +2011,7 @@ export default function App() {
                     </Button>
                   }
                 >
-                  <Panel title="Remote credentials and trust" icon="shield">
+                  <Panel title="API credentials and TLS trust" icon="shield">
                     <div className="panel-body">
                       <p className="section-caption">
                         Reveal or copy the API key explicitly. Rotating it
@@ -1594,7 +2022,10 @@ export default function App() {
                         style={{ flexWrap: "wrap" }}
                       >
                         <Button
-                          disabled={!native || !remoteStatus?.configured}
+                          disabled={
+                            !native ||
+                            !(remoteStatus?.configured || lanStatus?.configured)
+                          }
                           disabledReason={
                             !native
                               ? nativeReason
@@ -1611,7 +2042,10 @@ export default function App() {
                         </Button>
                         <Button
                           icon="copy"
-                          disabled={!native || !remoteStatus?.configured}
+                          disabled={
+                            !native ||
+                            !(remoteStatus?.configured || lanStatus?.configured)
+                          }
                           disabledReason={
                             !native
                               ? nativeReason
@@ -1628,7 +2062,10 @@ export default function App() {
                         </Button>
                         <Button
                           variant="danger"
-                          disabled={!native || !remoteStatus?.configured}
+                          disabled={
+                            !native ||
+                            !(remoteStatus?.configured || lanStatus?.configured)
+                          }
                           disabledReason={
                             !native
                               ? nativeReason
@@ -1662,117 +2099,36 @@ export default function App() {
                           value={remoteKey}
                         />
                       )}
-                      <div className="trust-details">
-                        <Field label="Certificate fingerprint">
-                          <div className="field-static">
-                            {remoteStatus?.certificateFingerprint ||
-                              "Not generated"}
-                          </div>
-                        </Field>
-                        <Button
-                          icon="copy"
-                          disabled={!remoteStatus?.caCertificate}
-                          disabledReason="A managed CA certificate has not been generated."
-                          onClick={() =>
-                            void copy(remoteStatus!.caCertificate!)
-                          }
-                        >
-                          Copy CA certificate
-                        </Button>
-                      </div>
+                      <LockedSection
+                        locked={!settingsDraft.remoteAccess.enabled}
+                        title="TLS trust is used by HTTPS"
+                        reason="Enable HTTPS access to manage its certificate."
+                      >
+                        <div className="trust-details">
+                          <Field label="Certificate fingerprint">
+                            <div className="field-static">
+                              {remoteStatus?.certificateFingerprint ||
+                                "Not generated"}
+                            </div>
+                          </Field>
+                          <Button
+                            icon="copy"
+                            disabled={!remoteStatus?.caCertificate}
+                            disabledReason="A managed CA certificate has not been generated."
+                            onClick={() =>
+                              void copy(remoteStatus!.caCertificate!)
+                            }
+                          >
+                            Copy CA certificate
+                          </Button>
+                        </div>
+                      </LockedSection>
                       <p className="form-help">
-                        Trust the exported CA on each client, or use a publicly
+                        LAN uses HTTP and needs no certificate. For HTTPS, trust
+                        the exported CA on each client, or use a publicly
                         trusted custom certificate. Compare the fingerprint over
                         a trusted channel.
                       </p>
-                    </div>
-                  </Panel>
-                </LockedSection>
-                <LockedSection
-                  locked={
-                    runtimeLocked ||
-                    (!!serviceStatus && !serviceStatus.supported)
-                  }
-                  title={
-                    serviceStatus && !serviceStatus.supported
-                      ? "System service unavailable"
-                      : lockProps.title
-                  }
-                  reason={
-                    serviceStatus && !serviceStatus.supported
-                      ? serviceStatus.reason ||
-                        "Runner startup before login is supported on Linux."
-                      : lockProps.reason
-                  }
-                  action={
-                    serviceStatus && !serviceStatus.supported
-                      ? undefined
-                      : lockProps.action
-                  }
-                >
-                  <Panel
-                    title="Runner before login"
-                    icon="harddrive"
-                    action={
-                      <Badge
-                        tone={serviceStatus?.active ? "success" : "neutral"}
-                      >
-                        {serviceStatus?.active
-                          ? "Active"
-                          : serviceStatus?.installed
-                            ? "Installed"
-                            : "Not installed"}
-                      </Badge>
-                    }
-                  >
-                    <div className="panel-body">
-                      <p className="status-description">
-                        Install the app’s headless runner as a Linux system
-                        service. Administrator authorization is required.
-                        Encrypted disks still need to be unlocked during boot.
-                      </p>
-                      <div className="inline-actions" style={{ marginTop: 18 }}>
-                        <Button
-                          icon="settings"
-                          variant={serviceStatus?.enabled ? "" : "primary"}
-                          busy={!!busy.service}
-                          disabled={
-                            !native ||
-                            !serviceStatus?.supported ||
-                            !!busy.settings
-                          }
-                          disabledReason={
-                            !native
-                              ? nativeReason
-                              : serviceStatus?.reason ||
-                                "Wait for the settings operation to finish."
-                          }
-                          onClick={() =>
-                            void action(
-                              "service",
-                              async () => {
-                                const result = await api.installSystemService(
-                                  !serviceStatus?.enabled,
-                                );
-                                if (result) setServiceStatus(result);
-                                const next = await api.getSettings();
-                                adoptSettings(next);
-                                void refreshServices();
-                              },
-                              "System service configuration updated.",
-                            )
-                          }
-                        >
-                          {serviceStatus?.enabled
-                            ? "Disable system service"
-                            : "Enable system service"}
-                        </Button>
-                      </div>
-                      {serviceStatus?.reason && (
-                        <p className="form-help" style={{ marginTop: 12 }}>
-                          {serviceStatus.reason}
-                        </p>
-                      )}
                     </div>
                   </Panel>
                 </LockedSection>
@@ -1795,6 +2151,88 @@ export default function App() {
           </div>
         ))}
       </div>
+      {pendingNavigation && (
+        <Modal
+          title="Save your settings?"
+          description="You have unsaved changes. Save or discard them before leaving Settings."
+          onClose={() => {
+            pendingNavigationRef.current = null;
+            setPendingNavigation(null);
+          }}
+          footer={
+            <>
+              <Button
+                disabled={!!busy.settings}
+                onClick={() => {
+                  setSettingsDraft(structuredClone(settingsRef.current));
+                  setSettingsSaveError(null);
+                  showPage(pendingNavigation);
+                }}
+              >
+                Discard changes
+              </Button>
+              <Button
+                variant="primary"
+                busy={!!busy.settings}
+                disabled={!!busy.service}
+                disabledReason="Wait for the system service operation to finish."
+                onClick={() => void saveSettings(pendingNavigation)}
+              >
+                Save changes
+              </Button>
+            </>
+          }
+        >
+          <p className="guard-description">
+            Close this dialog to keep editing your settings.
+          </p>
+          {settingsSaveError && (
+            <Notice tone="warning">{settingsSaveError}</Notice>
+          )}
+        </Modal>
+      )}
+      {creatingProfile && (
+        <Modal
+          title="Create API profile"
+          description="Select a target model. The profile supplies the alias exposed to clients."
+          onClose={() => setCreatingProfile(false)}
+          footer={
+            <>
+              <Button onClick={() => setCreatingProfile(false)}>Cancel</Button>
+              <Button
+                variant="primary"
+                icon="plus"
+                disabled={!profileModelPath}
+                onClick={() => {
+                  const model = availableModels.find(
+                    (model) => model.path === profileModelPath,
+                  );
+                  if (model) createProfile(model);
+                }}
+              >
+                Continue
+              </Button>
+            </>
+          }
+        >
+          <Field label="Target model">
+            <Select
+              id="target-model"
+              value={profileModelPath}
+              onChange={(event) => setProfileModelPath(event.target.value)}
+            >
+              <option value="" disabled>
+                Select a model…
+              </option>
+              {availableModels.map((model) => (
+                <option key={model.path} value={model.path}>
+                  {model.name} · {model.quantization || "GGUF"}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </Modal>
+      )}
       {editingProfile && (
         <ProfileEditor
           key={editingProfile.id}
@@ -1857,6 +2295,97 @@ export default function App() {
         </Modal>
       )}
     </div>
+  );
+}
+function AccessHealthPanel({
+  transport,
+  health,
+  endpoint,
+  busy,
+  disabled,
+  onCheck,
+}: {
+  transport: "https" | "lan";
+  health?: RemoteHealthCheck;
+  endpoint?: string | null;
+  busy: boolean;
+  disabled: boolean;
+  onCheck: () => void;
+}) {
+  const checks: [string, boolean | null | undefined][] = [
+    ["Listener", health?.listenerReady],
+    ["API key authentication", health?.authenticationValid],
+    ["Inference API", health?.upstreamReady],
+  ];
+  if (transport === "https")
+    checks.push(
+      ["TLS certificate", health?.tlsTrusted],
+      ["Advertised hostname", health?.advertisedHostMatches],
+    );
+  const healthy =
+    !!health && !health.error && checks.every(([, value]) => value !== false);
+  return (
+    <Panel
+      title={`${transport === "https" ? "HTTPS" : "LAN"} connection health`}
+      icon="activity"
+      action={
+        <Button
+          small
+          icon="refresh"
+          busy={busy}
+          disabled={disabled}
+          disabledReason="Save this endpoint’s changed settings before checking it."
+          onClick={onCheck}
+        >
+          {health ? "Recheck" : "Check now"}
+        </Button>
+      }
+    >
+      <div className="panel-body access-health-body">
+        <div className="access-health-summary">
+          <span className={`dot ${health ? (healthy ? "" : "red") : "gray"}`} />
+          <strong>
+            {health
+              ? healthy
+                ? "Local checks passed"
+                : "Connection needs attention"
+              : "Not checked yet"}
+          </strong>
+          {endpoint && <code>{endpoint}</code>}
+        </div>
+        <dl className="access-health-checks">
+          {checks.map(([label, value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd
+                className={
+                  value === true
+                    ? "success"
+                    : value === false
+                      ? "warning"
+                      : "muted"
+                }
+              >
+                {!health
+                  ? "Not checked"
+                  : value == null
+                    ? "Not applicable"
+                    : value
+                      ? "Passed"
+                      : "Failed"}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {health?.error && <Notice tone="warning">{health.error}</Notice>}
+        <p className="form-help">
+          Tests run on this computer. Reachability from other devices or the
+          internet is not tested.
+          {health &&
+            ` Last checked ${new Date(health.checkedAt).toLocaleTimeString()}.`}
+        </p>
+      </div>
+    </Panel>
   );
 }
 function Meter({

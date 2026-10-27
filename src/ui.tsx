@@ -14,6 +14,7 @@ export function Button({
   title,
   type = "button",
   disabledReason,
+  ariaLabel,
 }: {
   children?: ReactNode;
   icon?: IconName;
@@ -25,6 +26,7 @@ export function Button({
   title?: string;
   type?: "button" | "submit";
   disabledReason?: string;
+  ariaLabel?: string;
 }) {
   const inactive = disabled || busy;
   const reason = disabledReason || (busy ? "Operation in progress." : title);
@@ -34,6 +36,7 @@ export function Button({
       className={`button ${variant} ${small ? "small" : ""}`}
       onClick={onClick}
       disabled={inactive}
+      aria-label={ariaLabel}
       aria-busy={busy || undefined}
     >
       {busy ? <span className="spinner" /> : icon ? <Icon name={icon} /> : null}

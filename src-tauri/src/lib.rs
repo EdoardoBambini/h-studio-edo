@@ -182,6 +182,7 @@ impl CoreState {
             next.exposed_model_paths.clear();
         }
         next.normalize_profiles();
+        next.start_minimized &= next.app_autostart;
         next.validate()?;
         if !next.download_directory.is_empty()
             && !next.model_directories.contains(&next.download_directory)
@@ -442,13 +443,13 @@ fn login_startup_change(
     new: &settings::Settings,
     development: bool,
 ) -> Result<Option<bool>, String> {
-    if old.app_autostart == new.app_autostart && old.runner_autostart == new.runner_autostart {
+    if old.app_autostart == new.app_autostart {
         return Ok(None);
     }
     if development {
         return Err("Login startup requires a stable native build; the development UI needs its Vite server. Build with `tauri build --no-bundle` and change login startup from that build".into());
     }
-    Ok(Some(new.app_autostart || new.runner_autostart))
+    Ok(Some(new.app_autostart))
 }
 fn parse_metrics(text: &str) -> Value {
     let mut values = std::collections::HashMap::new();
@@ -519,7 +520,7 @@ async fn save_settings(
     if result.is_err() && startup_change.is_some() {
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let _ = if previous.app_autostart || previous.runner_autostart {
+            let _ = if previous.app_autostart {
                 app.autolaunch().enable()
             } else {
                 app.autolaunch().disable()
@@ -527,6 +528,14 @@ async fn save_settings(
         })
         .await
         .map_err(|e| e.to_string())?;
+    }
+    if let Ok(saved) = &result {
+        // A service owns persistence, but local window/startup behavior still
+        // reads this desktop cache. Reconcile it without a second disk write.
+        *state
+            .settings
+            .lock()
+            .map_err(|_| "Settings state unavailable")? = saved.clone();
     }
     if local && result.is_ok() {
         if let Err(error) = remote::sync(&state).await {
@@ -624,6 +633,47 @@ async fn get_remote_access(state: State<'_, CoreState>) -> Result<remote::Remote
         return result;
     }
     Ok(remote::status(&state).await)
+}
+#[tauri::command]
+async fn get_lan_access(state: State<'_, CoreState>) -> Result<remote::LanStatus, String> {
+    if let Some(result) = service::forward(&state.data_dir, "get_lan_access", json!({})).await {
+        return result;
+    }
+    Ok(remote::lan_status(&state).await)
+}
+#[tauri::command]
+async fn check_remote_access(
+    state: State<'_, CoreState>,
+    transport: String,
+) -> Result<remote::RemoteHealthCheck, String> {
+    if let Some(result) = service::forward(
+        &state.data_dir,
+        "check_remote_access",
+        json!({"transport":transport}),
+    )
+    .await
+    {
+        return result;
+    }
+    remote::check(&state, &transport).await
+}
+#[tauri::command]
+async fn inspect_repository_file(
+    state: State<'_, CoreState>,
+    repo: String,
+    file: String,
+    revision: String,
+) -> Result<Value, String> {
+    if let Some(result) = service::forward(
+        &state.data_dir,
+        "inspect_repository_file",
+        json!({"repo":repo,"file":file,"revision":revision}),
+    )
+    .await
+    {
+        return result;
+    }
+    downloads::inspect_repository_file(&state.client, &repo, &file, &revision).await
 }
 #[tauri::command]
 async fn reveal_remote_key(state: State<'_, CoreState>) -> Result<String, String> {
@@ -761,7 +811,40 @@ pub fn run() {
             let settings = state.settings_snapshot().map_err(std::io::Error::other)?;
             app.manage(state.clone());
             let startup_state = state.clone();
-            let start_on_launch = settings.runner_autostart && !settings.runner_before_login;
+            let login = std::env::args().any(|a| a == "--autostart");
+            let start_on_launch = settings.runner_autostart
+                && !settings.runner_before_login
+                && (!login || settings.app_autostart);
+            if !cfg!(debug_assertions) && !settings.app_autostart {
+                // Migrate entries created by the old app||runner policy without
+                // registering this executable or touching a development launch.
+                let owner = state.clone();
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _operation = owner.gui_save_gate.lock().await;
+                    if owner
+                        .settings_snapshot()
+                        .is_ok_and(|settings| !settings.app_autostart)
+                    {
+                        let result = tauri::async_runtime::spawn_blocking(move || {
+                            if handle.autolaunch().is_enabled()? {
+                                handle.autolaunch().disable()
+                            } else {
+                                Ok(())
+                            }
+                        })
+                        .await;
+                        match result {
+                            Ok(Err(error)) => owner.log(
+                                "error",
+                                format!("Could not remove obsolete login startup: {error}"),
+                            ),
+                            Err(error) => owner.log("error", error.to_string()),
+                            _ => {}
+                        }
+                    }
+                });
+            }
             let daemon = service::daemon_available(&state.data_dir);
             tauri::async_runtime::spawn(async move {
                 if daemon {
@@ -843,7 +926,6 @@ pub fn run() {
             app.state::<CoreState>()
                 .tray_available
                 .store(tray_ok, std::sync::atomic::Ordering::Relaxed);
-            let login = std::env::args().any(|a| a == "--autostart");
             if tray_ok && login && (settings.start_minimized || !settings.app_autostart) {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.hide();
@@ -891,6 +973,9 @@ pub fn run() {
             start_download,
             cancel_download,
             get_remote_access,
+            get_lan_access,
+            check_remote_access,
+            inspect_repository_file,
             reveal_remote_key,
             rotate_remote_key,
             system_service_status,
@@ -920,6 +1005,7 @@ mod core_tests {
         let mut next = previous.clone();
         next.context_size = 65536;
         next.runner_before_login = true;
+        next.runner_autostart = false;
         assert_eq!(login_startup_change(&previous, &next, true).unwrap(), None);
         assert_eq!(login_startup_change(&previous, &next, false).unwrap(), None);
         next.app_autostart = false;
@@ -927,7 +1013,7 @@ mod core_tests {
         assert!(error.contains("stable native build"), "{error}");
         assert_eq!(
             login_startup_change(&previous, &next, false).unwrap(),
-            Some(true)
+            Some(false)
         );
         next.runner_autostart = false;
         assert!(login_startup_change(&previous, &next, true).is_err());
@@ -935,6 +1021,16 @@ mod core_tests {
         assert_eq!(
             login_startup_change(&previous, &next, false).unwrap(),
             Some(false)
+        );
+        let mut with_runner = next.clone();
+        with_runner.runner_autostart = true;
+        assert_eq!(
+            login_startup_change(&next, &with_runner, true).unwrap(),
+            None
+        );
+        assert_eq!(
+            login_startup_change(&next, &with_runner, false).unwrap(),
+            None
         );
     }
 

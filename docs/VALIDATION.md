@@ -5,7 +5,7 @@
 Locally verified on macOS arm64, using isolated test settings and the bundled
 pinned engine:
 
-- TypeScript check, 17 frontend unit tests and production Vite build.
+- TypeScript check, 31 frontend unit tests and production Vite build.
 - Rust unit tests for legacy profile migration, alias uniqueness, INI validation,
   unavailable-folder preservation, concurrent settings saves, download safety,
   pagination cursor validation and process ownership.
@@ -43,9 +43,37 @@ pinned engine:
   numeric fields preserve decimal input and keyboard stepping.
 - Rust formatting and `cargo clippy --all-targets -- -D warnings`.
 
-`npm run test:runtime` runs both opt-in native inference tests after fetching the
+`npm run test:runtime` runs all three opt-in native inference tests after fetching the
 pinned 105 MB smoke model. Reports/screenshots are in ignored `artifacts/`, never
 committed or shipped. Tests do not require or modify the existing Linux service.
+
+## LAN, settings and profile iteration — 27 October 2026
+
+Validated using isolated fixtures and local native runtime tests; this iteration
+does not change a user's Linux settings, OpenCode configuration, tunnel or trust
+store as a side effect of testing.
+
+- Real owned CPU engine with separate LAN HTTP and HTTPS listeners: authenticated
+  completion, missing/invalid Bearer rejection, admin-route denial, browser-origin
+  denial, key rotation, no key in health/status/snapshot, and shutdown cleanup.
+- Local self-check verifies TLS chain and the actual advertised certificate name,
+  authentication and upstream catalog/health. Its external reachability field is
+  explicitly not tested; router/public access is a separate client-side check.
+- GGUF fixtures cover actual sampling defaults and template capability hints;
+  missing values remain unknown. Startup policy tests separate app login from
+  start-with-app and preserve source-mode native startup registration.
+- Bounded header inspection: three local HTTP Range cases, rejection of full
+  HTTP200 before reading its body, and a separate real pinned Hugging Face file.
+- Memory tests include architecture-dependent f16 KV arithmetic, context scaling,
+  missing/hybrid metadata, unified memory, placement and current headroom.
+- Browser fixtures verify sticky save; Save/Discard/X navigation and failure
+  handling; late-edit preservation; immediate draft-dependent locks; health
+  checks and stale-result suppression; profile creation from either table;
+  guided context/sampling and the single read-only Model default mode;
+  exact field/ID clipboard contents in client setup;
+  desktop and500px layouts without overflow or JavaScript errors.
+
+Source builds, public certificate copies, diagnostic notes and screenshots remain ignored under `artifacts/`.
 
 ## Platform and deployment limits
 
