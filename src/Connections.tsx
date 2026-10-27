@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type {
   Settings,
+  ScannedModel,
   RemoteAccessStatus,
   LanAccessStatus,
 } from "./lib/types";
@@ -29,6 +30,7 @@ const origin = (scheme: string, host: string, port: number) =>
   }:${port}`;
 export function Connections({
   settings,
+  library = [],
   remoteStatus,
   lanStatus,
   hostname,
@@ -37,6 +39,7 @@ export function Connections({
   onOpenLibrary,
 }: {
   settings: Settings;
+  library?: ScannedModel[];
   remoteStatus: RemoteAccessStatus | null;
   lanStatus?: LanAccessStatus | null;
   hostname?: string;
@@ -69,7 +72,8 @@ export function Connections({
     settings.contextSize,
     mode,
     remoteUrl,
-    lanUrl
+    lanUrl,
+    library
   );
   const profiles = config.profiles;
   const selected =

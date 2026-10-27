@@ -1345,6 +1345,7 @@ export default function App() {
           )}
           {page === "connections" && (
             <Connections
+              library={library}
               settings={settings}
               remoteStatus={remoteStatus}
               lanStatus={lanStatus}

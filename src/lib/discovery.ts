@@ -20,6 +20,7 @@ export interface ModelFit {
   weightsSource: "tensor-data" | "file-proxy" | null;
   kvCacheBytes: number | null;
   kvCacheReason: string;
+  recurrentStateBytes: number | null;
   runtimeReserveBytes: number | null;
   estimatedBytes: number | null;
   contextTokens: number | null;
@@ -57,7 +58,7 @@ const STANDARD_ATTENTION = new Set([
 
 export function estimateKvCache(
   metadata: ModelMemoryMetadata | null,
-  context: number
+  context: number,
 ): { bytes: number | null; reason: string; paddedTokens: number | null } {
   if (!positiveInteger(context) || context > 2097152)
     return {
@@ -73,20 +74,29 @@ export function estimateKvCache(
         "Inspect the GGUF header to read layer and attention dimensions; KV-cache memory is unknown.",
       paddedTokens,
     };
+  const hybrid = ["qwen35", "qwen35moe"].includes(metadata.architecture || "");
   if (
-    metadata.hasRecurrentState ||
+    (!hybrid && metadata.hasRecurrentState) ||
     metadata.hasPerLayerAttention ||
     (metadata.slidingWindow || 0) > 0 ||
-    !STANDARD_ATTENTION.has(metadata.architecture?.toLowerCase() || "")
+    (!hybrid &&
+      !STANDARD_ATTENTION.has(metadata.architecture?.toLowerCase() || ""))
   ) {
     return {
       bytes: null,
-      reason:
-        `The ${metadata.architecture || "unknown"} architecture has an unsupported or nonuniform layout. Recurrent state, sliding-window attention and MLA need a runtime-specific estimator.`,
+      reason: `The ${metadata.architecture || "unknown"} architecture has an unsupported or nonuniform layout. Recurrent state, sliding-window attention and MLA need a runtime-specific estimator.`,
       paddedTokens,
     };
   }
-  const layers = metadata.blockCount,
+  const layout = hybrid ? hybridLayout(metadata) : null;
+  if (hybrid && !layout)
+    return {
+      bytes: null,
+      reason:
+        "The hybrid attention mask or recurrent-state dimensions are missing or inconsistent.",
+      paddedTokens,
+    };
+  const layers = layout?.attentionLayers ?? metadata.blockCount,
     heads = metadata.attentionHeadCount,
     // GGUF/llama.cpp specify ordinary multi-head attention when this optional
     // key is absent. An explicitly invalid value must still fail validation.
@@ -132,11 +142,54 @@ export function estimateKvCache(
     };
   return {
     bytes,
-    reason: `${layers} layers × ${kvHeads} KV heads × (${key} K + ${value} V) dimensions × ${paddedTokens.toLocaleString(
-      "en-US"
+    reason: `${layers} ${hybrid ? "full-attention layers" : "layers"} × ${kvHeads} KV heads × (${key} K + ${value} V) dimensions × ${paddedTokens.toLocaleString(
+      "en-US",
     )} cache tokens × 2 bytes (f16).`,
     paddedTokens,
   };
+}
+
+// Pinned llama.cpp qwen35{moe}, hparams and memory_recurrent: one sequence,
+// f32 recurrent state, no speculative rollback rows. MTP blocks are excluded.
+export function hybridLayout(
+  m: ModelMemoryMetadata,
+): { attentionLayers: number; stateBytes: number } | null {
+  const total = m.blockCount,
+    next = m.nextnPredictLayers ?? 0;
+  if (
+    !positiveInteger(total) ||
+    !Number.isInteger(next) ||
+    next < 0 ||
+    next >= total
+  )
+    return null;
+  const layers = total - next;
+  let recurrent: number;
+  if (m.recurrentLayers != null) {
+    if (
+      m.recurrentLayers.length !== total ||
+      m.recurrentLayers.some((v) => typeof v !== "boolean")
+    )
+      return null;
+    recurrent = m.recurrentLayers.slice(0, layers).filter(Boolean).length;
+  } else {
+    // Runtime's explicit architecture default is four, not a guessed model value.
+    const interval = m.fullAttentionInterval ?? 4;
+    if (!positiveInteger(interval)) return null;
+    recurrent = layers - Math.floor(layers / interval);
+  }
+  const conv = m.ssmConvKernel,
+    inner = m.ssmInnerSize,
+    state = m.ssmStateSize,
+    groups = m.ssmGroupCount;
+  if (![conv, inner, state, groups].every(positiveInteger)) return null;
+  const bytes =
+    recurrent *
+    4 *
+    ((conv! - 1) * (inner! + 2 * groups! * state!) + state! * inner!);
+  if (!Number.isSafeInteger(bytes) || bytes < 0 || layers <= recurrent)
+    return null;
+  return { attentionLayers: layers - recurrent, stateBytes: bytes };
 }
 
 /** A metadata-based planning estimate, never an observed RAM/VRAM allocation. */
@@ -145,7 +198,7 @@ export function modelFit(
   hardware: FitHardware | null,
   contextSize: number,
   gpuLayers = "all",
-  metadata: ModelMemoryMetadata | null = null
+  metadata: ModelMemoryMetadata | null = null,
 ): ModelFit {
   const diskBytes = positiveInteger(file.sizeBytes) ? file.sizeBytes : null;
   const tensorBytes =
@@ -157,6 +210,13 @@ export function modelFit(
   const contextTokens =
     positiveInteger(contextSize) && contextSize <= 2097152 ? contextSize : null;
   const kv = estimateKvCache(metadata, contextSize);
+  const hybrid =
+    metadata && ["qwen35", "qwen35moe"].includes(metadata.architecture || "");
+  const recurrentStateBytes = hybrid
+    ? (hybridLayout(metadata)?.stateBytes ?? null)
+    : metadata?.hasRecurrentState
+      ? null
+      : 0;
   // Compute graphs and allocator overhead depend on the backend, batch size and
   // flash attention. This is an explicit reserve, not a fabricated measurement.
   const runtimeReserveBytes =
@@ -164,8 +224,11 @@ export function modelFit(
       ? null
       : Math.ceil(Math.max(GiB, weightsBytes * 0.1) + (kv.bytes || 0) * 0.05);
   const estimate =
-    weightsBytes !== null && kv.bytes !== null && runtimeReserveBytes !== null
-      ? weightsBytes + kv.bytes + runtimeReserveBytes
+    weightsBytes !== null &&
+    kv.bytes !== null &&
+    recurrentStateBytes !== null &&
+    runtimeReserveBytes !== null
+      ? weightsBytes + kv.bytes + recurrentStateBytes + runtimeReserveBytes
       : null;
   const estimatedBytes =
     estimate !== null && Number.isSafeInteger(estimate) ? estimate : null;
@@ -179,10 +242,11 @@ export function modelFit(
     weightsSource: tensorBytes
       ? "tensor-data"
       : diskBytes
-      ? "file-proxy"
-      : null,
+        ? "file-proxy"
+        : null,
     kvCacheBytes: kv.bytes,
     kvCacheReason: kv.reason,
+    recurrentStateBytes,
     runtimeReserveBytes,
     estimatedBytes,
     contextTokens,
@@ -223,8 +287,8 @@ export function modelFit(
       : " using the GGUF file as a proxy, not measured RAM"
   }. ${
     kv.bytes === null ? kv.reason : `KV cache: ${gib(kv.bytes)}. ${kv.reason}`
-  } Working-buffer / allocator reserve: ${gib(
-    runtimeReserveBytes!
+  } Recurrent state: ${recurrentStateBytes === null ? "unknown" : gib(recurrentStateBytes)} (one sequence, no draft rollback). Working-buffer / allocator reserve: ${gib(
+    runtimeReserveBytes!,
   )} (at least 1 GiB or 10% of weights, plus 5% of known KV). `;
   const limits =
     "This is a planning estimate, not a load test or speed prediction. Backend repacking, flash attention, batching, drafts and vision projectors can change actual allocation.";
@@ -261,10 +325,10 @@ export function modelFit(
   const placement = cpuOnly
     ? "cpu"
     : sharedMemory
-    ? "shared"
-    : gpuLayers === "all"
-    ? "gpu"
-    : "split";
+      ? "shared"
+      : gpuLayers === "all"
+        ? "gpu"
+        : "split";
   const measured = {
     ...base,
     ramCapacityBytes: ram,
@@ -275,13 +339,13 @@ export function modelFit(
       estimatedBytes === null
         ? null
         : cpuOnly || sharedMemory
-        ? ramAvailable === null
-          ? null
-          : estimatedBytes > ramAvailable
-        : gpuLayers === "all" && vramAvailable !== null
-        ? estimatedBytes > vramAvailable ||
-          (ramAvailable !== null && ramAvailable < GiB)
-        : null,
+          ? ramAvailable === null
+            ? null
+            : estimatedBytes > ramAvailable
+          : gpuLayers === "all" && vramAvailable !== null
+            ? estimatedBytes > vramAvailable ||
+              (ramAvailable !== null && ramAvailable < GiB)
+            : null,
     placement,
   } as ModelFit;
   const budgets = `Capacity after safety headroom: ${gib(ram)} RAM${
@@ -304,8 +368,16 @@ export function modelFit(
     const exceeds = capacityKnown && weightsBytes > combinedUpperBound;
     return {
       ...measured,
-      tone: exceeds ? "error" : metadata ? "warning" : "neutral",
-      label: exceeds ? "Weights exceed memory capacity" : metadata ? "Estimate incomplete" : "Select to estimate",
+      tone: exceeds ? "error" : "warning",
+      label: exceeds
+        ? "Weights exceed memory capacity"
+        : metadata
+          ? "State estimate unavailable"
+          : vram !== null && weightsBytes < vram
+            ? "GPU candidate · checking context"
+            : weightsBytes < ram
+              ? "RAM candidate · checking context"
+              : "Memory fit needs checking",
       reason:
         reason +
         " Total runtime memory is unknown until the missing model state can be estimated.",
@@ -319,7 +391,7 @@ export function modelFit(
       reason:
         reason +
         ` Requested context exceeds the published ${metadata.contextLength.toLocaleString(
-          "en-US"
+          "en-US",
         )} token context; memory fit does not establish extended-context support.`,
     };
   if (cpuOnly)
@@ -390,7 +462,7 @@ export function quantization(name: string): string | null {
   return (
     name
       .match(
-        /(?:^|[.\/_-])((?:IQ[1-4]_[A-Z0-9_]+|Q[2-8](?:_K(?:_[A-Z])?|_[0-9])?|BF16|F16|F32|MXFP4))(?=[.\/_-]|$)/i
+        /(?:^|[.\/_-])((?:IQ[1-4]_[A-Z0-9_]+|Q[2-8](?:_K(?:_[A-Z])?|_[0-9])?|BF16|F16|F32|MXFP4))(?=[.\/_-]|$)/i,
       )?.[1]
       .toUpperCase() || null
   );
@@ -398,7 +470,7 @@ export function quantization(name: string): string | null {
 
 export function mergeRepositories(
   previous: HubModel[],
-  incoming: HubModel[]
+  incoming: HubModel[],
 ): HubModel[] {
   const seen = new Set(previous.map((model) => model.id));
   return [

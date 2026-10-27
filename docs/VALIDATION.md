@@ -68,7 +68,7 @@ store as a side effect of testing.
 - Bounded header inspection: three local HTTP Range cases, rejection of full
   HTTP200 before reading its body, and a separate real pinned Hugging Face file.
 - Memory tests include architecture-dependent f16 KV arithmetic, context scaling,
-  missing/hybrid metadata, unified memory, placement and current headroom.
+  missing metadata, Qwen hybrid layer masks and MTP exclusion, f32 recurrent state, unified memory, placement and current headroom. Template tests reject unsupported evidence sources and cover explicit effort domains/defaults and tool hints; generated configurations preserve per-profile overrides and Pi level nulls. A separate opt-in check reads an actual bounded Qwen3.8 GGUF prefix.
 - Browser fixtures verify sticky save; Save/Discard/X navigation and failure
   handling; late-edit preservation; immediate draft-dependent locks; health
   checks and stale-result suppression; profile creation from either table;

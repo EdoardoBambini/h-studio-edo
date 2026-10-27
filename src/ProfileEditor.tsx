@@ -163,6 +163,16 @@ export function ProfileEditor({
       setTab("reasoning");
       return;
     }
+    const levels = model?.capabilities?.reasoningEffortLevels;
+    if (
+      effortOverride &&
+      levels?.length &&
+      !levels.includes(draft.reasoningEffort?.trim() || "")
+    ) {
+      setError("Choose an effort declared by this model’s chat template.");
+      setTab("reasoning");
+      return;
+    }
     setError("");
     onSave({
       ...samplingProfileForSave(draft, modelDefault),
@@ -369,15 +379,35 @@ export function ProfileEditor({
               label="Fallback effort"
               help="Use a value understood by this model’s chat template; values are model-specific."
             >
-              <input
-                id="fallback-effort"
-                className="text-input"
-                value={draft.reasoningEffort ?? ""}
-                placeholder="Supported effort value"
-                onChange={(event) =>
-                  set("reasoningEffort", event.target.value || null)
-                }
-              />
+              {model?.capabilities?.reasoningEffortLevels?.length ? (
+                <Select
+                  id="fallback-effort"
+                  value={draft.reasoningEffort ?? ""}
+                  onChange={(event) =>
+                    set("reasoningEffort", event.target.value || null)
+                  }
+                >
+                  <option value="">Choose a supported effort</option>
+                  {model.capabilities.reasoningEffortLevels.map((level) => (
+                    <option key={level} value={level}>
+                      {level}
+                      {level === model.capabilities?.reasoningEffortDefault
+                        ? " (model default)"
+                        : ""}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <input
+                  id="fallback-effort"
+                  className="text-input"
+                  value={draft.reasoningEffort ?? ""}
+                  placeholder="Supported values could not be determined"
+                  onChange={(event) =>
+                    set("reasoningEffort", event.target.value || null)
+                  }
+                />
+              )}
             </Field>
           )}
           {model?.capabilities?.source === "gguf-chat-template" && (

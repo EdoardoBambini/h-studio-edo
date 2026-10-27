@@ -100,6 +100,9 @@ export interface ModelCapabilities {
   reasoning: boolean | null;
   thinkingToggle: boolean | null;
   reasoningEffort: boolean | null;
+  reasoningEffortLevels?: string[] | null;
+  reasoningEffortDefault?: string | null;
+  toolCalls?: boolean | null;
   source: "gguf-chat-template" | "unavailable";
 }
 export interface ModelMemoryMetadata {
@@ -113,6 +116,13 @@ export interface ModelMemoryMetadata {
   contextLength: number | null;
   tensorDataBytes: number | null;
   slidingWindow: number | null;
+  recurrentLayers?: boolean[] | null;
+  fullAttentionInterval?: number | null;
+  nextnPredictLayers?: number | null;
+  ssmConvKernel?: number | null;
+  ssmInnerSize?: number | null;
+  ssmStateSize?: number | null;
+  ssmGroupCount?: number | null;
   hasRecurrentState: boolean;
   hasPerLayerAttention: boolean;
 }

@@ -105,13 +105,27 @@
   color-scheme: dark;
 }
 .memory-inspection {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
   margin: 16px 0;
 }
-.memory-inspection .button {
-  flex-shrink: 0;
+.memory-inspection > .button {
+  justify-self: start;
+  max-width: 100%;
+}
+.memory-inspection > p {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.header-inspection-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
 }
 .memory-components {
   margin: 16px 0;

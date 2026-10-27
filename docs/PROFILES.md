@@ -44,9 +44,7 @@ more randomness or a stronger filter is not universally better quality.
 Reasoning effort in a profile is an optional **fallback**, not a restriction on
 the client. “From request/model” omits it. For a supporting chat template, the
 client can send the effort for each request; that value supersedes the profile.
-Models and templates do not all recognize the same effort labels. The app's
-capability hints come from template metadata, not from running a universal
-reasoning test. Unknown capability stays unknown.
+Models and templates do not all recognize the same effort labels. The app extracts capabilities from the GGUF chat template without executing it. Effort levels are accepted only from explicit literal membership guards that immediately reject unsupported values; comments, examples, loose comparisons and dynamic lists do not establish a domain. A literal default is exported only when consistent with the extracted domain. Unknown capability stays unknown. Known effort lists also guide the profile fallback selector.
 
 This precedence follows the pinned llama.cpp implementation: CLI effort populates
 default template arguments, request template arguments override those defaults,

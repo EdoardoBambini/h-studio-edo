@@ -6,6 +6,7 @@ pub mod remote;
 mod runner;
 pub mod service;
 pub mod settings;
+mod template;
 mod tray;
 
 use downloads::{DownloadJob, Downloads};

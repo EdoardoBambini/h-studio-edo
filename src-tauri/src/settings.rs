@@ -319,12 +319,13 @@ fn validate(settings: &Settings) -> Result<(), String> {
             return Err("Reasoning budget must be -1 or a non-negative number".into());
         }
         if let Some(effort) = &p.reasoning_effort {
-            if ![
-                "default", "minimal", "low", "medium", "high", "xhigh", "max",
-            ]
-            .contains(&effort.as_str())
+            if effort.is_empty()
+                || effort.len() > 32
+                || !effort
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
             {
-                return Err("Unsupported reasoning effort".into());
+                return Err("Reasoning effort must be a single model-specific value".into());
             }
         }
         for (label, value, low, high) in [

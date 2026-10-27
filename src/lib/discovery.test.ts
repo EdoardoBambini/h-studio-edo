@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   estimateKvCache,
+  hybridLayout,
   LatestRequest,
   mergeRepositories,
   modelFit,
@@ -37,25 +38,29 @@ describe("metadata-based memory guidance", () => {
     expect(fit.weightsSource).toBe("file-proxy");
     expect(fit.kvCacheBytes).toBeNull();
     expect(fit.estimatedBytes).toBeNull();
-    expect(fit.label).toBe("Select to estimate");
-    expect(fit.tone).toBe("neutral");
+    expect(fit.label).toBe("GPU candidate · checking context");
+    expect(fit.tone).toBe("warning");
     expect(fit.reason).toContain("not measured RAM");
   });
   it("calculates GQA KV cache from actual attention dimensions and context", () => {
     expect(estimateKvCache(llama, 32768).bytes).toBe(4 * G);
     expect(estimateKvCache(llama, 65536).bytes).toBe(8 * G);
     expect(
-      estimateKvCache({ ...llama, attentionHeadCountKv: 32 }, 32768).bytes
+      estimateKvCache({ ...llama, attentionHeadCountKv: 32 }, 32768).bytes,
     ).toBe(16 * G);
     expect(
       estimateKvCache(
         { ...llama, attentionKeyLength: 64, attentionValueLength: 128 },
-        32768
-      ).bytes
+        32768,
+      ).bytes,
     ).toBe(3 * G);
     expect(estimateKvCache(llama, 257).paddedTokens).toBe(512);
-    expect(estimateKvCache({ ...llama, attentionHeadCountKv: null }, 32768).bytes).toBe(16 * G);
-    expect(estimateKvCache({ ...llama, attentionHeadCountKv: 0 }, 32768).bytes).toBeNull();
+    expect(
+      estimateKvCache({ ...llama, attentionHeadCountKv: null }, 32768).bytes,
+    ).toBe(16 * G);
+    expect(
+      estimateKvCache({ ...llama, attentionHeadCountKv: 0 }, 32768).bytes,
+    ).toBeNull();
   });
   it("includes weights, KV cache and a disclosed buffer reserve before judging capacity", () => {
     const fit = modelFit(file(17), desktop, 32768, "all", llama);
@@ -64,10 +69,10 @@ describe("metadata-based memory guidance", () => {
     expect(fit.estimatedBytes).toBe(21 * G + fit.runtimeReserveBytes!);
     expect(fit.label).toBe("Reduce GPU offload or context");
     expect(modelFit(file(16), desktop, 32768, "all", llama).label).toBe(
-      "Fits GPU capacity · estimate"
+      "Fits GPU capacity · estimate",
     );
     expect(modelFit(file(16), desktop, 131072, "all", llama).tone).toBe(
-      "warning"
+      "warning",
     );
   });
   it("distinguishes total capacity from current pressure caused by a resident model", () => {
@@ -80,7 +85,7 @@ describe("metadata-based memory guidance", () => {
       },
       32768,
       "all",
-      llama
+      llama,
     );
     expect(busy.label).toBe(free.label);
     expect(busy.vramCapacityBytes).toBe(free.vramCapacityBytes);
@@ -118,19 +123,19 @@ describe("metadata-based memory guidance", () => {
   });
   it("requires an explicit placement choice and never treats RAM as an automatic GPU fallback", () => {
     expect(modelFit(file(17), desktop, 32768, "0", llama).label).toBe(
-      "Fits RAM capacity · estimate"
+      "Fits RAM capacity · estimate",
     );
     expect(modelFit(file(17), desktop, 32768, "20", llama).label).toBe(
-      "Split allocation uncertain"
+      "Split allocation uncertain",
     );
     expect(modelFit(file(17), desktop, 32768, "auto", llama).tone).toBe(
-      "warning"
+      "warning",
     );
     expect(
-      modelFit(file(17), { ...desktop, gpu: null }, 32768, "all", llama).label
+      modelFit(file(17), { ...desktop, gpu: null }, 32768, "all", llama).label,
     ).toBe("GPU memory unavailable");
     expect(modelFit(file(100), desktop, 32768, "all", llama).tone).toBe(
-      "error"
+      "error",
     );
   });
   it("keeps all encoded MoE weights in the estimate and warns about unsupported context", () => {
@@ -144,7 +149,7 @@ describe("metadata-based memory guidance", () => {
       modelFit(file(2), desktop, 16384, "all", {
         ...llama,
         contextLength: 8192,
-      }).label
+      }).label,
     ).toBe("Context exceeds model metadata");
   });
   it("fails closed for malformed dimensions, missing inputs and numeric overflow", () => {
@@ -163,19 +168,19 @@ describe("metadata-based memory guidance", () => {
       expect(estimateKvCache(llama, context).bytes).toBeNull();
     expect(modelFit(file(1), null, 32768).tone).toBe("neutral");
     expect(
-      modelFit({ sizeBytes: null, isAuxiliary: false }, desktop, 32768).tone
+      modelFit({ sizeBytes: null, isAuxiliary: false }, desktop, 32768).tone,
     ).toBe("neutral");
     expect(
       modelFit(file(1), desktop, 32768, "all", {
         ...llama,
         tensorDataBytes: 2 * G,
-      }).weightsSource
+      }).weightsSource,
     ).toBe("file-proxy");
   });
   it("does not predict standalone fit for drafts or individual split shards", () => {
     expect(
       modelFit({ ...file(1), isAuxiliary: true }, desktop, 32768, "all", llama)
-        .estimatedBytes
+        .estimatedBytes,
     ).toBeNull();
     expect(
       modelFit(
@@ -183,8 +188,8 @@ describe("metadata-based memory guidance", () => {
         desktop,
         32768,
         "all",
-        llama
-      ).label
+        llama,
+      ).label,
     ).toBe("Import required");
     expect(quantization("Qwen3-4B-Q4_K_M.gguf")).toBe("Q4_K_M");
     expect(quantization("Qwen3-4B.gguf")).toBeNull();
@@ -216,12 +221,69 @@ describe("progressive catalog requests", () => {
         likes: 0,
         tags: [],
         lastModified: null,
-      } as HubModel);
+      }) as HubModel;
     expect(
       mergeRepositories(
         [model("a"), model("b")],
-        [model("b"), model("c"), model("c")]
-      ).map((m) => m.id)
+        [model("b"), model("c"), model("c")],
+      ).map((m) => m.id),
     ).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("Qwen hybrid memory from GGUF metadata", () => {
+  const qwen: ModelMemoryMetadata = {
+    ...llama,
+    architecture: "qwen35",
+    blockCount: 64,
+    embeddingLength: 5120,
+    attentionHeadCount: 24,
+    attentionHeadCountKv: 4,
+    attentionKeyLength: 256,
+    attentionValueLength: 256,
+    hasRecurrentState: true,
+    fullAttentionInterval: 4,
+    recurrentLayers: Array.from({ length: 64 }, (_, i) => (i + 1) % 4 !== 0),
+    ssmConvKernel: 4,
+    ssmInnerSize: 6144,
+    ssmStateSize: 128,
+    ssmGroupCount: 16,
+  };
+  it("counts only 16 attention layers, and f32 state for 48 recurrent layers", () => {
+    expect(estimateKvCache(qwen, 32768).bytes).toBe(2 * G);
+    expect(hybridLayout(qwen)).toEqual({
+      attentionLayers: 16,
+      stateBytes: 156893184,
+    });
+    const fit = modelFit(file(18), desktop, 32768, "all", qwen);
+    expect(fit.recurrentStateBytes).toBe(156893184);
+    expect(fit.estimatedBytes).toBe(
+      20 * G + 156893184 + fit.runtimeReserveBytes!,
+    );
+    expect(estimateKvCache(qwen, 65536).bytes).toBe(4 * G);
+  });
+  it("excludes the MTP prediction block and follows the native four-layer fallback", () => {
+    const heretic = {
+      ...qwen,
+      architecture: "qwen35moe",
+      blockCount: 41,
+      nextnPredictLayers: 1,
+      recurrentLayers: null,
+      fullAttentionInterval: null,
+      attentionHeadCount: 16,
+      attentionHeadCountKv: 2,
+      ssmInnerSize: 4096,
+    };
+    expect(hybridLayout(heretic)).toEqual({
+      attentionLayers: 10,
+      stateBytes: 65863680,
+    });
+    expect(estimateKvCache(heretic, 32768).bytes).toBe(671088640);
+    expect(
+      estimateKvCache({ ...heretic, recurrentLayers: [true] }, 32768).bytes,
+    ).toBeNull();
+    expect(
+      estimateKvCache({ ...heretic, ssmStateSize: null }, 32768).bytes,
+    ).toBeNull();
   });
 });

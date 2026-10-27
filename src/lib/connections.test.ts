@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { connectionConfig } from "./connections";
-import type { ModelProfile } from "./types";
+import type { ModelProfile, ScannedModel } from "./types";
 const profile = (
   apiAlias: string,
-  contextSize: number | null = null
+  contextSize: number | null = null,
 ): ModelProfile => ({
   id: apiAlias,
   apiAlias,
@@ -42,12 +42,12 @@ describe("multi-model harness exports", () => {
     ]);
     expect(oc.provider["llama-deck"].models.coder.limit.context).toBe(32768);
     expect(oc.provider["llama-deck"].models["long-context"].limit.context).toBe(
-      65536
+      65536,
     );
     expect(
       pi.providers["llama-deck"].models.map(
-        (m: { contextWindow: number }) => m.contextWindow
-      )
+        (m: { contextWindow: number }) => m.contextWindow,
+      ),
     ).toEqual([32768, 65536]);
   });
   it("inherits context per profile and keeps every output budget smaller than its context", () => {
@@ -65,17 +65,17 @@ describe("multi-model harness exports", () => {
       [profile("coder")],
       32768,
       "direct",
-      "https://models.example:8443/v1"
+      "https://models.example:8443/v1",
     );
     expect(x.api).toBe("https://models.example:8443/v1");
     expect(JSON.parse(x.opencode).provider["llama-deck"].options.apiKey).toBe(
-      "{env:LLAMA_DECK_API_KEY}"
+      "{env:LLAMA_DECK_API_KEY}",
     );
     expect(JSON.parse(x.pi).providers["llama-deck"].apiKey).toBe(
-      "$LLAMA_DECK_API_KEY"
+      "$LLAMA_DECK_API_KEY",
     );
     expect(x.curlFor("coder")).toContain(
-      "Authorization: Bearer $LLAMA_DECK_API_KEY"
+      "Authorization: Bearer $LLAMA_DECK_API_KEY",
     );
   });
   it("uses authenticated LAN inference without changing local or SSH URLs", () => {
@@ -85,33 +85,33 @@ describe("multi-model harness exports", () => {
       32768,
       "lan",
       null,
-      "http://192.168.1.42:8083/v1/"
+      "http://192.168.1.42:8083/v1/",
     );
     expect(x.api).toBe("http://192.168.1.42:8083/v1");
     expect(JSON.parse(x.opencode).provider["llama-deck"].options.apiKey).toBe(
-      "{env:LLAMA_DECK_API_KEY}"
+      "{env:LLAMA_DECK_API_KEY}",
     );
     expect(JSON.parse(x.pi).providers["llama-deck"]).toMatchObject({
       apiKey: "$LLAMA_DECK_API_KEY",
       authHeader: true,
     });
     expect(x.curlFor("coder")).toContain(
-      "Authorization: Bearer $LLAMA_DECK_API_KEY"
+      "Authorization: Bearer $LLAMA_DECK_API_KEY",
     );
     expect(connectionConfig(8082, [profile("coder")], 32768).api).toBe(
-      "http://127.0.0.1:8082/v1"
+      "http://127.0.0.1:8082/v1",
     );
   });
   it("keeps the loopback SSH endpoint distinct from the direct endpoint", () => {
     expect(connectionConfig(11435, [profile("x")], 32768, "ssh").api).toBe(
-      "http://127.0.0.1:18082/v1"
+      "http://127.0.0.1:18082/v1",
     );
   });
   it("escapes shell JSON while preserving exact aliases and rejects duplicate aliases", () => {
     const x = connectionConfig(8082, [profile("publisher's-model")], 32768);
     expect(x.curlFor("publisher's-model")).toContain("publisher'\\''s-model");
     expect(() =>
-      connectionConfig(8082, [profile("same"), profile("same")], 32768)
+      connectionConfig(8082, [profile("same"), profile("same")], 32768),
     ).toThrow("unique");
   });
   it("reasoning flags stay per profile, with auto omitted instead of guessed", () => {
@@ -122,11 +122,122 @@ describe("multi-model harness exports", () => {
         profile("auto"),
         { ...profile("off"), reasoning: "off" },
       ],
-      32768
+      32768,
     );
     const models = JSON.parse(x.pi).providers["llama-deck"].models;
     expect(models[0].reasoning).toBe(true);
     expect(models[1]).not.toHaveProperty("reasoning");
     expect(models[2].reasoning).toBe(false);
+  });
+});
+
+describe("GGUF-backed harness capabilities", () => {
+  const model: ScannedModel = {
+    id: "qwen",
+    name: "Qwen",
+    path: "/models/qwen.gguf",
+    sizeBytes: 1,
+    quantization: null,
+    architecture: "qwen35",
+    contextLength: 262144,
+    isAuxiliary: false,
+    exposed: true,
+    modifiedAt: null,
+    capabilities: {
+      source: "gguf-chat-template",
+      reasoning: true,
+      thinkingToggle: true,
+      reasoningEffort: true,
+      reasoningEffortLevels: ["low", "medium", "xhigh"],
+      reasoningEffortDefault: "xhigh",
+      toolCalls: true,
+    },
+    modelDefaults: {
+      temperature: 1,
+      topP: 0.95,
+      topK: 20,
+      minP: null,
+      repeatPenalty: null,
+      source: "gguf",
+    },
+  };
+  const config = (p = profile("qwen"), models = [model]) =>
+    connectionConfig(8082, [p], 32768, "local", null, null, models);
+  it("exports exactly the template domain, default, stream field and actual allocated context", () => {
+    const m = JSON.parse(config().opencode).provider["llama-deck"].models.qwen;
+    expect(m.reasoning_options).toEqual([
+      { type: "effort", values: ["low", "medium", "xhigh"] },
+    ]);
+    expect(m.options.reasoningEffort).toBe("xhigh");
+    expect(m.reasoning).toBe(true);
+    expect(m.tool_call).toBe(true);
+    expect(m.interleaved).toEqual({ field: "reasoning_content" });
+    expect(m.limit.context).toBe(32768);
+    expect(m.variants.none.reasoningEffort).toBe("none");
+  });
+  it("Pi disables unmapped levels instead of fabricating aliases and includes known sampling", () => {
+    const m = JSON.parse(config().pi).providers["llama-deck"].models[0];
+    expect(m.thinkingLevelMap).toEqual({
+      off: "none",
+      minimal: null,
+      low: "low",
+      medium: "medium",
+      high: null,
+      xhigh: "xhigh",
+      max: null,
+    });
+    expect(m.compat).toMatchObject({
+      supportsReasoningEffort: true,
+      supportsDeveloperRole: false,
+    });
+    expect(m.samplingParams).toEqual({
+      temperature: 1,
+      top_p: 0.95,
+      top_k: 20,
+    });
+  });
+  it("honors profile overrides and omits unknown capabilities", () => {
+    const off = JSON.parse(
+      config({ ...profile("qwen"), reasoning: "off" }).opencode,
+    ).provider["llama-deck"].models.qwen;
+    expect(off.reasoning).toBe(false);
+    expect(off.reasoning_options).toBeUndefined();
+    expect(off.variants).toBeUndefined();
+    const unknown = JSON.parse(config(profile("qwen"), []).opencode).provider[
+      "llama-deck"
+    ].models.qwen;
+    for (const key of [
+      "reasoning",
+      "reasoning_options",
+      "options",
+      "tool_call",
+      "interleaved",
+    ])
+      expect(unknown).not.toHaveProperty(key);
+    const invalid = JSON.parse(
+      config({ ...profile("qwen"), reasoningEffort: "high" }).opencode,
+    ).provider["llama-deck"].models.qwen;
+    expect(invalid.options).toBeUndefined();
+  });
+  it("does not manufacture effort levels for a toggle-only or unenumerated template", () => {
+    const toggle = {
+      ...model,
+      capabilities: {
+        source: "gguf-chat-template" as const,
+        reasoning: true,
+        thinkingToggle: true,
+        reasoningEffort: null,
+      },
+    };
+    const x = config(profile("qwen"), [toggle]);
+    const oc = JSON.parse(x.opencode).provider["llama-deck"].models.qwen;
+    expect(oc.reasoning_options).toEqual([]);
+    expect(oc.variants).toBeUndefined();
+    expect(oc.options).toBeUndefined();
+    const pi = JSON.parse(x.pi).providers["llama-deck"].models[0];
+    expect(Object.values(pi.thinkingLevelMap).every((v) => v === null)).toBe(
+      true,
+    );
+    expect(pi.compat.supportsReasoningEffort).toBe(false);
   });
 });

@@ -47,10 +47,14 @@ impl Default for ModelDefaults {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(default)]
 pub struct ModelCapabilities {
     pub reasoning: Option<bool>,
     pub thinking_toggle: Option<bool>,
     pub reasoning_effort: Option<bool>,
+    pub reasoning_effort_levels: Option<Vec<String>>,
+    pub reasoning_effort_default: Option<String>,
+    pub tool_calls: Option<bool>,
     pub source: String,
 }
 impl Default for ModelCapabilities {
@@ -59,12 +63,16 @@ impl Default for ModelCapabilities {
             reasoning: None,
             thinking_toggle: None,
             reasoning_effort: None,
+            reasoning_effort_levels: None,
+            reasoning_effort_default: None,
+            tool_calls: None,
             source: "unavailable".into(),
         }
     }
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(default)]
 pub struct MemoryMetadata {
     pub architecture: Option<String>,
     pub block_count: Option<u64>,
@@ -76,6 +84,13 @@ pub struct MemoryMetadata {
     pub context_length: Option<u64>,
     pub tensor_data_bytes: Option<u64>,
     pub sliding_window: Option<u64>,
+    pub recurrent_layers: Option<Vec<bool>>,
+    pub full_attention_interval: Option<u64>,
+    pub nextn_predict_layers: Option<u64>,
+    pub ssm_conv_kernel: Option<u64>,
+    pub ssm_inner_size: Option<u64>,
+    pub ssm_state_size: Option<u64>,
+    pub ssm_group_count: Option<u64>,
     pub has_recurrent_state: bool,
     pub has_per_layer_attention: bool,
 }
@@ -165,10 +180,7 @@ fn value(
             let value = f32::from_le_bytes(bytes(f)?);
             Ok((capture && value.is_finite()).then(|| value.to_string()))
         }
-        7 => {
-            skip(f, 1)?;
-            Ok(None)
-        }
+        7 => Ok(Some((bytes::<1>(f)?[0] != 0).to_string())),
         8 => {
             if capture {
                 Ok(Some(string(f)?))
@@ -192,6 +204,13 @@ fn value(
                 10..=12 => Some(8),
                 _ => None,
             };
+            if capture && depth == 0 && n <= 4096 && matches!(item, 4 | 7) {
+                let mut values = Vec::new();
+                for _ in 0..n {
+                    values.push(value(f, item, depth + 1, true)?.unwrap_or_default());
+                }
+                return Ok(Some(format!("[{}]", values.join(","))));
+            }
             if let Some(w) = width {
                 skip(f, n.checked_mul(w).ok_or("GGUF array overflow")?)?;
             } else {
@@ -260,10 +279,18 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
             ".attention.key_length",
             ".attention.value_length",
             ".attention.sliding_window",
+            ".attention.recurrent_layers",
+            ".full_attention_interval",
+            ".nextn_predict_layers",
+            ".ssm.conv_kernel",
+            ".ssm.inner_size",
+            ".ssm.state_size",
+            ".ssm.group_count",
         ]
         .iter()
         .any(|suffix| key.ends_with(suffix));
-        per_layer |= kind == 9 && key.contains(".attention.");
+        per_layer |=
+            kind == 9 && key.contains(".attention.") && !key.ends_with(".recurrent_layers");
         recurrent |= key.contains(".ssm.") || key.contains(".recurrent.");
         if let Some(v) = value(&mut f, kind, 0, wanted)? {
             if wanted {
@@ -289,6 +316,16 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
         attention_value_length: architecture_number("attention.value_length"),
         context_length,
         sliding_window: architecture_number("attention.sliding_window"),
+        recurrent_layers: architecture
+            .as_ref()
+            .and_then(|a| kv.get(&format!("{a}.attention.recurrent_layers")))
+            .and_then(|v| serde_json::from_str(v).ok()),
+        full_attention_interval: architecture_number("full_attention_interval"),
+        nextn_predict_layers: architecture_number("nextn_predict_layers"),
+        ssm_conv_kernel: architecture_number("ssm.conv_kernel"),
+        ssm_inner_size: architecture_number("ssm.inner_size"),
+        ssm_state_size: architecture_number("ssm.state_size"),
+        ssm_group_count: architecture_number("ssm.group_count"),
         has_recurrent_state: recurrent,
         has_per_layer_attention: per_layer,
         tensor_data_bytes: None,
@@ -317,22 +354,10 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
     {
         model_defaults.source = "gguf".into();
     }
-    let mut capabilities = ModelCapabilities::default();
-    if let Some(template) = kv.get("tokenizer.chat_template") {
-        capabilities.source = "gguf-chat-template".into();
-        if template.contains("<think>")
-            || template.contains("reasoning")
-            || template.contains("enable_thinking")
-        {
-            capabilities.reasoning = Some(true);
-        }
-        if template.contains("enable_thinking") {
-            capabilities.thinking_toggle = Some(true);
-        }
-        if template.contains("reasoning_effort") {
-            capabilities.reasoning_effort = Some(true);
-        }
-    }
+    let capabilities = kv
+        .get("tokenizer.chat_template")
+        .map(|template| crate::template::capabilities(template))
+        .unwrap_or_default();
     let file_type = kv.get("general.file_type").and_then(|v| v.parse().ok());
     let quantization = file_type
         .and_then(|v| match v {
@@ -396,6 +421,56 @@ mod tests {
         let mut bytes = (value.len() as u64).to_le_bytes().to_vec();
         bytes.extend(value.as_bytes());
         bytes
+    }
+    #[test]
+    fn reads_hybrid_boolean_layer_mask_and_state_dimensions() {
+        let mut mask = 7u32.to_le_bytes().to_vec();
+        mask.extend(4u64.to_le_bytes());
+        mask.extend([1, 1, 1, 0]);
+        let path = fixture(vec![
+            ("general.architecture", 8, text("qwen35")),
+            ("qwen35.attention.recurrent_layers", 9, mask),
+            ("qwen35.ssm.state_size", 4, 128u32.to_le_bytes().to_vec()),
+            (
+                "qwen35.nextn_predict_layers",
+                4,
+                1u32.to_le_bytes().to_vec(),
+            ),
+        ]);
+        let m = read(&path).unwrap().memory_metadata;
+        assert_eq!(m.recurrent_layers, Some(vec![true, true, true, false]));
+        assert_eq!(m.ssm_state_size, Some(128));
+        assert_eq!(m.nextn_predict_layers, Some(1));
+        assert!(!m.has_per_layer_attention);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    #[ignore = "requires a user-supplied bounded real Qwen3.8 GGUF header prefix"]
+    fn actual_qwen_header_has_effort_domain_and_hybrid_metadata() {
+        let path = std::env::var("LLAMA_DECK_METADATA_FIXTURE").unwrap();
+        let m = read(Path::new(&path)).unwrap();
+        assert_eq!(
+            m.capabilities.reasoning_effort_levels,
+            Some(vec!["low".into(), "medium".into(), "xhigh".into()])
+        );
+        assert_eq!(
+            m.capabilities.reasoning_effort_default.as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(m.capabilities.tool_calls, Some(true));
+        assert_eq!(
+            m.memory_metadata
+                .recurrent_layers
+                .as_ref()
+                .unwrap()
+                .iter()
+                .filter(|v| **v)
+                .count(),
+            48
+        );
+        assert_eq!(m.memory_metadata.ssm_state_size, Some(128));
+        assert!(!m.memory_metadata.has_per_layer_attention);
+        println!("{}", serde_json::to_string(&m).unwrap());
     }
     #[test]
     fn metadata_defaults_and_capabilities_come_from_the_file() {

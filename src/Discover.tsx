@@ -77,8 +77,11 @@ export function Discover({
   const [inspected, setInspected] = useState<
     Record<string, ModelMemoryMetadata>
   >({});
-  const [inspecting, setInspecting] = useState<string | null>(null);
-  const [inspectionError, setInspectionError] = useState<string | null>(null);
+  const inspectionCache = useRef<Record<string, ModelMemoryMetadata>>({});
+  const [inspecting, setInspecting] = useState<Set<string>>(new Set());
+  const [inspectionErrors, setInspectionErrors] = useState<
+    Record<string, string>
+  >({});
   const [inspectionAttempt, setInspectionAttempt] = useState(0);
   const inspectionRequest = useRef(new LatestRequest());
   const repoRequest = useRef(new LatestRequest());
@@ -86,12 +89,15 @@ export function Discover({
   const [pending, setPending] = useState<Set<string>>(new Set());
   const pendingRef = useRef(new Set<string>());
   const activeDownloads = downloads.filter((job) =>
-    ["queued", "downloading", "verifying"].includes(job.state)
+    ["queued", "downloading", "verifying"].includes(job.state),
   );
   const selected = files?.find((file) => file.name === selectedFile);
   const selectedKey =
     repository && selected ? inspectionKey(repository.id, selected) : null;
   const selectedMetadata = selectedKey ? inspected[selectedKey] || null : null;
+  const inspectionError = selectedKey
+    ? inspectionErrors[selectedKey] || null
+    : null;
   const selectedFit = useMemo(
     () =>
       selected
@@ -100,14 +106,14 @@ export function Discover({
             system,
             estimateContext,
             settings.gpuLayers,
-            selectedMetadata
+            selectedMetadata,
           )
         : null,
-    [selected, system, estimateContext, settings.gpuLayers, selectedMetadata]
+    [selected, system, estimateContext, settings.gpuLayers, selectedMetadata],
   );
   useEffect(
     () => setEstimateContext(settings.contextSize),
-    [settings.contextSize]
+    [settings.contextSize],
   );
 
   useEffect(() => {
@@ -148,30 +154,61 @@ export function Discover({
       repoRequest.current.cancel();
       inspectionRequest.current.cancel();
     },
-    []
+    [],
   );
 
-  const selectFile = (name: string) => {
-    inspectionRequest.current.cancel();
-    setInspecting(null);
-    setInspectionError(null);
-    setSelectedFile(name);
-  };
+  const selectFile = (name: string) => setSelectedFile(name);
   useEffect(() => {
-    if (!native || !repository || !selected || !selectedKey || selectedMetadata ||
-        selected.isAuxiliary || selected.unsupportedReason) return;
-    const key = selectedKey;
+    if (!native || !repository || !files) return;
     const signal = inspectionRequest.current.begin();
-    setInspecting(key);
-    setInspectionError(null);
-    void api.inspectRepositoryFile(repository.id, selected.name, selected.revision)
-      .then((metadata) => {
-        if (!signal.aborted) setInspected((previous) => ({ ...previous, [key]: metadata }));
-      })
-      .catch((error) => { if (!signal.aborted) setInspectionError(errorMessage(error)); })
-      .finally(() => { if (!signal.aborted) setInspecting(null); });
+    const queue = files
+      .filter(
+        (file) =>
+          !file.isAuxiliary &&
+          !file.unsupportedReason &&
+          !inspectionCache.current[inspectionKey(repository.id, file)],
+      )
+      .sort(
+        (a, b) =>
+          Number(/Q4_K_M/i.test(b.name)) - Number(/Q4_K_M/i.test(a.name)),
+      );
+    setInspectionErrors({});
+    setInspecting(new Set());
+    const worker = async () => {
+      while (!signal.aborted) {
+        const file = queue.shift();
+        if (!file) return;
+        const key = inspectionKey(repository.id, file);
+        setInspecting((previous) => new Set([...previous, key]));
+        try {
+          const metadata = await api.inspectRepositoryFile(
+            repository.id,
+            file.name,
+            file.revision,
+          );
+          if (!signal.aborted) {
+            inspectionCache.current[key] = metadata;
+            setInspected((previous) => ({ ...previous, [key]: metadata }));
+          }
+        } catch (error) {
+          if (!signal.aborted)
+            setInspectionErrors((previous) => ({
+              ...previous,
+              [key]: errorMessage(error),
+            }));
+        } finally {
+          if (!signal.aborted)
+            setInspecting((previous) => {
+              const next = new Set(previous);
+              next.delete(key);
+              return next;
+            });
+        }
+      }
+    };
+    void Promise.all([worker(), worker()]);
     return () => inspectionRequest.current.cancel();
-  }, [native, repository, selected, selectedKey, selectedMetadata, inspectionAttempt]);
+  }, [native, repository, files, inspectionAttempt]);
 
   const loadMore = async () => {
     const signal = searchSignal.current;
@@ -215,10 +252,12 @@ export function Discover({
         setFiles(result);
         const preferred = result.find(
           (file) =>
-            downloadable(file) && !file.isAuxiliary && /Q4_K_M/i.test(file.name)
+            downloadable(file) &&
+            !file.isAuxiliary &&
+            /Q4_K_M/i.test(file.name),
         );
         setSelectedFile(
-          preferred?.name || result.find(downloadable)?.name || ""
+          preferred?.name || result.find(downloadable)?.name || "",
         );
       })
       .catch((error) => {
@@ -228,14 +267,14 @@ export function Discover({
   const closeRepository = () => {
     repoRequest.current.cancel();
     inspectionRequest.current.cancel();
-    setInspecting(null);
-    setInspectionError(null);
+    setInspecting(new Set());
+    setInspectionErrors({});
     setRepository(null);
   };
   const runOperation = async (
     key: string,
     operation: () => Promise<unknown>,
-    message: string
+    message: string,
   ) => {
     if (pendingRef.current.has(key)) return;
     pendingRef.current.add(key);
@@ -262,7 +301,7 @@ export function Discover({
         await api.startDownload(repo, file.name, file.revision);
         if (signal && !signal.aborted) closeRepository();
       },
-      "Download started"
+      "Download started",
     );
   };
 
@@ -322,14 +361,14 @@ export function Discover({
                         job.state === "failed"
                           ? "error"
                           : job.state === "completed"
-                          ? "success"
-                          : "neutral"
+                            ? "success"
+                            : "neutral"
                       }
                     >
                       {job.state}
                     </Badge>
                     {["queued", "downloading", "verifying"].includes(
-                      job.state
+                      job.state,
                     ) && (
                       <Button
                         small
@@ -340,7 +379,7 @@ export function Discover({
                           void runOperation(
                             `pause:${job.id}`,
                             () => api.cancelDownload(job.id),
-                            "Download paused; retry resumes the partial file"
+                            "Download paused; retry resumes the partial file",
                           )
                         }
                       >
@@ -356,7 +395,7 @@ export function Discover({
                         job.totalBytes
                           ? Math.min(
                               100,
-                              (job.downloadedBytes / job.totalBytes) * 100
+                              (job.downloadedBytes / job.totalBytes) * 100,
                             )
                           : 0
                       }%`,
@@ -371,8 +410,8 @@ export function Discover({
                     {job.bytesPerSecond
                       ? `${bytes(job.bytesPerSecond)}/s`
                       : job.state === "verifying"
-                      ? "Verifying SHA-256"
-                      : ""}
+                        ? "Verifying SHA-256"
+                        : ""}
                   </span>
                 </div>
                 {job.error && <p className="form-help">{job.error}</p>}
@@ -387,7 +426,7 @@ export function Discover({
                           `retry:${job.id}`,
                           () =>
                             api.startDownload(job.repo, job.file, job.revision),
-                          "Download resumed"
+                          "Download resumed",
                         )
                       }
                     >
@@ -552,8 +591,10 @@ export function Discover({
           ) : files.length ? (
             <>
               <p className="section-caption">
-                File sizes below are disk sizes. Selecting a file automatically
-                reads its GGUF header to estimate memory at your chosen context.
+                File sizes are disk sizes. Memory guidance updates automatically
+                for all runnable files as their headers are read. Initial badges
+                check weights only; context, recurrent state and runtime buffers
+                are included after inspection.
               </p>
               <div className="file-options">
                 {files.map((file) => {
@@ -562,7 +603,7 @@ export function Discover({
                     system,
                     estimateContext,
                     settings.gpuLayers,
-                    inspected[inspectionKey(repository.id, file)] || null
+                    inspected[inspectionKey(repository.id, file)] || null,
                   );
                   const quant = quantization(file.name);
                   const unavailable =
@@ -597,7 +638,7 @@ export function Discover({
                           focusable
                           className="fit-explanation-trigger"
                         >
-                          <Badge tone={fit.tone}>{inspecting === inspectionKey(repository.id, file) && fit.tone !== "error" ? "Reading header…" : fit.label}</Badge>
+                          <Badge tone={fit.tone}>{fit.label}</Badge>
                         </Tooltip>
                       </div>
                     </label>
@@ -617,8 +658,8 @@ export function Discover({
                         {settings.gpuLayers === "0"
                           ? "CPU only"
                           : settings.gpuLayers === "all"
-                          ? "All GPU layers"
-                          : `GPU layers: ${settings.gpuLayers}`}
+                            ? "All GPU layers"
+                            : `GPU layers: ${settings.gpuLayers}`}
                       </p>
                     </div>
                     <label className="estimate-context">
@@ -646,15 +687,31 @@ export function Discover({
                         </p>
                       ) : (
                         <>
-                          <Button
-                            small
-                            icon="search"
-                            busy={inspecting === selectedKey}
-                            disabled={!native}
-                            onClick={() => setInspectionAttempt((value) => value + 1)}
-                          >
-                            {inspecting === selectedKey ? "Reading header…" : "Retry estimate"}
-                          </Button>
+                          {inspectionError ? (
+                            <Button
+                              small
+                              icon="refresh"
+                              disabled={!native}
+                              onClick={() =>
+                                setInspectionAttempt((value) => value + 1)
+                              }
+                            >
+                              Retry estimate
+                            </Button>
+                          ) : (
+                            <span
+                              className="header-inspection-status"
+                              role="status"
+                            >
+                              {selectedKey && inspecting.has(selectedKey) ? (
+                                <>
+                                  <span className="spinner" /> Reading header…
+                                </>
+                              ) : (
+                                "Header inspection queued…"
+                              )}
+                            </span>
+                          )}
                           <p>
                             Reads a header prefix of up to 32 MiB, without
                             loading the model. Full file verification happens
@@ -692,8 +749,24 @@ export function Discover({
                               {number(estimateContext)} tokens · f16
                             </small>
                           </dt>
-                          <dd>{!selectedMetadata && !inspectionError ? "Reading header…" : memoryBytes(selectedFit.kvCacheBytes)}</dd>
+                          <dd>
+                            {!selectedMetadata && !inspectionError
+                              ? "Reading header…"
+                              : memoryBytes(selectedFit.kvCacheBytes)}
+                          </dd>
                         </div>
+                        {selectedFit.recurrentStateBytes !== null &&
+                          selectedFit.recurrentStateBytes > 0 && (
+                            <div>
+                              <dt>
+                                Recurrent state{" "}
+                                <small>one sequence · f32 · no draft</small>
+                              </dt>
+                              <dd>
+                                {memoryBytes(selectedFit.recurrentStateBytes)}
+                              </dd>
+                            </div>
+                          )}
                         <div>
                           <dt>
                             Working buffers{" "}
@@ -707,14 +780,19 @@ export function Discover({
                           <dt>Estimated working set</dt>
                           <dd>
                             {selectedFit.estimatedBytes === null
-                              ? !selectedMetadata && !inspectionError ? "Reading header…" : "Incomplete"
+                              ? !selectedMetadata && !inspectionError
+                                ? "Reading header…"
+                                : "Incomplete"
                               : memoryBytes(selectedFit.estimatedBytes)}
                           </dd>
                         </div>
                       </dl>
-                      {selectedMetadata && selectedFit.kvCacheBytes === null && (
-                        <p className="form-help">KV cache: {selectedFit.kvCacheReason}</p>
-                      )}
+                      {selectedMetadata &&
+                        selectedFit.kvCacheBytes === null && (
+                          <p className="form-help">
+                            KV cache: {selectedFit.kvCacheReason}
+                          </p>
+                        )}
                       <Badge tone={selectedFit.tone}>{selectedFit.label}</Badge>
                       {selectedFit.ramCapacityBytes !== null && (
                         <div className="memory-capacity">
@@ -741,7 +819,7 @@ export function Discover({
                               <>
                                 {" "}
                                 · {memoryBytes(
-                                  selectedFit.vramAvailableBytes
+                                  selectedFit.vramAvailableBytes,
                                 )}{" "}
                                 VRAM
                               </>
