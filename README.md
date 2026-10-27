@@ -89,8 +89,10 @@ See [validation](docs/VALIDATION.md) for what has actually been tested.
 
 ## Limits
 
-- Pre-login startup uses Linux systemd as the desktop user and requires normal
-  OS administrator authentication. It configures future boot startup without
+- Native Linux service setup needs one OS administrator approval; Start/Stop,
+  app-triggered startup and the before-login switch use its scoped permissions
+  without repeated password prompts. Pre-login startup uses systemd as the
+  desktop user. It configures future boot startup without
   starting or stopping the current runner. Start/Stop control the whole runner;
   Quit stops it and exits. Encrypted disks still need unlocking during boot.
 - The public catalog supports public, ungated repositories; no Hugging Face sign-in

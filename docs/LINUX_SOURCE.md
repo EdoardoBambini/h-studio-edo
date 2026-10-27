@@ -67,16 +67,29 @@ and reload weights.
 
 ## Runner lifecycle and startup before graphical login
 
+On a native Linux installation or persistent source build with systemd, the app
+checks its runner service when it opens. If setup is missing or incomplete, it
+shows **Install runner service** (or **Finish setup**) before other controls.
+Only this explicit installation needs OS administrator approval. It installs the
+service and narrowly scoped controls for your account; it does not start the
+runner or enable boot startup. An existing installation keeps its running and
+boot states when upgraded. Cancelling approval leaves setup available to retry.
+
 **Start runner** starts the app's single managed runner. On Linux, an installed
 systemd unit runs that same process. The desktop controls it through a private,
 same-user Unix socket; it does not launch a second inference engine.
 **Stop runner** terminates the whole headless process, its engine and listeners.
 No idle background controller is left behind. Starting again uses the same
 configured runner, even when its unit is installed but currently stopped.
+Start, Stop, tray actions and **Start the runner with the app** never install or
+rewrite a service and never request administrator approval. If setup is missing,
+automatic startup stops and the app shows setup instead of an implicit prompt.
 
 **Runner before login** is the first Desktop startup option and is off by default.
-It applies immediately after normal administrator authorization and configures
-future OS boot startup only. Changing it does not start or stop the current runner.
+It applies immediately using the permissions established during setup and
+configures future OS boot startup only. It does not request another password or
+start or stop the current runner. Missing permissions require explicit setup
+repair instead of falling back to another administrative installer.
 When enabled, the other desktop startup options are on and locked: open the app at
 login, start in the tray, start the runner with the app, and keep running when the
 window closes. Turning boot startup off leaves those values on and editable.
@@ -91,6 +104,14 @@ configured binary and runtime resources at stable paths. AppImage temporary moun
 are unsuitable for persistent boot startup; use a native package or a stable local
 build. After source changes, use **Stop runner** before rebuilding and **Start
 runner** from the rebuilt app. No separate service restart command is needed.
+
+Portable AppImages without an existing native service and Linux systems without
+systemd keep the integrated desktop runner; no separate service setup is needed.
+Before-login startup requires a native installation or persistent source build
+on Linux with systemd. An AppImage can reuse an already configured native runner,
+but it cannot install or manage that native boot integration from a temporary
+mount. macOS and Windows also currently use the integrated desktop runner and
+support app startup at login, without Linux service setup or Linux privileges.
 
 A LUKS-encrypted system disk must still be unlocked at boot. The service can start
 after that unlock, before the graphical desktop login; it cannot bypass encryption.

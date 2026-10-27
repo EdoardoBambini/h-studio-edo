@@ -38,6 +38,8 @@ import { Connections } from "./Connections";
 import { Sessions } from "./Sessions";
 import { Discover } from "./Discover";
 import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
+import { RunnerSetup } from "./RunnerSetup";
+import { serviceSetupPhase } from "./lib/serviceSetup";
 import "./styles.css";
 type Page =
   | "overview"
@@ -117,6 +119,14 @@ export default function App() {
   >({});
   const [serviceStatus, setServiceStatus] =
     useState<SystemServiceStatus | null>(null);
+  const [serviceStatusChecking, setServiceStatusChecking] = useState(native);
+  const [serviceStatusError, setServiceStatusError] = useState<string | null>(
+    null,
+  );
+  const [serviceInstallError, setServiceInstallError] = useState<string | null>(
+    null,
+  );
+  const [servicePreparing, setServicePreparing] = useState(false);
   const [remoteKey, setRemoteKey] = useState<string | null>(null);
   const notify = useCallback((text: string, error = false) => {
     const id = Date.now() + Math.random();
@@ -143,16 +153,72 @@ export default function App() {
   const refreshServices = useCallback(async () => {
     if (!native) return;
     const request = ++serviceStatusRequest.current;
-    const values = await Promise.allSettled([
-      api.getRemoteAccess(),
-      api.getSystemServiceStatus(),
-      api.getLanAccess(),
+    setServiceStatusChecking(true);
+    await Promise.allSettled([
+      api.getRemoteAccess().then((value) => {
+        if (request === serviceStatusRequest.current) setRemoteStatus(value);
+      }),
+      api
+        .getSystemServiceStatus()
+        .then((value) => {
+          if (request !== serviceStatusRequest.current) return;
+          setServiceStatus(value);
+          setServiceStatusError(null);
+        })
+        .catch((error) => {
+          if (request !== serviceStatusRequest.current) return;
+          setServiceStatus(null);
+          setServiceStatusError(message(error));
+        })
+        .finally(() => {
+          if (request === serviceStatusRequest.current)
+            setServiceStatusChecking(false);
+        }),
+      api.getLanAccess().then((value) => {
+        if (request === serviceStatusRequest.current) setLanStatus(value);
+      }),
     ]);
-    if (request !== serviceStatusRequest.current) return;
-    if (values[0].status === "fulfilled") setRemoteStatus(values[0].value);
-    if (values[1].status === "fulfilled") setServiceStatus(values[1].value);
-    if (values[2].status === "fulfilled") setLanStatus(values[2].value);
   }, [native]);
+  const prepareService = async () => {
+    if (pending.current.has("service")) return;
+    pending.current.add("service");
+    setBusy((value) => ({ ...value, service: true }));
+    setServicePreparing(true);
+    setServiceInstallError(null);
+    // Discard any status request that began before installation.
+    ++serviceStatusRequest.current;
+    setServiceStatusChecking(false);
+    try {
+      const status = await api.prepareRunnerService();
+      if (
+        status.setupRequired &&
+        (!status.installed || !status.controlReady)
+      ) {
+        ++serviceStatusRequest.current;
+        setServiceStatus(status);
+        setServiceStatusError(null);
+        setServiceInstallError(
+          status.reason ||
+            "Setup could not be verified. Try installing the service again.",
+        );
+        return;
+      }
+      // Installation can reconcile startup settings with an existing service.
+      // Read them before exposing controls that could otherwise show old values.
+      const updated = await api.getSettings();
+      adoptSettings(updated, true);
+      ++serviceStatusRequest.current;
+      setServiceStatus(status);
+      setServiceStatusError(null);
+      void refresh();
+    } catch (error) {
+      setServiceInstallError(message(error));
+    } finally {
+      pending.current.delete("service");
+      setBusy((value) => ({ ...value, service: false }));
+      setServicePreparing(false);
+    }
+  };
   const adoptSettings = (
     incoming: Settings,
     reset = false,
@@ -569,6 +635,29 @@ export default function App() {
   const filtered = library.filter((m) =>
     (m.name + " " + m.path).toLowerCase().includes(filter.toLowerCase()),
   );
+  const setupPhase = servicePreparing
+    ? "install"
+    : serviceSetupPhase(
+        native,
+        serviceStatus,
+        serviceStatusChecking,
+        serviceStatusError,
+      );
+  if (setupPhase !== "ready") {
+    return (
+      <RunnerSetup
+        phase={setupPhase}
+        installed={serviceStatus?.installed ?? false}
+        supported={serviceStatus?.supported ?? false}
+        reason={serviceStatus?.reason}
+        error={serviceStatusError || serviceInstallError}
+        busy={!!busy.service}
+        checking={serviceStatusChecking}
+        onInstall={() => void prepareService()}
+        onRetry={() => void refreshServices()}
+      />
+    );
+  }
   return (
     <div className="app">
       <aside className="sidebar">
@@ -1411,7 +1500,7 @@ export default function App() {
                 <Panel title="Desktop startup" icon="sun">
                   <Setting
                     title="Runner before login"
-                    description="Start the runner at boot, before desktop login. This switch applies immediately; it does not start or stop the runner now. Administrator authorization is required, and encrypted disks still need their boot passphrase."
+                    description="Start the runner at boot, before desktop login. This switch applies immediately; it does not start or stop the runner now. Your system asks for approval only when needed. Encrypted disks still need their boot passphrase."
                   >
                     <Switch
                       label="Runner before login"
@@ -1470,6 +1559,12 @@ export default function App() {
                       }}
                     />
                   </Setting>
+                  {native && serviceStatus && !serviceStatus.setupRequired && (
+                    <p className="startup-managed-note">
+                      This platform uses the app’s integrated runner. A separate
+                      system service is not required.
+                    </p>
+                  )}
                   {settings.runnerBeforeLogin && (
                     <p className="startup-managed-note">
                       Runner before login keeps the desktop startup options

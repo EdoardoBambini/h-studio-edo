@@ -974,6 +974,17 @@ async fn system_service_status(
     Ok(service::system_status(&state.data_dir).await)
 }
 #[tauri::command]
+async fn prepare_runner_service(
+    state: State<'_, CoreState>,
+) -> Result<service::SystemServiceStatus, String> {
+    let state = state.inner().clone();
+    let _operation = state.gui_save_gate.lock().await;
+    state
+        .gui_launch_start_pending
+        .store(false, std::sync::atomic::Ordering::Release);
+    service::prepare(state.clone()).await
+}
+#[tauri::command]
 async fn install_system_service(
     app: tauri::AppHandle,
     state: State<'_, CoreState>,
@@ -1008,7 +1019,7 @@ async fn install_system_service(
         .map_err(|e| format!("Could not update login startup: {e}"))?;
     }
     let result = service::install(state.clone(), enabled).await;
-    if result.is_err() && startup_change.is_some() {
+    if let (Err(failure), Some(_)) = (&result, startup_change) {
         // The installer reconciles its complete settings transaction first.
         // Mirror that result in the OS login entry, including uncertain rollback.
         let actual = state.settings_snapshot()?;
@@ -1024,7 +1035,7 @@ async fn install_system_service(
         if let Err(error) = restored {
             return Err(format!(
                 "{}. Login startup could not be restored: {error}",
-                result.unwrap_err()
+                failure
             ));
         }
     }
@@ -1152,6 +1163,7 @@ pub fn run() {
                 });
             }
             let daemon = service::daemon_available(&state.data_dir);
+            let startup_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let owned = startup_state.clone();
                 let result = tauri::async_runtime::spawn_blocking(move || {
@@ -1163,6 +1175,20 @@ pub fn run() {
                     Ok(Err(error)) => startup_state.log("error", error),
                     Err(error) => startup_state.log("error", error.to_string()),
                     _ => {}
+                }
+                let integration = service::system_status(&startup_state.data_dir).await;
+                if integration.setup_required
+                    && (!integration.installed || !integration.control_ready)
+                {
+                    startup_state
+                        .gui_launch_start_pending
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    // An old minimized login entry must not hide first-run setup.
+                    if let Some(window) = startup_handle.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                    return;
                 }
                 if daemon {
                     startup_state
@@ -1248,6 +1274,7 @@ pub fn run() {
             reveal_remote_key,
             rotate_remote_key,
             system_service_status,
+            prepare_runner_service,
             install_system_service
         ]);
     let app = builder

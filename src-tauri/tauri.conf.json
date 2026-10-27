@@ -46,7 +46,9 @@
           "libwebkit2gtk-4.1-0",
           "libayatana-appindicator3-1",
           "librsvg2-2",
-          "libvulkan1"
+          "libvulkan1",
+          "polkitd",
+          "pkexec"
         ]
       }
     },

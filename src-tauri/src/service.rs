@@ -26,6 +26,10 @@ const SERVICE_WARNING: &str = "Keep this app binary, its runtime resources and m
 #[serde(rename_all = "camelCase")]
 pub struct SystemServiceStatus {
     pub supported: bool,
+    /// Whether this platform uses an installed operating-system runner service.
+    pub setup_required: bool,
+    /// Installation includes the scoped controls needed for ordinary operation.
+    pub control_ready: bool,
     pub installed: bool,
     pub enabled: bool,
     pub active: bool,
@@ -72,11 +76,11 @@ pub async fn start(state: CoreState) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         let status = linux::system_status(&state.data_dir).await;
-        if status.installed {
+        if status.setup_required {
+            if !status.installed || !status.control_ready {
+                return Err("Set up the runner service in Llama Deck before starting it. Open the app to complete setup.".into());
+            }
             return linux::runner_action(state, true).await;
-        }
-        if state.settings_snapshot()?.runner_before_login {
-            return Err("The runner's boot configuration is missing. Turn Runner before login off and on in Settings to configure it, then start the runner.".into());
         }
     }
     let owner = state.clone();
@@ -153,7 +157,19 @@ pub async fn system_status(data_dir: &Path) -> SystemServiceStatus {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = data_dir;
-        SystemServiceStatus { supported: false, installed: false, enabled: false, active: false, mode: "desktop".into(), reason: Some("Pre-login startup is available on Linux with systemd and PolicyKit. App startup at login remains available on this platform.".into()) }
+        SystemServiceStatus { supported: false, setup_required: false, control_ready: true, installed: false, enabled: false, active: false, mode: "desktop".into(), reason: Some("The runner is included in this app and needs no separate service installation on this platform. Startup before login is available on Linux; app startup at login remains available here.".into()) }
+    }
+}
+
+/// Prepare only the operating-system integration. This never starts inference.
+pub async fn prepare(state: CoreState) -> Result<SystemServiceStatus, String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::prepare(state).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(system_status(&state.data_dir).await)
     }
 }
 
@@ -1215,7 +1231,7 @@ mod unix {
 mod linux {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     const INSTALLER: &str = include_str!("../scripts/install-system-service.sh");
     fn uid() -> u32 {
         unsafe { libc::geteuid() }
@@ -1232,55 +1248,166 @@ mod linux {
             .map(PathBuf::from)
             .find(|p| p.is_file())
     }
+    fn pkcheck() -> Option<PathBuf> {
+        ["/usr/bin/pkcheck", "/bin/pkcheck"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+    }
     fn unit_name() -> String {
         format!("llama-deck-{}.service", uid())
     }
-    async fn check_unit(operation: &str) -> bool {
-        let Some(binary) = systemctl() else {
+    fn boot_helper() -> PathBuf {
+        PathBuf::from(format!("/usr/local/libexec/llama-deck/boot-{}", uid()))
+    }
+    fn integration_marker() -> String {
+        format!("Llama Deck service integration; UID={}; version=2", uid())
+    }
+    fn managed_file(path: &Path, marker: &str) -> bool {
+        let Ok(metadata) = fs::symlink_metadata(path) else {
             return false;
         };
+        metadata.is_file()
+            && !metadata.file_type().is_symlink()
+            && metadata.uid() == 0
+            && metadata.mode() & 0o022 == 0
+            && metadata.len() <= 128 * 1024
+            && fs::read_to_string(path).is_ok_and(|text| text.contains(marker))
+    }
+    fn integration_ready() -> bool {
+        let marker = integration_marker();
+        [
+            Path::new("/etc/systemd/system").join(unit_name()),
+            boot_helper(),
+            PathBuf::from(format!(
+                "/usr/share/polkit-1/actions/io.llamadeck.service.boot-{}.policy",
+                uid()
+            )),
+        ]
+        .iter()
+        .all(|path| managed_file(path, &marker))
+    }
+    fn authorization_command(
+        binary: &Path,
+        action: &str,
+        verb: Option<&str>,
+    ) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(binary);
+        command.args([
+            "--action-id",
+            action,
+            "--process",
+            &std::process::id().to_string(),
+        ]);
+        if let Some(verb) = verb {
+            command.args(["--detail", "unit", &unit_name(), "--detail", "verb", verb]);
+        } else {
+            command.args(["--detail", "program"]).arg(boot_helper());
+        }
+        command.kill_on_drop(true);
         command
-            .args([operation, "--quiet", &unit_name()])
-            .kill_on_drop(true);
+    }
+    async fn authorized(action: &str, verb: Option<&str>) -> bool {
+        let Some(binary) = pkcheck() else {
+            return false;
+        };
+        let mut command = authorization_command(&binary, action, verb);
+        // No --allow-user-interaction: inspection must never display a prompt.
         tokio::time::timeout(Duration::from_secs(3), command.output())
             .await
             .is_ok_and(|result| result.is_ok_and(|output| output.status.success()))
     }
+    async fn controls_authorized() -> bool {
+        let boot_action = format!("io.llamadeck.service.boot-{}", uid());
+        let (start, stop, boot) = tokio::join!(
+            authorized("org.freedesktop.systemd1.manage-units", Some("start")),
+            authorized("org.freedesktop.systemd1.manage-units", Some("stop")),
+            authorized(&boot_action, None),
+        );
+        start && stop && boot
+    }
+    async fn check_unit(operation: &str) -> Option<bool> {
+        let binary = systemctl()?;
+        let mut command = tokio::process::Command::new(binary);
+        command
+            .args([operation, "--quiet", &unit_name()])
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(3), command.output())
+            .await
+            .ok()?
+            .ok()?;
+        match output.status.code()? {
+            0 => Some(true),
+            1 | 3 | 4 => Some(false),
+            _ => None,
+        }
+    }
     pub(super) async fn system_status(data_dir: &Path) -> SystemServiceStatus {
         let data = data_dir.to_path_buf();
         let details = tokio::task::spawn_blocking(move || {
+            let systemd = Path::new("/run/systemd/system").is_dir();
+            let portable =
+                std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some();
             let supported = uid() != 0
-                && Path::new("/run/systemd/system").is_dir()
+                && systemd
+                && !portable
                 && systemctl().is_some()
-                && pkexec().is_some();
-            let installed = Path::new("/etc/systemd/system").join(unit_name()).is_file();
-            (supported, installed, daemon_available(&data))
+                && pkexec().is_some()
+                && pkcheck().is_some();
+            let installed = managed_file(
+                &Path::new("/etc/systemd/system").join(unit_name()),
+                &format!("# Llama Deck managed service; UID={}", uid()),
+            );
+            (
+                supported,
+                installed,
+                integration_ready(),
+                daemon_available(&data),
+                systemd && (!portable || installed),
+            )
         })
         .await
-        .unwrap_or((false, false, false));
-        let (supported, installed, daemon) = details;
+        .unwrap_or((false, false, false, false, true));
+        let (supported, installed, integration_files, daemon, setup_required) = details;
+        if !setup_required {
+            return SystemServiceStatus {
+                supported: false,
+                setup_required: false,
+                control_ready: true,
+                installed: false,
+                enabled: false,
+                active: false,
+                mode: "desktop".into(),
+                reason: Some("The runner is included in this app and needs no separate service installation in portable mode or without systemd. Use a native package or a persistent source build on Linux with systemd for startup before login.".into()),
+            };
+        }
         let (enabled, active) = if installed {
             tokio::join!(check_unit("is-enabled"), check_unit("is-active"))
         } else {
-            (false, false)
+            (Some(false), Some(false))
         };
+        let control_ready = integration_files
+            && enabled.is_some()
+            && active.is_some()
+            && controls_authorized().await;
         SystemServiceStatus {
             supported,
+            setup_required: true,
+            control_ready,
             installed,
-            enabled,
-            active,
+            enabled: enabled.unwrap_or(false),
+            active: active.unwrap_or(false),
             mode: if daemon { "service" } else { "desktop" }.into(),
             reason: Some(if supported {
                 SERVICE_WARNING.into()
             } else {
-                "Pre-login startup requires Linux running systemd, PolicyKit (pkexec), and a normal user account.".into()
+                "Runner service setup requires Linux with systemd, PolicyKit and a normal user account. Use a native installation or a persistent source build.".into()
             }),
         }
     }
     fn persistent_paths(state: &CoreState) -> Result<(PathBuf, PathBuf), String> {
         if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
-            return Err("Install a native package or build from a persistent source checkout before enabling pre-login startup; temporary AppImage mounts disappear when the app closes".into());
+            return Err("Install a native package or build from a persistent source checkout before setting up the runner service; temporary AppImage mounts disappear when the app closes".into());
         }
         let executable = std::env::current_exe()
             .and_then(fs::canonicalize)
@@ -1320,34 +1447,107 @@ mod linux {
             .map_err(|e| e.to_string())?;
         Ok(helper)
     }
-    pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), String> {
+    pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, String> {
+        let existing = system_status(&state.data_dir).await;
+        if !existing.setup_required {
+            return Ok(existing);
+        }
+        if existing.installed && existing.control_ready {
+            reconcile_boot_settings(&state, &existing).await?;
+            return Ok(existing);
+        }
+        if !existing.supported {
+            return Err(existing
+                .reason
+                .unwrap_or("Runner service setup is unavailable".into()));
+        }
         let owner = state.clone();
-        let helper = tokio::task::spawn_blocking(move || write_helper(&owner))
-            .await
-            .map_err(|error| error.to_string())??;
-        let action = if start { "start" } else { "stop" };
+        let (executable, resources, helper) = tokio::task::spawn_blocking(move || {
+            let (executable, resources) = persistent_paths(&owner)?;
+            let helper = write_helper(&owner)?;
+            Ok::<_, String>((executable, resources, helper))
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        // Only explicit installation can change root-owned integration files.
+        // No authentication path is reachable from Start, Stop or inspection.
         let mut command = tokio::process::Command::new(pkexec().ok_or("PolicyKit is unavailable")?);
         command
             .arg("/usr/bin/bash")
             .arg(helper)
-            .arg(action)
+            .arg("prepare")
             .arg(uid().to_string())
-            .arg(std::env::current_exe().map_err(|error| error.to_string())?)
-            .arg(&state.resources)
+            .arg(executable)
+            .arg(resources)
             .arg(&state.data_dir)
             .kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(180), command.output())
             .await
-            .map_err(|_| {
-                format!("The runner {action} operation or administrator prompt timed out")
-            })?
+            .map_err(|_| "Runner service setup or the operating-system authorization timed out. Check setup again before retrying".to_string())?
+            .map_err(|error| format!("Cannot start runner service setup: {error}"))?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "Runner service setup was not completed: {}",
+                if detail.trim().is_empty() {
+                    "operating-system authorization was cancelled or denied"
+                } else {
+                    detail.trim()
+                }
+            ));
+        }
+        // polkit watches its rules, which can become visible just after the
+        // installer exits. Never ask for a second authorization while waiting.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = system_status(&state.data_dir).await;
+            if status.installed && status.control_ready {
+                reconcile_boot_settings(&state, &status).await?;
+                return Ok(status);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("The runner service was installed, but its controls are not available yet. Check setup again; the runner was not started.".into());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    async fn reconcile_boot_settings(
+        state: &CoreState,
+        status: &SystemServiceStatus,
+    ) -> Result<(), String> {
+        let mut actual = match forward(&state.data_dir, "get_settings", json!({})).await {
+            Some(result) => result?,
+            None => state.settings_snapshot()?,
+        };
+        if actual.runner_before_login != status.enabled {
+            actual.runner_before_login = status.enabled;
+            persist(state, actual).await?;
+        }
+        Ok(())
+    }
+    fn runtime_command(binary: &Path, start: bool) -> tokio::process::Command {
+        let action = if start { "start" } else { "stop" };
+        let mut command = tokio::process::Command::new(binary);
+        command
+            .arg("--no-ask-password")
+            .arg(action)
+            .arg(unit_name())
+            .kill_on_drop(true);
+        command
+    }
+    pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), String> {
+        let action = if start { "start" } else { "stop" };
+        let mut command = runtime_command(&systemctl().ok_or("systemd is unavailable")?, start);
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .map_err(|_| format!("The runner {action} operation timed out"))?
             .map_err(|error| format!("Cannot {action} the runner's system service: {error}"))?;
         if !output.status.success() {
             let detail = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
                 "Could not {action} the runner's system service: {}",
                 if detail.trim().is_empty() {
-                    "administrator authentication was cancelled or denied"
+                    "service control is unavailable; reopen the app to repair runner setup"
                 } else {
                     detail.trim()
                 }
@@ -1424,26 +1624,13 @@ mod linux {
         state: CoreState,
         enabled: bool,
     ) -> Result<SystemServiceStatus, String> {
-        if !system_status(&state.data_dir).await.supported {
+        let status = system_status(&state.data_dir).await;
+        if !status.installed || !status.control_ready {
             return Err(
-                "Pre-login startup requires systemd and PolicyKit (pkexec) on Linux".into(),
+                "Complete runner service setup in the app before changing startup before login"
+                    .into(),
             );
         }
-        let owner = state.clone();
-        let (executable, resources, helper) = tokio::task::spawn_blocking(move || {
-            let (executable, resources) = if enabled {
-                persistent_paths(&owner)?
-            } else {
-                (
-                    std::env::current_exe().map_err(|e| e.to_string())?,
-                    owner.resources.clone(),
-                )
-            };
-            let helper = write_helper(&owner)?;
-            Ok::<_, String>((executable, resources, helper))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
         let previous: crate::settings::Settings =
             match forward(&state.data_dir, "get_settings", json!({})).await {
                 Some(result) => result?,
@@ -1458,28 +1645,21 @@ mod linux {
             configuration.close_to_tray = true;
         }
         persist(&state, configuration).await?;
+        if status.enabled == enabled {
+            return Ok(status);
+        }
         let mut command = tokio::process::Command::new(pkexec().ok_or("PolicyKit is unavailable")?);
         command
-            .arg("/usr/bin/bash")
-            .arg(helper)
+            .arg("--disable-internal-agent")
+            .arg(boot_helper())
             .arg(if enabled { "enable" } else { "disable" })
-            .arg(uid().to_string())
-            .arg(executable)
-            .arg(resources)
-            .arg(&state.data_dir)
             .kill_on_drop(true);
         let output = match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
             Ok(Ok(output)) => output,
             error => {
                 let (uncertain, message) = match error {
-                    Ok(Err(error)) => (
-                        false,
-                        format!("Cannot start the authenticated service installer: {error}"),
-                    ),
-                    _ => (
-                        true,
-                        "The administrator prompt or service installer timed out".into(),
-                    ),
+                    Ok(Err(error)) => (false, format!("Cannot change runner startup: {error}")),
+                    _ => (true, "Changing runner startup timed out".into()),
                 };
                 return Err(installation_failed(&state, previous, uncertain, message).await);
             }
@@ -1489,7 +1669,7 @@ mod linux {
             let message = format!(
                 "System service configuration was not completed: {}",
                 if detail.trim().is_empty() {
-                    "administrator authentication was cancelled or denied"
+                    "the installed startup control is unavailable; check runner service setup"
                 } else {
                     detail.trim()
                 }
@@ -1508,6 +1688,63 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn ordinary_runtime_controls_cannot_install_or_prompt() {
+            for (start, action) in [(true, "start"), (false, "stop")] {
+                let command = runtime_command(Path::new("/usr/bin/systemctl"), start);
+                let command = command.as_std();
+                assert_eq!(command.get_program(), "/usr/bin/systemctl");
+                let arguments: Vec<_> = command
+                    .get_args()
+                    .map(|arg| arg.to_str().unwrap())
+                    .collect();
+                assert_eq!(arguments, ["--no-ask-password", action, &unit_name()]);
+            }
+        }
+
+        #[test]
+        fn readiness_probes_are_noninteractive_and_match_the_installed_permissions() {
+            let command = authorization_command(
+                Path::new("/usr/bin/pkcheck"),
+                "org.freedesktop.systemd1.manage-units",
+                Some("start"),
+            );
+            let arguments: Vec<_> = command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect();
+            assert_eq!(
+                arguments,
+                [
+                    "--action-id",
+                    "org.freedesktop.systemd1.manage-units",
+                    "--process",
+                    &std::process::id().to_string(),
+                    "--detail",
+                    "unit",
+                    &unit_name(),
+                    "--detail",
+                    "verb",
+                    "start"
+                ]
+            );
+            let command = authorization_command(
+                Path::new("/usr/bin/pkcheck"),
+                &format!("io.llamadeck.service.boot-{}", uid()),
+                None,
+            );
+            let arguments: Vec<_> = command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect();
+            assert_eq!(
+                &arguments[4..],
+                ["--detail", "program", boot_helper().to_str().unwrap()]
+            );
+        }
 
         #[test]
         fn failed_boot_configuration_restores_the_complete_previous_settings() {

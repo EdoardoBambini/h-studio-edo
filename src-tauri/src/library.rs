@@ -186,7 +186,7 @@ pub fn scan(settings: &Settings) -> ScanResult {
             });
         }
     }
-    models.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    models.sort_by_key(|model| model.name.to_lowercase());
     ScanResult { models, warnings }
 }
 

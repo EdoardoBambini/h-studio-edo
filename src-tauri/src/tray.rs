@@ -183,28 +183,38 @@ pub(crate) fn install(app: &tauri::App, state: CoreState) -> Result<(), String> 
     let tray = builder.build(app).map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn(async move {
         let mut previous = None;
+        let mut setup_needed = false;
+        let mut next_setup_check = tokio::time::Instant::now();
         loop {
             if state.gui_exit_state.load(Ordering::Acquire) == 2 {
                 break;
+            }
+            if tokio::time::Instant::now() >= next_setup_check {
+                let integration = service::system_status(&state.data_dir).await;
+                setup_needed = integration.setup_required
+                    && (!integration.installed || !integration.control_ready);
+                next_setup_check = tokio::time::Instant::now() + Duration::from_secs(5);
             }
             let current = status(&state).await;
             // Do not paint a stale async health result over a newly requested action.
             let current = pending_status(&state).unwrap_or(current);
             menu_active.store(current.active, Ordering::Release);
             if previous != Some(current) {
-                let (label, enabled) = current.menu();
-                let _ = runner.set_text(label);
-                let _ = runner.set_enabled(enabled);
                 let _ = tray.set_tooltip(Some(current.tooltip()));
                 if let Some(base) = &base {
                     let _ = tray.set_icon(Some(badged_icon(base, current)));
                 }
                 previous = Some(current);
-            } else {
-                // A click can temporarily disable the item even if a request
-                // fails before the runner changes state.
-                let _ = runner.set_enabled(current.menu().1);
             }
+            // Setup never runs implicitly from a tray click. An existing active
+            // runner remains stoppable while an older integration needs updating.
+            let (label, enabled) = if setup_needed && !current.active {
+                ("Set up runner in app", false)
+            } else {
+                current.menu()
+            };
+            let _ = runner.set_text(label);
+            let _ = runner.set_enabled(enabled);
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });

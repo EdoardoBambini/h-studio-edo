@@ -128,7 +128,9 @@ export interface ModelMemoryMetadata {
 }
 export interface SystemServiceStatus {
   supported: boolean;
+  setupRequired: boolean;
   installed: boolean;
+  controlReady: boolean;
   enabled: boolean;
   active: boolean;
   mode: "desktop" | "service";

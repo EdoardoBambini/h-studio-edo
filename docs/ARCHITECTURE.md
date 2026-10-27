@@ -78,6 +78,23 @@ service diagnostic mode is not a separate running state or a reason to block Sta
 Closing to the tray hides the GUI, while **Quit Llama Deck** stops the runner and
 exits. See [Linux setup](LINUX_SOURCE.md).
 
+Native Linux/systemd setup is an explicit first-run operation. A privileged
+installer writes a root-owned unit, a fixed boot-only helper and scoped PolicyKit
+rules. Start/Stop invoke noninteractive systemctl against only the account's unit;
+they never invoke the installer or write system files. The boot helper permits
+only enable/disable of that fixed unit, checks the requesting account, and has a
+custom action with default denial. No permission is granted to generic shells,
+unit-file management, other services, restart or property changes. The runner
+itself always runs as the normal user. Permission inspection is bounded and
+noninteractive, including when the PolicyKit rules directory is not user-readable.
+
+The setup requirement is platform-specific. macOS, Windows, Linux without systemd
+and portable AppImages without an existing native unit retain the integrated
+desktop runner. They do not need Linux installation or PolicyKit. Before-login
+system service integration remains native Linux-only; desktop login startup is
+separate. A missing native service blocks desktop, tray and automatic Start until
+the user explicitly completes setup, rather than starting a second runner.
+
 The tray's runner action uses that same control path. Its label changes between
 Start, Starting, Stop and Stopping, and transitions disable the action. An icon
 badge is green when ready, amber during transitions and red for an active error;

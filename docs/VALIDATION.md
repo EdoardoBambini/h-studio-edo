@@ -105,6 +105,23 @@ Source builds, public certificate copies, diagnostic notes and screenshots remai
 
 ## Platform and deployment limits
 
+The explicit service-setup iteration was checked with 43 frontend tests, 46 Rust
+tests on macOS and 50 Rust tests on Linux (four opt-in tests skipped on each),
+plus 77 sandboxed installer/helper scenario executions. The sandbox executes the
+generated PolicyKit rule against owner/foreign-user, other-unit and unsupported
+verb/action cases; verifies default denial, repeated setup, migration, partial
+failure rollback, boot toggles preserving runtime/file state, and recreation of
+the private lock directory after a simulated reboot. Command tests verify that
+runtime controls cannot prompt or invoke an installer and that permission probes
+include the same scoped details as the installed rules.
+
+Browser fixtures verify the actual app's setup/checking/error screens, cancelled
+and retried installation, pending-state locks, integrated-platform bypass, no
+implicit Start or boot enablement, and narrow layouts. Linux Rust checks use a
+separate staging tree; no service was installed or OS startup changed during this
+iteration. Live PolicyKit approval and a complete install/reboot cycle still need
+testing through the app on a real desktop.
+
 The systemd installer has shell syntax checks and is compiled only on Linux;
 macOS headless tests do not establish that Linux installation, polkit prompts,
 boot ordering or router forwarding work. The CI matrix compiles and

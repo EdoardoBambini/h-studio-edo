@@ -1,28 +1,25 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
-# Called through pkexec by the desktop application. The runner always uses the
-# requesting normal account; no model or application binary runs as root.
-if [[ $# -ne 5 ]]; then
-  echo 'Expected enable|disable|start|stop, numeric UID, executable, resources and data directory.' >&2
+# Installation is the only administrative operation. Runtime controls use
+# systemd's scoped PolicyKit permission; the installed helper handles boot only.
+if [[ $# -ne 5 || $1 != prepare ]]; then
+  echo 'Expected prepare, numeric UID, executable, resources and data directory.' >&2
   exit 2
 fi
-mode=$1
 target_uid=$2
 executable=$3
 resources=$4
 data_directory=$5
-if [[ $(id -u) -ne 0 || ! $target_uid =~ ^[0-9]+$ || $target_uid == 0 ]]; then
+if [[ $(id -u) -ne 0 || ! $target_uid =~ ^[1-9][0-9]*$ ]]; then
   echo 'A non-root user and an authenticated administrator are required.' >&2
   exit 2
 fi
 requesting_uid=${PKEXEC_UID:-${SUDO_UID:-}}
-if [[ -z $requesting_uid || $requesting_uid != "$target_uid" ]]; then
+if [[ $requesting_uid != "$target_uid" ]]; then
   echo 'The service account must match the authenticated requesting user.' >&2
-  exit 2
-fi
-if [[ $mode != enable && $mode != disable && $mode != start && $mode != stop ]]; then
-  echo 'Invalid service operation.' >&2
   exit 2
 fi
 for value in "$executable" "$resources" "$data_directory"; do
@@ -33,131 +30,179 @@ for value in "$executable" "$resources" "$data_directory"; do
 done
 passwd_entry=$(getent passwd "$target_uid")
 IFS=: read -r username ignored passwd_uid primary_gid ignored home_directory ignored <<< "$passwd_entry"
-if [[ $passwd_uid != "$target_uid" || -z $username || $home_directory != /* ]]; then
-  echo 'The requesting user does not have a valid local account.' >&2
+if [[ $passwd_uid != "$target_uid" || ! $username =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$ || $home_directory != /* || $home_directory == *$'\n'* || $home_directory == *$'\r'* ]]; then
+  echo 'The requesting user does not have a supported local account.' >&2
   exit 2
 fi
 unit_name="llama-deck-${target_uid}.service"
 unit_path="/etc/systemd/system/${unit_name}"
+boot_path="/usr/local/libexec/llama-deck/boot-${target_uid}"
+policy_path="/usr/share/polkit-1/actions/io.llamadeck.service.boot-${target_uid}.policy"
+rule_path="/etc/polkit-1/rules.d/49-llama-deck-${target_uid}.rules"
 managed_marker="# Llama Deck managed service; UID=$target_uid"
+integration_marker="# Llama Deck service integration; UID=$target_uid; version=2"
 lock_directory=/run/llama-deck
-if [[ -L $lock_directory || ( -e $lock_directory && ! -d $lock_directory ) ]]; then
-  echo 'The administrator service lock directory is invalid.' >&2
-  exit 2
-fi
-install -d -o root -g root -m 0700 -- "$lock_directory"
-if [[ $(stat -c %u -- "$lock_directory") != 0 ]]; then
-  echo 'The service lock directory must be owned by root.' >&2
-  exit 2
-fi
-exec 9>"$lock_directory/install-${target_uid}.lock"
-flock -n 9 || { echo 'Another Llama Deck service installation is in progress.' >&2; exit 2; }
 
-managed_unit() {
-  local marker=
-  [[ -f $unit_path && ! -L $unit_path ]] || return 1
-  [[ $(stat -c %u -- "$unit_path") == 0 ]] || return 1
-  IFS= read -r marker < "$unit_path" || true
-  [[ $marker == "$managed_marker" ]]
-}
-if [[ -e $unit_path || -L $unit_path ]]; then
-  if ! managed_unit; then
-    echo 'The existing unit is not a regular root-owned Llama Deck unit; it will not be replaced.' >&2
-    exit 2
+secure_directory() {
+  local directory=$1 parent owner permissions
+  if [[ -L $directory || ( -e $directory && ! -d $directory ) ]]; then
+    echo "Unsafe service integration directory: $directory" >&2; return 1
   fi
+  if [[ ! -d $directory ]]; then
+    parent=${directory%/*}
+    [[ -n $parent ]] || parent=/
+    secure_directory "$parent" || return 1
+    install -d -o root -g root -m 0755 -- "$directory"
+  fi
+  owner=$(stat -c %u -- "$directory")
+  permissions=$(stat -c %a -- "$directory")
+  [[ $owner == 0 && $permissions =~ ^[0-7]{3,4}$ ]] && (( (8#$permissions & 022) == 0 )) || {
+    echo "Service integration directory must be root-owned and not writable by other users: $directory" >&2; return 1;
+  }
+}
+# Check ancestors too: a safe final directory inside a writable parent is not
+# sufficient for an executable or policy later trusted by the system.
+secure_tree() {
+  local directory=$1 parent
+  if [[ $directory != / ]]; then
+    parent=${directory%/*}; [[ -n $parent ]] || parent=/
+    secure_tree "$parent" || return 1
+  fi
+  secure_directory "$directory"
+}
+secure_tree "${unit_path%/*}"
+secure_tree "${boot_path%/*}"
+secure_tree "${policy_path%/*}"
+secure_tree "${rule_path%/*}"
+secure_tree "${lock_directory%/*}"
+if [[ -L $lock_directory || ( -e $lock_directory && ! -d $lock_directory ) ]]; then
+  echo 'The administrator service lock directory is invalid.' >&2; exit 2
 fi
-# Bound all systemd calls, including rollback. The service itself has a shorter
-# shutdown limit, so a stalled system manager cannot hang the privilege helper.
+if [[ -e $lock_directory ]]; then secure_directory "$lock_directory"; fi
+install -d -o root -g root -m 0700 -- "$lock_directory"
+exec 9>"$lock_directory/install-${target_uid}.lock"
+flock -n 9 || { echo 'Another Llama Deck service operation is in progress.' >&2; exit 2; }
+
+secure_file() {
+  local path=$1 marker=$2 owner permissions
+  [[ -f $path && ! -L $path ]] || return 1
+  owner=$(stat -c %u -- "$path")
+  permissions=$(stat -c %a -- "$path")
+  [[ $owner == 0 && $permissions =~ ^[0-7]{3,4}$ ]] && (( (8#$permissions & 022) == 0 )) || return 1
+  # Match a whole marker line, including XML comment decoration for .policy.
+  local line
+  while IFS= read -r line; do
+    [[ $line == "$marker" || $line == "<!-- $marker -->" ]] && return 0
+  done < "$path"
+  return 1
+}
+paths=("$unit_path" "$boot_path" "$policy_path" "$rule_path")
+markers=("$managed_marker" "$integration_marker" "$integration_marker" "// $integration_marker")
+for index in "${!paths[@]}"; do
+  path=${paths[$index]}
+  if [[ -e $path || -L $path ]]; then
+    if ! secure_file "$path" "${markers[$index]}"; then
+      echo "An existing integration file is not a regular root-owned Llama Deck file: $path" >&2; exit 2
+    fi
+  fi
+done
 systemctl_safe() {
-  timeout --signal=TERM --kill-after=5s 45s systemctl "$@"
+  /usr/bin/timeout --signal=TERM --kill-after=5s 45s /usr/bin/systemctl "$@"
 }
 enabled_state() {
   local state= status=0
   state=$(systemctl_safe is-enabled "$unit_name" 2>/dev/null) || status=$?
-  case "$status" in
-    0|1|3|4) printf '%s' "$state" ;;
-    *) echo 'Unable to read the managed service startup state.' >&2; return 1 ;;
-  esac
+  case "$status" in 0|1|3|4) printf '%s' "$state" ;; *) echo 'Unable to read service startup state.' >&2; return 1 ;; esac
 }
 active_state() {
   local status=0
   systemctl_safe is-active --quiet "$unit_name" || status=$?
-  case "$status" in
-    0) printf true ;;
-    3|4) printf false ;;
-    *) echo 'Unable to read the managed service runtime state.' >&2; return 1 ;;
-  esac
+  case "$status" in 0) printf true ;; 3|4) printf false ;; *) echo 'Unable to read service runtime state.' >&2; return 1 ;; esac
 }
 systemctl_safe show --property=Version --value >/dev/null
 fragment=$(systemctl_safe show --property=FragmentPath --value "$unit_name")
 if [[ -n $fragment && $fragment != "$unit_path" ]]; then
-  echo 'A unit with this name is provided by another location; it will not be changed.' >&2
-  exit 2
+  echo 'A unit with this name is provided by another location.' >&2; exit 2
 fi
 before_enabled=$(enabled_state)
-case "$before_enabled" in
-  enabled|enabled-runtime|disabled|static|indirect|not-found|'') ;;
-  *) echo "Unsupported existing unit state: $before_enabled; no changes were made." >&2; exit 2 ;;
-esac
+case "$before_enabled" in enabled|enabled-runtime|disabled|not-found|'') ;; *) echo "Unsupported service state: $before_enabled" >&2; exit 2 ;; esac
 before_active=$(active_state)
-before_unit=false
-if [[ -f $unit_path ]]; then before_unit=true; fi
-if [[ $before_unit == false && ( $before_active == true || $before_enabled == enabled* ) ]]; then
-  echo 'An active or enabled unit has no managed unit file; repair that unit before changing it.' >&2
-  exit 2
+if [[ ! -f $unit_path && ( $before_active == true || $before_enabled == enabled* ) ]]; then
+  echo 'An active or enabled unit has no managed unit file.' >&2; exit 2
 fi
-if [[ ( $mode == disable || $mode == stop ) && $before_unit == false ]]; then exit 0; fi
-
+executable=$(realpath -e -- "$executable")
+resources=$(realpath -e -- "$resources")
+data_directory=$(realpath -e -- "$data_directory")
+for value in "$executable" "$resources" "$data_directory"; do
+  if [[ $value == *$'\n'* || $value == *$'\r'* ]]; then echo 'Resolved service paths must not contain line breaks.' >&2; exit 2; fi
+  case "$value" in /tmp/*|/var/tmp/*|/run/*|*/.mount_*/*)
+    echo 'Use a native installation or a persistent source checkout; temporary AppImage paths cannot run as a service.' >&2; exit 2 ;;
+  esac
+done
+if [[ ! -f $executable || ! -x $executable || ! -d $resources || ! -d $data_directory || $(stat -c %u -- "$data_directory") != "$target_uid" ]]; then
+  echo 'The app executable/resources must remain available and its data directory must belong to the requesting user.' >&2; exit 2
+fi
+unit_word() {
+  local escaped=$1
+  escaped=${escaped//\\/\\\\}
+  escaped=${escaped//\"/\\\"}
+  escaped=${escaped//%/%%}
+  if [[ ${2:-path} == exec ]]; then escaped=${escaped//\$/\$\$}; fi
+  printf '"%s"' "$escaped"
+}
 transaction=$(mktemp -d /etc/systemd/system/.llama-deck-change.XXXXXX)
 mutating=false
-rollback() {
-  local failed=false load_state=
-  echo 'Service configuration failed; restoring its previous unit and startup state.' >&2
-  if [[ -e $unit_path || -L $unit_path ]]; then
-    if ! managed_unit; then
-      echo 'The unit changed outside this transaction; refusing to overwrite it during rollback.' >&2
-      return 1
-    fi
+before_exists=()
+changed=()
+staged=()
+for index in "${!paths[@]}"; do
+  before_exists[$index]=false; changed[$index]=false
+  if [[ -f ${paths[$index]} ]]; then
+    before_exists[$index]=true
   fi
-  if load_state=$(systemctl_safe show --property=LoadState --value "$unit_name"); then
-    if [[ $load_state != not-found && -n $load_state ]]; then
-      systemctl_safe stop "$unit_name" || failed=true
-    fi
-  else failed=true
-  fi
-  if [[ -f $unit_path ]]; then systemctl_safe disable "$unit_name" || failed=true; fi
-  if [[ $before_unit == true ]]; then
-    if cp -p -- "$transaction/previous.service" "$transaction/restored.service"; then
-      mv -f -- "$transaction/restored.service" "$unit_path" || failed=true
-    else failed=true
-    fi
-  elif [[ -e $unit_path || -L $unit_path ]]; then
-    if managed_unit; then rm -f -- "$unit_path" || failed=true; else failed=true; fi
-  fi
-  systemctl_safe daemon-reload || failed=true
+done
+restore_enabled() {
   case "$before_enabled" in
-    enabled) systemctl_safe enable "$unit_name" || failed=true ;;
-    enabled-runtime) systemctl_safe enable --runtime "$unit_name" || failed=true ;;
+    enabled) systemctl_safe enable "$unit_name" ;;
+    enabled-runtime) systemctl_safe enable --runtime "$unit_name" ;;
+    *) if [[ -f $unit_path ]]; then systemctl_safe disable "$unit_name"; fi ;;
   esac
-  if [[ $before_active == true ]]; then
-    systemctl_safe start "$unit_name" || failed=true
-  fi
-  local restored_active=
-  if restored_active=$(active_state); then
-    [[ $restored_active == "$before_active" ]] || failed=true
-  else failed=true
-  fi
-  if [[ $before_unit == true ]]; then
-    cmp -s -- "$transaction/previous.service" "$unit_path" || failed=true
-  elif [[ -e $unit_path || -L $unit_path ]]; then failed=true
-  fi
-  local restored_enabled=
+}
+rollback() {
+  local failed=false index path temporary
+  echo 'Service installation failed; restoring the previous installation.' >&2
+  for (( index=${#paths[@]}-1; index>=0; index-- )); do
+    [[ ${changed[$index]} == true ]] || continue
+    path=${paths[$index]}
+    if [[ -e $path || -L $path ]]; then
+      if ! secure_file "$path" "${markers[$index]}"; then
+        echo "Integration file changed outside this operation: $path" >&2; failed=true; continue
+      fi
+    fi
+    if [[ ${before_exists[$index]} == true ]]; then
+      temporary="$path.llama-deck-restore-$$"
+      staged+=("$temporary")
+      cp -p -- "$transaction/previous.$index" "$temporary" && mv -f -- "$temporary" "$path" || failed=true
+    else
+      rm -f -- "$path" || failed=true
+    fi
+  done
+  systemctl_safe daemon-reload || failed=true
+  restore_enabled || failed=true
+  local restored_enabled= restored_active=
   restored_enabled=$(enabled_state) || failed=true
+  restored_active=$(active_state) || failed=true
   if [[ $before_enabled == not-found || -z $before_enabled ]]; then
     [[ $restored_enabled == not-found || -z $restored_enabled ]] || failed=true
-  else
-    [[ $restored_enabled == "$before_enabled" ]] || failed=true
+  else [[ $restored_enabled == "$before_enabled" ]] || failed=true
   fi
+  [[ $restored_active == "$before_active" ]] || failed=true
+  for index in "${!paths[@]}"; do
+    if [[ ${before_exists[$index]} == true ]]; then
+      cmp -s -- "$transaction/previous.$index" "${paths[$index]}" || failed=true
+    elif [[ -e ${paths[$index]} || -L ${paths[$index]} ]]; then failed=true
+    fi
+  done
   [[ $failed == false ]]
 }
 finish() {
@@ -165,106 +210,37 @@ finish() {
   trap - EXIT HUP INT TERM
   set +e
   if [[ $status -ne 0 && $mutating == true ]]; then
-    if rollback; then
-      status=1
-    else
-      echo 'Rollback incomplete. The app must refresh the managed service state before another operation.' >&2
-      status=75
-    fi
+    if rollback; then status=1; else echo 'Rollback incomplete; refresh the service installation before another operation.' >&2; status=75; fi
   fi
-  rm -rf -- "$transaction"
+  for path in "${staged[@]-}"; do if [[ -n $path ]]; then rm -f -- "$path"; fi; done
+  if [[ $status == 75 ]]; then
+    echo "Recovery files retained at $transaction" >&2
+  else
+    rm -rf -- "$transaction"
+  fi
   exit "$status"
 }
 trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-if [[ $before_unit == true ]]; then cp -p -- "$unit_path" "$transaction/previous.service"; fi
-if [[ $mode == disable ]]; then
-  mutating=true
-  systemctl_safe disable "$unit_name"
-  after_enabled=$(enabled_state)
-  case "$after_enabled" in
-    disabled|static|indirect) ;;
-    *) echo 'The service remains enabled after disabling it.' >&2; exit 1 ;;
-  esac
-  after_active=$(active_state)
-  if [[ $after_active != "$before_active" ]]; then
-    echo 'Changing boot startup unexpectedly changed the running service.' >&2
-    exit 1
-  fi
-  exit 0
-fi
-if [[ $mode == stop ]]; then
-  mutating=true
-  systemctl_safe stop "$unit_name"
-  after_active=$(active_state)
-  if [[ $after_active == true ]]; then
-    echo 'The service remains active after stopping it.' >&2
-    exit 1
-  fi
-  after_enabled=$(enabled_state)
-  if [[ $after_enabled != "$before_enabled" ]]; then
-    echo 'Stopping the service unexpectedly changed its boot startup.' >&2
-    exit 1
-  fi
-  exit 0
-fi
-executable=$(realpath -e -- "$executable")
-resources=$(realpath -e -- "$resources")
-data_directory=$(realpath -e -- "$data_directory")
-for value in "$executable" "$resources" "$data_directory"; do
-  if [[ $value == *$'\n'* || $value == *$'\r'* ]]; then
-    echo 'Resolved service paths must not contain line breaks.' >&2
-    exit 2
-  fi
-  case "$value" in
-    /tmp/*|/var/tmp/*|/run/*|*/.mount_*/*)
-      echo 'Use a native installation or a persistent source checkout; temporary AppImage paths cannot start at boot.' >&2
-      exit 2 ;;
-  esac
+for index in "${!paths[@]}"; do
+  if [[ ${before_exists[$index]} == true ]]; then cp -p -- "${paths[$index]}" "$transaction/previous.$index"; fi
 done
-if [[ ! -f $executable || ! -x $executable || ! -d $resources || ! -d $data_directory ]]; then
-  echo 'The app executable, resource directory and data directory must remain available at boot.' >&2
-  exit 2
-fi
-if [[ $(stat -c %u -- "$data_directory") != "$target_uid" ]]; then
-  echo 'The application data directory must belong to the requesting user.' >&2
-  exit 2
-fi
-# Quote a single systemd word. Percent specifiers and dollar substitution are
-# escaped as well as quotes/backslashes; paths are never interpreted by a shell.
-unit_word() {
-  local escaped=$1
-  escaped=${escaped//\\/\\\\}
-  escaped=${escaped//\"/\\\"}
-  escaped=${escaped//%/%%}
-  if [[ ${2:-path} == exec ]]; then
-    escaped=${escaped//\$/\$\$}
-  fi
-  printf '"%s"' "$escaped"
-}
-quoted_executable=$(unit_word "$executable" exec)
-quoted_resources=$(unit_word "$resources" exec)
-quoted_data=$(unit_word "$data_directory" exec)
-mount_executable=$(unit_word "$executable")
-mount_resources=$(unit_word "$resources")
-mount_data=$(unit_word "$data_directory")
-quoted_home=$(unit_word "HOME=$home_directory")
-temporary="$transaction/new.service"
-cat > "$temporary" <<UNIT
+cat > "$transaction/new.0" <<UNIT
 $managed_marker
+$integration_marker
 [Unit]
 Description=Llama Deck model runner for $username
 After=network-online.target
 Wants=network-online.target
-RequiresMountsFor=$mount_executable $mount_resources $mount_data
+RequiresMountsFor=$(unit_word "$executable") $(unit_word "$resources") $(unit_word "$data_directory")
 
 [Service]
 Type=simple
 User=$target_uid
-Environment=$quoted_home
-ExecStart=$quoted_executable --headless --data-dir $quoted_data --resources $quoted_resources
+Environment=$(unit_word "HOME=$home_directory")
+ExecStart=$(unit_word "$executable" exec) --headless --data-dir $(unit_word "$data_directory" exec) --resources $(unit_word "$resources" exec)
 Restart=on-failure
 RestartSec=3
 TimeoutStartSec=30
@@ -278,35 +254,143 @@ ProtectSystem=full
 [Install]
 WantedBy=multi-user.target
 UNIT
-# Stage a complete root-owned file before the atomic replacement. Ordinary
-# mutation failures are returned only after a successful rollback; exit 75 means
-# rollback was incomplete and the desktop must retain service ownership.
-install -o root -g root -m 0644 -- "$temporary" "$transaction/staged.service"
-mutating=true
-mv -f -- "$transaction/staged.service" "$unit_path"
-systemctl_safe daemon-reload
-if [[ $mode == enable ]]; then
-  systemctl_safe enable "$unit_name"
-  systemctl_safe is-enabled --quiet "$unit_name"
-  after_active=$(active_state)
-  if [[ $after_active != "$before_active" ]]; then
-    echo 'Changing boot startup unexpectedly changed the running service.' >&2
-    exit 1
-  fi
-else
-  # Starting the runner never changes whether it starts at boot. This also
-  # creates a first-use unit for users who have not enabled pre-login startup.
-  systemctl_safe start "$unit_name"
-  after_active=$(active_state)
-  if [[ $after_active != true ]]; then
-    echo 'The service exited before startup completed.' >&2
-    exit 1
-  fi
-  after_enabled=$(enabled_state)
-  expected_enabled=$before_enabled
-  if [[ $before_unit == false ]]; then expected_enabled=disabled; fi
-  if [[ $after_enabled != "$expected_enabled" ]]; then
-    echo 'Starting the service unexpectedly changed its boot startup.' >&2
-    exit 1
-  fi
+cat > "$transaction/new.1" <<'BOOT'
+#!/bin/bash
+# Llama Deck service integration; UID=@UID@; version=2
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+if [[ $# -ne 1 || ( $1 != enable && $1 != disable ) || $(id -u) != 0 || ${PKEXEC_UID:-} != @UID@ ]]; then
+  echo 'Only this Llama Deck account may change its runner startup.' >&2; exit 2
 fi
+unit_name=llama-deck-@UID@.service
+unit_path=/etc/systemd/system/llama-deck-@UID@.service
+helper_path=/usr/local/libexec/llama-deck/boot-@UID@
+lock_directory=/run/llama-deck
+secure() {
+  local path=$1 owner permissions
+  [[ ! -L $path ]] || return 1
+  owner=$(stat -c %u -- "$path")
+  permissions=$(stat -c %a -- "$path")
+  [[ $owner == 0 && $permissions =~ ^[0-7]{3,4}$ ]] && (( (8#$permissions & 022) == 0 ))
+}
+secure_tree() {
+  local directory=$1 parent
+  [[ -d $directory ]] && secure "$directory" || return 1
+  if [[ $directory != / ]]; then
+    parent=${directory%/*}; [[ -n $parent ]] || parent=/
+    secure_tree "$parent" || return 1
+  fi
+}
+secure_tree "${unit_path%/*}" && secure_tree "${helper_path%/*}" && secure_tree "${lock_directory%/*}" &&
+  [[ -f $helper_path && -x $helper_path ]] && secure "$helper_path" && [[ -f $unit_path ]] && secure "$unit_path" || {
+  echo 'The Llama Deck service installation must be repaired.' >&2; exit 2;
+}
+# /run is cleared at boot. Recreate only this fixed private lock directory.
+if [[ ! -e $lock_directory && ! -L $lock_directory ]]; then
+  install -d -o root -g root -m 0700 -- "$lock_directory"
+fi
+secure_tree "$lock_directory" || { echo 'Unsafe runner lock directory.' >&2; exit 2; }
+IFS= read -r marker < "$unit_path" || true
+[[ $marker == '# Llama Deck managed service; UID=@UID@' ]] || { echo 'Unexpected runner unit.' >&2; exit 2; }
+exec 9>"$lock_directory/install-@UID@.lock"
+flock -n 9 || { echo 'Another Llama Deck service operation is in progress.' >&2; exit 2; }
+systemctl_safe() { /usr/bin/timeout --signal=TERM --kill-after=5s 45s /usr/bin/systemctl "$@"; }
+enabled_state() {
+  local state= status=0
+  state=$(systemctl_safe is-enabled "$unit_name" 2>/dev/null) || status=$?
+  case "$status" in 0|1|3|4) printf '%s' "$state" ;; *) return 1 ;; esac
+}
+active_state() {
+  local status=0
+  systemctl_safe is-active --quiet "$unit_name" || status=$?
+  case "$status" in 0) printf true ;; 3|4) printf false ;; *) return 1 ;; esac
+}
+fragment=$(systemctl_safe show --property=FragmentPath --value "$unit_name")
+[[ $fragment == "$unit_path" ]] || { echo 'Unexpected runner unit location.' >&2; exit 2; }
+before_enabled=$(enabled_state)
+case "$before_enabled" in enabled|enabled-runtime|disabled) ;; *) echo 'Unsupported runner startup state.' >&2; exit 2 ;; esac
+before_active=$(active_state)
+mutating=false
+finish() {
+  local status=$? restored_enabled= restored_active= failed=false
+  trap - EXIT HUP INT TERM
+  set +e
+  if [[ $status -ne 0 && $mutating == true ]]; then
+    case "$before_enabled" in
+      enabled) systemctl_safe enable "$unit_name" || failed=true ;;
+      enabled-runtime) systemctl_safe enable --runtime "$unit_name" || failed=true ;;
+      disabled) systemctl_safe disable "$unit_name" || failed=true ;;
+    esac
+    restored_enabled=$(enabled_state) || failed=true
+    restored_active=$(active_state) || failed=true
+    [[ $restored_enabled == "$before_enabled" && $restored_active == "$before_active" ]] || failed=true
+    if [[ $failed == true ]]; then echo 'Startup rollback incomplete; refresh the runner state.' >&2; status=75; else status=1; fi
+  fi
+  exit "$status"
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [[ ( $1 == enable && $before_enabled == enabled ) || ( $1 == disable && $before_enabled == disabled ) ]]; then exit 0; fi
+mutating=true
+if [[ $1 == disable && $before_enabled == enabled-runtime ]]; then systemctl_safe disable --runtime "$unit_name"; fi
+systemctl_safe "$1" "$unit_name"
+after_enabled=$(enabled_state)
+if [[ $1 == enable ]]; then [[ $after_enabled == enabled ]]; else [[ $after_enabled == disabled ]]; fi
+[[ $(active_state) == "$before_active" ]] || { echo 'Startup configuration unexpectedly changed runner activity.' >&2; exit 1; }
+BOOT
+boot_contents=$(< "$transaction/new.1")
+printf '%s\n' "${boot_contents//@UID@/$target_uid}" > "$transaction/new.1"
+cat > "$transaction/new.2" <<POLICY
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+<!-- $integration_marker -->
+  <action id="io.llamadeck.service.boot-$target_uid">
+    <description>Change Llama Deck runner startup</description>
+    <message>Change startup for your Llama Deck runner</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">$boot_path</annotate>
+  </action>
+</policyconfig>
+POLICY
+cat > "$transaction/new.3" <<RULE
+$integration_marker
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "$username") return;
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") === "$unit_name" &&
+        (action.lookup("verb") === "start" || action.lookup("verb") === "stop")) {
+        return polkit.Result.YES;
+    }
+    if (action.id === "io.llamadeck.service.boot-$target_uid" &&
+        action.lookup("program") === "$boot_path") {
+        return polkit.Result.YES;
+    }
+});
+RULE
+# Rules use a JavaScript comment, not the shell marker syntax.
+rule_contents=$(< "$transaction/new.3")
+printf '// %s\n%s\n' "$integration_marker" "${rule_contents#*$'\n'}" > "$transaction/new.3"
+# secure_file accepts the JS marker used by the policy rule too.
+markers[3]="// $integration_marker"
+permissions=(0644 0755 0644 0644)
+for index in "${!paths[@]}"; do
+  path=${paths[$index]}
+  if [[ ${before_exists[$index]} == true && $(stat -c %a -- "$path") == "${permissions[$index]#0}" ]] && cmp -s -- "$transaction/new.$index" "$path"; then continue; fi
+  temporary="$path.llama-deck-stage-$$"
+  [[ ! -e $temporary && ! -L $temporary ]] || { echo 'A service installation staging file already exists.' >&2; exit 2; }
+  staged+=("$temporary")
+  install -o root -g root -m "${permissions[$index]}" -- "$transaction/new.$index" "$temporary"
+  mutating=true
+  changed[$index]=true
+  mv -f -- "$temporary" "$path"
+done
+if [[ ${changed[0]} == true ]]; then systemctl_safe daemon-reload; fi
+after_enabled=$(enabled_state)
+expected_enabled=$before_enabled
+if [[ ${before_exists[0]} == false ]]; then expected_enabled=disabled; fi
+[[ $after_enabled == "$expected_enabled" ]] || { echo 'Installing the service unexpectedly changed its boot startup.' >&2; exit 1; }
+[[ $(active_state) == "$before_active" ]] || { echo 'Installing the service unexpectedly changed runner activity.' >&2; exit 1; }
