@@ -1331,22 +1331,22 @@ mod linux {
         if !start {
             return unix::wait_for_shutdown(&state.data_dir).await;
         }
-        tokio::time::timeout(Duration::from_secs(120), async {
+        // Return control before model readiness so Stop stays available while
+        // the engine is loading or recovering from a startup error.
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if let Some(Ok(snapshot)) = forward::<Value>(
+                if let Some(Ok(_)) = forward::<Value>(
                     &state.data_dir,
-                    "get_snapshot",
+                    "ping",
                     json!({}),
                 ).await {
-                    if snapshot["runner"]["state"] == "ready" {
-                        return;
-                    }
+                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
         })
         .await
-        .map_err(|_| "The runner service started but inference did not become ready within two minutes. Inspect Activity for its startup error.".into())
+        .map_err(|_| "The runner service did not open its control channel within ten seconds. Inspect Activity for its startup error.".into())
     }
     async fn persist(
         state: &CoreState,
