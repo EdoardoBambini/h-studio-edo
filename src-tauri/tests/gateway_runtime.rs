@@ -148,7 +148,10 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
             .status(),
         StatusCode::NOT_FOUND
     );
+    // The first inference request also cold-loads weights. Keep the short
+    // control-request timeout above, but allow model startup on shared CI CPUs.
     let completion: serde_json::Value = client.post(format!("{base}/v1/chat/completions")).bearer_auth(&key)
+        .timeout(Duration::from_secs(120))
         .json(&serde_json::json!({"model":"smoke","messages":[{"role":"user","content":"Say hello."}],"max_tokens":4,"temperature":0}))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(completion["usage"]["completion_tokens"].as_u64().unwrap() > 0);
