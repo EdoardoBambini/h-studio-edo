@@ -1,9 +1,67 @@
 # Validation
 
-## Native services, 27 October 2026
+## Optional startup service, 27 October 2026
 
-The runner lifecycle now uses an installed native service on Linux, macOS and
-Windows. There is no desktop inference fallback. Shared framed commands,
+The desktop now runs inference as the current user without installing a system
+service. Only explicitly enabling **Runner before login** installs the native
+service. Disabling it removes the integration and restores the previous desktop
+startup preferences. Ordinary Stop preserves the installed integration.
+
+Validation of this iteration includes:
+
+- 52 frontend tests, TypeScript checks and a production frontend build.
+- 72 macOS Rust tests (four opt-in tests skipped) and Clippy with warnings denied.
+- 67 Linux Rust tests (five opt-in tests skipped) and Clippy with warnings denied
+  in an isolated staging tree on Linux.
+- 130 sandboxed Linux helper scenarios and five macOS helper cleanup scenarios.
+- Browser fixtures exercise normal Start/Stop without installation, boot switch
+  locking during activity, service error isolation, the combined header controls
+  and LAN endpoint spacing.
+- Filesystem fixtures verify cleanup of known IPC and installer artifacts while
+  retaining model sentinels, unknown files and symlinks. Mode changes are blocked
+  in the backend while inference is active, as well as in the interface.
+
+Native Windows validation is recorded in the source CI. It exercises actual SCM
+Start/Stop and virtual-account file access, exact ACL rollback, historical model
+paths, ownership restoration, operation serialization and profile cleanup.
+Earlier permission-only checks did not detect Windows keeping the profile loaded
+after Stop, so they are not evidence of complete profile removal. A real started
+SCM fixture confirms `DeleteProfileW` can return `ERROR_SHARING_VIOLATION` (32)
+after service deletion, no live service-account process and ACL rollback. The
+app treats that as committed service removal with explicit pending cleanup,
+retaining a retryable journal and returning to desktop mode. It does not force
+registry unload or claim that locked profile files have disappeared. Final
+native results are recorded below; a physical reboot and the interactive UAC
+dialog remain manual validation boundaries.
+
+The native Windows permission/profile job passed in CI.
+It verifies three real sharing-violation retries, committed service/ACL removal,
+preserved models/settings/data/source and preexisting/later ACL changes, durable
+historical path protection, setup marker reset and explicit pending cleanup.
+A separate synthetic profile under a fresh private service SID is confirmed
+unloaded by Windows, then actually removed through `DeleteProfileW`; the native
+service, profile directory, ProfileList entry, ACL journal and operation lock are
+confirmed absent. This provides native removal coverage for the released-profile
+case without claiming that the hosted worker performed a reboot.
+
+The full Windows source job
+also passed: 53 Rust tests (four opt-in tests skipped), the pinned download
+resume test, native CPU inference, the release application build and the actual
+compiled application's SCM/named-pipe lifecycle. The
+macOS source job
+passed its complete build, native CPU inference and launchd lifecycle too.
+The Linux job passed its Rust/helper suites but its download test correctly
+refused to run with only 1.4 GiB free on the hosted machine. The workflow now
+removes unused hosted SDKs before building; the downloader's 2 GiB free-space
+reserve is unchanged.
+
+## Native-service architecture before the optional-service redesign
+
+The following section records validation of the preceding architecture; its
+mandatory installation model has been superseded by the optional mode above.
+
+That runner lifecycle used an installed native service on Linux, macOS and
+Windows without a desktop inference fallback. Shared framed commands,
 inference supervision and shutdown are exercised by the existing control tests;
 native modules own OS registration and peer authentication.
 

@@ -13,6 +13,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows-service-cleanup:
+    name: Check Windows permission cleanup
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify native service ACL ownership and removal
+        shell: pwsh
+        run: ./scripts/tests/test-windows-service.ps1 -PermissionsOnly
   desktop:
     name: Check ${{ matrix.id }}
     strategy:
@@ -32,6 +41,14 @@ jobs:
       VULKAN_VERSION: 1.4.357.0
     steps:
       - uses: actions/checkout@v7
+      - name: Free unused hosted Linux toolchains
+        if: runner.os == 'Linux'
+        run: |
+          test "${GITHUB_ACTIONS:-}" = true
+          test "${RUNNER_OS:-}" = Linux
+          # Keep room for both native Rust builds and the downloader's real
+          # free-space reserve. These hosted-image SDKs are not used by this app.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -43,6 +60,9 @@ jobs:
       - name: Verify service installer rollback without administrator access
         if: runner.os == 'Linux'
         run: python3 scripts/tests/test-system-service-helper.py
+      - name: Verify macOS service removal without administrator access
+        if: runner.os == 'macOS'
+        run: python3 scripts/tests/test-macos-service-cleanup.py
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         timeout-minutes: 12
