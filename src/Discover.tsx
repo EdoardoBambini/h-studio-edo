@@ -26,6 +26,7 @@ import {
   Panel,
   Tooltip,
   bytes,
+  transferRate,
   number,
 } from "./ui";
 import "./discover.css";
@@ -435,7 +436,7 @@ export function Discover({
                   </span>
                   <span>
                     {job.bytesPerSecond
-                      ? `${bytes(job.bytesPerSecond)}/s`
+                      ? transferRate(job.bytesPerSecond)
                       : job.state === "verifying"
                         ? "Verifying SHA-256"
                         : ""}

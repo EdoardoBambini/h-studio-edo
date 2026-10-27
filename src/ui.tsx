@@ -308,6 +308,14 @@ export function Modal({
     </div>
   );
 }
+export function transferRate(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return "0 B/s";
+  const units = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"];
+  const unit = Math.min(Math.floor(Math.log10(value) / 3), units.length - 1);
+  const index = Math.max(0, unit);
+  return `${(value / 1000 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
 export function bytes(value: number | null | undefined, precision = 1) {
   if (value === null || value === undefined || !Number.isFinite(value))
     return "—";
