@@ -8,6 +8,142 @@ use std::{
 };
 
 #[tokio::test]
+#[ignore = "Requires LLAMA_DECK_TEST_MODEL and the bundled native runtime"]
+async fn idle_sleep_waits_for_nonstreaming_work_and_dashboard_does_not_keep_it_awake() {
+    let model = PathBuf::from(std::env::var_os("LLAMA_DECK_TEST_MODEL").unwrap())
+        .canonicalize()
+        .unwrap();
+    let data = std::env::temp_dir().join(format!("ld-idle-{}", uuid::Uuid::new_v4()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let configuration = llama_deck_lib::settings::Settings {
+        api_port: port,
+        context_size: 4096,
+        model_idle_timeout_seconds: 1,
+        gpu_layers: "0".into(),
+        download_directory: data.join("downloads").to_string_lossy().into(),
+        model_directories: vec![model.parent().unwrap().to_string_lossy().into()],
+        exposed_model_paths: vec![model.to_string_lossy().into()],
+        ..Default::default()
+    };
+    llama_deck_lib::settings::save(&data.join("settings.json"), &configuration).unwrap();
+    let resources = std::env::var_os("LLAMA_DECK_TEST_RESOURCES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
+    let state = CoreState::new(data.clone(), resources).unwrap();
+    let id = state
+        .scan()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.path == model.to_string_lossy())
+        .unwrap()
+        .id;
+    state.start_runner().unwrap();
+    let base = state.endpoint().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !state
+        .client
+        .get(format!("{base}/health"))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
+    {
+        assert!(Instant::now() < deadline, "Router never became ready");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let client = state.client.clone();
+    let request_url = format!("{base}/v1/chat/completions");
+    let request_id = id.clone();
+    let inference = tokio::spawn(async move {
+        client.post(request_url).json(&json!({"model":request_id,"messages":[{"role":"user","content":"Count numbers."}],"max_tokens":2048,"ignore_eos":true,"temperature":0,"stream":false}))
+            .timeout(Duration::from_secs(120)).send().await.unwrap()
+    });
+    let mut active_since = None;
+    let mut observed_active_past_timeout = false;
+    while !inference.is_finished() {
+        let snapshot = state.snapshot().await.unwrap();
+        if snapshot["metrics"]["requestsProcessing"]
+            .as_f64()
+            .unwrap_or(0.0)
+            > 0.0
+        {
+            let since = active_since.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_millis(1200) {
+                observed_active_past_timeout = true;
+                let props: Value = state
+                    .client
+                    .get(format!("{base}/props"))
+                    .query(&[("model", id.as_str()), ("autoload", "false")])
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    props["is_sleeping"], false,
+                    "Active nonstreaming inference must never sleep"
+                );
+            }
+        }
+        assert!(
+            Instant::now() < deadline + Duration::from_secs(120),
+            "Inference did not complete"
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let response = inference.await.unwrap();
+    let status = response.status();
+    let output: Value = response.json().await.unwrap();
+    assert!(status.is_success(), "{status}: {output}");
+    assert!(
+        observed_active_past_timeout,
+        "The CPU fixture must exercise work longer than the one-second idle timeout"
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        // Keep the dashboard open: passive metrics/props polling must not reset
+        // the idle timer or wake the sleeping model through a slots request.
+        let _ = state.snapshot().await.unwrap();
+        let props: Value = state
+            .client
+            .get(format!("{base}/props"))
+            .query(&[("model", id.as_str()), ("autoload", "false")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if props["is_sleeping"] == true {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Model did not sleep with the dashboard polling: {props}"
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    assert!(
+        state.is_runner_running(),
+        "Sleeping a model must not stop its API runner"
+    );
+    let response = state.client.post(format!("{base}/v1/chat/completions"))
+        .json(&json!({"model":id,"messages":[{"role":"user","content":"Hello"}],"max_tokens":4,"stream":false}))
+        .timeout(Duration::from_secs(60)).send().await.unwrap();
+    assert!(
+        response.status().is_success(),
+        "Sleeping model failed to reload"
+    );
+    let resumed: Value = response.json().await.unwrap();
+    assert!(resumed["usage"]["completion_tokens"].as_u64().unwrap_or(0) > 0);
+    state.stop_runner().unwrap();
+    drop(state);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[tokio::test]
 #[ignore = "Run scripts/fetch-smoke-model.mjs, then set LLAMA_DECK_TEST_MODEL"]
 async fn bundled_runner_serves_and_stops_without_external_setup() {
     let model = PathBuf::from(

@@ -37,8 +37,8 @@ describe("metadata-based memory guidance", () => {
     expect(fit.weightsSource).toBe("file-proxy");
     expect(fit.kvCacheBytes).toBeNull();
     expect(fit.estimatedBytes).toBeNull();
-    expect(fit.label).toBe("Estimate incomplete");
-    expect(fit.tone).toBe("warning");
+    expect(fit.label).toBe("Select to estimate");
+    expect(fit.tone).toBe("neutral");
     expect(fit.reason).toContain("not measured RAM");
   });
   it("calculates GQA KV cache from actual attention dimensions and context", () => {
@@ -54,6 +54,8 @@ describe("metadata-based memory guidance", () => {
       ).bytes
     ).toBe(3 * G);
     expect(estimateKvCache(llama, 257).paddedTokens).toBe(512);
+    expect(estimateKvCache({ ...llama, attentionHeadCountKv: null }, 32768).bytes).toBe(16 * G);
+    expect(estimateKvCache({ ...llama, attentionHeadCountKv: 0 }, 32768).bytes).toBeNull();
   });
   it("includes weights, KV cache and a disclosed buffer reserve before judging capacity", () => {
     const fit = modelFit(file(17), desktop, 32768, "all", llama);

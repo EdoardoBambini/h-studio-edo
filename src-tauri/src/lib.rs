@@ -394,12 +394,8 @@ impl CoreState {
                     }
                     let model_id = m["id"].as_str().unwrap_or_default().to_string();
                     let id = model_id.as_str();
-                    let (slot_response, metric_response, props_response) = tokio::join!(
-                        self.client
-                            .get(format!("{endpoint}/slots"))
-                            .query(&[("model", id), ("autoload", "false")])
-                            .timeout(Duration::from_secs(2))
-                            .send(),
+                    let mut sleeping = m["state"] == "sleeping";
+                    let (metric_response, props_response) = tokio::join!(
                         self.client
                             .get(format!("{endpoint}/metrics"))
                             .query(&[("model", id), ("autoload", "false")])
@@ -411,17 +407,6 @@ impl CoreState {
                             .timeout(Duration::from_secs(2))
                             .send()
                     );
-                    if let Ok(r) = slot_response {
-                        if r.status().is_success() {
-                            if let Ok(v) = r.json::<Value>().await {
-                                if let Some(items) = v.as_array() {
-                                    for s in items {
-                                        slots.push(json!({"id":s["id"].as_u64().unwrap_or(0),"modelId":id,"state":if s["is_processing"].as_bool().unwrap_or(false){"processing"}else{"idle"},"promptTokens":s["n_prompt_tokens"].as_u64().or(s["params"]["n_prompt_tokens"].as_u64()),"generatedTokens":s["next_token"]["n_decoded"].as_u64(),"tokensPerSecond":s["timings"]["predicted_per_second"].as_f64()}));
-                                    }
-                                }
-                            }
-                        }
-                    }
                     if let Ok(r) = metric_response {
                         if r.status().is_success() {
                             if let Ok(text) = r.text().await {
@@ -432,11 +417,38 @@ impl CoreState {
                     if let Ok(r) = props_response {
                         if r.status().is_success() {
                             if let Ok(v) = r.json::<Value>().await {
+                                sleeping = v["is_sleeping"].as_bool().unwrap_or(sleeping);
                                 version = v["build_info"].clone();
                                 if let Some(actual) =
                                     v["default_generation_settings"]["n_ctx"].as_u64()
                                 {
                                     m["contextSize"] = json!(actual);
+                                }
+                            }
+                        }
+                    }
+                    // /slots is an inference task in the pinned runtime and resets
+                    // its idle timer. Only sample it while work is actually active;
+                    // passive dashboard polling must allow the model to sleep.
+                    if !sleeping
+                        && (metrics["requestsProcessing"].as_f64().unwrap_or(0.0) > 0.0
+                            || metrics["requestsDeferred"].as_f64().unwrap_or(0.0) > 0.0)
+                    {
+                        let slot_response = self
+                            .client
+                            .get(format!("{endpoint}/slots"))
+                            .query(&[("model", id), ("autoload", "false")])
+                            .timeout(Duration::from_secs(2))
+                            .send()
+                            .await;
+                        if let Ok(r) = slot_response {
+                            if r.status().is_success() {
+                                if let Ok(v) = r.json::<Value>().await {
+                                    if let Some(items) = v.as_array() {
+                                        for s in items {
+                                            slots.push(json!({"id":s["id"].as_u64().unwrap_or(0),"modelId":id,"state":if s["is_processing"].as_bool().unwrap_or(false){"processing"}else{"idle"},"promptTokens":s["n_prompt_tokens"].as_u64().or(s["params"]["n_prompt_tokens"].as_u64()),"generatedTokens":s["next_token"]["n_decoded"].as_u64(),"tokensPerSecond":s["timings"]["predicted_per_second"].as_f64()}));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -583,7 +595,8 @@ fn request_app_quit(app: tauri::AppHandle) {
 }
 
 fn runtime_settings_changed(old: &settings::Settings, new: &settings::Settings) -> bool {
-    old.api_port != new.api_port
+    old.model_idle_timeout_seconds != new.model_idle_timeout_seconds
+        || old.api_port != new.api_port
         || old.runner_path != new.runner_path
         || old.context_size != new.context_size
         || old.gpu_layers != new.gpu_layers

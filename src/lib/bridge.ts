@@ -61,6 +61,7 @@ export const DEFAULT_SETTINGS: Settings = {
   startMinimized: false,
   closeToTray: true,
   contextSize: 32768,
+  modelIdleTimeoutSeconds: 60,
   gpuLayers: "all",
   device: "",
   amdVulkanWorkaround: false,

@@ -51,6 +51,7 @@ export interface Settings {
   startMinimized: boolean;
   closeToTray: boolean;
   contextSize: number;
+  modelIdleTimeoutSeconds: number;
   gpuLayers: string;
   device: string;
   amdVulkanWorkaround: boolean;

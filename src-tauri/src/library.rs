@@ -252,6 +252,12 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     }
     // Preserve validated GPU allocation; profiles may explicitly override fit and flash.
     let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = off\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\n",settings.context_size,settings.gpu_layers);
+    let timeout = if settings.model_idle_timeout_seconds == 0 {
+        -1
+    } else {
+        i64::from(settings.model_idle_timeout_seconds)
+    };
+    ini.push_str(&format!("sleep-idle-seconds = {timeout}\n"));
     if !settings.device.is_empty() {
         ini.push_str(&format!("device = {}\n", settings.device));
     }
@@ -438,6 +444,12 @@ mod tests {
         };
         let ini = generate_preset(&settings).unwrap();
         assert!(ini.contains("batch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = off\nflash-attn = auto"));
+        assert!(ini.contains("sleep-idle-seconds = 60"));
+        let mut never_sleep = settings.clone();
+        never_sleep.model_idle_timeout_seconds = 0;
+        assert!(generate_preset(&never_sleep)
+            .unwrap()
+            .contains("sleep-idle-seconds = -1"));
         assert!(ini.contains("[qwen3.8-local]"));
         assert!(ini.contains("[qwen3.8-dflash]"));
         assert!(!ini.contains("[dflash]"));

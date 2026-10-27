@@ -53,3 +53,7 @@ default template arguments, request template arguments override those defaults,
 and the request's top-level `reasoning_effort` then takes precedence. GGUF sampling
 metadata is used for parameters not explicitly set. Runtime source revision and
 upstream URL are recorded in `runtime.lock.json`.
+
+## Idle unloading
+
+Inference defaults includes **Unload idle models**, set to one minute by default; Never disables it. The timeout starts only when inference work is idle: prompt processing, reasoning and generation keep the model active, including non-streaming requests. Unloading releases model weights and KV cache while the runner remains available; the next inference request reloads the model. Dashboard polling does not keep an idle model loaded.

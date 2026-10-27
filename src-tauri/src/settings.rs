@@ -13,6 +13,7 @@ pub struct Settings {
     pub app_autostart: bool,
     pub start_minimized: bool,
     pub context_size: u32,
+    pub model_idle_timeout_seconds: u32,
     pub gpu_layers: String,
     pub device: String,
     pub amd_vulkan_workaround: bool,
@@ -159,6 +160,7 @@ impl Default for Settings {
             app_autostart: false,
             start_minimized: false,
             context_size: 32768,
+            model_idle_timeout_seconds: 60,
             gpu_layers: "all".into(),
             device: String::new(),
             amd_vulkan_workaround: false,
@@ -246,6 +248,9 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     result
 }
 fn validate(settings: &Settings) -> Result<(), String> {
+    if settings.model_idle_timeout_seconds > 86400 {
+        return Err("Model idle timeout must be between 0 (disabled) and 86400 seconds".into());
+    }
     if settings.api_port < 1024 {
         return Err("Use an API port between 1024 and 65535".into());
     }
@@ -465,6 +470,9 @@ mod tests {
         assert!(save(&path, &settings).is_err());
         assert!(!path.exists());
         settings.api_port = 8082;
+        settings.model_idle_timeout_seconds = 86401;
+        assert!(save(&path, &settings).is_err());
+        settings.model_idle_timeout_seconds = 0;
         save(&path, &settings).unwrap();
         assert_eq!(load(&path).unwrap().api_port, 8082);
         std::fs::remove_file(path).unwrap();
@@ -489,6 +497,7 @@ mod tests {
         )
         .unwrap();
         let migrated = load(&config).unwrap();
+        assert_eq!(migrated.model_idle_timeout_seconds, 60);
         assert_eq!(migrated.model_profiles.len(), 1);
         let profile = &migrated.model_profiles[0];
         assert_eq!(

@@ -1640,6 +1640,25 @@ export default function App() {
                           </Select>
                         </Field>
                         <Field
+                          label="Unload idle models"
+                          help="Release model weights and KV cache only after all inference work finishes, including reasoning. The next request reloads the model; the runner stays available."
+                        >
+                          <Select
+                            id="model-idle-timeout"
+                            value={settingsDraft.modelIdleTimeoutSeconds}
+                            onChange={(event) => setSettingsDraft((value) => ({ ...value, modelIdleTimeoutSeconds: Number(event.target.value) }))}
+                          >
+                            <option value={0}>Never</option>
+                            <option value={30}>After 30 seconds</option>
+                            <option value={60}>After 1 minute</option>
+                            <option value={120}>After 2 minutes</option>
+                            <option value={300}>After 5 minutes</option>
+                            <option value={600}>After 10 minutes</option>
+                            <option value={1800}>After 30 minutes</option>
+                            <option value={3600}>After 1 hour</option>
+                          </Select>
+                        </Field>
+                        <Field
                           label="GPU layers"
                           help="Use all, auto or a non-negative layer count."
                         >

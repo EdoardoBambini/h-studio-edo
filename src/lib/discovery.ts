@@ -19,6 +19,7 @@ export interface ModelFit {
   weightsBytes: number | null;
   weightsSource: "tensor-data" | "file-proxy" | null;
   kvCacheBytes: number | null;
+  kvCacheReason: string;
   runtimeReserveBytes: number | null;
   estimatedBytes: number | null;
   contextTokens: number | null;
@@ -81,13 +82,15 @@ export function estimateKvCache(
     return {
       bytes: null,
       reason:
-        "This architecture uses an unsupported or nonuniform memory layout. Recurrent state, sliding-window attention and MLA need a runtime-specific estimator.",
+        `The ${metadata.architecture || "unknown"} architecture has an unsupported or nonuniform layout. Recurrent state, sliding-window attention and MLA need a runtime-specific estimator.`,
       paddedTokens,
     };
   }
   const layers = metadata.blockCount,
     heads = metadata.attentionHeadCount,
-    kvHeads = metadata.attentionHeadCountKv;
+    // GGUF/llama.cpp specify ordinary multi-head attention when this optional
+    // key is absent. An explicitly invalid value must still fail validation.
+    kvHeads = metadata.attentionHeadCountKv ?? heads;
   if (
     !positiveInteger(layers) ||
     !positiveInteger(heads) ||
@@ -179,6 +182,7 @@ export function modelFit(
       ? "file-proxy"
       : null,
     kvCacheBytes: kv.bytes,
+    kvCacheReason: kv.reason,
     runtimeReserveBytes,
     estimatedBytes,
     contextTokens,
@@ -300,8 +304,8 @@ export function modelFit(
     const exceeds = capacityKnown && weightsBytes > combinedUpperBound;
     return {
       ...measured,
-      tone: exceeds ? "error" : "warning",
-      label: exceeds ? "Weights exceed memory capacity" : "Estimate incomplete",
+      tone: exceeds ? "error" : metadata ? "warning" : "neutral",
+      label: exceeds ? "Weights exceed memory capacity" : metadata ? "Estimate incomplete" : "Select to estimate",
       reason:
         reason +
         " Total runtime memory is unknown until the missing model state can be estimated.",

@@ -79,6 +79,7 @@ export function Discover({
   >({});
   const [inspecting, setInspecting] = useState<string | null>(null);
   const [inspectionError, setInspectionError] = useState<string | null>(null);
+  const [inspectionAttempt, setInspectionAttempt] = useState(0);
   const inspectionRequest = useRef(new LatestRequest());
   const repoRequest = useRef(new LatestRequest());
   const repoSignal = useRef<AbortSignal | null>(null);
@@ -156,34 +157,21 @@ export function Discover({
     setInspectionError(null);
     setSelectedFile(name);
   };
-  const inspectSelected = async () => {
-    if (
-      !native ||
-      !repository ||
-      !selected ||
-      !selectedKey ||
-      selected.isAuxiliary ||
-      selected.unsupportedReason
-    )
-      return;
+  useEffect(() => {
+    if (!native || !repository || !selected || !selectedKey || selectedMetadata ||
+        selected.isAuxiliary || selected.unsupportedReason) return;
     const key = selectedKey;
     const signal = inspectionRequest.current.begin();
     setInspecting(key);
     setInspectionError(null);
-    try {
-      const metadata = await api.inspectRepositoryFile(
-        repository.id,
-        selected.name,
-        selected.revision
-      );
-      if (!signal.aborted)
-        setInspected((previous) => ({ ...previous, [key]: metadata }));
-    } catch (error) {
-      if (!signal.aborted) setInspectionError(errorMessage(error));
-    } finally {
-      if (!signal.aborted) setInspecting(null);
-    }
-  };
+    void api.inspectRepositoryFile(repository.id, selected.name, selected.revision)
+      .then((metadata) => {
+        if (!signal.aborted) setInspected((previous) => ({ ...previous, [key]: metadata }));
+      })
+      .catch((error) => { if (!signal.aborted) setInspectionError(errorMessage(error)); })
+      .finally(() => { if (!signal.aborted) setInspecting(null); });
+    return () => inspectionRequest.current.cancel();
+  }, [native, repository, selected, selectedKey, selectedMetadata, inspectionAttempt]);
 
   const loadMore = async () => {
     const signal = searchSignal.current;
@@ -564,8 +552,8 @@ export function Discover({
           ) : files.length ? (
             <>
               <p className="section-caption">
-                File sizes below are disk sizes. Inspect a selected file's GGUF
-                header for a memory estimate at your chosen context.
+                File sizes below are disk sizes. Selecting a file automatically
+                reads its GGUF header to estimate memory at your chosen context.
               </p>
               <div className="file-options">
                 {files.map((file) => {
@@ -609,7 +597,7 @@ export function Discover({
                           focusable
                           className="fit-explanation-trigger"
                         >
-                          <Badge tone={fit.tone}>{fit.label}</Badge>
+                          <Badge tone={fit.tone}>{inspecting === inspectionKey(repository.id, file) && fit.tone !== "error" ? "Reading header…" : fit.label}</Badge>
                         </Tooltip>
                       </div>
                     </label>
@@ -663,9 +651,9 @@ export function Discover({
                             icon="search"
                             busy={inspecting === selectedKey}
                             disabled={!native}
-                            onClick={() => void inspectSelected()}
+                            onClick={() => setInspectionAttempt((value) => value + 1)}
                           >
-                            Estimate memory
+                            {inspecting === selectedKey ? "Reading header…" : "Retry estimate"}
                           </Button>
                           <p>
                             Reads a header prefix of up to 32 MiB, without
@@ -704,7 +692,7 @@ export function Discover({
                               {number(estimateContext)} tokens · f16
                             </small>
                           </dt>
-                          <dd>{memoryBytes(selectedFit.kvCacheBytes)}</dd>
+                          <dd>{!selectedMetadata && !inspectionError ? "Reading header…" : memoryBytes(selectedFit.kvCacheBytes)}</dd>
                         </div>
                         <div>
                           <dt>
@@ -719,11 +707,14 @@ export function Discover({
                           <dt>Estimated working set</dt>
                           <dd>
                             {selectedFit.estimatedBytes === null
-                              ? "Incomplete"
+                              ? !selectedMetadata && !inspectionError ? "Reading header…" : "Incomplete"
                               : memoryBytes(selectedFit.estimatedBytes)}
                           </dd>
                         </div>
                       </dl>
+                      {selectedMetadata && selectedFit.kvCacheBytes === null && (
+                        <p className="form-help">KV cache: {selectedFit.kvCacheReason}</p>
+                      )}
                       <Badge tone={selectedFit.tone}>{selectedFit.label}</Badge>
                       {selectedFit.ramCapacityBytes !== null && (
                         <div className="memory-capacity">
