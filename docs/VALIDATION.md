@@ -105,6 +105,30 @@ Source builds, public certificate copies, diagnostic notes and screenshots remai
 
 ## Platform and deployment limits
 
+The service-removal and persistent-download extension passes 43 frontend tests,
+55 Rust tests on macOS and 59 on Linux (four opt-in tests skipped on each).
+Clippy with warnings denied passes on both native platforms. Installer removal
+checks include 128 sandbox scenarios plus nine focused checks of the minimal
+remove command; no administrator access or real service changes were used.
+Removal tests cover active/runtime-enabled rollback, absent old runtime paths,
+fixed-user scope and postcommit settings preservation. Browser checks cover the
+red Danger zone, confirmation/cancellation/error/retry, postcommit warnings, and
+the floating settings bar with unchanged layout/anchor while scrolling and Cancel.
+
+Queue tests cover stable IDs, real partial-byte recovery, interrupted states,
+unchanged and replaced completed files, final-promotion crash recovery via local
+SHA verification, corrupt/oversized/symlink/FIFO journals, pending hydration and
+acknowledged pause/close admission. The pinned 1.2 MB Hugging Face test actually
+pauses, reloads the journal, resumes the same ID, verifies SHA, refuses duplicates
+and downloads again after deletion. Browser checks retain the same DOM card
+through three pause/resume cycles and a simulated reopen; hydration/error states
+block only download actions. Desktop-native quit confirmation and real OS
+install/uninstall approval remain manual desktop checks.
+
+The preceding service-setup changes passed the full
+CI run on Linux x64, Windows x64 and macOS arm64. That run predates the removal and
+download extension above; it is not evidence of a completed CI run for that extension.
+
 The explicit service-setup iteration was checked with 43 frontend tests, 46 Rust
 tests on macOS and 50 Rust tests on Linux (four opt-in tests skipped on each),
 plus 77 sandboxed installer/helper scenario executions. The sandbox executes the

@@ -107,6 +107,26 @@ desktop app. A service-backed snapshot combines the runner's telemetry with the
 desktop's library and download jobs. Stopping inference does not cancel a model
 download or discard its progress; quitting the desktop ends its download session.
 
+The desktop persists its download queue separately from the headless runner's
+settings. Pause and Resume operate on one stable job ID and original destination;
+retrying never creates another history card. A bounded, atomically replaced
+journal records the pinned revision, expected SHA-256 and progress. Opening it
+does not access the network: interrupted jobs return paused with progress based
+on the actual partial file. Explicit Resume uses the original folder even if the
+default download folder changed. Invalid journals are preserved separately before
+starting a new queue; they do not delete partial files.
+
+Quitting with active downloads asks whether to pause and quit. Confirming waits
+for checkpointed workers before stopping the runner and exiting. A failed
+checkpoint leaves the app open. Closing into the tray keeps downloading. After a
+crash, the same local queue returns paused; resuming is explicit rather than
+automatic. Completed-file fingerprints avoid rehashing all large models at startup;
+an uncertain existing completion is verified against SHA-256 on explicit Resume
+without overwriting it. This follows the single-item paused/interrupted model of
+[Electron's download API](https://www.electronjs.org/docs/latest/api/download-item)
+and [HTTP range semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests),
+without adding Electron or changing inference providers.
+
 ## Trust boundaries
 
 The frontend receives structured data and invokes a small set of Rust commands. It does not receive an unrestricted terminal, filesystem or remote administration capability. The native core validates paths and inputs at the boundary. Remote model descriptions are data; they are not shell instructions or frontend HTML.

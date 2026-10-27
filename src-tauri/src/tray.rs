@@ -190,7 +190,7 @@ pub(crate) fn install(app: &tauri::App, state: CoreState) -> Result<(), String> 
                 break;
             }
             if tokio::time::Instant::now() >= next_setup_check {
-                let integration = service::system_status(&state.data_dir).await;
+                let integration = service::status(&state).await;
                 setup_needed = integration.setup_required
                     && (!integration.installed || !integration.control_ready);
                 next_setup_check = tokio::time::Instant::now() + Duration::from_secs(5);

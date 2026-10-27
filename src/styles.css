@@ -102,6 +102,8 @@ h3 {
   font-weight: 550;
 }
 .app {
+  --sidebar-width: 232px;
+  --content-inset: 38px;
   min-height: 100vh;
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr);
@@ -1657,6 +1659,8 @@ select {
     padding-right: 12px;
   }
   .app {
+    --sidebar-width: 200px;
+    --content-inset: 26px;
     grid-template-columns: 200px minmax(0, 1fr);
   }
   .topbar {
@@ -1695,6 +1699,8 @@ select {
     padding: 24px 10px;
   }
   .app {
+    --sidebar-width: 74px;
+    --content-inset: 22px;
     grid-template-columns: 74px minmax(0, 1fr);
   }
   .brand {
@@ -1754,6 +1760,8 @@ select {
     padding: 20px 7px;
   }
   .app {
+    --sidebar-width: 60px;
+    --content-inset: 15px;
     grid-template-columns: 60px minmax(0, 1fr);
   }
   .brand {
@@ -2257,8 +2265,10 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .settings-save-bar {
-  position: sticky;
-  top: 12px;
+  position: fixed;
+  left: calc(var(--sidebar-width) + var(--content-inset) + max(0px, (100vw - var(--sidebar-width) - 1580px) / 2));
+  right: var(--content-inset);
+  bottom: 20px;
   z-index: 25;
   display: flex;
   align-items: center;
@@ -2266,12 +2276,57 @@ input[type="number"]::-webkit-outer-spin-button {
   gap: 18px;
   max-width: 900px;
   padding: 14px 18px;
-  margin: -8px 0 22px;
+  margin: 0;
   background: #29262fef;
   backdrop-filter: blur(12px);
   border: 1px solid #65597e;
   border-radius: 11px;
   box-shadow: 0 8px 28px #0005;
+}
+.settings-save-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.app:has(.settings-save-bar) .toast-stack {
+  bottom: 100px;
+}
+.content:has(.settings-layout) {
+  padding-bottom: 104px;
+}
+html:has(.settings-save-bar) {
+  scroll-padding-bottom: 104px;
+}
+.danger-zone {
+  border-color: #70443f;
+  background: #241c1b;
+}
+.danger-zone .panel-header {
+  border-bottom-color: #4d3431;
+}
+.danger-zone .panel-header h2,
+.danger-zone .panel-header h2 svg {
+  color: var(--danger);
+}
+.danger-zone .button.danger {
+  border-color: #87534c;
+  background: #402723;
+}
+.danger-zone .button.danger:hover {
+  background: #50302b;
+}
+.service-removal-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: #b7b7b7;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.service-removal-modal.is-busy .modal-header > .icon-button {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 .settings-save-bar strong {
   font-size: 12px;
@@ -2388,9 +2443,32 @@ input[type="number"]::-webkit-outer-spin-button {
   .settings-save-bar {
     padding: 12px;
     gap: 12px;
+    bottom: 12px;
   }
   .settings-save-bar p {
-    max-width: 140px;
+    display: none;
+  }
+  .settings-save-bar > div:first-child {
+    min-width: 0;
+  }
+  .settings-save-bar strong {
+    display: block;
+    font-size: 11px;
+    line-height: 1.5;
+  }
+  .settings-save-actions {
+    gap: 4px;
+  }
+  .settings-save-actions .button {
+    padding-inline: 9px;
+  }
+  .content:has(.settings-layout) {
+    padding-bottom: 116px;
+  }
+  .danger-zone .setting-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
   }
   .startup-service-control {
     flex-direction: column;

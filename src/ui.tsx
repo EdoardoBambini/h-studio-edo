@@ -320,11 +320,11 @@ export function bytes(value: number | null | undefined, precision = 1) {
   if (value === null || value === undefined || !Number.isFinite(value))
     return "—";
   if (value === 0) return "0 B";
-  const units = ["B", "KB", "GB", "TB"];
+  const units = ["B", "KB", "MB", "GB", "TB"];
   if (value < 1e6)
     return value < 1e3 ? `${value} B` : `${(value / 1e3).toFixed(0)} KB`;
-  const p = value >= 1e12 ? 3 : 2;
-  return `${(value / (p === 3 ? 1e12 : 1e9)).toFixed(precision)} ${units[p]}`;
+  const p = value >= 1e12 ? 4 : value >= 1e9 ? 3 : 2;
+  return `${(value / 1000 ** p).toFixed(precision)} ${units[p]}`;
 }
 export function number(value: number | null | undefined, digits = 0) {
   return value === null || value === undefined || !Number.isFinite(value)

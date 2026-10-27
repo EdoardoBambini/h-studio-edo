@@ -127,6 +127,9 @@ export default function App() {
     null,
   );
   const [servicePreparing, setServicePreparing] = useState(false);
+  const [confirmServiceRemoval, setConfirmServiceRemoval] = useState(false);
+  const [serviceRemoving, setServiceRemoving] = useState(false);
+  const [serviceRemovalError, setServiceRemovalError] = useState<string | null>(null);
   const [remoteKey, setRemoteKey] = useState<string | null>(null);
   const notify = useCallback((text: string, error = false) => {
     const id = Date.now() + Math.random();
@@ -253,6 +256,54 @@ export default function App() {
       return { ...saved, ...dirty };
     });
   };
+  const uninstallService = async () => {
+    if (
+      JSON.stringify(settingsDraftRef.current) !== JSON.stringify(settingsRef.current) ||
+      ["runner", "service", "settings"].some((key) => pending.current.has(key))
+    ) return;
+    pending.current.add("service");
+    setBusy((value) => ({ ...value, service: true }));
+    setServiceRemoving(true);
+    setServiceRemovalError(null);
+    ++serviceStatusRequest.current;
+    setServiceStatusChecking(false);
+    try {
+      const status = await api.uninstallRunnerService();
+      if (status.installed)
+        throw new Error("The runner service is still installed. Try again.");
+      let warning = status.warning || null;
+      try {
+        const updated = await api.getSettings();
+        adoptSettings(updated, true);
+      } catch (error) {
+        warning = [
+          warning,
+          `The service was removed, but saved settings could not be refreshed: ${message(error)}`,
+        ].filter(Boolean).join(" ");
+      }
+      ++serviceStatusRequest.current;
+      setServiceStatus(status);
+      setServiceStatusError(null);
+      setServiceInstallError(warning);
+      setConfirmServiceRemoval(false);
+      setDetail(null);
+      setConfirmModelDelete(false);
+      setEditingProfile(null);
+      setCreatingProfile(false);
+      setRemoteKey(null);
+      healthEpoch.current++;
+      automaticHealthSignatures.current = {};
+      setAccessHealth({});
+      void refresh();
+    } catch (error) {
+      setServiceRemovalError(message(error));
+      void refresh();
+    } finally {
+      pending.current.delete("service");
+      setBusy((value) => ({ ...value, service: false }));
+      setServiceRemoving(false);
+    }
+  };
   useEffect(() => {
     if (!native) return;
     let active = true;
@@ -361,6 +412,23 @@ export default function App() {
     : busy.settings
       ? "A settings operation is in progress."
       : undefined;
+  const serviceRemovalBlocked = settingsDirty
+    ? "Save or cancel your unsaved settings before uninstalling the runner service."
+    : !settingsReady
+      ? "Settings are loading."
+      : transitioning || !!busy.runner || !!busy.service || !!busy.settings
+        ? "Wait for the current runner or settings operation to finish."
+        : undefined;
+  const downloadHistoryReason = snapshot?.downloadQueueError
+    ? `Download history could not be loaded: ${snapshot.downloadQueueError}`
+    : snapshot?.downloadQueueReady === false
+      ? "Wait for the download history to finish loading before deleting model files."
+      : undefined;
+  const modelDeletionBlocked = !native
+    ? "Model deletion requires the desktop app."
+    : runtimeLocked
+      ? "Stop the runner before deleting model files."
+      : downloadHistoryReason;
   const showPage = (next: Page) => {
     setPage(next);
     pendingNavigationRef.current = null;
@@ -538,7 +606,7 @@ export default function App() {
       "API profile deleted.",
     );
   const deleteModel = () => {
-    if (!native || !detail || runtimeLocked) return;
+    if (!detail || modelDeletionBlocked) return;
     const model = detail;
     void action(
       "delete-model",
@@ -635,7 +703,9 @@ export default function App() {
   const filtered = library.filter((m) =>
     (m.name + " " + m.path).toLowerCase().includes(filter.toLowerCase()),
   );
-  const setupPhase = servicePreparing
+  const setupPhase = serviceRemoving || confirmServiceRemoval
+    ? "ready"
+    : servicePreparing
     ? "install"
     : serviceSetupPhase(
         native,
@@ -650,7 +720,7 @@ export default function App() {
         installed={serviceStatus?.installed ?? false}
         supported={serviceStatus?.supported ?? false}
         reason={serviceStatus?.reason}
-        error={serviceStatusError || serviceInstallError}
+        error={serviceStatusError || serviceInstallError || serviceStatus?.warning}
         busy={!!busy.service}
         checking={serviceStatusChecking}
         onInstall={() => void prepareService()}
@@ -1436,6 +1506,10 @@ export default function App() {
               settings={settings}
               system={snapshot?.system || null}
               downloads={snapshot?.downloads || []}
+              downloadsReady={
+                snapshot ? snapshot.downloadQueueReady ?? true : !native
+              }
+              downloadError={snapshot?.downloadQueueError || null}
               onNotify={notify}
               onRefresh={refresh}
             />
@@ -1473,22 +1547,36 @@ export default function App() {
                     <strong>Unsaved changes</strong>
                     <p>Save to apply these settings.</p>
                   </div>
-                  <Button
-                    variant="primary"
-                    icon="check"
-                    busy={!!busy.settings}
-                    disabled={!native || !settingsReady || !!busy.service}
-                    disabledReason={
-                      !native
-                        ? nativeReason
-                        : busy.service
-                          ? "Wait for the boot startup update to finish."
-                          : "Settings are loading."
-                    }
-                    onClick={() => void saveSettings()}
-                  >
-                    Save changes
-                  </Button>
+                  <div className="settings-save-actions">
+                    <Button
+                      small
+                      variant="ghost"
+                      disabled={!!busy.settings || !!busy.service}
+                      disabledReason="Wait for the current settings operation to finish."
+                      onClick={() => {
+                        setSettingsDraft(structuredClone(settingsRef.current));
+                        setSettingsSaveError(null);
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="primary"
+                      icon="check"
+                      busy={!!busy.settings}
+                      disabled={!native || !settingsReady || !!busy.service}
+                      disabledReason={
+                        !native
+                          ? nativeReason
+                          : busy.service
+                            ? "Wait for the boot startup update to finish."
+                            : "Settings are loading."
+                      }
+                      onClick={() => void saveSettings()}
+                    >
+                      Save changes
+                    </Button>
+                  </div>
                 </div>
               )}
               {settingsSaveError && !pendingNavigation && (
@@ -2353,6 +2441,27 @@ export default function App() {
                     </div>
                   </Panel>
                 </LockedSection>
+                {native && serviceStatus?.setupRequired && serviceStatus.installed && (
+                  <Panel title="Danger zone" icon="alert" className="danger-zone">
+                    <Setting
+                      title="Uninstall runner service"
+                      description="Remove the runner service and its startup before login. Your models, settings and downloads stay on this computer."
+                    >
+                      <Button
+                        icon="trash"
+                        variant="danger"
+                        disabled={!!serviceRemovalBlocked}
+                        disabledReason={serviceRemovalBlocked}
+                        onClick={() => {
+                          setServiceRemovalError(null);
+                          setConfirmServiceRemoval(true);
+                        }}
+                      >
+                        Uninstall service
+                      </Button>
+                    </Setting>
+                  </Panel>
+                )}
               </div>
             </>
           )}
@@ -2372,6 +2481,51 @@ export default function App() {
           </div>
         ))}
       </div>
+      {confirmServiceRemoval && (
+        <div className={`service-removal-modal ${serviceRemoving ? "is-busy" : ""}`}>
+          <Modal
+            title="Uninstall runner service?"
+            description="The runner will stop, including any active model requests."
+            onClose={() => {
+              if (!serviceRemoving) setConfirmServiceRemoval(false);
+            }}
+            footer={
+              <>
+                <Button
+                  disabled={serviceRemoving}
+                  onClick={() => setConfirmServiceRemoval(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  icon="trash"
+                  busy={serviceRemoving}
+                  disabled={!!serviceRemovalBlocked}
+                  disabledReason={serviceRemovalBlocked}
+                  onClick={() => void uninstallService()}
+                >
+                  {serviceRemoving ? "Uninstalling…" : "Uninstall service"}
+                </Button>
+              </>
+            }
+          >
+            <div className="service-removal-copy" aria-busy={serviceRemoving}>
+              <p>
+                This removes the runner service and disables its startup before
+                login. Your models, saved settings and downloads are kept.
+              </p>
+              <p>
+                You will need to install the service again in Llama Deck before
+                you can run models. Your system may ask you to approve removal.
+              </p>
+              {serviceRemovalError && (
+                <Notice tone="warning">{serviceRemovalError}</Notice>
+              )}
+            </div>
+          </Modal>
+        </div>
+      )}
       {pendingNavigation && (
         <Modal
           title="Save your settings?"
@@ -2494,12 +2648,8 @@ export default function App() {
                     variant="danger"
                     icon="trash"
                     busy={!!busy["delete-model"]}
-                    disabled={!native || runtimeLocked}
-                    disabledReason={
-                      !native
-                        ? "Model deletion requires the desktop app."
-                        : "Stop the runner before deleting model files."
-                    }
+                    disabled={!!modelDeletionBlocked}
+                    disabledReason={modelDeletionBlocked}
                     onClick={deleteModel}
                   >
                     Delete permanently
@@ -2520,12 +2670,8 @@ export default function App() {
                   <Button
                     variant="danger"
                     icon="trash"
-                    disabled={!native || runtimeLocked}
-                    disabledReason={
-                      !native
-                        ? "Model deletion requires the desktop app."
-                        : "Stop the runner before deleting model files."
-                    }
+                    disabled={!!modelDeletionBlocked}
+                    disabledReason={modelDeletionBlocked}
                     onClick={() => setConfirmModelDelete(true)}
                   >
                     Delete model

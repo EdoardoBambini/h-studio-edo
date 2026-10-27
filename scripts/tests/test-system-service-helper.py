@@ -98,6 +98,7 @@ elif name == "rm":
         if path.is_dir() and not path.is_symlink(): assert args[0] == "-rf"; shutil.rmtree(path)
         else: path.unlink(missing_ok=True)
         mutated("rm", path)
+        if path.name == "io.llamadeck.service.boot-501.policy": fail_once("remove-policy")
 elif name == "mktemp":
     assert args[0] == "-d" and len(args) == 2; template = inside(args[1]); assert template.name.endswith("XXXXXX")
     print(tempfile.mkdtemp(prefix=template.name[:-6], dir=template.parent))
@@ -125,9 +126,21 @@ elif name == "systemctl":
             save(); sys.exit(0 if enabled.startswith("enabled") else 1)
         save(); sys.exit(0 if state.get("active") else 3)
     if operation == "daemon-reload": pass
-    elif operation == "enable": state["enabled"] = "enabled-runtime" if "--runtime" in args else "enabled"
-    elif operation == "disable": state["enabled"] = "disabled"
-    else: raise AssertionError(("Installer must never start/stop a service", args))
+    elif operation in ("enable", "disable"):
+        persistent = inside(state_path.parent / "links/persistent/llama-deck-501.service")
+        runtime = inside(state_path.parent / "links/runtime/llama-deck-501.service")
+        link = runtime if "--runtime" in args else persistent
+        if operation == "enable":
+            if not link.is_symlink(): link.symlink_to(unit)
+        else: link.unlink(missing_ok=True)
+        state["enabled"] = "enabled" if persistent.is_symlink() else "enabled-runtime" if runtime.is_symlink() else "disabled"
+    elif operation == "stop":
+        assert state.get("removing"), ("prepare/boot helper must never stop a service", args)
+        state["active"] = False
+    elif operation == "start":
+        assert state.get("removing") and state.get("failed_once") and state.get("removal_was_active"), ("only rollback may restart a previously active unit", args)
+        state["active"] = True
+    else: raise AssertionError(("Unexpected service mutation", args))
     if state.get("rollback_fail") and state.get("failed_once") and operation == "disable": save(); sys.exit(1)
     save(); fail_once(operation)
 else: raise AssertionError(("Unexpected mock", name, args))
@@ -173,6 +186,11 @@ def exercise(sandbox: Path) -> list[dict]:
                 target = self.directory / "unrelated.service"
                 target.write_text("keep me\n")
                 self.unit.symlink_to(target)
+            self.persistent_link = self.directory / "links/persistent/llama-deck-501.service"
+            self.runtime_link = self.directory / "links/runtime/llama-deck-501.service"
+            for link in (self.persistent_link, self.runtime_link): link.parent.mkdir(parents=True)
+            if enabled == "enabled": self.persistent_link.symlink_to(self.unit)
+            elif enabled == "enabled-runtime": self.runtime_link.symlink_to(self.unit)
             self.state = self.directory / "state.json"
             self.state.write_text(json.dumps({"enabled": enabled, "active": active, "fail": fail}))
             copied = source.replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={commands}:/usr/bin:/bin")
@@ -190,7 +208,11 @@ def exercise(sandbox: Path) -> list[dict]:
 
         def run(self, *, operation="prepare", boot=False, requesting_uid="501", arguments=None, expected=0):
             path = self.boot if boot else self.helper
-            argv = arguments if arguments is not None else ([operation] if boot else [operation, "501", str(self.executable), str(self.directory / "resources"), str(self.directory / "data")])
+            argv = arguments if arguments is not None else ([operation] if boot else [operation, "501"] if operation == "remove" else [operation, "501", str(self.executable), str(self.directory / "resources"), str(self.directory / "data")])
+            if not boot:
+                state = json.loads(self.state.read_text())
+                state.update(removing=operation == "remove", removal_was_active=state.get("active", False))
+                self.state.write_text(json.dumps(state))
             outcome = subprocess.run(["bash", str(path), *argv], env={**self.environment, "PKEXEC_UID": requesting_uid}, capture_output=True, text=True, timeout=60)
             final = json.loads(self.state.read_text())
             assert outcome.returncode == expected, (self.name, outcome.returncode, outcome.stderr, final)
@@ -202,6 +224,10 @@ def exercise(sandbox: Path) -> list[dict]:
         def set_state(self, **values):
             state = json.loads(self.state.read_text())
             state.update(values)
+            if "enabled" in values:
+                for link in (self.persistent_link, self.runtime_link): link.unlink(missing_ok=True)
+                if values["enabled"] == "enabled": self.persistent_link.symlink_to(self.unit)
+                elif values["enabled"] == "enabled-runtime": self.runtime_link.symlink_to(self.unit)
             self.state.write_text(json.dumps(state))
 
     for label, previous, enabled, active in (("prepare-new", False, "disabled", False), ("prepare-migrate-stopped", True, "disabled", False), ("prepare-migrate-active", True, "enabled", True), ("prepare-runtime-enabled", True, "enabled-runtime", True)):
@@ -351,6 +377,68 @@ if(ask('io.llamadeck.service.boot-501','another',{program})!==undefined) throw E
     item.set_state(calls=[])
     final = item.run(operation="enable", boot=True, expected=2)
     assert not final["calls"]
+    for enabled, active in (("disabled", False), ("disabled", True), ("enabled", False), ("enabled", True), ("enabled-runtime", True)):
+        item = Scenario(f"remove-{enabled}-{active}", previous=True, enabled=enabled, active=active)
+        item.run()
+        data = item.directory / "data/keep-model.gguf"
+        data.write_bytes(b"keep model and application data")
+        sentinel = (data.read_bytes(), data.stat().st_mtime_ns)
+        item.set_state(calls=[], mutations=[])
+        final = item.run(operation="remove")
+        assert not any(path.exists() or path.is_symlink() for path in item.paths)
+        assert not item.persistent_link.is_symlink() and not item.runtime_link.is_symlink()
+        assert not final["active"] and final["enabled"] == "disabled"
+        assert (data.read_bytes(), data.stat().st_mtime_ns) == sentinel
+        assert not any(call[0] == "start" for call in final["calls"])
+        item.set_state(calls=[], mutations=[])
+        final = item.run(operation="remove")
+        assert not any(call[0] in ("start", "stop", "enable", "disable", "daemon-reload") for call in final["calls"])
+
+    item = Scenario("remove-both-persistent-runtime-links", previous=True, enabled="enabled", active=True)
+    item.run()
+    item.runtime_link.symlink_to(item.unit)
+    item.run(operation="remove")
+    assert not item.runtime_link.is_symlink() and not item.persistent_link.is_symlink()
+
+    item = Scenario("remove-deleted-app-and-resources")
+    item.run()
+    item.executable.unlink()
+    shutil.rmtree(item.directory / "resources")
+    final = item.run(operation="remove", arguments=["remove", "501", "/missing/app", "/missing/resources", "/missing/data"])
+    assert not any(path.exists() for path in item.paths) and not final["active"]
+    assert (item.directory / "data").exists()
+
+    item = Scenario("remove-incomplete-installation-without-unit")
+    item.run()
+    item.unit.unlink()
+    item.set_state(calls=[])
+    final = item.run(operation="remove")
+    assert not any(path.exists() for path in item.paths)
+    assert not any(call[0] in ("start", "stop", "enable", "disable") for call in final["calls"])
+
+    for failure in ("stop", "disable", "remove-policy", "daemon-reload"):
+        for enabled, active in (("disabled", False), ("enabled", True), ("enabled-runtime", True)):
+            item = Scenario(f"remove-rollback-{failure}-{enabled}-{active}", previous=True, enabled=enabled, active=active)
+            item.run()
+            snapshot = item.snapshot()
+            item.set_state(fail=failure, failed_once=False, calls=[], mutations=[])
+            final = item.run(operation="remove", expected=1)
+            assert item.snapshot() == snapshot
+            assert final["enabled"] == enabled and final["active"] == active
+            assert item.persistent_link.is_symlink() == (enabled == "enabled")
+            assert item.runtime_link.is_symlink() == (enabled == "enabled-runtime")
+            starts = [call for call in final["calls"] if call[0] == "start"]
+            assert bool(starts) == active
+
+    for index in range(4):
+        item = Scenario(f"remove-reject-foreign-file-{index}", collision=index)
+        before = item.snapshot()
+        final = item.run(operation="remove", expected=2)
+        assert item.snapshot() == before and not final.get("calls")
+    item = Scenario("remove-reject-symlink", symlink=True)
+    item.run(operation="remove", expected=2)
+    item = Scenario("remove-reject-foreign-user", previous=True)
+    item.run(operation="remove", requesting_uid="502", expected=2)
     return results
 
 

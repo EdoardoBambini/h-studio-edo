@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Instant,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -35,6 +35,12 @@ pub struct Downloads {
     pub file_gate: tokio::sync::Mutex<()>,
     pub jobs: Mutex<HashMap<String, DownloadJob>>,
     pub cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    journal: Option<PathBuf>,
+    journal_gate: Mutex<Option<Instant>>,
+    verified_files: Mutex<HashMap<String, FileFingerprint>>,
+    closing: AtomicBool,
+    ready: AtomicBool,
+    pub restore_warning: Option<String>,
 }
 impl Default for Downloads {
     fn default() -> Self {
@@ -42,8 +48,380 @@ impl Default for Downloads {
             file_gate: tokio::sync::Mutex::new(()),
             jobs: Mutex::new(HashMap::new()),
             cancellations: Mutex::new(HashMap::new()),
+            journal: None,
+            journal_gate: Mutex::new(None),
+            verified_files: Mutex::new(HashMap::new()),
+            closing: AtomicBool::new(false),
+            ready: AtomicBool::new(true),
+            restore_warning: None,
         }
     }
+}
+
+const MAX_JOBS: usize = 256;
+const MAX_JOURNAL_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileFingerprint {
+    size: u64,
+    modified_nanos: u128,
+}
+
+impl FileFingerprint {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        Some(Self {
+            size: metadata.len(),
+            modified_nanos: metadata
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_nanos(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JournalEntry {
+    job: DownloadJob,
+    verified_file: Option<FileFingerprint>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Journal {
+    version: u32,
+    jobs: Vec<JournalEntry>,
+}
+
+impl Downloads {
+    pub fn pending(data_directory: &Path) -> Self {
+        Self {
+            journal: Some(data_directory.join("downloads.json")),
+            ready: AtomicBool::new(false),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    pub fn restore_into(&self, loaded: Self) -> Result<(), String> {
+        if self.is_ready() || self.journal != loaded.journal {
+            return Err("Download history initialization is invalid".into());
+        }
+        *self.jobs.lock().map_err(lock_err)? = loaded.jobs.into_inner().map_err(lock_err)?;
+        *self.verified_files.lock().map_err(lock_err)? =
+            loaded.verified_files.into_inner().map_err(lock_err)?;
+        *self.journal_gate.lock().map_err(lock_err)? =
+            loaded.journal_gate.into_inner().map_err(lock_err)?;
+        self.ready.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn require_ready(&self) -> Result<(), String> {
+        if self.is_ready() {
+            Ok(())
+        } else {
+            Err("Download history is still being restored. Wait before starting a download".into())
+        }
+    }
+
+    /// Restores the queue locally. Opening the app never starts network traffic
+    /// or silently resumes downloads interrupted by a previous process exit.
+    pub fn load(data_directory: &Path) -> Result<Self, String> {
+        let path = data_directory.join("downloads.json");
+        let mut downloads = Self {
+            journal: Some(path.clone()),
+            ..Self::default()
+        };
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(downloads),
+            Err(error) => return Err(format!("Cannot read download history: {error}")),
+        };
+        let bytes = if metadata.file_type().is_file() && metadata.len() <= MAX_JOURNAL_BYTES {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            let file = options
+                .open(&path)
+                .map_err(|e| format!("Cannot open download history: {e}"))?;
+            if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+                return Err(
+                    "Download history changed to an unsupported file while opening it".into(),
+                );
+            }
+            file.take(MAX_JOURNAL_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("Cannot read download history: {e}"))?;
+            bytes
+        } else {
+            Vec::new()
+        };
+        let restored = (|| -> Result<(), String> {
+            if !metadata.file_type().is_file() {
+                return Err(
+                    "Download history must be a regular file, not a link or special file".into(),
+                );
+            }
+            if metadata.len() > MAX_JOURNAL_BYTES || bytes.len() as u64 > MAX_JOURNAL_BYTES {
+                return Err("Download history exceeds the 2 MiB limit".into());
+            }
+            let journal: Journal = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("Download history is invalid: {e}"))?;
+            if journal.version != 1 || journal.jobs.len() > MAX_JOBS {
+                return Err(
+                    "Download history has an unsupported format or too many entries".into(),
+                );
+            }
+            for entry in journal.jobs {
+                let mut job = entry.job;
+                validate_job(&job)?;
+                job.bytes_per_second = 0.0;
+                let destination = Path::new(&job.destination);
+                let current = FileFingerprint::read(destination);
+                let completed_matches = current.as_ref().is_some_and(|fingerprint| {
+                    fingerprint.size == job.total_bytes
+                        && entry.verified_file.as_ref() == Some(fingerprint)
+                });
+                if completed_matches {
+                    job.status = "completed".into();
+                    job.downloaded_bytes = job.total_bytes;
+                    job.error = None;
+                    downloads
+                        .verified_files
+                        .lock()
+                        .map_err(lock_err)?
+                        .insert(job.id.clone(), current.unwrap());
+                } else {
+                    let partial = partial_path(destination, &job.sha256);
+                    let length = std::fs::metadata(&partial)
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    job.downloaded_bytes = length.min(job.total_bytes);
+                    if current
+                        .as_ref()
+                        .is_some_and(|file| file.size == job.total_bytes)
+                    {
+                        job.downloaded_bytes = job.total_bytes;
+                        if job.status != "failed" {
+                            job.status = "paused".into();
+                            job.error = Some("The downloaded file needs verification. Resume to check it without downloading again".into());
+                        }
+                    } else if destination.exists() {
+                        job.status = "failed".into();
+                        job.error = Some("The destination has changed since verification. The existing file will not be overwritten".into());
+                    } else if job.status == "completed" {
+                        job.status = "paused".into();
+                        job.error = Some("The downloaded file is no longer available. Resume to download it again".into());
+                    } else if active(&job.status) {
+                        job.status = "paused".into();
+                        job.error = Some(
+                            "Download interrupted when the app closed. Resume when ready".into(),
+                        );
+                    }
+                    if length > job.total_bytes {
+                        job.status = "failed".into();
+                        job.error = Some("The partial file is larger than expected. Resume will quarantine it safely before a fresh retry".into());
+                    }
+                }
+                let mut jobs = downloads.jobs.lock().map_err(lock_err)?;
+                if jobs.insert(job.id.clone(), job).is_some() {
+                    return Err("Download history contains duplicate job identifiers".into());
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = restored {
+            let quarantine =
+                data_directory.join(format!("downloads-invalid-{}.json", uuid::Uuid::new_v4()));
+            std::fs::rename(&path, &quarantine)
+                .map_err(|e| format!("{error}. Cannot preserve the invalid history: {e}"))?;
+            downloads.jobs.lock().map_err(lock_err)?.clear();
+            downloads.verified_files.lock().map_err(lock_err)?.clear();
+            downloads.restore_warning = Some(format!(
+                "{error}. The history was preserved at {}; partial model files were kept",
+                quarantine.display()
+            ));
+        }
+        downloads.persist()?;
+        Ok(downloads)
+    }
+
+    pub fn persist(&self) -> Result<(), String> {
+        self.require_ready()?;
+        self.checkpoint(true)
+    }
+
+    fn checkpoint(&self, force: bool) -> Result<(), String> {
+        let Some(path) = &self.journal else {
+            return Ok(());
+        };
+        let mut last = self.journal_gate.lock().map_err(lock_err)?;
+        if !force && last.is_some_and(|time| time.elapsed() < Duration::from_secs(2)) {
+            return Ok(());
+        }
+        let jobs = self.jobs.lock().map_err(lock_err)?;
+        let verified = self.verified_files.lock().map_err(lock_err)?;
+        let mut entries: Vec<_> = jobs
+            .values()
+            .map(|job| JournalEntry {
+                job: job.clone(),
+                verified_file: verified.get(&job.id).cloned(),
+            })
+            .collect();
+        entries.sort_by(|a, b| a.job.id.cmp(&b.job.id));
+        let bytes = serde_json::to_vec(&Journal {
+            version: 1,
+            jobs: entries,
+        })
+        .map_err(|e| e.to_string())?;
+        drop(verified);
+        drop(jobs);
+        if bytes.len() as u64 > MAX_JOURNAL_BYTES {
+            return Err("Download history exceeds the 2 MiB limit".into());
+        }
+        let parent = path
+            .parent()
+            .ok_or("Download history folder is unavailable")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let temporary = parent.join(format!(".downloads-{}.tmp", uuid::Uuid::new_v4()));
+        let result = (|| -> Result<(), String> {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+                .map_err(|e| e.to_string())?;
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            // std::fs::rename replaces the destination atomically on supported
+            // desktop platforms, including MoveFileExW(REPLACE_EXISTING).
+            std::fs::rename(&temporary, path).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            std::fs::File::open(parent)
+                .and_then(|folder| folder.sync_all())
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(temporary);
+        }
+        result.map_err(|e| format!("Cannot save download progress: {e}"))?;
+        *last = Some(Instant::now());
+        Ok(())
+    }
+
+    pub fn active_count(&self) -> Result<usize, String> {
+        Ok(self
+            .jobs
+            .lock()
+            .map_err(lock_err)?
+            .values()
+            .filter(|job| active(&job.status))
+            .count())
+    }
+
+    pub fn cancel_close(&self) {
+        self.closing.store(false, Ordering::Release);
+    }
+
+    pub async fn pause(&self, id: &str) -> Result<(), String> {
+        self.require_ready()?;
+        {
+            let cancellations = self.cancellations.lock().map_err(lock_err)?;
+            cancellations
+                .get(id)
+                .ok_or("Download is not running")?
+                .store(true, Ordering::Release);
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while self
+            .cancellations
+            .lock()
+            .map_err(lock_err)?
+            .contains_key(id)
+        {
+            if Instant::now() >= deadline {
+                return Err("The download is still pausing. Wait a moment before resuming".into());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        self.persist()
+    }
+
+    pub async fn prepare_close(&self) -> Result<(), String> {
+        self.closing.store(true, Ordering::Release);
+        if !self.is_ready() {
+            return Ok(());
+        }
+        // Wait for a registration already in progress. The closing flag is
+        // rechecked under this gate, so a pending metadata fetch cannot start
+        // a worker after the last checkpoint.
+        let registration = self.file_gate.lock().await;
+        for flag in self.cancellations.lock().map_err(lock_err)?.values() {
+            flag.store(true, Ordering::Release);
+        }
+        drop(registration);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !self.cancellations.lock().map_err(lock_err)?.is_empty() {
+            if Instant::now() >= deadline {
+                self.closing.store(false, Ordering::Release);
+                return Err(
+                    "Downloads are still pausing. Wait a moment and try closing again".into(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        self.persist()
+            .inspect_err(|_| self.closing.store(false, Ordering::Release))
+    }
+}
+
+fn partial_path(destination: &Path, expected: &str) -> PathBuf {
+    destination.with_extension(format!("gguf.{}.part", &expected[..16]))
+}
+
+fn validate_job(job: &DownloadJob) -> Result<(), String> {
+    validate_repo(&job.repo)?;
+    validate_file(&job.file)?;
+    if uuid::Uuid::parse_str(&job.id).is_err()
+        || job.revision.len() != 40
+        || !job.revision.bytes().all(|c| c.is_ascii_hexdigit())
+        || job.sha256.len() != 64
+        || !job.sha256.bytes().all(|c| c.is_ascii_hexdigit())
+        || job.total_bytes == 0
+        || job.destination.len() > 8192
+        || !Path::new(&job.destination).is_absolute()
+        || ![
+            "queued",
+            "downloading",
+            "verifying",
+            "paused",
+            "failed",
+            "completed",
+        ]
+        .contains(&job.status.as_str())
+    {
+        return Err("Download history contains an invalid entry".into());
+    }
+    Ok(())
 }
 fn lock_err<T>(_: std::sync::PoisonError<T>) -> String {
     "Download state is unavailable".into()
@@ -371,12 +749,25 @@ pub async fn inspect_repository_file(
     })?
 }
 
-fn update(downloads: &Downloads, id: &str, f: impl FnOnce(&mut DownloadJob)) {
-    if let Ok(mut jobs) = downloads.jobs.lock() {
-        if let Some(job) = jobs.get_mut(id) {
-            f(job);
+fn update(downloads: &Downloads, id: &str, f: impl FnOnce(&mut DownloadJob)) -> Result<(), String> {
+    let mut jobs = downloads.jobs.lock().map_err(lock_err)?;
+    let mut changed_state = false;
+    if let Some(job) = jobs.get_mut(id) {
+        let previous = job.status.clone();
+        f(job);
+        changed_state = previous != job.status;
+        if changed_state && job.status == "completed" {
+            if let Some(fingerprint) = FileFingerprint::read(Path::new(&job.destination)) {
+                downloads
+                    .verified_files
+                    .lock()
+                    .map_err(lock_err)?
+                    .insert(id.into(), fingerprint);
+            }
         }
     }
+    drop(jobs);
+    downloads.checkpoint(changed_state)
 }
 pub async fn start(
     downloads: Arc<Downloads>,
@@ -387,6 +778,127 @@ pub async fn start(
     revision: String,
     local_models: Vec<crate::library::LocalModel>,
 ) -> Result<DownloadJob, String> {
+    start_inner(
+        downloads,
+        client,
+        directory,
+        repo,
+        file,
+        revision,
+        local_models,
+        None,
+    )
+    .await
+}
+
+pub async fn resume(
+    downloads: Arc<Downloads>,
+    client: Client,
+    id: String,
+    local_models: Vec<crate::library::LocalModel>,
+) -> Result<DownloadJob, String> {
+    downloads.require_ready()?;
+    let job = downloads
+        .jobs
+        .lock()
+        .map_err(lock_err)?
+        .get(&id)
+        .cloned()
+        .ok_or("Download no longer exists")?;
+    if active(&job.status) {
+        return Err("This download is already running or still pausing".into());
+    }
+    let suffix = Path::new(&job.repo.replace('/', "--")).join(&job.file);
+    let mut directory = PathBuf::from(&job.destination);
+    for _ in suffix.components() {
+        directory.pop();
+    }
+    if directory.join(suffix) != Path::new(&job.destination) {
+        return Err("The saved download destination is invalid".into());
+    }
+    if Path::new(&job.destination).exists() {
+        return resume_existing(downloads, job).await;
+    }
+    start_inner(
+        downloads,
+        client,
+        directory,
+        job.repo.clone(),
+        job.file.clone(),
+        job.revision.clone(),
+        local_models,
+        Some(job),
+    )
+    .await
+}
+
+async fn resume_existing(
+    downloads: Arc<Downloads>,
+    mut job: DownloadJob,
+) -> Result<DownloadJob, String> {
+    validate_job(&job)?;
+    let _registration = downloads.file_gate.lock().await;
+    if downloads.closing.load(Ordering::Acquire) {
+        return Err("The app is closing. Downloads will remain paused".into());
+    }
+    if downloads
+        .cancellations
+        .lock()
+        .map_err(lock_err)?
+        .contains_key(&job.id)
+    {
+        return Err("This download is still finishing its previous operation".into());
+    }
+    let fingerprint = FileFingerprint::read(Path::new(&job.destination))
+        .ok_or("The downloaded file is unavailable")?;
+    if fingerprint.size != job.total_bytes {
+        return Err("The destination size does not match the pinned download. The existing file was kept unchanged".into());
+    }
+    let previous = job.clone();
+    job.status = "verifying".into();
+    job.downloaded_bytes = job.total_bytes;
+    job.bytes_per_second = 0.0;
+    job.error = None;
+    {
+        let mut jobs = downloads.jobs.lock().map_err(lock_err)?;
+        if jobs.values().filter(|job| active(&job.status)).count() >= 2 {
+            return Err("Wait for one of the two active downloads to finish".into());
+        }
+        jobs.insert(job.id.clone(), job.clone());
+    }
+    if let Err(error) = downloads.persist() {
+        downloads
+            .jobs
+            .lock()
+            .map_err(lock_err)?
+            .insert(previous.id.clone(), previous);
+        return Err(error);
+    }
+    let cancellation = Arc::new(AtomicBool::new(false));
+    downloads
+        .cancellations
+        .lock()
+        .map_err(lock_err)?
+        .insert(job.id.clone(), cancellation.clone());
+    spawn_worker(downloads.clone(), None, job.clone(), cancellation);
+    Ok(job)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_inner(
+    downloads: Arc<Downloads>,
+    client: Client,
+    directory: PathBuf,
+    repo: String,
+    file: String,
+    revision: String,
+    local_models: Vec<crate::library::LocalModel>,
+    retry: Option<DownloadJob>,
+) -> Result<DownloadJob, String> {
+    downloads.require_ready()?;
+    if downloads.closing.load(Ordering::Acquire) {
+        return Err("The app is closing. Downloads will remain paused".into());
+    }
     validate_repo(&repo)?;
     validate_file(&file)?;
     if crate::library::is_split_gguf(&file) {
@@ -408,9 +920,18 @@ pub async fn start(
         .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
         .ok_or("A published SHA-256 is required for verified GGUF downloads")?
         .to_lowercase();
+    if retry
+        .as_ref()
+        .is_some_and(|job| job.total_bytes != total || job.sha256 != expected)
+    {
+        return Err("The pinned file metadata has changed. The saved partial was kept; start a new catalog download to inspect the change".into());
+    }
     // Serialize registration with model deletion. Recheck presence after the
     // network lookup so a deletion/rollback cannot race a new destination.
     let _files = downloads.file_gate.lock().await;
+    if downloads.closing.load(Ordering::Acquire) {
+        return Err("The app is closing. Downloads will remain paused".into());
+    }
     if let Some((path, _)) = crate::library::local_download_match(
         &local_models,
         &directory,
@@ -435,14 +956,31 @@ pub async fn start(
         .await
         .map_err(|e| e.to_string())?;
     ensure_hard_link_support(destination_parent)?;
-    let partial = destination.with_extension(format!("gguf.{}.part", &expected[..16]));
+    let partial = partial_path(&destination, &expected);
     let partial_bytes = tokio::fs::metadata(&partial)
         .await
         .map(|m| m.len())
         .unwrap_or(0)
         .min(total);
+    let previous = {
+        let jobs = downloads.jobs.lock().map_err(lock_err)?;
+        retry.or_else(|| {
+            jobs.values()
+                .find(|job| {
+                    Path::new(&job.destination) == destination
+                        && job.repo == repo
+                        && job.file == file
+                        && job.revision == revision
+                        && job.sha256 == expected
+                })
+                .cloned()
+        })
+    };
     let job = DownloadJob {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: previous
+            .as_ref()
+            .map(|job| job.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         repo: repo.clone(),
         file: file.clone(),
         revision: revision.clone(),
@@ -455,6 +993,14 @@ pub async fn start(
         error: None,
     };
     let cancellation = Arc::new(AtomicBool::new(false));
+    if downloads
+        .cancellations
+        .lock()
+        .map_err(lock_err)?
+        .contains_key(&job.id)
+    {
+        return Err("This download is still finishing its previous operation".into());
+    }
     {
         let mut jobs = downloads.jobs.lock().map_err(lock_err)?;
         if jobs
@@ -465,6 +1011,22 @@ pub async fn start(
         }
         if jobs.values().filter(|j| active(&j.status)).count() >= 2 {
             return Err("Wait for one of the two active downloads to finish".into());
+        }
+        if !jobs.contains_key(&job.id) && jobs.len() >= MAX_JOBS {
+            // Keep pending jobs and remove one old terminal record instead of
+            // allowing unbounded history growth in the app-data journal.
+            let removable = jobs
+                .values()
+                .find(|j| j.status == "completed")
+                .map(|j| j.id.clone());
+            if let Some(id) = removable {
+                jobs.remove(&id);
+            } else {
+                return Err(
+                    "Download history is full; finish an existing download before adding another"
+                        .into(),
+                );
+            }
         }
         let reserved = reserved_bytes(&jobs);
         let required = total
@@ -479,43 +1041,137 @@ pub async fn start(
         jobs.insert(job.id.clone(), job.clone());
     }
     downloads
+        .verified_files
+        .lock()
+        .map_err(lock_err)?
+        .remove(&job.id);
+    if let Err(error) = downloads.persist() {
+        let mut jobs = downloads.jobs.lock().map_err(lock_err)?;
+        if let Some(previous) = previous {
+            jobs.insert(previous.id.clone(), previous);
+        } else {
+            jobs.remove(&job.id);
+        }
+        return Err(error);
+    }
+    downloads
         .cancellations
         .lock()
         .map_err(lock_err)?
         .insert(job.id.clone(), cancellation.clone());
-    let id = job.id.clone();
-    let state = downloads.clone();
+    spawn_worker(downloads.clone(), Some(client), job.clone(), cancellation);
+    Ok(job)
+}
+
+fn spawn_worker(
+    state: Arc<Downloads>,
+    client: Option<Client>,
+    job: DownloadJob,
+    cancellation: Arc<AtomicBool>,
+) {
     tauri::async_runtime::spawn(async move {
-        let result = transfer(
-            &state,
-            &id,
-            &client,
-            &destination,
-            &repo,
-            &file,
-            &revision,
-            total,
-            &expected,
-            &cancellation,
-        )
-        .await;
-        if let Err(e) = result {
-            update(&state, &id, |j| {
-                j.status = if cancellation.load(Ordering::Relaxed) {
+        let id = job.id.clone();
+        let destination = Path::new(&job.destination);
+        let result = if let Some(client) = &client {
+            transfer(
+                &state,
+                &id,
+                client,
+                destination,
+                &job.repo,
+                &job.file,
+                &job.revision,
+                job.total_bytes,
+                &job.sha256,
+                &cancellation,
+            )
+            .await
+        } else {
+            verify_existing(&state, &job, &cancellation).await
+        };
+        if let Err(error) = result {
+            let progress_path = if client.is_some() {
+                partial_path(destination, &job.sha256)
+            } else {
+                destination.to_path_buf()
+            };
+            let persisted_bytes = std::fs::metadata(progress_path)
+                .ok()
+                .map(|metadata| metadata.len().min(job.total_bytes))
+                .unwrap_or(0);
+            let checkpoint = update(&state, &id, |job| {
+                job.status = if cancellation.load(Ordering::Acquire) {
                     "paused"
                 } else {
                     "failed"
                 }
                 .into();
-                j.error = Some(e);
-                j.bytes_per_second = 0.0;
+                job.error = Some(error);
+                job.downloaded_bytes = persisted_bytes;
+                job.bytes_per_second = 0.0;
             });
+            if let Err(error) = checkpoint {
+                if let Ok(mut jobs) = state.jobs.lock() {
+                    if let Some(job) = jobs.get_mut(&id) {
+                        job.error = Some(format!(
+                            "{}. {error}",
+                            job.error.as_deref().unwrap_or("Download paused")
+                        ));
+                    }
+                }
+            }
         }
-        if let Ok(mut c) = state.cancellations.lock() {
-            c.remove(&id);
+        if let Ok(mut cancellations) = state.cancellations.lock() {
+            cancellations.remove(&id);
         }
     });
-    Ok(job)
+}
+
+async fn verify_existing(
+    downloads: &Downloads,
+    job: &DownloadJob,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let destination = Path::new(&job.destination);
+    let before = FileFingerprint::read(destination).ok_or("The downloaded file is unavailable")?;
+    if before.size != job.total_bytes {
+        return Err("The existing file has an unexpected size and was kept unchanged".into());
+    }
+    let mut input = tokio::fs::File::open(destination)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Verification paused. Resume when ready".into());
+        }
+        let length = input.read(&mut buffer).await.map_err(|e| e.to_string())?;
+        if length == 0 {
+            break;
+        }
+        hash.update(&buffer[..length]);
+    }
+    if format!("{:x}", hash.finalize()) != job.sha256
+        || FileFingerprint::read(destination).as_ref() != Some(&before)
+    {
+        return Err("The existing file does not match the pinned SHA-256 or changed during verification. It was kept unchanged".into());
+    }
+    write_receipt(
+        destination,
+        &job.repo,
+        &job.file,
+        &job.revision,
+        &job.sha256,
+        job.total_bytes,
+    )
+    .await;
+    update(downloads, &job.id, |job| {
+        job.status = "completed".into();
+        job.downloaded_bytes = job.total_bytes;
+        job.error = None;
+        job.bytes_per_second = 0.0;
+    })
 }
 
 struct PartialFileLock(std::fs::File);
@@ -559,9 +1215,9 @@ async fn transfer(
     tokio::fs::create_dir_all(destination.parent().ok_or("Invalid destination")?)
         .await
         .map_err(|e| e.to_string())?;
-    // Include the full immutable content hash in the partial name: a new upstream
-    // revision can never accidentally resume bytes from another model.
-    let partial = destination.with_extension(format!("gguf.{}.part", &expected[..16]));
+    // Pin partial files to their immutable content hash prefix. The complete
+    // published SHA-256 is always verified before promotion.
+    let partial = partial_path(destination, expected);
     // Windows byte-range locks also deny I/O through other handles in this
     // process. Lock a persistent sidecar, leaving data handles free to stream
     // and hash; never delete the sidecar and risk locking different inodes.
@@ -602,10 +1258,10 @@ async fn transfer(
         if position > 0 {
             request = request.header(header::RANGE, format!("bytes={position}-"));
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| format!("Download failed; retry to resume: {e}"))?;
+        let response = tokio::select! {
+            result = request.send() => result.map_err(|e| format!("Download failed; retry to resume: {e}"))?,
+            _ = cancelled(cancel) => return Err("Download paused".into()),
+        };
         if position > 0 {
             if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
                 let content_range = response
@@ -636,12 +1292,16 @@ async fn transfer(
         update(downloads, id, |j| {
             j.status = "downloading".into();
             j.downloaded_bytes = position;
-        });
-        while let Some(chunk) = stream.next().await {
-            if cancel.load(Ordering::Relaxed) {
-                output.sync_data().await.map_err(|e| e.to_string())?;
-                return Err("Paused; retry the same file to resume".into());
-            }
+        })?;
+        loop {
+            let chunk = tokio::select! {
+                next = stream.next() => next,
+                _ = cancelled(cancel) => {
+                    output.sync_data().await.map_err(|e| e.to_string())?;
+                    return Err("Download paused. Resume when ready".into());
+                }
+            };
+            let Some(chunk) = chunk else { break };
             let chunk =
                 chunk.map_err(|e| format!("Connection interrupted; retry to resume: {e}"))?;
             position = position
@@ -672,7 +1332,7 @@ async fn transfer(
                 j.downloaded_bytes = position;
                 j.bytes_per_second = position.saturating_sub(initial) as f64
                     / started.elapsed().as_secs_f64().max(0.01);
-            });
+            })?;
         }
         output.sync_all().await.map_err(|e| e.to_string())?;
     }
@@ -684,7 +1344,7 @@ async fn transfer(
     update(downloads, id, |j| {
         j.status = "verifying".into();
         j.bytes_per_second = 0.0;
-    });
+    })?;
     let mut input = tokio::fs::File::open(&partial)
         .await
         .map_err(|e| e.to_string())?;
@@ -722,6 +1382,24 @@ async fn transfer(
         .await
         .map_err(|e| format!("Model verified and saved; cannot remove partial link: {e}"))?;
     drop(partial_lock);
+    write_receipt(destination, repo, file, revision, expected, total).await;
+    update(downloads, id, |j| {
+        j.status = "completed".into();
+        j.downloaded_bytes = total;
+        j.bytes_per_second = 0.0;
+        j.error = None;
+    })?;
+    Ok(())
+}
+
+async fn write_receipt(
+    destination: &Path,
+    repo: &str,
+    file: &str,
+    revision: &str,
+    expected: &str,
+    total: u64,
+) {
     let receipt = json!({"repo":repo,"file":file,"revision":revision,"sha256":expected,"sizeBytes":total,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":"Hugging Face"});
     if let Ok(mut receipt_file) = tokio::fs::OpenOptions::new()
         .create_new(true)
@@ -734,13 +1412,12 @@ async fn transfer(
             let _ = receipt_file.sync_all().await;
         }
     }
-    update(downloads, id, |j| {
-        j.status = "completed".into();
-        j.downloaded_bytes = total;
-        j.bytes_per_second = 0.0;
-        j.error = None;
-    });
-    Ok(())
+}
+
+async fn cancelled(flag: &AtomicBool) {
+    while !flag.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn quarantine_partial(partial: &Path) -> Result<PathBuf, String> {
@@ -792,6 +1469,335 @@ fn reserved_bytes(jobs: &HashMap<String, DownloadJob>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn queue_fixture(root: &Path, state: &str) -> DownloadJob {
+        DownloadJob {
+            id: uuid::Uuid::new_v4().to_string(),
+            repo: "owner/model".into(),
+            file: "weights.gguf".into(),
+            revision: "a".repeat(40),
+            destination: root
+                .join("owner--model/weights.gguf")
+                .to_string_lossy()
+                .into(),
+            status: state.into(),
+            downloaded_bytes: 1,
+            total_bytes: 1024,
+            bytes_per_second: 1_000_000.0,
+            sha256: "b".repeat(64),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn interrupted_queue_restores_same_ids_and_actual_partials_without_starting_workers() {
+        let root = std::env::temp_dir().join(format!("llama-deck-queue-{}", uuid::Uuid::new_v4()));
+        let state = Downloads::load(&root.join("data")).unwrap();
+        let job = queue_fixture(&root, "downloading");
+        let partial = partial_path(Path::new(&job.destination), &job.sha256);
+        std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
+        std::fs::write(&partial, b"saved bytes").unwrap();
+        state
+            .jobs
+            .lock()
+            .unwrap()
+            .insert(job.id.clone(), job.clone());
+        state.persist().unwrap();
+        drop(state);
+        let restored = Downloads::load(&root.join("data")).unwrap();
+        let jobs = restored.jobs.lock().unwrap();
+        assert_eq!(jobs.len(), 1);
+        let recovered = &jobs[&job.id];
+        assert_eq!(recovered.status, "paused");
+        assert_eq!(recovered.downloaded_bytes, 11);
+        assert_eq!(recovered.bytes_per_second, 0.0);
+        assert_eq!(recovered.revision, job.revision);
+        assert_eq!(recovered.sha256, job.sha256);
+        assert!(recovered.error.as_deref().unwrap().contains("app closed"));
+        assert!(
+            restored.cancellations.lock().unwrap().is_empty(),
+            "Restoring history must not start a worker or access the network"
+        );
+        drop(jobs);
+        assert_eq!(restored.active_count().unwrap(), 0);
+        assert!(restored.restore_warning.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn completed_history_requires_the_same_verified_file_and_missing_files_are_resumable() {
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-complete-{}", uuid::Uuid::new_v4()));
+        let state = Downloads::load(&root.join("data")).unwrap();
+        let job = queue_fixture(&root, "verifying");
+        let destination = Path::new(&job.destination);
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::write(destination, vec![0u8; job.total_bytes as usize]).unwrap();
+        state
+            .jobs
+            .lock()
+            .unwrap()
+            .insert(job.id.clone(), job.clone());
+        update(&state, &job.id, |job| {
+            job.status = "completed".into();
+            job.downloaded_bytes = job.total_bytes;
+        })
+        .unwrap();
+        let restored = Downloads::load(&root.join("data")).unwrap();
+        assert_eq!(restored.jobs.lock().unwrap()[&job.id].status, "completed");
+        std::fs::remove_file(destination).unwrap();
+        let restored = Downloads::load(&root.join("data")).unwrap();
+        assert_eq!(restored.jobs.lock().unwrap()[&job.id].status, "paused");
+        assert_eq!(restored.jobs.lock().unwrap()[&job.id].downloaded_bytes, 0);
+        std::fs::write(destination, b"another file").unwrap();
+        let restored = Downloads::load(&root.join("data")).unwrap();
+        assert_eq!(restored.jobs.lock().unwrap()[&job.id].status, "failed");
+        assert_eq!(std::fs::read(destination).unwrap(), b"another file");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn crash_after_finalizing_can_verify_the_same_file_offline_without_overwriting_changes() {
+        tauri::async_runtime::block_on(async {
+            let root = std::env::temp_dir().join(format!(
+                "llama-deck-finalize-crash-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let state = Downloads::load(&root.join("data")).unwrap();
+            let mut job = queue_fixture(&root, "verifying");
+            let content = vec![b'a'; job.total_bytes as usize];
+            job.sha256 = format!("{:x}", Sha256::digest(&content));
+            let destination = PathBuf::from(&job.destination);
+            std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            std::fs::write(&destination, &content).unwrap();
+            // Simulate promotion succeeding before a crash could checkpoint
+            // the completed state/fingerprint; no full-model hash at app open.
+            state
+                .jobs
+                .lock()
+                .unwrap()
+                .insert(job.id.clone(), job.clone());
+            state.persist().unwrap();
+            drop(state);
+            let state = Arc::new(Downloads::load(&root.join("data")).unwrap());
+            assert_eq!(state.jobs.lock().unwrap()[&job.id].status, "paused");
+            assert_eq!(
+                state.jobs.lock().unwrap()[&job.id].downloaded_bytes,
+                job.total_bytes
+            );
+            let resumed = resume(state.clone(), Client::new(), job.id.clone(), vec![])
+                .await
+                .unwrap();
+            assert_eq!(resumed.id, job.id);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while state.cancellations.lock().unwrap().contains_key(&job.id) {
+                assert!(Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(state.jobs.lock().unwrap()[&job.id].status, "completed");
+            assert_eq!(state.jobs.lock().unwrap().len(), 1);
+            assert_eq!(std::fs::read(&destination).unwrap(), content);
+            std::fs::write(&destination, vec![b'b'; job.total_bytes as usize]).unwrap();
+            let changed = Arc::new(Downloads::load(&root.join("data")).unwrap());
+            assert_eq!(changed.jobs.lock().unwrap()[&job.id].status, "paused");
+            resume(changed.clone(), Client::new(), job.id.clone(), vec![])
+                .await
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while changed.cancellations.lock().unwrap().contains_key(&job.id) {
+                assert!(Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(changed.jobs.lock().unwrap()[&job.id].status, "failed");
+            assert!(changed.jobs.lock().unwrap()[&job.id]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("SHA-256"));
+            assert_eq!(
+                std::fs::read(&destination).unwrap(),
+                vec![b'b'; job.total_bytes as usize]
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    #[test]
+    fn invalid_journals_are_preserved_and_replaced_without_losing_partial_files() {
+        for bytes in [
+            b"invalid json".to_vec(),
+            vec![b'x'; MAX_JOURNAL_BYTES as usize + 1],
+        ] {
+            let root = std::env::temp_dir()
+                .join(format!("llama-deck-corrupt-queue-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("downloads.json"), &bytes).unwrap();
+            std::fs::write(root.join("weights.gguf.part"), b"keep partial").unwrap();
+            let restored = Downloads::load(&root).unwrap();
+            assert!(restored
+                .restore_warning
+                .as_deref()
+                .unwrap()
+                .contains("preserved at"));
+            assert!(restored.jobs.lock().unwrap().is_empty());
+            assert_eq!(
+                std::fs::read(root.join("weights.gguf.part")).unwrap(),
+                b"keep partial"
+            );
+            assert_eq!(
+                std::fs::read_dir(&root)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("downloads-invalid-"))
+                    .count(),
+                1
+            );
+            let journal: Journal =
+                serde_json::from_slice(&std::fs::read(root.join("downloads.json")).unwrap())
+                    .unwrap();
+            assert!(journal.jobs.is_empty());
+            assert!(Downloads::load(&root).unwrap().restore_warning.is_none());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_restore_never_reads_a_symlink_or_blocks_on_a_fifo() {
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-special-queue-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("keep.txt");
+        std::fs::write(&target, b"keep this file").unwrap();
+        let journal = root.join("downloads.json");
+        std::os::unix::fs::symlink(&target, &journal).unwrap();
+        assert!(Downloads::load(&root).unwrap().restore_warning.is_some());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep this file");
+        std::fs::remove_file(&journal).unwrap();
+        let path = std::ffi::CString::new(journal.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let started = Instant::now();
+        assert!(Downloads::load(&root).unwrap().restore_warning.is_some());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "A FIFO must be quarantined without waiting for a writer"
+        );
+        assert!(std::fs::metadata(&journal).unwrap().is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pending_restore_blocks_downloads_and_closing_never_erases_saved_history() {
+        tauri::async_runtime::block_on(async {
+            let root = std::env::temp_dir()
+                .join(format!("llama-deck-pending-queue-{}", uuid::Uuid::new_v4()));
+            let loaded = Downloads::load(&root).unwrap();
+            let job = queue_fixture(&root, "paused");
+            loaded
+                .jobs
+                .lock()
+                .unwrap()
+                .insert(job.id.clone(), job.clone());
+            loaded.persist().unwrap();
+            let saved = std::fs::read(root.join("downloads.json")).unwrap();
+            let pending = Arc::new(Downloads::pending(&root));
+            assert!(!pending.is_ready());
+            assert!(pending.persist().is_err());
+            assert!(
+                resume(pending.clone(), Client::new(), job.id.clone(), vec![])
+                    .await
+                    .unwrap_err()
+                    .contains("restored")
+            );
+            assert!(start(
+                pending.clone(),
+                Client::new(),
+                root.clone(),
+                job.repo.clone(),
+                job.file.clone(),
+                job.revision.clone(),
+                vec![]
+            )
+            .await
+            .unwrap_err()
+            .contains("restored"));
+            pending.prepare_close().await.unwrap();
+            assert_eq!(std::fs::read(root.join("downloads.json")).unwrap(), saved);
+            pending.cancel_close();
+            pending.restore_into(loaded).unwrap();
+            assert!(pending.is_ready());
+            assert_eq!(pending.jobs.lock().unwrap()[&job.id].status, "paused");
+            std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    #[test]
+    fn pause_acknowledges_worker_checkpoint_and_quit_blocks_new_downloads() {
+        tauri::async_runtime::block_on(async {
+            let root =
+                std::env::temp_dir().join(format!("llama-deck-pause-{}", uuid::Uuid::new_v4()));
+            let state = Arc::new(Downloads::load(&root.join("data")).unwrap());
+            let job = queue_fixture(&root, "downloading");
+            state
+                .jobs
+                .lock()
+                .unwrap()
+                .insert(job.id.clone(), job.clone());
+            let flag = Arc::new(AtomicBool::new(false));
+            state
+                .cancellations
+                .lock()
+                .unwrap()
+                .insert(job.id.clone(), flag.clone());
+            let worker = state.clone();
+            let id = job.id.clone();
+            tokio::spawn(async move {
+                cancelled(&flag).await;
+                update(&worker, &id, |job| {
+                    job.status = "paused".into();
+                    job.bytes_per_second = 0.0;
+                })
+                .unwrap();
+                worker.cancellations.lock().unwrap().remove(&id);
+            });
+            state.pause(&job.id).await.unwrap();
+            assert_eq!(state.jobs.lock().unwrap()[&job.id].status, "paused");
+            assert!(state.cancellations.lock().unwrap().is_empty());
+            let restored = Downloads::load(&root.join("data")).unwrap();
+            assert_eq!(restored.jobs.lock().unwrap()[&job.id].status, "paused");
+            state.prepare_close().await.unwrap();
+            let error = start(
+                state.clone(),
+                Client::new(),
+                root.clone(),
+                job.repo.clone(),
+                job.file.clone(),
+                job.revision.clone(),
+                vec![],
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("app is closing"));
+            state.cancel_close();
+            assert!(!state.closing.load(Ordering::Acquire));
+            assert_eq!(
+                state.jobs.lock().unwrap()[&job.id].status,
+                "paused",
+                "Canceling close must not resume downloads implicitly"
+            );
+            assert!(!std::fs::read_dir(root.join("data"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "tmp")));
+            std::fs::remove_dir_all(root).unwrap();
+        });
+    }
 
     #[test]
     fn inspection_rejects_full_bodies_and_mismatched_or_unbounded_ranges() {
@@ -1211,7 +2217,7 @@ mod tests {
             assert!(data.len() >= 65536);
             let partial = destination.with_extension(format!("gguf.{}.part", &expected[..16]));
             tokio::fs::write(&partial, &data[..65536]).await.unwrap();
-            let state = Arc::new(Downloads::default());
+            let state = Arc::new(Downloads::load(&root.join("queue")).unwrap());
             let job = start(
                 state.clone(),
                 client.clone(),
@@ -1224,6 +2230,21 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(job.downloaded_bytes, 65536);
+            state.pause(&job.id).await.unwrap();
+            assert_eq!(state.jobs.lock().unwrap()[&job.id].status, "paused");
+            assert_eq!(state.jobs.lock().unwrap().len(), 1);
+            drop(state);
+            let state = Arc::new(Downloads::load(&root.join("queue")).unwrap());
+            assert_eq!(state.jobs.lock().unwrap()[&job.id].status, "paused");
+            assert!(state.cancellations.lock().unwrap().is_empty());
+            let resumed = resume(state.clone(), client.clone(), job.id.clone(), vec![])
+                .await
+                .unwrap();
+            assert_eq!(
+                resumed.id, job.id,
+                "Resume must reuse the same card identity after reopening"
+            );
+            assert_eq!(state.jobs.lock().unwrap().len(), 1);
             let started = Instant::now();
             loop {
                 let job = state.jobs.lock().unwrap().get(&job.id).unwrap().clone();
@@ -1282,6 +2303,10 @@ mod tests {
             )
             .await
             .unwrap();
+            assert_eq!(
+                repeated.id, job.id,
+                "A deleted file can be downloaded again without duplicating the history card"
+            );
             let started = Instant::now();
             loop {
                 let job = state

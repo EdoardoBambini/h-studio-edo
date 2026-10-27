@@ -135,6 +135,7 @@ export interface SystemServiceStatus {
   active: boolean;
   mode: "desktop" | "service";
   reason: string | null;
+  warning?: string | null;
 }
 export interface RunnerModel {
   id: string;
@@ -253,6 +254,8 @@ export interface AppSnapshot {
     source: string | null;
   };
   downloads: DownloadJob[];
+  downloadQueueReady?: boolean;
+  downloadQueueError?: string | null;
   library: ScannedModel[];
   logs: LogEntry[];
 }

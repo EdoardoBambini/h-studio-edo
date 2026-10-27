@@ -3,16 +3,21 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-# Installation is the only administrative operation. Runtime controls use
-# systemd's scoped PolicyKit permission; the installed helper handles boot only.
-if [[ $# -ne 5 || $1 != prepare ]]; then
-  echo 'Expected prepare, numeric UID, executable, resources and data directory.' >&2
-  exit 2
+# Only integration installation/removal needs administrator access. Runtime
+# controls use scoped PolicyKit permission; the fixed helper handles boot only.
+if [[ $# -lt 2 ]]; then
+  echo 'Expected prepare UID executable resources data, or remove UID.' >&2; exit 2
 fi
+mode=$1
 target_uid=$2
-executable=$3
-resources=$4
-data_directory=$5
+if [[ ( $mode != prepare && $mode != remove ) || ( $mode == prepare && $# -ne 5 ) || ( $mode == remove && $# -ne 2 && $# -ne 5 ) ]]; then
+  echo 'Expected prepare UID executable resources data, or remove UID.' >&2; exit 2
+fi
+# The old five-argument removal call remains accepted, but these arguments are
+# used only for preparation. Removal requires only the requesting account UID.
+executable=${3:-}
+resources=${4:-}
+data_directory=${5:-}
 if [[ $(id -u) -ne 0 || ! $target_uid =~ ^[1-9][0-9]*$ ]]; then
   echo 'A non-root user and an authenticated administrator are required.' >&2
   exit 2
@@ -22,12 +27,15 @@ if [[ $requesting_uid != "$target_uid" ]]; then
   echo 'The service account must match the authenticated requesting user.' >&2
   exit 2
 fi
-for value in "$executable" "$resources" "$data_directory"; do
-  if [[ $value != /* || $value == *$'\n'* || $value == *$'\r'* ]]; then
-    echo 'Service paths must be absolute paths without line breaks.' >&2
-    exit 2
-  fi
-done
+# Removal operates on fixed root-owned integration files only. The original
+# executable/resources may already have disappeared; do not inspect app data.
+if [[ $mode == prepare ]]; then
+  for value in "$executable" "$resources" "$data_directory"; do
+    if [[ $value != /* || $value == *$'\n'* || $value == *$'\r'* ]]; then
+      echo 'Service paths must be absolute paths without line breaks.' >&2; exit 2
+    fi
+  done
+fi
 passwd_entry=$(getent passwd "$target_uid")
 IFS=: read -r username ignored passwd_uid primary_gid ignored home_directory ignored <<< "$passwd_entry"
 if [[ $passwd_uid != "$target_uid" || ! $username =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$ || $home_directory != /* || $home_directory == *$'\n'* || $home_directory == *$'\r'* ]]; then
@@ -49,6 +57,7 @@ secure_directory() {
     echo "Unsafe service integration directory: $directory" >&2; return 1
   fi
   if [[ ! -d $directory ]]; then
+    if [[ $mode == remove ]]; then return 0; fi
     parent=${directory%/*}
     [[ -n $parent ]] || parent=/
     secure_directory "$parent" || return 1
@@ -130,6 +139,7 @@ before_active=$(active_state)
 if [[ ! -f $unit_path && ( $before_active == true || $before_enabled == enabled* ) ]]; then
   echo 'An active or enabled unit has no managed unit file.' >&2; exit 2
 fi
+if [[ $mode == prepare ]]; then
 executable=$(realpath -e -- "$executable")
 resources=$(realpath -e -- "$resources")
 data_directory=$(realpath -e -- "$data_directory")
@@ -141,6 +151,7 @@ for value in "$executable" "$resources" "$data_directory"; do
 done
 if [[ ! -f $executable || ! -x $executable || ! -d $resources || ! -d $data_directory || $(stat -c %u -- "$data_directory") != "$target_uid" ]]; then
   echo 'The app executable/resources must remain available and its data directory must belong to the requesting user.' >&2; exit 2
+fi
 fi
 unit_word() {
   local escaped=$1
@@ -170,7 +181,7 @@ restore_enabled() {
 }
 rollback() {
   local failed=false index path temporary
-  echo 'Service installation failed; restoring the previous installation.' >&2
+  echo 'Service integration change failed; restoring the previous installation.' >&2
   for (( index=${#paths[@]}-1; index>=0; index-- )); do
     [[ ${changed[$index]} == true ]] || continue
     path=${paths[$index]}
@@ -189,6 +200,15 @@ rollback() {
   done
   systemctl_safe daemon-reload || failed=true
   restore_enabled || failed=true
+  if [[ $mode == remove && $before_active == true ]]; then
+    # Only an uninstall rollback may start a service, and only if it was
+    # running before this transaction. Installation itself never does so.
+    local rollback_active=
+    if rollback_active=$(active_state); then
+      if [[ $rollback_active != true ]]; then systemctl_safe start "$unit_name" || failed=true; fi
+    else failed=true
+    fi
+  fi
   local restored_enabled= restored_active=
   restored_enabled=$(enabled_state) || failed=true
   restored_active=$(active_state) || failed=true
@@ -227,6 +247,40 @@ trap 'exit 143' TERM
 for index in "${!paths[@]}"; do
   if [[ ${before_exists[$index]} == true ]]; then cp -p -- "${paths[$index]}" "$transaction/previous.$index"; fi
 done
+if [[ $mode == remove ]]; then
+  any_installed=false
+  for index in "${!paths[@]}"; do
+    if [[ ${before_exists[$index]} == true ]]; then any_installed=true; fi
+  done
+  if [[ $any_installed == false ]]; then exit 0; fi
+  mutating=true
+  if [[ ${before_exists[0]} == true ]]; then
+    # Stop even an inactive unit to cancel any queued activation before removing
+    # its unit. These commands are fixed to this user's managed runner only.
+    systemctl_safe stop "$unit_name"
+    [[ $(active_state) == false ]] || { echo 'The runner is still active; its installation was retained.' >&2; exit 1; }
+    systemctl_safe disable --runtime "$unit_name"
+    systemctl_safe disable "$unit_name"
+    [[ $(enabled_state) == disabled ]] || { echo 'The runner is still enabled; its installation was retained.' >&2; exit 1; }
+  fi
+  # Revoke the permission first, then remove the fixed helper and unit. User
+  # settings, models, downloads, source files and build dependencies are never
+  # included in this transaction.
+  for (( index=${#paths[@]}-1; index>=0; index-- )); do
+    if [[ ${before_exists[$index]} == true ]]; then
+      changed[$index]=true
+      rm -f -- "${paths[$index]}"
+    fi
+  done
+  systemctl_safe daemon-reload
+  [[ $(active_state) == false ]] || { echo 'The runner remains active after removal.' >&2; exit 1; }
+  after_enabled=$(enabled_state)
+  [[ $after_enabled == not-found || -z $after_enabled ]] || { echo 'The runner remains registered after removal.' >&2; exit 1; }
+  for path in "${paths[@]}"; do
+    [[ ! -e $path && ! -L $path ]] || { echo 'A runner integration file remains after removal.' >&2; exit 1; }
+  done
+  exit 0
+fi
 cat > "$transaction/new.0" <<UNIT
 $managed_marker
 $integration_marker

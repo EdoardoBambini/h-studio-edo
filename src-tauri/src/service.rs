@@ -35,6 +35,13 @@ pub struct SystemServiceStatus {
     pub active: bool,
     pub mode: String,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+pub struct RemovalError {
+    pub message: String,
+    pub restore_login: bool,
 }
 
 pub fn daemon_available(data_dir: &Path) -> bool {
@@ -67,6 +74,12 @@ pub async fn forward<T: DeserializeOwned>(
 
 /// Start the single runner, using its configured system unit when installed.
 pub async fn start(state: CoreState) -> Result<(), String> {
+    if state
+        .gui_service_uncertain
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("The previous service operation could not be confirmed. Check runner setup in the app before starting it.".into());
+    }
     if state.is_runner_running() {
         return Ok(());
     }
@@ -157,7 +170,31 @@ pub async fn system_status(data_dir: &Path) -> SystemServiceStatus {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = data_dir;
-        SystemServiceStatus { supported: false, setup_required: false, control_ready: true, installed: false, enabled: false, active: false, mode: "desktop".into(), reason: Some("The runner is included in this app and needs no separate service installation on this platform. Startup before login is available on Linux; app startup at login remains available here.".into()) }
+        SystemServiceStatus { supported: false, setup_required: false, control_ready: true, installed: false, enabled: false, active: false, mode: "desktop".into(), reason: Some("The runner is included in this app and needs no separate service installation on this platform. Startup before login is available on Linux; app startup at login remains available here.".into()), warning: None }
+    }
+}
+
+pub async fn status(state: &CoreState) -> SystemServiceStatus {
+    let mut status = system_status(&state.data_dir).await;
+    if state
+        .gui_service_uncertain
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        status.control_ready = false;
+        status.reason = Some("The previous service operation could not be confirmed. Wait for it to finish, then complete runner setup or retry removal.".into());
+    }
+    status
+}
+
+pub async fn remove(state: CoreState) -> Result<SystemServiceStatus, RemovalError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::remove(state).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = state;
+        Err(RemovalError { message: "This platform uses the integrated runner and has no separate runner service to remove".into(), restore_login: true })
     }
 }
 
@@ -689,15 +726,7 @@ mod unix {
             }
             "cancel_download" => {
                 let id = string_param(&request.params, "id")?;
-                let cancellations = state
-                    .downloads
-                    .cancellations
-                    .lock()
-                    .map_err(|_| "Download state unavailable")?;
-                cancellations
-                    .get(id)
-                    .ok_or("Download is not running")?
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                state.downloads.pause(id).await?;
                 Ok(Value::Null)
             }
             _ => Err("Unknown service control operation".into()),
@@ -1379,6 +1408,7 @@ mod linux {
                 active: false,
                 mode: "desktop".into(),
                 reason: Some("The runner is included in this app and needs no separate service installation in portable mode or without systemd. Use a native package or a persistent source build on Linux with systemd for startup before login.".into()),
+                warning: None,
             };
         }
         let (enabled, active) = if installed {
@@ -1403,6 +1433,7 @@ mod linux {
             } else {
                 "Runner service setup requires Linux with systemd, PolicyKit and a normal user account. Use a native installation or a persistent source build.".into()
             }),
+            warning: None,
         }
     }
     fn persistent_paths(state: &CoreState) -> Result<(PathBuf, PathBuf), String> {
@@ -1452,7 +1483,12 @@ mod linux {
         if !existing.setup_required {
             return Ok(existing);
         }
-        if existing.installed && existing.control_ready {
+        if existing.installed
+            && existing.control_ready
+            && !state
+                .gui_service_uncertain
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             reconcile_boot_settings(&state, &existing).await?;
             return Ok(existing);
         }
@@ -1503,6 +1539,9 @@ mod linux {
             let status = system_status(&state.data_dir).await;
             if status.installed && status.control_ready {
                 reconcile_boot_settings(&state, &status).await?;
+                state
+                    .gui_service_uncertain
+                    .store(false, std::sync::atomic::Ordering::Release);
                 return Ok(status);
             }
             if tokio::time::Instant::now() >= deadline {
@@ -1524,6 +1563,106 @@ mod linux {
             persist(state, actual).await?;
         }
         Ok(())
+    }
+    pub(super) async fn remove(state: CoreState) -> Result<SystemServiceStatus, RemovalError> {
+        let previous = system_status(&state.data_dir).await;
+        let visible_assets = [
+            Path::new("/etc/systemd/system").join(unit_name()),
+            boot_helper(),
+            PathBuf::from(format!(
+                "/usr/share/polkit-1/actions/io.llamadeck.service.boot-{}.policy",
+                uid()
+            )),
+        ]
+        .iter()
+        .any(|path| fs::symlink_metadata(path).is_ok());
+        let uncertain = state
+            .gui_service_uncertain
+            .load(std::sync::atomic::Ordering::Acquire);
+        if !previous.installed
+            && !visible_assets
+            && !uncertain
+            && !authorized("org.freedesktop.systemd1.manage-units", Some("start")).await
+        {
+            return Ok(previous);
+        }
+        let owner = state.clone();
+        let helper = tokio::task::spawn_blocking(move || write_helper(&owner))
+            .await
+            .map_err(|error| RemovalError {
+                message: error.to_string(),
+                restore_login: true,
+            })?
+            .map_err(|message| RemovalError {
+                message,
+                restore_login: true,
+            })?;
+        let binary = pkexec().ok_or_else(|| RemovalError {
+            message: "PolicyKit is unavailable".into(),
+            restore_login: true,
+        })?;
+        let mut command = tokio::process::Command::new(binary);
+        command
+            .arg("/usr/bin/bash")
+            .arg(helper)
+            .arg("remove")
+            .arg(uid().to_string())
+            .kill_on_drop(true);
+        let output = match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
+            Ok(Ok(output)) => output,
+            Ok(Err(error)) => {
+                return Err(RemovalError {
+                    message: format!("Cannot start service removal: {error}"),
+                    restore_login: true,
+                })
+            }
+            Err(_) => {
+                state
+                    .gui_service_uncertain
+                    .store(true, std::sync::atomic::Ordering::Release);
+                return Err(RemovalError { message: "Service removal timed out and its final state could not be confirmed. Login startup is temporarily disabled. Wait for the operation to finish, then retry removal or check runner setup.".into(), restore_login: false });
+            }
+        };
+        if !output.status.success() {
+            let uncertain = uncertain
+                || output
+                    .status
+                    .code()
+                    .is_none_or(|code| code == 75 || code >= 128);
+            state
+                .gui_service_uncertain
+                .store(uncertain, std::sync::atomic::Ordering::Release);
+            let detail = String::from_utf8_lossy(&output.stderr);
+            let message = if detail.trim().is_empty() {
+                "Operating-system approval was cancelled or denied".to_string()
+            } else {
+                detail.trim().to_string()
+            };
+            return Err(RemovalError {
+                message: if uncertain {
+                    format!("Service removal could not be confirmed: {message}. Login startup remains disabled. Wait before retrying removal or runner setup")
+                } else {
+                    format!("The runner service was not removed: {message}")
+                },
+                restore_login: !uncertain,
+            });
+        }
+        state
+            .gui_service_uncertain
+            .store(false, std::sync::atomic::Ordering::Release);
+        // The administrative transaction has committed. Remaining failures are
+        // cleanup warnings, never a claim that system service removal rolled back.
+        let mut result = system_status(&state.data_dir).await;
+        if let Err(error) = unix::wait_for_shutdown(&state.data_dir).await {
+            state
+                .gui_service_uncertain
+                .store(true, std::sync::atomic::Ordering::Release);
+            result.control_ready = false;
+            result.warning = Some(format!(
+                "Service removed, but its process has not finished exiting: {error}"
+            ));
+        }
+        Ok(result)
     }
     fn runtime_command(binary: &Path, start: bool) -> tokio::process::Command {
         let action = if start { "start" } else { "stop" };

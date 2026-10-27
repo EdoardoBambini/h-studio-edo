@@ -36,6 +36,8 @@ interface DiscoverProps {
   settings: Settings;
   system: AppSnapshot["system"] | null;
   downloads: DownloadJob[];
+  downloadsReady?: boolean;
+  downloadError?: string | null;
   onNotify: (message: string, error?: boolean) => void;
   onRefresh: () => Promise<void>;
 }
@@ -57,6 +59,8 @@ export function Discover({
   settings,
   system,
   downloads,
+  downloadsReady = true,
+  downloadError = null,
   onNotify,
   onRefresh,
 }: DiscoverProps) {
@@ -90,6 +94,11 @@ export function Discover({
   const repoSignal = useRef<AbortSignal | null>(null);
   const [pending, setPending] = useState<Set<string>>(new Set());
   const pendingRef = useRef(new Set<string>());
+  const queueBlockReason = downloadError
+    ? "Downloads are unavailable until their saved history can be loaded."
+    : !downloadsReady
+      ? "Wait for the saved download queue to finish loading."
+      : undefined;
   const activeDownloads = downloads.filter((job) =>
     ["queued", "downloading", "verifying"].includes(job.state),
   );
@@ -316,6 +325,8 @@ export function Discover({
     if (
       !repository ||
       !selected ||
+      !downloadsReady ||
+      !!downloadError ||
       !downloadable(selected) ||
       downloadAvailability(repository.id, selected, downloads).blocked
     )
@@ -368,7 +379,7 @@ export function Discover({
           )}
         </div>
       </div>
-      {!!downloads.length && (
+      {(!!downloads.length || !downloadsReady || !!downloadError) && (
         <Panel
           title="Downloads"
           icon="download"
@@ -379,6 +390,13 @@ export function Discover({
           }
         >
           <div className="panel-body downloads-list">
+            {downloadError ? (
+              <Notice tone="warning">
+                Download history could not be loaded: {downloadError}
+              </Notice>
+            ) : !downloadsReady ? (
+              <Notice icon="clock">Restoring downloads…</Notice>
+            ) : null}
             {downloads.map((job) => (
               <div className="download-row" key={job.id}>
                 <div className="download-top">
@@ -393,25 +411,32 @@ export function Discover({
                             : "neutral"
                       }
                     >
-                      {job.state}
+                      {pending.has(`pause:${job.id}`)
+                        ? "Pausing…"
+                        : pending.has(`resume:${job.id}`)
+                          ? "Resuming…"
+                          : job.state}
                     </Badge>
-                    {["queued", "downloading", "verifying"].includes(
-                      job.state,
-                    ) && (
+                    {((
+                      ["queued", "downloading", "verifying"].includes(job.state) &&
+                      !pending.has(`resume:${job.id}`)
+                    ) || pending.has(`pause:${job.id}`)) && (
                       <Button
                         small
                         icon="close"
                         busy={pending.has(`pause:${job.id}`)}
+                        disabled={!native}
+                        disabledReason="Downloads are managed by the desktop app."
                         title={`Pause ${job.file}`}
                         onClick={() =>
                           void runOperation(
                             `pause:${job.id}`,
                             () => api.cancelDownload(job.id),
-                            "Download paused; retry resumes the partial file",
+                            "Download paused. Resume to continue from the saved partial file.",
                           )
                         }
                       >
-                        Pause
+                        {pending.has(`pause:${job.id}`) ? "Pausing…" : "Pause"}
                       </Button>
                     )}
                   </div>
@@ -443,22 +468,35 @@ export function Discover({
                   </span>
                 </div>
                 {job.error && <p className="form-help">{job.error}</p>}
-                {["failed", "paused"].includes(job.state) && (
+                {((
+                  ["failed", "paused"].includes(job.state) &&
+                  !pending.has(`pause:${job.id}`)
+                ) || pending.has(`resume:${job.id}`)) && (
                   <div style={{ marginTop: 10 }}>
                     <Button
                       small
                       icon="refresh"
-                      busy={pending.has(`retry:${job.id}`)}
-                      onClick={() =>
-                        void runOperation(
-                          `retry:${job.id}`,
-                          () =>
-                            api.startDownload(job.repo, job.file, job.revision),
-                          "Download resumed",
-                        )
+                      busy={pending.has(`resume:${job.id}`)}
+                      disabled={!native || !!queueBlockReason}
+                      disabledReason={
+                        !native
+                          ? "Downloads are managed by the desktop app."
+                          : queueBlockReason
                       }
+                      onClick={() => {
+                        if (queueBlockReason) return;
+                        void runOperation(
+                          `resume:${job.id}`,
+                          () => api.resumeDownload(job.id),
+                          "Download resumed",
+                        );
+                      }}
                     >
-                      Retry download
+                      {pending.has(`resume:${job.id}`)
+                        ? "Resuming…"
+                        : job.state === "failed"
+                          ? "Retry download"
+                          : "Resume download"}
                     </Button>
                   </div>
                 )}
@@ -586,20 +624,22 @@ export function Discover({
                 icon="download"
                 busy={pending.has("start")}
                 disabled={
+                  !!queueBlockReason ||
                   !selected ||
                   !downloadable(selected) ||
                   downloadAvailability(repository.id, selected, downloads)
                     .blocked
                 }
                 title={
-                  !selected
+                  queueBlockReason ||
+                  (!selected
                     ? "Select a file first"
                     : downloadAvailability(repository.id, selected, downloads)
                         .reason ||
                       selected.unsupportedReason ||
                       (!selected.sha256
                         ? "A published SHA-256 is required"
-                        : undefined)
+                        : undefined))
                 }
                 onClick={startSelected}
               >

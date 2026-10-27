@@ -52,6 +52,7 @@ export const api = {
     }),
   startDownload: (repo: string, file: string, revision: string) =>
     call<DownloadJob>("start_download", { repo, file, revision }),
+  resumeDownload: (id: string) => call<DownloadJob>("resume_download", { id }),
   cancelDownload: (id: string) => call<void>("cancel_download", { id }),
   getRemoteAccess: () => call<RemoteAccessStatus>("get_remote_access"),
   getLanAccess: () => call<LanAccessStatus>("get_lan_access"),
@@ -63,6 +64,8 @@ export const api = {
     call<SystemServiceStatus>("system_service_status"),
   prepareRunnerService: () =>
     call<SystemServiceStatus>("prepare_runner_service"),
+  uninstallRunnerService: () =>
+    call<SystemServiceStatus>("uninstall_runner_service"),
   installSystemService: (enabled: boolean) =>
     call<SystemServiceStatus>("install_system_service", { enabled }),
 };

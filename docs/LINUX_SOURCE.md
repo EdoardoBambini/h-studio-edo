@@ -116,6 +116,18 @@ support app startup at login, without Linux service setup or Linux privileges.
 A LUKS-encrypted system disk must still be unlocked at boot. The service can start
 after that unlock, before the graphical desktop login; it cannot bypass encryption.
 
+The **Danger zone** at the bottom of Settings can uninstall the native runner
+service. Confirming stops the runner, disables its boot/login startup and removes
+only its system integration. OS approval is needed to remove root-owned service
+files; models, app settings, downloads and source files are kept. Save or cancel
+pending settings edits before uninstalling. Afterwards the app returns to runner
+setup. Cancelling OS approval keeps the previous service and login state.
+
+Unsaved settings use a floating bottom action bar, outside the page layout.
+**Cancel** discards the draft; **Save changes** applies it. Both remain reachable
+while scrolling. Immediate startup changes already applied by their own switches
+are saved separately and are not undone by cancelling an unrelated draft.
+
 ## Existing inference software
 
 Before testing Llama Deck, stop any other inference runner that competes for its

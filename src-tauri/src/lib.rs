@@ -30,6 +30,7 @@ pub struct CoreState {
     pub client: Client,
     runner: Arc<Mutex<runner::Runner>>,
     downloads: Arc<Downloads>,
+    download_restore_error: Arc<Mutex<Option<String>>>,
     system: Arc<Mutex<sysinfo::System>>,
     library: Arc<Mutex<Vec<LocalModel>>>,
     tray_available: Arc<std::sync::atomic::AtomicBool>,
@@ -41,6 +42,7 @@ pub struct CoreState {
     gui_exit_state: Arc<std::sync::atomic::AtomicU8>,
     gui_launch_start_pending: Arc<std::sync::atomic::AtomicBool>,
     gui_runner_action: Arc<std::sync::atomic::AtomicU8>,
+    gui_service_uncertain: Arc<std::sync::atomic::AtomicBool>,
 }
 impl CoreState {
     pub fn new(data_dir: PathBuf, resources: PathBuf) -> Result<Self, String> {
@@ -75,6 +77,7 @@ impl CoreState {
             client,
             runner: Arc::new(Mutex::new(runner::Runner::default())),
             downloads: Arc::new(Downloads::default()),
+            download_restore_error: Arc::new(Mutex::new(None)),
             system: Arc::new(Mutex::new(sysinfo::System::new())),
             library: Arc::new(Mutex::new(vec![])),
             tray_available: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -86,6 +89,7 @@ impl CoreState {
             gui_exit_state: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             gui_launch_start_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             gui_runner_action: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            gui_service_uncertain: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
     pub fn settings_snapshot(&self) -> Result<settings::Settings, String> {
@@ -282,6 +286,16 @@ impl CoreState {
         self.adopt_settings(next.clone())?;
         Ok(next)
     }
+    fn complete_service_removal(&self) -> Result<(), String> {
+        // The stopped daemon may have saved settings after the GUI last read
+        // them. Preserve that latest document and clear only startup preferences.
+        let mut saved = settings::load(&self.data_dir.join("settings.json"))?;
+        saved.runner_before_login = false;
+        saved.app_autostart = false;
+        saved.runner_autostart = false;
+        saved.start_minimized = false;
+        self.persist_settings(saved).map(|_| ())
+    }
     pub fn scan(&self) -> Result<Vec<LocalModel>, String> {
         let _scan = self
             .scan_gate
@@ -325,6 +339,11 @@ impl CoreState {
         expected_size: u64,
         expected_modified: Option<String>,
     ) -> Result<Value, String> {
+        if !self.downloads.is_ready() {
+            return Err(
+                "Wait for download history to finish loading before deleting a model".into(),
+            );
+        }
         let _files = self.downloads.file_gate.blocking_lock();
         let _scan = self
             .scan_gate
@@ -389,6 +408,12 @@ impl CoreState {
             .lock()
             .map_err(|_| "Download state unavailable")?
             .retain(|id, _| !affected_downloads.contains(id));
+        if let Err(error) = self.downloads.persist() {
+            self.log(
+                "warning",
+                format!("Model deleted, but download history could not be updated: {error}"),
+            );
+        }
         for warning in &warnings {
             self.log("warning", warning.clone());
         }
@@ -552,7 +577,7 @@ impl CoreState {
         let gpu=system["gpus"].as_array().and_then(|a|a.iter().max_by_key(|g|g["memoryTotalBytes"].as_u64().unwrap_or(0))).map(|g|json!({"name":g["name"],"usagePercent":g["utilizationPercent"],"memoryUsedBytes":g["memoryUsedBytes"],"memoryTotalBytes":g["memoryTotalBytes"],"temperatureC":g["temperatureCelsius"],"powerWatts":null}));
         let (downloads, library) = self.file_snapshot()?;
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
@@ -587,6 +612,12 @@ impl CoreState {
         // cancel a model download or discard its progress/history.
         let (downloads, library) = self.file_snapshot()?;
         snapshot["downloads"] = json!(downloads);
+        snapshot["downloadQueueReady"] = json!(self.downloads.is_ready());
+        snapshot["downloadQueueError"] = json!(self
+            .download_restore_error
+            .lock()
+            .ok()
+            .and_then(|error| error.clone()));
         snapshot["library"] = json!(library);
         let runner = self.runner.lock().map_err(|_| "Runner state unavailable")?;
         let local_logs = runner.logs.lock().map_err(|_| "Runner logs unavailable")?;
@@ -646,14 +677,49 @@ fn request_app_quit(app: tauri::AppHandle) {
     {
         return;
     }
+    let active = state.downloads.active_count().unwrap_or(0);
+    if active > 0 {
+        let message = if active == 1 {
+            "A download is still in progress. Pause it and quit? You can resume it from Discover after reopening Llama Deck.".into()
+        } else {
+            format!("{active} downloads are still in progress. Pause them and quit? You can resume them from Discover after reopening Llama Deck.")
+        };
+        let callback_app = app.clone();
+        app.dialog()
+            .message(message)
+            .title("Pause downloads and quit?")
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                "Pause and quit".into(),
+                "Cancel".into(),
+            ))
+            .show(move |confirmed| {
+                if confirmed {
+                    finish_app_quit(callback_app, state);
+                } else {
+                    state.gui_exit_state.store(0, Ordering::Release);
+                }
+            });
+    } else {
+        finish_app_quit(app, state);
+    }
+}
+
+fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
+    use std::sync::atomic::Ordering;
     tauri::async_runtime::spawn(async move {
         let _operation = state.gui_save_gate.lock().await;
-        match stop_owned_runner(state.clone()).await {
+        let result = async {
+            state.downloads.prepare_close().await?;
+            stop_owned_runner(state.clone()).await
+        }
+        .await;
+        match result {
             Ok(()) => {
                 state.gui_exit_state.store(2, Ordering::Release);
                 app.exit(0);
             }
             Err(error) => {
+                state.downloads.cancel_close();
                 state.gui_exit_state.store(0, Ordering::Release);
                 state.log("error", format!("Could not quit: {error}"));
                 if let Some(window) = app.get_webview_window("main") {
@@ -662,9 +728,9 @@ fn request_app_quit(app: tauri::AppHandle) {
                 }
                 app.dialog()
                     .message(format!(
-                        "The runner could not be stopped. Llama Deck will stay open.\n\n{error}"
+                        "Downloads could not be saved or the runner could not be stopped. Llama Deck will stay open.\n\n{error}"
                     ))
-                    .title("Could not stop runner")
+                    .title("Could not quit Llama Deck")
                     .kind(tauri_plugin_dialog::MessageDialogKind::Error)
                     .show(|_| {});
             }
@@ -971,7 +1037,7 @@ async fn rotate_remote_key(state: State<'_, CoreState>) -> Result<String, String
 async fn system_service_status(
     state: State<'_, CoreState>,
 ) -> Result<service::SystemServiceStatus, String> {
-    Ok(service::system_status(&state.data_dir).await)
+    Ok(service::status(&state).await)
 }
 #[tauri::command]
 async fn prepare_runner_service(
@@ -985,6 +1051,77 @@ async fn prepare_runner_service(
     service::prepare(state.clone()).await
 }
 #[tauri::command]
+async fn uninstall_runner_service(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<service::SystemServiceStatus, String> {
+    let state = state.inner().clone();
+    let _action = RunnerAction::begin(&state, false)?;
+    let _operation = state.gui_save_gate.lock().await;
+    if !service::status(&state).await.setup_required {
+        return Err("This platform uses the integrated runner and has no separate runner service to uninstall".into());
+    }
+    state
+        .gui_launch_start_pending
+        .store(false, std::sync::atomic::Ordering::Release);
+    let handle = app.clone();
+    let login_was_enabled = tauri::async_runtime::spawn_blocking(move || {
+        let enabled = handle
+            .autolaunch()
+            .is_enabled()
+            .map_err(|e| e.to_string())?;
+        if enabled {
+            handle.autolaunch().disable().map_err(|e| e.to_string())?;
+        }
+        Ok::<_, String>(enabled)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let mut status = match service::remove(state.clone()).await {
+        Ok(status) => status,
+        Err(failure) => {
+            if failure.restore_login && login_was_enabled {
+                let restored =
+                    tauri::async_runtime::spawn_blocking(move || app.autolaunch().enable())
+                        .await
+                        .map_err(|error| error.to_string())?;
+                if let Err(error) = restored {
+                    return Err(format!(
+                        "{}. Login startup could not be restored: {error}",
+                        failure.message
+                    ));
+                }
+            }
+            return Err(failure.message);
+        }
+    };
+    if !state
+        .gui_service_uncertain
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        let owner = state.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || owner.complete_service_removal())
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+        if let Err(error) = result {
+            let warning = format!("The runner service was removed, but startup preferences could not be saved: {error}. Login startup is disabled.");
+            state.log("warning", warning.clone());
+            status.warning = Some(warning);
+            // Reflect committed removal in memory even if its settings write
+            // fails. Do not reinstate an OS login entry after root commit.
+            if let Ok(mut settings) = state.settings_snapshot() {
+                settings.runner_before_login = false;
+                settings.app_autostart = false;
+                settings.runner_autostart = false;
+                settings.start_minimized = false;
+                let _ = state.adopt_settings(settings);
+            }
+        }
+    }
+    Ok(status)
+}
+#[tauri::command]
 async fn install_system_service(
     app: tauri::AppHandle,
     state: State<'_, CoreState>,
@@ -992,6 +1129,12 @@ async fn install_system_service(
 ) -> Result<service::SystemServiceStatus, String> {
     let state = state.inner().clone();
     let _operation = state.gui_save_gate.lock().await;
+    if state
+        .gui_service_uncertain
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("Wait for the previous service operation to finish, then complete runner setup before changing startup".into());
+    }
     if let Some(actual) =
         service::forward::<settings::Settings>(&state.data_dir, "get_settings", json!({})).await
     {
@@ -1073,6 +1216,13 @@ async fn start_download(
     file: String,
     revision: String,
 ) -> Result<DownloadJob, String> {
+    if state
+        .gui_exit_state
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
+    {
+        return Err("Llama Deck is preparing to quit".into());
+    }
     let directory = state.settings_snapshot()?.download_directory;
     if directory.is_empty() {
         return Err("Choose a download folder in Settings first".into());
@@ -1095,14 +1245,23 @@ async fn start_download(
 }
 #[tauri::command]
 async fn cancel_download(state: State<'_, CoreState>, id: String) -> Result<(), String> {
-    let c = state
-        .downloads
-        .cancellations
+    state.downloads.pause(&id).await
+}
+#[tauri::command]
+async fn resume_download(state: State<'_, CoreState>, id: String) -> Result<DownloadJob, String> {
+    if state
+        .gui_exit_state
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
+    {
+        return Err("Llama Deck is preparing to quit".into());
+    }
+    let models = state
+        .library
         .lock()
-        .map_err(|_| "Download state unavailable")?;
-    let flag = c.get(&id).ok_or("Download is not running")?;
-    flag.store(true, std::sync::atomic::Ordering::Relaxed);
-    Ok(())
+        .map_err(|_| "Library state unavailable")?
+        .clone();
+    downloads::resume(state.downloads.clone(), state.client.clone(), id, models).await
 }
 
 pub fn run() {
@@ -1123,7 +1282,31 @@ pub fn run() {
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             let resources = app.path().resource_dir()?;
-            let state = CoreState::new(data, resources).map_err(std::io::Error::other)?;
+            let mut state = CoreState::new(data, resources).map_err(std::io::Error::other)?;
+            // The visible desktop owns the queue. Headless CoreState instances
+            // keep a nonpersistent Downloads value and never overwrite its journal.
+            state.downloads = Arc::new(Downloads::pending(&state.data_dir));
+            let restore_state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                let directory = restore_state.data_dir.clone();
+                let loaded =
+                    tauri::async_runtime::spawn_blocking(move || Downloads::load(&directory))
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result);
+                let result = loaded.and_then(|loaded| {
+                    if let Some(warning) = &loaded.restore_warning {
+                        restore_state.log("warning", warning.clone());
+                    }
+                    restore_state.downloads.restore_into(loaded)
+                });
+                if let Err(error) = result {
+                    restore_state.log("error", error.clone());
+                    if let Ok(mut stored) = restore_state.download_restore_error.lock() {
+                        *stored = Some(error);
+                    }
+                }
+            });
             let settings = state.settings_snapshot().map_err(std::io::Error::other)?;
             app.manage(state.clone());
             let startup_state = state.clone();
@@ -1176,7 +1359,7 @@ pub fn run() {
                     Err(error) => startup_state.log("error", error.to_string()),
                     _ => {}
                 }
-                let integration = service::system_status(&startup_state.data_dir).await;
+                let integration = service::status(&startup_state).await;
                 if integration.setup_required
                     && (!integration.installed || !integration.control_ready)
                 {
@@ -1267,6 +1450,7 @@ pub fn run() {
             list_repository_files,
             start_download,
             cancel_download,
+            resume_download,
             get_remote_access,
             get_lan_access,
             check_remote_access,
@@ -1275,6 +1459,7 @@ pub fn run() {
             rotate_remote_key,
             system_service_status,
             prepare_runner_service,
+            uninstall_runner_service,
             install_system_service
         ]);
     let app = builder
@@ -1302,6 +1487,50 @@ pub fn run() {
 #[cfg(test)]
 mod core_tests {
     use super::*;
+
+    #[test]
+    fn service_removal_preserves_latest_disk_settings_and_only_clears_startup() {
+        let root =
+            std::env::temp_dir().join(format!("ld-remove-settings-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+        let mut before = state.settings_snapshot().unwrap();
+        before.runner_before_login = true;
+        let before = state.persist_settings(before).unwrap();
+        let mut daemon_saved = before.clone();
+        daemon_saved.context_size = 8192;
+        daemon_saved.lan_access.enabled = true;
+        settings::save(&root.join("settings.json"), &daemon_saved).unwrap();
+        state.complete_service_removal().unwrap();
+        let mut expected = daemon_saved;
+        expected.runner_before_login = false;
+        expected.app_autostart = false;
+        expected.runner_autostart = false;
+        expected.start_minimized = false;
+        assert!(expected.close_to_tray);
+        assert_eq!(state.settings_snapshot().unwrap(), expected);
+        assert_eq!(
+            settings::load(&root.join("settings.json")).unwrap(),
+            expected
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uncertain_service_removal_blocks_start_without_installing_or_running_anything() {
+        tauri::async_runtime::block_on(async {
+            let root =
+                std::env::temp_dir().join(format!("ld-remove-uncertain-{}", uuid::Uuid::new_v4()));
+            let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+            state
+                .gui_service_uncertain
+                .store(true, std::sync::atomic::Ordering::Release);
+            let error = service::start(state.clone()).await.unwrap_err();
+            assert!(error.contains("could not be confirmed"), "{error}");
+            assert!(!state.is_runner_running());
+            assert!(!root.join("service/install-system-service.sh").exists());
+            std::fs::remove_dir_all(root).unwrap();
+        });
+    }
 
     #[test]
     fn deleting_a_model_removes_primary_and_draft_profiles_and_rolls_back_on_save_failure() {
