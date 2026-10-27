@@ -1,5 +1,43 @@
 # Validation
 
+## Native services, 27 October 2026
+
+The runner lifecycle now uses an installed native service on Linux, macOS and
+Windows. There is no desktop inference fallback. Shared framed commands,
+inference supervision and shutdown are exercised by the existing control tests;
+native modules own OS registration and peer authentication.
+
+Linux readiness was tested with an installed PolicyKit integration. The previous unprivileged `pkcheck --detail` probe was rejected by
+PolicyKit itself, even though permissions worked. The new read-only registration
+check reports installed/controllable correctly. Real noninteractive systemctl
+Start and Stop and the fixed boot-disable helper succeeded. The final source
+also passed
+61 Linux Rust tests, with five opt-in cases skipped; the installed-service status
+test was run explicitly and passed. Source validation used an isolated staging
+tree, retaining the normal source checkout.
+
+Local macOS validation passed 64 Rust tests, 46 frontend tests, the production
+frontend build and Clippy with warnings denied. A real temporary per-user launchd
+job exercised boot disabled, explicit activation, duplicate activation draining,
+Stop, restart and the enabled boot check. Runtime staging tests cover verified
+manifest files, source preservation, failed-copy rollback, missing-file repair
+and bounded generations. No administrator LaunchDaemon was installed during
+these tests. The system installer transaction has syntax and source checks;
+its OS authorization dialog, cold boot and FileVault behavior remain manual
+validation boundaries.
+
+The native Windows lifecycle test passed in CI
+with actual SCM installation, restricted virtual account, scoped service
+DACL, authenticated named-pipe reply matching the SCM PID, complete IPC Stop,
+SCM Start/Stop, automatic/manual startup configuration and service removal while
+retaining source/model sentinels. That Windows job also passed Rust tests, a full
+desktop build and CPU inference with the bundled engine. Its account was already
+elevated, so this does not test the interactive UAC dialog or a physical GPU.
+The macOS job passed its full build, CPU inference and launchd smoke test too.
+Later source fixes for macOS runtime repair and Windows first-run configuration
+have local unit/type-check coverage; inspect the latest main-branch workflow for
+its final native results.
+
 ## Current source iteration
 
 Locally verified on macOS arm64, using isolated test settings and the bundled

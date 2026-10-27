@@ -527,7 +527,25 @@ async fn reconcile(state: &CoreState, enabled: bool) -> Result<(), String> {
     }
     Ok(())
 }
+async fn ensure_owner_settings(state: &CoreState) -> Result<(), String> {
+    let path = state.data_dir.join("settings.json");
+    if !tokio::fs::try_exists(&path)
+        .await
+        .map_err(|error| format!("Cannot inspect the runner configuration: {error}"))?
+    {
+        // Virtual service accounts have a different USERPROFILE. Persist the
+        // controller's actual defaults before installing/starting the service,
+        // even while the before-login preference is already false.
+        let configuration = match forward(&state.data_dir, "get_settings", json!({})).await {
+            Some(result) => result?,
+            None => state.settings_snapshot()?,
+        };
+        persist(state, configuration).await?;
+    }
+    Ok(())
+}
 pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, String> {
+    ensure_owner_settings(&state).await?;
     let existing = system_status(&state.data_dir).await;
     if existing.installed
         && existing.control_ready
@@ -621,6 +639,7 @@ pub(super) async fn remove(state: CoreState) -> Result<SystemServiceStatus, Remo
 pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), String> {
     let (name, _) = identity(&state.data_dir)?;
     if start {
+        ensure_owner_settings(&state).await?;
         let directory = state.settings_snapshot()?.download_directory;
         if !directory.is_empty() {
             tokio::fs::create_dir_all(&directory)
@@ -1052,6 +1071,9 @@ pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
     }
 }
 async fn run_service(arguments: Arguments) -> Result<(), String> {
+    if !arguments.data.join("settings.json").is_file() {
+        return Err("The controlling account's runner settings are missing. Open Llama Deck and check runner setup before starting the Windows service.".into());
+    }
     let state = CoreState::new(arguments.data, arguments.resources)?;
     let control = ControlState::new(state.clone(), true);
     let name = pipe_name(&arguments.name);
@@ -1095,6 +1117,37 @@ async fn run_service(arguments: Arguments) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn windows_setup_persists_owner_defaults_without_changing_an_existing_configuration() {
+        let directory = std::env::temp_dir().join(format!(
+            "llama-deck-owner-settings-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = CoreState::new(directory.clone(), directory.join("runtime")).unwrap();
+        let mut owner = state.settings_snapshot().unwrap();
+        owner.download_directory = directory
+            .join("Owner models")
+            .to_string_lossy()
+            .into_owned();
+        owner.model_directories = vec![owner.download_directory.clone()];
+        owner.runner_before_login = false;
+        *state.settings.lock().unwrap() = owner.clone();
+        assert!(!directory.join("settings.json").exists());
+        ensure_owner_settings(&state).await.unwrap();
+        assert_eq!(
+            crate::settings::load(&directory.join("settings.json")).unwrap(),
+            owner
+        );
+        let saved = std::fs::read(directory.join("settings.json")).unwrap();
+        // A stale window's in-memory copy must never replace an existing file.
+        state.settings.lock().unwrap().context_size = 4096;
+        ensure_owner_settings(&state).await.unwrap();
+        assert_eq!(
+            std::fs::read(directory.join("settings.json")).unwrap(),
+            saved
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn windows_service_identity_is_account_and_data_scoped() {
         let a = service_name_for("S-1-5-21-1-2-3-1000", Path::new(r"C:\Users\A\Deck"));
