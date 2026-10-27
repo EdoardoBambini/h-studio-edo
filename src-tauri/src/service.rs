@@ -61,6 +61,23 @@ pub async fn forward<T: DeserializeOwned>(
     }
 }
 
+/// Disk loading remains backward compatible, but a settings write must prove
+/// that both peers understand fields which an older binary would silently drop.
+pub(crate) fn settings_for_write(value: Value) -> Result<crate::settings::Settings, String> {
+    let complete_lan_settings = value
+        .get("lanAccess")
+        .and_then(Value::as_object)
+        .is_some_and(|lan| {
+            ["enabled", "bindAddress", "port", "advertisedHost"]
+                .iter()
+                .all(|field| lan.contains_key(*field))
+        });
+    if !complete_lan_settings {
+        return Err("The desktop app or background service is older than the other, or sent incomplete settings. Update and restart both from matching builds before saving settings (missing current LAN settings).".into());
+    }
+    serde_json::from_value(value).map_err(|error| format!("Invalid settings: {error}"))
+}
+
 /// Dispatches before any Tauri builder or GTK/WebView initialization.
 pub fn run_headless(arguments: Vec<String>) -> Result<(), String> {
     #[cfg(unix)]
@@ -288,6 +305,25 @@ mod unix {
         method: &str,
         params: Value,
     ) -> Option<Result<T, String>> {
+        if method == "save_settings" {
+            // An old service otherwise discards fields it does not understand.
+            match forward_transport::<Value>(data_dir, "get_settings", json!({})).await {
+                Some(Ok(value)) => {
+                    if let Err(error) = settings_for_write(value) {
+                        return Some(Err(error));
+                    }
+                }
+                Some(Err(error)) => return Some(Err(error)),
+                None => return None,
+            }
+        }
+        forward_transport(data_dir, method, params).await
+    }
+    async fn forward_transport<T: DeserializeOwned>(
+        data_dir: &Path,
+        method: &str,
+        params: Value,
+    ) -> Option<Result<T, String>> {
         let directory = data_dir.to_path_buf();
         match tokio::task::spawn_blocking(move || validate_socket(&directory)).await {
             Ok(Ok(false)) => return None,
@@ -425,14 +461,13 @@ mod unix {
                 serde_json::to_value(state.settings_snapshot()?).map_err(|e| e.to_string())
             }
             "save_settings" => {
-                let settings = serde_json::from_value(
+                let settings = settings_for_write(
                     request
                         .params
                         .get("settings")
                         .cloned()
                         .ok_or("Missing settings")?,
-                )
-                .map_err(|e| format!("Invalid settings: {e}"))?;
+                )?;
                 let owner = state.clone();
                 let saved = blocking(move || owner.persist_settings(settings)).await?;
                 if let Err(error) = crate::remote::sync(&state).await {
@@ -841,6 +876,111 @@ mod unix {
                     .await
                     .unwrap_err()
                     .contains("size limit"));
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
+        #[test]
+        fn old_settings_writes_are_rejected_without_losing_enabled_lan_settings() {
+            tauri::async_runtime::block_on(async {
+                let root = directory();
+                let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+                let mut settings = state.settings_snapshot().unwrap();
+                settings.lan_access.enabled = true;
+                settings.lan_access.advertised_host = "192.168.1.42".into();
+                let settings = state.persist_settings(settings).unwrap();
+                let persisted = fs::read(root.join("settings.json")).unwrap();
+                let owner = bind(&root).unwrap();
+                let worker = state.clone();
+                let server = tokio::spawn(async move {
+                    for _ in 0..4 {
+                        let (stream, _) = owner.listener.accept().await.unwrap();
+                        serve_client(stream, ControlState::new(worker.clone(), false))
+                            .await
+                            .unwrap();
+                    }
+                    owner
+                });
+                let mut legacy = serde_json::to_value(&settings).unwrap();
+                legacy.as_object_mut().unwrap().remove("lanAccess");
+                legacy["contextSize"] = json!(4096);
+                let mut incomplete = serde_json::to_value(&settings).unwrap();
+                incomplete["lanAccess"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("port");
+                for payload in [legacy, incomplete] {
+                    // An older desktop does not have the new writer-side probe.
+                    let error = forward_transport::<Value>(
+                        &root,
+                        "save_settings",
+                        json!({"settings":payload}),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                    assert!(error.contains("matching builds"), "{error}");
+                    assert_eq!(state.settings_snapshot().unwrap(), settings);
+                    assert_eq!(fs::read(root.join("settings.json")).unwrap(), persisted);
+                }
+                let mut current = settings.clone();
+                current.context_size = 4096;
+                let saved: Value = forward(&root, "save_settings", json!({"settings":current}))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(saved["contextSize"], 4096);
+                assert_eq!(saved["lanAccess"]["enabled"], true);
+                assert!(
+                    crate::settings::load(&root.join("settings.json"))
+                        .unwrap()
+                        .lan_access
+                        .enabled
+                );
+                drop(server.await.unwrap());
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
+        #[test]
+        fn new_writer_rejects_an_old_service_before_forwarding_a_settings_write() {
+            tauri::async_runtime::block_on(async {
+                let root = directory();
+                let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+                let settings = state.settings_snapshot().unwrap();
+                let mut legacy = serde_json::to_value(&settings).unwrap();
+                legacy.as_object_mut().unwrap().remove("lanAccess");
+                let owner = bind(&root).unwrap();
+                let server = tokio::spawn(async move {
+                    let (mut stream, _) = owner.listener.accept().await.unwrap();
+                    authorize_peer(&stream).unwrap();
+                    let bytes = read_frame(&mut stream, REQUEST_LIMIT).await.unwrap();
+                    let request: Request = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(request.method, "get_settings");
+                    let reply = Reply {
+                        version: IPC_VERSION,
+                        result: Some(legacy),
+                        error: None,
+                    };
+                    write_frame(
+                        &mut stream,
+                        &serde_json::to_vec(&reply).unwrap(),
+                        RESPONSE_LIMIT,
+                    )
+                    .await
+                    .unwrap();
+                    owner
+                });
+                let error = forward::<Value>(&root, "save_settings", json!({"settings":settings}))
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                assert!(error.contains("matching builds"), "{error}");
+                let owner = server.await.unwrap();
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(25), owner.listener.accept())
+                        .await
+                        .is_err()
+                );
+                drop(owner);
                 fs::remove_dir_all(root).unwrap();
             });
         }

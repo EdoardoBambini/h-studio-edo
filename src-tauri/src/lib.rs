@@ -483,8 +483,10 @@ async fn save_settings(
 ) -> Result<settings::Settings, String> {
     let state = state.inner().clone();
     let _save = state.gui_save_gate.lock().await;
-    let previous = match service::forward(&state.data_dir, "get_settings", json!({})).await {
-        Some(result) => result?,
+    let previous = match service::forward::<Value>(&state.data_dir, "get_settings", json!({})).await
+    {
+        // Verify the service's write schema before changing OS login startup.
+        Some(result) => service::settings_for_write(result?)?,
         None => state.settings_snapshot()?,
     };
     let startup_change = login_startup_change(&previous, &settings, cfg!(debug_assertions))?;

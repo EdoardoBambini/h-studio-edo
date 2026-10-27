@@ -78,6 +78,11 @@ from a stable build path and restart it after rebuilding. AppImage temporary
 mounts are unsuitable for a persistent boot service; use a native package or a
 stable source build. Other supported OSes currently use desktop-login startup.
 
+After updating source, restart both the desktop app and its background service
+from matching builds before saving settings. An older native desktop can still
+read status and control inference, but incompatible settings writes are rejected
+to preserve fields introduced by the newer build.
+
 A LUKS-encrypted system disk must still be unlocked at boot. The service can start
 after that unlock, before the graphical desktop login; it cannot bypass encryption.
 

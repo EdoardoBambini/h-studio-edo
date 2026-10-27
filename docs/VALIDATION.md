@@ -62,6 +62,9 @@ store as a side effect of testing.
 - GGUF fixtures cover actual sampling defaults and template capability hints;
   missing values remain unknown. Startup policy tests separate app login from
   start-with-app and preserve source-mode native startup registration.
+- Actual Unix IPC regressions reject settings writes between incompatible old
+  and new builds in both directions, preserve enabled LAN settings on disk and
+  in memory, and still accept a complete current-build settings save.
 - Bounded header inspection: three local HTTP Range cases, rejection of full
   HTTP200 before reading its body, and a separate real pinned Hugging Face file.
 - Memory tests include architecture-dependent f16 KV arithmetic, context scaling,
