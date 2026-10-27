@@ -13,6 +13,7 @@ import {
   mergeRepositories,
   modelFit,
   quantization,
+  downloadAvailability,
 } from "./lib/discovery";
 import { Icon } from "./icons";
 import {
@@ -290,8 +291,34 @@ export function Discover({
       setPending(new Set(pendingRef.current));
     }
   };
+  const completedDownloads = downloads
+    .filter((job) => job.state === "completed")
+    .map((job) => job.id)
+    .sort()
+    .join("|");
+  useEffect(() => {
+    if (!native || !repository || !files) return;
+    const signal = repoSignal.current;
+    let cancelled = false;
+    void api
+      .listRepositoryFiles(repository.id)
+      .then((result) => {
+        if (!cancelled && signal && !signal.aborted) setFiles(result);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // Refresh presence after a completed download, not on every telemetry tick.
+  }, [native, repository, completedDownloads]);
   const startSelected = () => {
-    if (!repository || !selected || !downloadable(selected)) return;
+    if (
+      !repository ||
+      !selected ||
+      !downloadable(selected) ||
+      downloadAvailability(repository.id, selected, downloads).blocked
+    )
+      return;
     const repo = repository.id;
     const file = selected;
     const signal = repoSignal.current;
@@ -557,18 +584,29 @@ export function Discover({
                 variant="primary"
                 icon="download"
                 busy={pending.has("start")}
-                disabled={!selected || !downloadable(selected)}
+                disabled={
+                  !selected ||
+                  !downloadable(selected) ||
+                  downloadAvailability(repository.id, selected, downloads)
+                    .blocked
+                }
                 title={
                   !selected
                     ? "Select a file first"
-                    : selected.unsupportedReason ||
+                    : downloadAvailability(repository.id, selected, downloads)
+                        .reason ||
+                      selected.unsupportedReason ||
                       (!selected.sha256
                         ? "A published SHA-256 is required"
                         : undefined)
                 }
                 onClick={startSelected}
               >
-                Download file
+                {selected &&
+                downloadAvailability(repository.id, selected, downloads).blocked
+                  ? downloadAvailability(repository.id, selected, downloads)
+                      .label
+                  : "Download file"}
               </Button>
             </>
           }
@@ -605,6 +643,11 @@ export function Discover({
                     settings.gpuLayers,
                     inspected[inspectionKey(repository.id, file)] || null,
                   );
+                  const availability = downloadAvailability(
+                    repository.id,
+                    file,
+                    downloads,
+                  );
                   const quant = quantization(file.name);
                   const unavailable =
                     file.unsupportedReason ||
@@ -633,6 +676,25 @@ export function Discover({
                           {quant ? ` · ${quant}` : ""}
                           {unavailable ? ` · ${unavailable}` : ""}
                         </p>
+                        {availability.label && (
+                          <Tooltip
+                            content={availability.reason || ""}
+                            className="download-presence"
+                            focusable
+                          >
+                            <Badge
+                              tone={
+                                file.localMatch === "destination-conflict"
+                                  ? "warning"
+                                  : file.localPath
+                                    ? "success"
+                                    : "neutral"
+                              }
+                            >
+                              {availability.label}
+                            </Badge>
+                          </Tooltip>
+                        )}
                         <Tooltip
                           content={unavailable || fit.reason}
                           focusable

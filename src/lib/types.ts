@@ -196,6 +196,13 @@ export interface HubModel {
   tags: string[];
 }
 export interface HubFile {
+  localPath?: string | null;
+  localMatch?:
+    | "receipt"
+    | "name-size"
+    | "destination"
+    | "destination-conflict"
+    | null;
   unsupportedReason?: string | null;
   name: string;
   sizeBytes: number | null;

@@ -65,3 +65,15 @@ Other primary references: [Hugging Face Hub API](https://huggingface.co/docs/hub
 When the optional KV-head count is absent, it defaults to the attention-head count (standard multi-head attention), as in llama.cpp. Unsupported attention/state layouts retain an explicit architecture-specific explanation instead of a fabricated KV estimate.
 
 The public LM Studio catalog contract exposes an already computed `fitEstimation` with `fullGPUOffload`, `partialGPUOffload`, `fitWithoutGPU` or `willNotFit` for each download option ([SDK contract](https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-shared-types/src/repository/ModelSearch.ts)); the [CLI maps those values to badges](https://github.com/lmstudio-ai/lms/blob/main/src/subcommands/get.ts). Their underlying classifier is not in these public clients. Llama Deck follows the per-option, automatic presentation, but does not claim identical proprietary thresholds or replace unsupported state with an invented value.
+
+## Local files and duplicate downloads
+
+Catalog rows show **Downloaded** for a matching app receipt or an existing matching destination, **Found locally** for an imported file with the same filename and byte size, and **File already exists** for a destination conflict. Imported matches are not claimed to be hash-verified. Receipt hints survive restarts; candidate files are checked for actual presence before a catalog match or download refusal. Download history alone never marks a file installed. Active jobs show **Downloading** and cannot be started twice. A completed job refreshes the open catalog’s presence annotations.
+
+After deletion, reopening the repository checks the filesystem again and re-enables downloading when no matching copy remains. The backend enforces the same duplicate check even if a stale client attempts the download. Registration and deletion share a file-operation gate to avoid a new destination racing a deletion rollback.
+
+## Deleting a local model
+
+Use the model row’s information arrow, then **Delete model**. The confirmation displays the file path and associated API profiles and states that deletion is permanent. Stop the runner first; the information dialog provides the Stop action. Deleting removes profiles referencing the file as either their main model or draft, including disabled profiles. A split model deletes its complete shard set. Only a model in the current scanned library is accepted, with size and modification-time checks to reject stale confirmations.
+
+Files are staged by same-filesystem rename before saving the updated profiles. A failed settings save restores the staged files; if the filesystem prevents restoration, the error identifies the retained staging path. Rollback does not replace a new file created at the original name. Successful deletion removes the files and download receipts; any disk-cleanup failure is reported with its remaining staging path. A model already removed externally is not treated as present by stale receipt or job history.

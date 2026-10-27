@@ -38,8 +38,14 @@ export type IconName =
   | "minus"
   | "sun"
   | "dots"
-  | "upload";
+  | "upload"
+  | "trash";
 const paths: Record<IconName, React.ReactNode> = {
+  trash: (
+    <>
+      <path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7M14 10v7" />
+    </>
+  ),
   layers: (
     <>
       <path d="m12 3 9 5-9 5-9-5 9-5Z" />

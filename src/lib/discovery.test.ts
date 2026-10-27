@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   estimateKvCache,
   hybridLayout,
+  downloadAvailability,
   LatestRequest,
   mergeRepositories,
   modelFit,
@@ -285,5 +286,32 @@ describe("Qwen hybrid memory from GGUF metadata", () => {
     expect(
       estimateKvCache({ ...heretic, ssmStateSize: null }, 32768).bytes,
     ).toBeNull();
+  });
+});
+
+describe("download availability", () => {
+  const f = {
+    name: "model.gguf",
+    sizeBytes: 24,
+    sha256: "a".repeat(64),
+    revision: "b".repeat(40),
+    isAuxiliary: false,
+  };
+  it("blocks known local files and distinguishes provenance from a name/size match", () => {
+    expect(
+      downloadAvailability(
+        "org/repo",
+        { ...f, localPath: "/models/model.gguf", localMatch: "receipt" },
+        [],
+      ),
+    ).toMatchObject({ blocked: true, label: "Downloaded" });
+    expect(
+      downloadAvailability(
+        "org/repo",
+        { ...f, localPath: "/models/model.gguf", localMatch: "name-size" },
+        [],
+      ),
+    ).toMatchObject({ blocked: true, label: "Found locally" });
+    expect(downloadAvailability("org/repo", f, []).blocked).toBe(false);
   });
 });

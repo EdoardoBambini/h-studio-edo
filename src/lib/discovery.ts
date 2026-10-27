@@ -458,6 +458,41 @@ export function modelFit(
   };
 }
 
+export function downloadAvailability(
+  repo: string,
+  file: HubFile,
+  jobs: import("./types").DownloadJob[],
+) {
+  if (file.localPath)
+    return {
+      blocked: true,
+      label:
+        file.localMatch === "receipt" || file.localMatch === "destination"
+          ? "Downloaded"
+          : file.localMatch === "destination-conflict"
+            ? "File already exists"
+            : "Found locally",
+      reason:
+        file.localMatch === "name-size"
+          ? `A file with the same name and size is in your library: ${file.localPath}. Its contents have not been compared by hash.`
+          : `Already present at ${file.localPath}. Delete or move the local file before downloading again.`,
+    };
+  if (
+    jobs.some(
+      (job) =>
+        job.repo === repo &&
+        job.file === file.name &&
+        ["queued", "downloading", "verifying"].includes(job.state),
+    )
+  )
+    return {
+      blocked: true,
+      label: "Downloading",
+      reason: "This file is already being downloaded.",
+    };
+  return { blocked: false, label: null, reason: null };
+}
+
 export function quantization(name: string): string | null {
   return (
     name

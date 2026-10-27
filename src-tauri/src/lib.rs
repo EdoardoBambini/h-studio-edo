@@ -14,7 +14,7 @@ use library::LocalModel;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -318,6 +318,83 @@ impl CoreState {
         }
         *stored = models.clone();
         Ok(models)
+    }
+    pub fn delete_model(
+        &self,
+        id: &str,
+        expected_size: u64,
+        expected_modified: Option<String>,
+    ) -> Result<Value, String> {
+        let _files = self.downloads.file_gate.blocking_lock();
+        let _scan = self
+            .scan_gate
+            .lock()
+            .map_err(|_| "Scan state unavailable")?;
+        let _operation = self
+            .operation_gate
+            .lock()
+            .map_err(|_| "Settings operation unavailable")?;
+        if self.is_runner_running() {
+            return Err("Stop the runner before deleting a model".into());
+        }
+        let previous = self.settings_snapshot()?;
+        let model = self
+            .library
+            .lock()
+            .map_err(|_| "Library state unavailable")?
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
+            .ok_or("The model is no longer in the library. Scan again")?;
+        if !previous.model_directories.contains(&model.source_directory) {
+            return Err("This model folder is no longer in the library".into());
+        }
+        let path = Path::new(&model.path);
+        let same_file =
+            |p: &str| Path::new(p) == path || Path::new(p).canonicalize().is_ok_and(|p| p == path);
+        let mut next = previous.clone();
+        next.model_profiles.retain(|p| {
+            !same_file(&p.model_path) && !p.draft.as_ref().is_some_and(|d| same_file(&d.model_path))
+        });
+        next.exposed_model_paths.retain(|p| !same_file(p));
+        next.validate()?;
+        let affected_downloads: std::collections::HashSet<_> = self
+            .downloads
+            .jobs
+            .lock()
+            .map_err(|_| "Download state unavailable")?
+            .values()
+            .filter(|j| same_file(&j.destination))
+            .map(|j| j.id.clone())
+            .collect();
+        let staged = library::StagedDeletion::prepare(&model, expected_size, &expected_modified)?;
+        if let Err(error) = settings::save(&self.data_dir.join("settings.json"), &next) {
+            let rollback = staged.rollback().err().unwrap_or_default();
+            return Err(format!("{error}. {rollback}"));
+        }
+        if let Err(error) = self.adopt_settings(next.clone()) {
+            let settings_error = settings::save(&self.data_dir.join("settings.json"), &previous)
+                .err()
+                .unwrap_or_default();
+            let rollback = staged.rollback().err().unwrap_or_default();
+            return Err(format!("{error}. {settings_error}. {rollback}"));
+        }
+        let warnings = staged.finish();
+        self.library
+            .lock()
+            .map_err(|_| "Library state unavailable")?
+            .retain(|m| m.id != id);
+        self.downloads
+            .jobs
+            .lock()
+            .map_err(|_| "Download state unavailable")?
+            .retain(|id, _| !affected_downloads.contains(id));
+        for warning in &warnings {
+            self.log("warning", warning.clone());
+        }
+        Ok(
+            json!({"settings":next,"models":self.library.lock().map_err(|_|"Library state unavailable")?.clone(),"warnings":warnings}),
+        )
     }
     pub async fn snapshot(&self) -> Result<Value, String> {
         let settings = self.settings_snapshot()?;
@@ -734,6 +811,24 @@ async fn scan_models(state: State<'_, CoreState>) -> Result<Vec<LocalModel>, Str
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn delete_model(
+    state: State<'_, CoreState>,
+    id: String,
+    expected_size_bytes: u64,
+    expected_modified_at: Option<String>,
+) -> Result<Value, String> {
+    let _action = RunnerAction::begin(&state, false)?;
+    if service::daemon_available(&state.data_dir) {
+        return Err("Stop the runner before deleting a model".into());
+    }
+    let owned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        owned.delete_model(&id, expected_size_bytes, expected_modified_at)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn choose_directories(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         Ok(app
@@ -945,7 +1040,20 @@ async fn search_models(
 }
 #[tauri::command]
 async fn list_repository_files(state: State<'_, CoreState>, repo: String) -> Result<Value, String> {
-    Ok(downloads::repository(&state.client, &repo, None).await?["files"].clone())
+    let mut files = downloads::repository(&state.client, &repo, None).await?["files"].clone();
+    let settings = state.settings_snapshot()?;
+    let models = state
+        .library
+        .lock()
+        .map_err(|_| "Library state unavailable")?
+        .clone();
+    library::annotate_downloads(
+        &mut files,
+        &models,
+        Path::new(&settings.download_directory),
+        &repo,
+    );
+    Ok(files)
 }
 #[tauri::command]
 async fn start_download(
@@ -958,6 +1066,11 @@ async fn start_download(
     if directory.is_empty() {
         return Err("Choose a download folder in Settings first".into());
     }
+    let local_models = state
+        .library
+        .lock()
+        .map_err(|_| "Library state unavailable")?
+        .clone();
     downloads::start(
         state.downloads.clone(),
         state.client.clone(),
@@ -965,6 +1078,7 @@ async fn start_download(
         repo,
         file,
         revision,
+        local_models,
     )
     .await
 }
@@ -1118,6 +1232,7 @@ pub fn run() {
             save_settings,
             get_snapshot,
             scan_models,
+            delete_model,
             choose_directories,
             choose_gguf_file,
             start_runner,
@@ -1161,6 +1276,87 @@ pub fn run() {
 mod core_tests {
     use super::*;
 
+    #[test]
+    fn deleting_a_model_removes_primary_and_draft_profiles_and_rolls_back_on_save_failure() {
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-delete-core-{}", uuid::Uuid::new_v4()));
+        let data = root.join("data");
+        let models = root.join("models");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&models).unwrap();
+        let mut header = b"GGUF".to_vec();
+        header.extend(3u32.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        let path = models.join("main.gguf");
+        std::fs::write(&path, &header).unwrap();
+        let other = models.join("other.gguf");
+        std::fs::write(&other, &header).unwrap();
+        let path = path.canonicalize().unwrap().to_string_lossy().to_string();
+        let other = other.canonicalize().unwrap().to_string_lossy().to_string();
+        let settings = settings::Settings {
+            model_directories: vec![models.to_string_lossy().into()],
+            download_directory: models.to_string_lossy().into(),
+            model_profiles: vec![
+                settings::ModelProfile {
+                    id: "main".into(),
+                    api_alias: "main".into(),
+                    model_path: path.clone(),
+                    ..Default::default()
+                },
+                settings::ModelProfile {
+                    id: "other".into(),
+                    api_alias: "other".into(),
+                    model_path: other.clone(),
+                    draft: Some(settings::DraftProfile {
+                        model_path: path.clone(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                settings::ModelProfile {
+                    id: "keep".into(),
+                    api_alias: "keep".into(),
+                    model_path: other,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        settings::save(&data.join("settings.json"), &settings).unwrap();
+        let state = CoreState::new(data.clone(), root.join("resources")).unwrap();
+        let model = state
+            .scan()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.path == path)
+            .unwrap();
+        assert!(state
+            .delete_model("unknown", model.size_bytes, model.modified_at.clone())
+            .is_err());
+        std::fs::remove_file(data.join("settings.json")).unwrap();
+        std::fs::create_dir(data.join("settings.json")).unwrap();
+        assert!(state
+            .delete_model(&model.id, model.size_bytes, model.modified_at.clone())
+            .is_err());
+        assert!(Path::new(&path).is_file());
+        assert_eq!(state.settings_snapshot().unwrap().model_profiles.len(), 3);
+        std::fs::remove_dir(data.join("settings.json")).unwrap();
+        let result = state
+            .delete_model(&model.id, model.size_bytes, model.modified_at)
+            .unwrap();
+        assert!(!Path::new(&path).exists());
+        assert_eq!(result["models"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            settings::load(&data.join("settings.json"))
+                .unwrap()
+                .model_profiles[0]
+                .id,
+            "keep"
+        );
+        assert_eq!(state.settings_snapshot().unwrap().model_profiles.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn source_profile_saves_preserve_native_login_registration() {
         let previous = settings::Settings {

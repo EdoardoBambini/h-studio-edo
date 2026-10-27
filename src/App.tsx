@@ -101,6 +101,7 @@ export default function App() {
   const [library, setLibrary] = useState<ScannedModel[]>([]);
   const [filter, setFilter] = useState("");
   const [detail, setDetail] = useState<ScannedModel | null>(null);
+  const [confirmModelDelete, setConfirmModelDelete] = useState(false);
   const [editingProfile, setEditingProfile] = useState<ModelProfile | null>(
     null,
   );
@@ -470,6 +471,22 @@ export default function App() {
       },
       "API profile deleted.",
     );
+  const deleteModel = () => {
+    if (!native || !detail || runtimeLocked) return;
+    const model = detail;
+    void action(
+      "delete-model",
+      async () => {
+        const result = await api.deleteModel(model);
+        adoptSettings(result.settings, false);
+        setLibrary(result.models);
+        setDetail(null);
+        setConfirmModelDelete(false);
+        for (const warning of result.warnings) notify(warning, true);
+      },
+      "Model deleted.",
+    );
+  };
   const checkAccess = (transport: "https" | "lan") =>
     void action(
       transport === "https" ? "healthHttps" : "healthLan",
@@ -1647,7 +1664,14 @@ export default function App() {
                           <Select
                             id="model-idle-timeout"
                             value={settingsDraft.modelIdleTimeoutSeconds}
-                            onChange={(event) => setSettingsDraft((value) => ({ ...value, modelIdleTimeoutSeconds: Number(event.target.value) }))}
+                            onChange={(event) =>
+                              setSettingsDraft((value) => ({
+                                ...value,
+                                modelIdleTimeoutSeconds: Number(
+                                  event.target.value,
+                                ),
+                              }))
+                            }
                           >
                             <option value={0}>Never</option>
                             <option value={30}>After 30 seconds</option>
@@ -2355,9 +2379,83 @@ export default function App() {
         <Modal
           title={detail.name}
           description="GGUF metadata"
-          onClose={() => setDetail(null)}
-          footer={<Button onClick={() => setDetail(null)}>Done</Button>}
+          onClose={() => {
+            if (!busy["delete-model"]) {
+              setDetail(null);
+              setConfirmModelDelete(false);
+            }
+          }}
+          footer={
+            <>
+              {confirmModelDelete ? (
+                <>
+                  <Button
+                    disabled={!!busy["delete-model"]}
+                    onClick={() => setConfirmModelDelete(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="danger"
+                    icon="trash"
+                    busy={!!busy["delete-model"]}
+                    disabled={!native || runtimeLocked}
+                    disabledReason={
+                      !native
+                        ? "Model deletion requires the desktop app."
+                        : "Stop the runner before deleting model files."
+                    }
+                    onClick={deleteModel}
+                  >
+                    Delete permanently
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {runtimeLocked && (
+                    <Button
+                      busy={!!busy.runner}
+                      onClick={() =>
+                        void action("runner", () => api.stopRunner())
+                      }
+                    >
+                      Stop runner to delete
+                    </Button>
+                  )}
+                  <Button
+                    variant="danger"
+                    icon="trash"
+                    disabled={!native || runtimeLocked}
+                    disabledReason={
+                      !native
+                        ? "Model deletion requires the desktop app."
+                        : "Stop the runner before deleting model files."
+                    }
+                    onClick={() => setConfirmModelDelete(true)}
+                  >
+                    Delete model
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setDetail(null);
+                      setConfirmModelDelete(false);
+                    }}
+                  >
+                    Done
+                  </Button>
+                </>
+              )}
+            </>
+          }
         >
+          {confirmModelDelete && (
+            <Notice tone="warning" icon="alert">
+              Delete this model file
+              {detail.split ? " and all of its GGUF shards" : ""} permanently?
+              API profiles that use it as their main or draft model will also be
+              removed. This cannot be undone.
+            </Notice>
+          )}
           <dl className="model-detail-grid">
             <div>
               <dt>Quantization</dt>
@@ -2387,8 +2485,16 @@ export default function App() {
               <dt>API profiles</dt>
               <dd>
                 {profiles
-                  .filter((p) => p.modelPath === detail.path)
-                  .map((p) => p.apiAlias)
+                  .filter(
+                    (p) =>
+                      p.modelPath === detail.path ||
+                      p.draft?.modelPath === detail.path,
+                  )
+                  .map(
+                    (p) =>
+                      p.apiAlias +
+                      (p.draft?.modelPath === detail.path ? " (draft)" : ""),
+                  )
                   .join(", ") || "None"}
               </dd>
             </div>

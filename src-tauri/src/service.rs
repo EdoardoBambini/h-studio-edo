@@ -631,18 +631,34 @@ mod unix {
                 )
                 .await
             }
-            "list_repository_files" => Ok(crate::downloads::repository(
-                &state.client,
-                string_param(&request.params, "repo")?,
-                None,
-            )
-            .await?["files"]
-                .clone()),
+            "list_repository_files" => {
+                let repo = string_param(&request.params, "repo")?;
+                let mut files =
+                    crate::downloads::repository(&state.client, repo, None).await?["files"].clone();
+                let settings = state.settings_snapshot()?;
+                let models = state
+                    .library
+                    .lock()
+                    .map_err(|_| "Library state unavailable")?
+                    .clone();
+                crate::library::annotate_downloads(
+                    &mut files,
+                    &models,
+                    Path::new(&settings.download_directory),
+                    repo,
+                );
+                Ok(files)
+            }
             "start_download" => {
                 let directory = state.settings_snapshot()?.download_directory;
                 if directory.is_empty() {
                     return Err("Choose a download folder in Settings first".into());
                 }
+                let local_models = state
+                    .library
+                    .lock()
+                    .map_err(|_| "Library state unavailable")?
+                    .clone();
                 let job = crate::downloads::start(
                     state.downloads.clone(),
                     state.client.clone(),
@@ -650,6 +666,7 @@ mod unix {
                     string_param(&request.params, "repo")?.into(),
                     string_param(&request.params, "file")?.into(),
                     string_param(&request.params, "revision")?.into(),
+                    local_models,
                 )
                 .await?;
                 serde_json::to_value(job).map_err(|e| e.to_string())

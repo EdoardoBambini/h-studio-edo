@@ -29,6 +29,15 @@ export const api = {
   chooseDirectories: () => call<string[]>("choose_directories"),
   chooseGgufFile: () => call<string | null>("choose_gguf_file"),
   scanModels: () => call<ScannedModel[]>("scan_models"),
+  deleteModel: (model: ScannedModel) =>
+    call<{ settings: Settings; models: ScannedModel[]; warnings: string[] }>(
+      "delete_model",
+      {
+        id: model.id,
+        expectedSizeBytes: model.sizeBytes,
+        expectedModifiedAt: model.modifiedAt,
+      },
+    ),
   startRunner: () => call<void>("start_runner"),
   stopRunner: () => call<void>("stop_runner"),
   searchModels: (query: string, cursor: string | null = null) =>
@@ -36,7 +45,11 @@ export const api = {
   listRepositoryFiles: (repo: string) =>
     call<HubFile[]>("list_repository_files", { repo }),
   inspectRepositoryFile: (repo: string, file: string, revision: string) =>
-    call<ModelMemoryMetadata>("inspect_repository_file", { repo, file, revision }),
+    call<ModelMemoryMetadata>("inspect_repository_file", {
+      repo,
+      file,
+      revision,
+    }),
   startDownload: (repo: string, file: string, revision: string) =>
     call<DownloadJob>("start_download", { repo, file, revision }),
   cancelDownload: (id: string) => call<void>("cancel_download", { id }),
@@ -75,6 +88,11 @@ export const DEFAULT_SETTINGS: Settings = {
     certificatePath: "",
     privateKeyPath: "",
   },
-  lanAccess: { enabled: false, bindAddress: "0.0.0.0", port: 8083, advertisedHost: "" },
+  lanAccess: {
+    enabled: false,
+    bindAddress: "0.0.0.0",
+    port: 8083,
+    advertisedHost: "",
+  },
   runnerBeforeLogin: false,
 };

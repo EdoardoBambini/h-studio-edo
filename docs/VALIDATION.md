@@ -121,3 +121,5 @@ bundled-resource checks do not validate a new source checkout's packaged release
 
 Signed/notarized distribution and a completely offline source rebuild remain
 unverified; see [offline operation](OFFLINE.md).
+
+Model deletion regressions cover stale fingerprints, rollback on settings-save failure, complete split-shard removal, primary/draft profile cleanup and unknown IDs. Catalog tests distinguish receipt matches, imported name/size matches, destination conflicts and files removed after scanning. The opt-in pinned download test now exercises a real verified download, duplicate refusal, deletion and successful re-download while retaining the old scan data. Browser fixtures cover confirmation/cancel, pending-operation controls, row tags, blocked download buttons and availability after deletion.

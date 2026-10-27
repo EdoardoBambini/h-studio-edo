@@ -191,3 +191,7 @@
     flex: 1 1 150px;
   }
 }
+
+.download-presence {
+  margin-right: 6px;
+}

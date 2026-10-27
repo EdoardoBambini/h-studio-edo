@@ -26,6 +26,8 @@ pub struct LocalModel {
     pub error: Option<String>,
     pub modified_at: Option<String>,
     #[serde(default)]
+    pub download_sha256: Option<String>,
+    #[serde(default)]
     pub model_defaults: gguf::ModelDefaults,
     #[serde(default)]
     pub capabilities: gguf::ModelCapabilities,
@@ -175,6 +177,7 @@ pub fn scan(settings: &Settings) -> ScanResult {
                 exposed,
                 source_directory: root.clone(),
                 error,
+                download_sha256: download_receipt(&canonical, size_bytes),
                 modified_at: canonical
                     .metadata()
                     .ok()
@@ -185,6 +188,220 @@ pub fn scan(settings: &Settings) -> ScanResult {
     }
     models.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     ScanResult { models, warnings }
+}
+
+/// Receipts are provenance hints, not a substitute for rehashing modified files.
+fn download_receipt(path: &Path, size: u64) -> Option<String> {
+    let receipt = path.with_extension("gguf.source.json");
+    let meta = std::fs::symlink_metadata(&receipt).ok()?;
+    if !meta.is_file() || meta.len() > 16 * 1024 {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(receipt).ok()?).ok()?;
+    if value["sizeBytes"].as_u64()? != size {
+        return None;
+    }
+    let sha = value["sha256"].as_str()?;
+    (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| sha.to_ascii_lowercase())
+}
+
+pub fn local_download_match(
+    models: &[LocalModel],
+    directory: &Path,
+    repo: &str,
+    file: &str,
+    size: u64,
+    sha: &str,
+) -> Option<(String, &'static str)> {
+    let destination = directory.join(repo.replace('/', "--")).join(file);
+    if let Ok(meta) = destination.metadata() {
+        if meta.is_file() {
+            let matching_size = meta.len() == size;
+            let receipt = download_receipt(&destination, meta.len());
+            let matching_receipt = receipt
+                .as_ref()
+                .is_none_or(|stored| stored.eq_ignore_ascii_case(sha));
+            return Some((
+                destination.to_string_lossy().into(),
+                if matching_size && matching_receipt {
+                    "destination"
+                } else {
+                    "destination-conflict"
+                },
+            ));
+        }
+    }
+    models
+        .iter()
+        .filter(|m| !m.split && m.size_bytes == size)
+        .find_map(|m| {
+            let path = Path::new(&m.path);
+            let matching = match &m.download_sha256 {
+                Some(source_sha) if source_sha.eq_ignore_ascii_case(sha) => Some("receipt"),
+                Some(_) => None,
+                None if path.file_name() == Path::new(file).file_name() => Some("name-size"),
+                None => None,
+            }?;
+            let meta = path.metadata().ok()?;
+            if !meta.is_file() || meta.len() != size {
+                return None;
+            }
+            Some((m.path.clone(), matching))
+        })
+}
+
+pub fn annotate_downloads(
+    files: &mut serde_json::Value,
+    models: &[LocalModel],
+    directory: &Path,
+    repo: &str,
+) {
+    if let Some(files) = files.as_array_mut() {
+        for file in files {
+            let matching = file["name"]
+                .as_str()
+                .zip(file["sizeBytes"].as_u64())
+                .zip(file["sha256"].as_str())
+                .and_then(|((name, size), sha)| {
+                    local_download_match(models, directory, repo, name, size, sha)
+                });
+            if let Some((path, kind)) = matching {
+                file["localPath"] = path.into();
+                file["localMatch"] = kind.into();
+            }
+        }
+    }
+}
+
+pub fn model_files(path: &Path) -> Result<Vec<PathBuf>, String> {
+    if !is_split_gguf(&path.to_string_lossy()) {
+        return Ok(vec![path.to_owned()]);
+    }
+    let file = path
+        .file_name()
+        .ok_or("Invalid split filename")?
+        .to_string_lossy();
+    let index = file
+        .to_lowercase()
+        .rfind("-00001-of-")
+        .ok_or("Unrecognized split GGUF filename")?;
+    let count = file[index + 10..]
+        .trim_end_matches(".gguf")
+        .parse::<u32>()
+        .map_err(|_| "Invalid GGUF shard count")?;
+    if count == 0 || count > 1024 {
+        return Err("Invalid GGUF shard count".into());
+    }
+    Ok((1..=count)
+        .map(|i| path.with_file_name(format!("{}-{i:05}-of-{count:05}.gguf", &file[..index])))
+        .collect())
+}
+
+/// Rename on the same filesystem first. A failed settings transaction restores
+/// every original name; only a committed deletion unlinks the staged files.
+pub struct StagedDeletion {
+    files: Vec<(PathBuf, PathBuf)>,
+    committed: bool,
+}
+impl StagedDeletion {
+    pub fn prepare(
+        model: &LocalModel,
+        expected_size: u64,
+        expected_modified: &Option<String>,
+    ) -> Result<Self, String> {
+        if model.size_bytes != expected_size || &model.modified_at != expected_modified {
+            return Err("The model changed. Refresh its information before deleting".into());
+        }
+        let paths = model_files(Path::new(&model.path))?;
+        let mut total = 0u64;
+        for path in &paths {
+            let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+            if !meta.is_file() || path.canonicalize().map_err(|e| e.to_string())? != *path {
+                return Err("The model path changed or is not a regular file".into());
+            }
+            total = total.checked_add(meta.len()).ok_or("Model size overflow")?;
+        }
+        let modified = std::fs::metadata(&model.path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .map(|v| chrono::DateTime::<chrono::Utc>::from(v).to_rfc3339());
+        if total != expected_size || &modified != expected_modified {
+            return Err("The model file changed. Scan the library again before deleting".into());
+        }
+        let mut staged = Self {
+            files: Vec::new(),
+            committed: false,
+        };
+        for original in paths {
+            let hidden = original.with_extension(format!("gguf.deleting-{}", uuid::Uuid::new_v4()));
+            if let Err(error) = std::fs::rename(&original, &hidden) {
+                let rollback = staged.rollback().err().unwrap_or_default();
+                return Err(format!("Cannot delete model: {error}. {rollback}"));
+            }
+            staged.files.push((original, hidden));
+        }
+        Ok(staged)
+    }
+    fn restore(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for (original, hidden) in self.files.iter().rev() {
+            if original.symlink_metadata().is_ok() {
+                warnings.push(format!(
+                    "Restore blocked because {} exists. The original model remains at {}",
+                    original.display(),
+                    hidden.display()
+                ));
+            } else if let Err(error) = std::fs::rename(hidden, original) {
+                warnings.push(format!(
+                    "Could not restore {} from {}: {error}",
+                    original.display(),
+                    hidden.display()
+                ));
+            }
+        }
+        warnings
+    }
+    pub fn rollback(mut self) -> Result<(), String> {
+        let warnings = self.restore();
+        self.committed = true;
+        if warnings.is_empty() {
+            Ok(())
+        } else {
+            Err(warnings.join("; "))
+        }
+    }
+    pub fn finish(mut self) -> Vec<String> {
+        self.committed = true;
+        let mut warnings = Vec::new();
+        for (original, hidden) in &self.files {
+            if let Err(e) = std::fs::remove_file(hidden) {
+                warnings.push(format!(
+                    "Model removed from library, but disk cleanup failed for {}: {e}",
+                    hidden.display()
+                ));
+            }
+            let receipt = original.with_extension("gguf.source.json");
+            if receipt.is_file()
+                && std::fs::symlink_metadata(&receipt)
+                    .is_ok_and(|m| m.is_file() && m.len() <= 16384)
+            {
+                if let Err(e) = std::fs::remove_file(&receipt) {
+                    warnings.push(format!("Could not remove download receipt: {e}"));
+                }
+            }
+        }
+        warnings
+    }
+}
+impl Drop for StagedDeletion {
+    fn drop(&mut self) {
+        if !self.committed {
+            for warning in self.restore() {
+                eprintln!("{warning}");
+            }
+        }
+    }
 }
 
 pub fn is_split_gguf(name: &str) -> bool {
@@ -364,6 +581,149 @@ fn validate_profile_file(path: &str, allow_auxiliary: bool) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn deletion_fixture() -> (PathBuf, LocalModel) {
+        let root = std::env::temp_dir().join(format!("llama-deck-delete-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut header = b"GGUF".to_vec();
+        header.extend(3u32.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        std::fs::write(root.join("model.gguf"), header).unwrap();
+        let settings = Settings {
+            model_directories: vec![root.to_string_lossy().into()],
+            ..Settings::default()
+        };
+        let model = scan(&settings).models.remove(0);
+        (root, model)
+    }
+    #[test]
+    fn deletion_is_fingerprint_checked_and_rolls_back_until_committed() {
+        let (root, model) = deletion_fixture();
+        assert!(StagedDeletion::prepare(&model, model.size_bytes + 1, &model.modified_at).is_err());
+        {
+            let _staged =
+                StagedDeletion::prepare(&model, model.size_bytes, &model.modified_at).unwrap();
+            assert!(!Path::new(&model.path).exists());
+        }
+        assert!(Path::new(&model.path).exists());
+        let staged = StagedDeletion::prepare(&model, model.size_bytes, &model.modified_at).unwrap();
+        assert!(staged.finish().is_empty());
+        assert!(!Path::new(&model.path).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn split_deletion_restores_and_then_removes_the_complete_shard_set() {
+        let (root, _) = deletion_fixture();
+        let first = root.join("split-00001-of-00002.gguf");
+        let second = root.join("split-00002-of-00002.gguf");
+        std::fs::copy(root.join("model.gguf"), &first).unwrap();
+        std::fs::copy(root.join("model.gguf"), &second).unwrap();
+        let settings = Settings {
+            model_directories: vec![root.to_string_lossy().into()],
+            ..Default::default()
+        };
+        let model = scan(&settings)
+            .models
+            .into_iter()
+            .find(|m| m.split)
+            .unwrap();
+        {
+            let _staged =
+                StagedDeletion::prepare(&model, model.size_bytes, &model.modified_at).unwrap();
+            assert!(!first.exists());
+            assert!(!second.exists());
+        }
+        assert!(first.exists());
+        assert!(second.exists());
+        assert!(
+            StagedDeletion::prepare(&model, model.size_bytes, &model.modified_at)
+                .unwrap()
+                .finish()
+                .is_empty()
+        );
+        assert!(!first.exists());
+        assert!(!second.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn catalog_presence_checks_receipts_external_files_and_actual_existence() {
+        let (root, mut model) = deletion_fixture();
+        let sha = "a".repeat(64);
+        let directory = root.join("downloads");
+        assert_eq!(
+            local_download_match(
+                &[model.clone()],
+                &directory,
+                "org/repo",
+                "model.gguf",
+                model.size_bytes,
+                &sha
+            )
+            .unwrap()
+            .1,
+            "name-size"
+        );
+        std::fs::write(
+            Path::new(&model.path).with_extension("gguf.source.json"),
+            serde_json::to_vec(&serde_json::json!({"sizeBytes":model.size_bytes,"sha256":sha}))
+                .unwrap(),
+        )
+        .unwrap();
+        let scanned = scan(&Settings {
+            model_directories: vec![root.to_string_lossy().into()],
+            ..Default::default()
+        });
+        assert_eq!(scanned.models[0].download_sha256, Some(sha.clone()));
+        model.download_sha256 = Some(sha.clone());
+        assert_eq!(
+            local_download_match(
+                &[model.clone()],
+                &directory,
+                "other/repo",
+                "renamed.gguf",
+                model.size_bytes,
+                &sha
+            )
+            .unwrap()
+            .1,
+            "receipt"
+        );
+        assert!(local_download_match(
+            &[model.clone()],
+            &directory,
+            "org/repo",
+            "model.gguf",
+            model.size_bytes,
+            &"b".repeat(64)
+        )
+        .is_none());
+        std::fs::remove_file(&model.path).unwrap();
+        assert!(local_download_match(
+            &[model.clone()],
+            &directory,
+            "org/repo",
+            "model.gguf",
+            model.size_bytes,
+            &sha
+        )
+        .is_none());
+        std::fs::create_dir_all(directory.join("org--repo")).unwrap();
+        std::fs::write(directory.join("org--repo/model.gguf"), b"wrong").unwrap();
+        assert_eq!(
+            local_download_match(
+                &[],
+                &directory,
+                "org/repo",
+                "model.gguf",
+                model.size_bytes,
+                &sha
+            )
+            .unwrap()
+            .1,
+            "destination-conflict"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn incomplete_split_models_cannot_be_exposed() {
         let root = std::env::temp_dir().join(format!("llama-deck-split-{}", uuid::Uuid::new_v4()));

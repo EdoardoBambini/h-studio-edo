@@ -32,12 +32,14 @@ pub struct DownloadJob {
     pub error: Option<String>,
 }
 pub struct Downloads {
+    pub file_gate: tokio::sync::Mutex<()>,
     pub jobs: Mutex<HashMap<String, DownloadJob>>,
     pub cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 impl Default for Downloads {
     fn default() -> Self {
         Self {
+            file_gate: tokio::sync::Mutex::new(()),
             jobs: Mutex::new(HashMap::new()),
             cancellations: Mutex::new(HashMap::new()),
         }
@@ -383,6 +385,7 @@ pub async fn start(
     repo: String,
     file: String,
     revision: String,
+    local_models: Vec<crate::library::LocalModel>,
 ) -> Result<DownloadJob, String> {
     validate_repo(&repo)?;
     validate_file(&file)?;
@@ -405,6 +408,21 @@ pub async fn start(
         .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
         .ok_or("A published SHA-256 is required for verified GGUF downloads")?
         .to_lowercase();
+    // Serialize registration with model deletion. Recheck presence after the
+    // network lookup so a deletion/rollback cannot race a new destination.
+    let _files = downloads.file_gate.lock().await;
+    if let Some((path, _)) = crate::library::local_download_match(
+        &local_models,
+        &directory,
+        &repo,
+        &file,
+        total,
+        &expected,
+    ) {
+        return Err(format!(
+            "This model file is already available locally: {path}"
+        ));
+    }
     let destination = directory.join(repo.replace('/', "--")).join(&file);
     if destination.exists() {
         return Err("The destination already exists; it will not be overwritten".into());
@@ -1201,6 +1219,7 @@ mod tests {
                 repo.into(),
                 file.into(),
                 revision.into(),
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -1222,16 +1241,64 @@ mod tests {
             assert!(!partial.exists());
             assert!(destination.with_extension("gguf.source.json").is_file());
             let error = start(
-                state,
+                state.clone(),
+                client.clone(),
+                root.clone(),
+                repo.into(),
+                file.into(),
+                revision.into(),
+                Vec::new(),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("already available locally"));
+            let models = crate::library::scan(&crate::settings::Settings {
+                model_directories: vec![root.to_string_lossy().into()],
+                ..Default::default()
+            })
+            .models;
+            let model = models
+                .iter()
+                .find(|m| Path::new(&m.path).file_name() == Path::new(file).file_name())
+                .unwrap();
+            assert!(crate::library::StagedDeletion::prepare(
+                model,
+                model.size_bytes,
+                &model.modified_at
+            )
+            .unwrap()
+            .finish()
+            .is_empty());
+            assert!(!destination.exists());
+            assert!(!destination.with_extension("gguf.source.json").exists());
+            let repeated = start(
+                state.clone(),
                 client,
                 root.clone(),
                 repo.into(),
                 file.into(),
                 revision.into(),
+                models,
             )
             .await
-            .unwrap_err();
-            assert!(error.contains("already exists"));
+            .unwrap();
+            let started = Instant::now();
+            loop {
+                let job = state
+                    .jobs
+                    .lock()
+                    .unwrap()
+                    .get(&repeated.id)
+                    .unwrap()
+                    .clone();
+                if job.status == "completed" {
+                    break;
+                }
+                assert_ne!(job.status, "failed", "{:?}", job.error);
+                assert!(started.elapsed().as_secs() < 120, "Redownload timed out");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert!(destination.exists());
             tokio::fs::remove_dir_all(root).await.unwrap();
         });
     }
