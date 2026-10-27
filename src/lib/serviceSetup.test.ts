@@ -39,8 +39,8 @@ describe("runner service onboarding", () => {
     expect(serviceSetupPhase(true, null, true, "Service status failed")).toBe("error");
   });
 
-  it("does not install a Linux service in browser previews or on other platforms", () => {
+  it("bypasses native setup only for browser previews", () => {
     expect(serviceSetupPhase(false, null, false, null)).toBe("ready");
-    expect(serviceSetupPhase(true, { ...installed, setupRequired: false, installed: false, controlReady: false }, false, null)).toBe("ready");
+    expect(serviceSetupPhase(true, { ...installed, setupRequired: false, installed: false, controlReady: false }, false, null)).toBe("install");
   });
 });

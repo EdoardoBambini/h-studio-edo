@@ -88,12 +88,28 @@ unit-file management, other services, restart or property changes. The runner
 itself always runs as the normal user. Permission inspection is bounded and
 noninteractive, including when the PolicyKit rules directory is not user-readable.
 
-The setup requirement is platform-specific. macOS, Windows, Linux without systemd
-and portable AppImages without an existing native unit retain the integrated
-desktop runner. They do not need Linux installation or PolicyKit. Before-login
-system service integration remains native Linux-only; desktop login startup is
-separate. A missing native service blocks desktop, tray and automatic Start until
-the user explicitly completes setup, rather than starting a second runner.
+All supported desktop platforms use an explicitly installed native service. A
+missing service blocks desktop, tray and automatic Start until setup completes.
+The shared controller owns framing, inference lifecycle and supervision; each OS
+owns its service registration and authenticated local transport. There is no
+in-process fallback from the desktop. Linux requires systemd and PolicyKit; use
+the native package or a persistent source build, not a temporary AppImage mount.
+
+macOS uses a system LaunchDaemon running as the desktop user, with an owner-only
+activation socket in a persistent root-owned directory. The private control
+socket is the same authenticated Unix transport as Linux. Socket activation
+starts the registered job without administrator authorization. A private user
+boot preference determines whether the initial launchd boot check starts the
+runner or exits. Explicit Stop exits the service; launchd does not keep it alive.
+
+Windows uses SCM with a dedicated passwordless virtual service account and an
+owner-scoped service DACL. The controller can query, Start and Stop but cannot
+change the service binary or identity. Named pipes reject remote clients and
+verify both client owner SID and SCM server PID/service SID. Model folders get
+read access for that account; app data gets write access. Updating a Windows
+service startup type requires UAC because SERVICE_CHANGE_CONFIG also permits
+changing its identity and executable. Those broad rights are not delegated to
+ordinary runtime controls. See [native services](SERVICES.md).
 
 The tray's runner action uses that same control path. Its label changes between
 Start, Starting, Stop and Stopping, and transitions disable the action. An icon

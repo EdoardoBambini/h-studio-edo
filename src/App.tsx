@@ -40,6 +40,7 @@ import { Discover } from "./Discover";
 import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerSetup } from "./RunnerSetup";
 import { serviceSetupPhase } from "./lib/serviceSetup";
+import { runnerControlState } from "./lib/runnerControls";
 import "./styles.css";
 type Page =
   | "overview"
@@ -319,9 +320,11 @@ export default function App() {
     void refresh();
     void refreshServices();
     const timer = window.setInterval(() => void refresh(), 2500);
+    const serviceTimer = window.setInterval(() => void refreshServices(), 5000);
     return () => {
       active = false;
       clearInterval(timer);
+      clearInterval(serviceTimer);
     };
   }, [native, refresh, refreshServices]);
   useEffect(() => {
@@ -350,12 +353,14 @@ export default function App() {
     setBusy((v) => ({ ...v, [key]: true }));
     try {
       await fn();
-      if (key === "runner") await refreshServices();
       if (success) notify(success);
       void refresh();
     } catch (e) {
       notify(message(e), true);
     } finally {
+      // A failed engine start can leave its service alive and retrying. Refresh
+      // its owner even on failure so Stop remains available in the app.
+      if (key === "runner") await refreshServices();
       pending.current.delete(key);
       setBusy((v) => ({ ...v, [key]: false }));
     }
@@ -374,11 +379,9 @@ export default function App() {
     }
   };
   const runner = snapshot?.runner;
-  const readyState = ["running", "ready"].includes(runner?.state || "");
-  const running = runner?.active ?? readyState;
-  const runnerReady = running && readyState;
-  const transitioning = ["starting", "loading", "stopping"].includes(
-    runner?.state || "",
+  const { running, runnerReady, transitioning } = runnerControlState(
+    runner,
+    serviceStatus,
   );
   const runtimeLocked = running || transitioning || !!busy.service;
   useEffect(() => {
@@ -1606,7 +1609,7 @@ export default function App() {
                           ? nativeReason
                           : !serviceStatus?.supported
                             ? serviceStatus?.reason ||
-                              "Available on Linux with systemd."
+                              "Runner service setup is unavailable on this system."
                             : bootLoginStartupReason ||
                               "Wait for the current startup or runner operation to finish."
                       }
@@ -1647,12 +1650,6 @@ export default function App() {
                       }}
                     />
                   </Setting>
-                  {native && serviceStatus && !serviceStatus.setupRequired && (
-                    <p className="startup-managed-note">
-                      This platform uses the app’s integrated runner. A separate
-                      system service is not required.
-                    </p>
-                  )}
                   {settings.runnerBeforeLogin && (
                     <p className="startup-managed-note">
                       Runner before login keeps the desktop startup options

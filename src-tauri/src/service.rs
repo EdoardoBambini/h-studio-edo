@@ -11,14 +11,14 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::time::Duration;
 
+mod control;
 #[cfg(unix)]
-const IPC_VERSION: u32 = 1;
-#[cfg(unix)]
-const REQUEST_LIMIT: usize = 2 * 1024 * 1024;
-#[cfg(unix)]
-const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
-#[cfg(unix)]
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+use control::*;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(windows)]
+mod windows;
+
 #[cfg(target_os = "linux")]
 const SERVICE_WARNING: &str = "Keep this app binary, its runtime resources and model folders at their configured paths. Stop the runner before rebuilding source. An encrypted system disk still requires its boot passphrase.";
 
@@ -49,10 +49,9 @@ pub fn daemon_available(data_dir: &Path) -> bool {
     {
         unix::daemon_available(data_dir)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = data_dir;
-        false
+        windows::daemon_available(data_dir)
     }
 }
 
@@ -65,10 +64,9 @@ pub async fn forward<T: DeserializeOwned>(
     {
         unix::forward(data_dir, method, params).await
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = (data_dir, method, params);
-        None
+        windows::forward(data_dir, method, params).await
     }
 }
 
@@ -86,24 +84,22 @@ pub async fn start(state: CoreState) -> Result<(), String> {
     if let Some(result) = forward(&state.data_dir, "start_runner", serde_json::json!({})).await {
         return result;
     }
+    let status = system_status(&state.data_dir).await;
+    if !status.setup_required || !status.installed || !status.control_ready {
+        return Err("Set up the runner service in Llama Deck before starting it. Open the app to complete setup.".into());
+    }
     #[cfg(target_os = "linux")]
     {
-        let status = linux::system_status(&state.data_dir).await;
-        if status.setup_required {
-            if !status.installed || !status.control_ready {
-                return Err("Set up the runner service in Llama Deck before starting it. Open the app to complete setup.".into());
-            }
-            return linux::runner_action(state, true).await;
-        }
+        linux::runner_action(state, true).await
     }
-    let owner = state.clone();
-    let result = tokio::task::spawn_blocking(move || owner.start_desktop_runner())
-        .await
-        .map_err(|error| error.to_string())?;
-    if let Err(error) = crate::remote::sync(&state).await {
-        state.log("error", error);
+    #[cfg(target_os = "macos")]
+    {
+        macos::runner_action(state, true).await
     }
-    result
+    #[cfg(windows)]
+    {
+        windows::runner_action(state, true).await
+    }
 }
 
 /// Stop inference and its headless owner; never leave an idle control daemon.
@@ -113,13 +109,17 @@ pub async fn stop(state: CoreState) -> Result<(), String> {
         result?;
         #[cfg(unix)]
         unix::wait_for_shutdown(&state.data_dir).await?;
+        #[cfg(windows)]
+        windows::wait_for_shutdown(&state.data_dir).await?;
     } else {
-        #[cfg(target_os = "linux")]
-        {
-            let status = linux::system_status(&state.data_dir).await;
-            if status.installed && status.active {
-                linux::runner_action(state.clone(), false).await?;
-            }
+        let status = system_status(&state.data_dir).await;
+        if status.installed && status.active {
+            #[cfg(target_os = "linux")]
+            linux::runner_action(state.clone(), false).await?;
+            #[cfg(target_os = "macos")]
+            macos::runner_action(state.clone(), false).await?;
+            #[cfg(windows)]
+            windows::runner_action(state.clone(), false).await?;
         }
     }
     let owner = state.clone();
@@ -153,12 +153,18 @@ pub(crate) fn settings_for_write(value: Value) -> Result<crate::settings::Settin
 pub fn run_headless(arguments: Vec<String>) -> Result<(), String> {
     #[cfg(unix)]
     {
+        #[cfg(target_os = "macos")]
+        if arguments
+            .iter()
+            .any(|argument| argument == "--launchd-managed")
+        {
+            return macos::run_launchd_headless(arguments);
+        }
         unix::run_headless(arguments)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = arguments;
-        Err("Headless system service mode is available on Unix platforms".into())
+        windows::run_headless(arguments)
     }
 }
 
@@ -167,10 +173,13 @@ pub async fn system_status(data_dir: &Path) -> SystemServiceStatus {
     {
         linux::system_status(data_dir).await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = data_dir;
-        SystemServiceStatus { supported: false, setup_required: false, control_ready: true, installed: false, enabled: false, active: false, mode: "desktop".into(), reason: Some("The runner is included in this app and needs no separate service installation on this platform. Startup before login is available on Linux; app startup at login remains available here.".into()), warning: None }
+        macos::system_status(data_dir).await
+    }
+    #[cfg(windows)]
+    {
+        windows::system_status(data_dir).await
     }
 }
 
@@ -191,10 +200,13 @@ pub async fn remove(state: CoreState) -> Result<SystemServiceStatus, RemovalErro
     {
         linux::remove(state).await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = state;
-        Err(RemovalError { message: "This platform uses the integrated runner and has no separate runner service to remove".into(), restore_login: true })
+        macos::remove(state).await
+    }
+    #[cfg(windows)]
+    {
+        windows::remove(state).await
     }
 }
 
@@ -204,9 +216,13 @@ pub async fn prepare(state: CoreState) -> Result<SystemServiceStatus, String> {
     {
         linux::prepare(state).await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        Ok(system_status(&state.data_dir).await)
+        macos::prepare(state).await
+    }
+    #[cfg(windows)]
+    {
+        windows::prepare(state).await
     }
 }
 
@@ -215,10 +231,13 @@ pub async fn install(state: CoreState, enabled: bool) -> Result<SystemServiceSta
     {
         linux::install(state, enabled).await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = (state, enabled);
-        Err("Pre-login startup is available on Linux with systemd and PolicyKit".into())
+        macos::install(state, enabled).await
+    }
+    #[cfg(windows)]
+    {
+        windows::install(state, enabled).await
     }
 }
 
@@ -230,27 +249,10 @@ mod unix {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    };
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::sync::atomic::Ordering;
+    #[cfg(test)]
+    use tokio::io::AsyncWriteExt;
     use tokio::net::{UnixListener, UnixStream};
-
-    #[derive(Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Request {
-        version: u32,
-        method: String,
-        params: Value,
-    }
-    #[derive(Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Reply {
-        version: u32,
-        result: Option<Value>,
-        error: Option<String>,
-    }
 
     fn control_directory(data_dir: &Path) -> PathBuf {
         data_dir.join("service")
@@ -412,33 +414,6 @@ mod unix {
         }
         Ok(())
     }
-    async fn read_frame(stream: &mut UnixStream, limit: usize) -> Result<Vec<u8>, String> {
-        let size = stream.read_u32().await.map_err(|e| e.to_string())? as usize;
-        if size == 0 || size > limit {
-            return Err("The service control message exceeds its size limit".into());
-        }
-        let mut bytes = vec![0; size];
-        stream
-            .read_exact(&mut bytes)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(bytes)
-    }
-    async fn write_frame(
-        stream: &mut UnixStream,
-        bytes: &[u8],
-        limit: usize,
-    ) -> Result<(), String> {
-        if bytes.is_empty() || bytes.len() > limit {
-            return Err("The service control response exceeds its size limit".into());
-        }
-        stream
-            .write_u32(bytes.len() as u32)
-            .await
-            .map_err(|e| e.to_string())?;
-        stream.write_all(bytes).await.map_err(|e| e.to_string())?;
-        stream.flush().await.map_err(|e| e.to_string())
-    }
     pub(super) async fn forward<T: DeserializeOwned>(
         data_dir: &Path,
         method: &str,
@@ -529,257 +504,9 @@ mod unix {
             },
         )
     }
-    fn string_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, String> {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("Missing service parameter: {key}"))
-    }
-    async fn blocking<T: Send + 'static>(
-        work: impl FnOnce() -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
-        tokio::task::spawn_blocking(work)
-            .await
-            .map_err(|e| e.to_string())?
-    }
-    #[derive(Clone)]
-    struct ControlState {
-        core: CoreState,
-        desired: Arc<AtomicBool>,
-        shutting_down: Arc<AtomicBool>,
-        exit_after_reply: Arc<tokio::sync::Notify>,
-        runner_gate: Arc<tokio::sync::Mutex<()>>,
-    }
-    impl ControlState {
-        fn new(core: CoreState, desired: bool) -> Self {
-            Self {
-                core,
-                desired: Arc::new(AtomicBool::new(desired)),
-                shutting_down: Arc::new(AtomicBool::new(false)),
-                exit_after_reply: Arc::new(tokio::sync::Notify::new()),
-                runner_gate: Arc::new(tokio::sync::Mutex::new(())),
-            }
-        }
-        async fn runner_action(&self, requested: Option<bool>) -> Result<(), String> {
-            // The desired flag and its process action form one transaction.
-            // A retry queued before Stop must re-read desired after Stop finishes.
-            let _operation = self.runner_gate.lock().await;
-            if self.shutting_down.load(Ordering::Acquire) {
-                return Err("The headless service is shutting down".into());
-            }
-            if let Some(desired) = requested {
-                self.desired.store(desired, Ordering::Release);
-            }
-            let start = self.desired.load(Ordering::Acquire);
-            if (start && self.core.is_runner_running()) || (requested.is_none() && !start) {
-                return Ok(());
-            }
-            let core = self.core.clone();
-            blocking(move || {
-                if start {
-                    core.start_runner()
-                } else {
-                    core.stop_runner()
-                }
-            })
-            .await
-        }
-        async fn shutdown(&self) -> Result<(), String> {
-            self.shutting_down.store(true, Ordering::Release);
-            self.desired.store(false, Ordering::Release);
-            let _operation = self.runner_gate.lock().await;
-            let core = self.core.clone();
-            blocking(move || core.stop_runner()).await
-        }
-    }
-    async fn dispatch(control: ControlState, request: Request) -> Result<Value, String> {
-        if control.shutting_down.load(Ordering::Acquire) {
-            return Err("The headless service is shutting down".into());
-        }
-        let state = control.core.clone();
-        if request.version != IPC_VERSION {
-            return Err("Unsupported service control protocol version".into());
-        }
-        if !request.params.is_object() {
-            return Err("Service parameters must be an object".into());
-        }
-        match request.method.as_str() {
-            "ping" => Ok(json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id()})),
-            "get_settings" => {
-                serde_json::to_value(state.settings_snapshot()?).map_err(|e| e.to_string())
-            }
-            "save_settings" => {
-                let settings = settings_for_write(
-                    request
-                        .params
-                        .get("settings")
-                        .cloned()
-                        .ok_or("Missing settings")?,
-                )?;
-                let owner = state.clone();
-                let saved = blocking(move || owner.persist_settings(settings)).await?;
-                if let Err(error) = crate::remote::sync(&state).await {
-                    state.log("error", error);
-                }
-                serde_json::to_value(saved).map_err(|e| e.to_string())
-            }
-            "get_snapshot" => {
-                let mut snapshot = state.snapshot().await?;
-                // An owned service remains stoppable while its engine is
-                // starting or being recovered after an unexpected failure.
-                snapshot["runner"]["active"] = json!(true);
-                Ok(snapshot)
-            }
-            "get_runner_status" => {
-                let mut status = state.runner_status().await;
-                if status.phase == crate::tray::Phase::Stopped {
-                    status.phase = crate::tray::Phase::Starting;
-                }
-                status.active = true;
-                serde_json::to_value(status).map_err(|error| error.to_string())
-            }
-            "scan_models" => serde_json::to_value(blocking(move || state.scan()).await?)
-                .map_err(|e| e.to_string()),
-            "start_runner" => {
-                if !state.is_runner_running() {
-                    control.runner_action(Some(true)).await?;
-                }
-                if let Err(error) = crate::remote::sync(&state).await {
-                    state.log("error", error);
-                }
-                Ok(Value::Null)
-            }
-            "stop_runner" => {
-                let result = control.shutdown().await;
-                if let Err(error) = crate::remote::sync(&state).await {
-                    state.log("error", error);
-                }
-                result.map(|()| Value::Null)
-            }
-            "get_remote_access" => {
-                serde_json::to_value(crate::remote::status(&state).await).map_err(|e| e.to_string())
-            }
-            "get_lan_access" => serde_json::to_value(crate::remote::lan_status(&state).await)
-                .map_err(|e| e.to_string()),
-            "check_remote_access" => serde_json::to_value(
-                crate::remote::check(&state, string_param(&request.params, "transport")?).await?,
-            )
-            .map_err(|e| e.to_string()),
-            "inspect_repository_file" => {
-                crate::downloads::inspect_repository_file(
-                    &state.client,
-                    string_param(&request.params, "repo")?,
-                    string_param(&request.params, "file")?,
-                    string_param(&request.params, "revision")?,
-                )
-                .await
-            }
-            "reveal_remote_key" => crate::remote::reveal_key(&state).await.map(Value::String),
-            "rotate_remote_key" => crate::remote::rotate_key(&state).await.map(Value::String),
-            "search_models" => {
-                crate::downloads::search(
-                    &state.client,
-                    string_param(&request.params, "query")?,
-                    request.params.get("cursor").and_then(Value::as_str),
-                )
-                .await
-            }
-            "list_repository_files" => {
-                let repo = string_param(&request.params, "repo")?;
-                let mut files =
-                    crate::downloads::repository(&state.client, repo, None).await?["files"].clone();
-                let settings = state.settings_snapshot()?;
-                let models = state
-                    .library
-                    .lock()
-                    .map_err(|_| "Library state unavailable")?
-                    .clone();
-                crate::library::annotate_downloads(
-                    &mut files,
-                    &models,
-                    Path::new(&settings.download_directory),
-                    repo,
-                );
-                Ok(files)
-            }
-            "start_download" => {
-                let directory = state.settings_snapshot()?.download_directory;
-                if directory.is_empty() {
-                    return Err("Choose a download folder in Settings first".into());
-                }
-                let local_models = state
-                    .library
-                    .lock()
-                    .map_err(|_| "Library state unavailable")?
-                    .clone();
-                let job = crate::downloads::start(
-                    state.downloads.clone(),
-                    state.client.clone(),
-                    PathBuf::from(directory),
-                    string_param(&request.params, "repo")?.into(),
-                    string_param(&request.params, "file")?.into(),
-                    string_param(&request.params, "revision")?.into(),
-                    local_models,
-                )
-                .await?;
-                serde_json::to_value(job).map_err(|e| e.to_string())
-            }
-            "cancel_download" => {
-                let id = string_param(&request.params, "id")?;
-                state.downloads.pause(id).await?;
-                Ok(Value::Null)
-            }
-            _ => Err("Unknown service control operation".into()),
-        }
-    }
-    async fn serve_client(mut stream: UnixStream, state: ControlState) -> Result<(), String> {
+    async fn serve_client(stream: UnixStream, state: ControlState) -> Result<(), String> {
         authorize_peer(&stream)?;
-        let bytes = tokio::time::timeout(
-            Duration::from_secs(5),
-            read_frame(&mut stream, REQUEST_LIMIT),
-        )
-        .await
-        .map_err(|_| "The service request was not received in time")??;
-        let mut stop_request = false;
-        let result = match serde_json::from_slice::<Request>(&bytes) {
-            Ok(request) => {
-                stop_request = request.method == "stop_runner";
-                match tokio::time::timeout(REQUEST_TIMEOUT, dispatch(state.clone(), request)).await
-                {
-                    Ok(result) => result,
-                    Err(_) => Err(
-                        "The service operation timed out; check Activity before retrying".into(),
-                    ),
-                }
-            }
-            Err(error) => Err(format!("Invalid service request: {error}")),
-        };
-        let reply = match result {
-            Ok(value) => Reply {
-                version: IPC_VERSION,
-                result: Some(value),
-                error: None,
-            },
-            Err(error) => Reply {
-                version: IPC_VERSION,
-                result: None,
-                error: Some(error),
-            },
-        };
-        let bytes = serde_json::to_vec(&reply).map_err(|e| e.to_string())?;
-        let written = tokio::time::timeout(
-            Duration::from_secs(5),
-            write_frame(&mut stream, &bytes, RESPONSE_LIMIT),
-        )
-        .await
-        .map_err(|_| "The service reply was not received in time".to_string())
-        .and_then(|result| result);
-        // Flush the Stop reply before the main loop drops its listener/runtime.
-        // A disconnected requester must not prevent the requested shutdown.
-        if stop_request && state.shutting_down.load(Ordering::Acquire) {
-            state.exit_after_reply.notify_one();
-        }
-        written
+        super::control::serve_client(stream, state).await
     }
     struct SocketGuard(Option<PathBuf>);
     impl SocketGuard {
@@ -843,37 +570,6 @@ mod unix {
             _socket: socket,
         })
     }
-    #[derive(Debug)]
-    struct Arguments {
-        data_dir: PathBuf,
-        resources: PathBuf,
-    }
-    fn arguments(values: Vec<String>) -> Result<Arguments, String> {
-        let mut data_dir = None;
-        let mut resources = None;
-        let mut args = values.into_iter();
-        while let Some(argument) = args.next() {
-            match argument.as_str() {
-                "--headless" => {}
-                "--data-dir" if data_dir.is_none() => data_dir = args.next().map(PathBuf::from),
-                "--resources" if resources.is_none() => resources = args.next().map(PathBuf::from),
-                _ => {
-                    return Err(format!(
-                        "Unknown or duplicate headless argument: {argument}"
-                    ))
-                }
-            }
-        }
-        let data_dir = data_dir.ok_or("Headless mode requires --data-dir /absolute/path")?;
-        let resources = resources.ok_or("Headless mode requires --resources /absolute/path")?;
-        if !data_dir.is_absolute() || !resources.is_absolute() {
-            return Err("Headless data and resource paths must be absolute".into());
-        }
-        Ok(Arguments {
-            data_dir,
-            resources,
-        })
-    }
     pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
         if uid() == 0 {
             return Err(
@@ -891,29 +587,7 @@ mod unix {
             let owner = bind(&state.data_dir)?;
             println!("Llama Deck headless control ready; data directory {}", state.data_dir.display());
             let control = ControlState::new(state.clone(), true);
-            let supervisor = control.clone();
-            tokio::spawn(async move {
-                let scan = supervisor.core.clone();
-                let _ = blocking(move || scan.scan()).await;
-                let mut retry = 5u64;
-                loop {
-                    if supervisor.shutting_down.load(Ordering::Acquire) { break; }
-                    if supervisor.desired.load(Ordering::Acquire)
-                        && supervisor.core.runner_transition.load(Ordering::Acquire) == 0
-                        && !supervisor.core.is_runner_running() {
-                        let result = supervisor.runner_action(None).await;
-                        if let Err(error) = result {
-                            supervisor.core.log("error", format!("Runner start failed: {error}. Automatic retry in {retry}s; Stop runner cancels retries."));
-                            tokio::time::sleep(Duration::from_secs(retry)).await;
-                            retry = (retry * 2).min(60);
-                            continue;
-                        }
-                        retry = 5;
-                        if let Err(error) = crate::remote::sync(&supervisor.core).await { supervisor.core.log("error", error); }
-                    }
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                }
-            });
+            super::control::start_supervisor(control.clone());
             let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
             let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e| e.to_string())?;
             loop {
@@ -1319,7 +993,10 @@ mod linux {
     fn policy_registration_command(binary: &Path) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(binary);
         command
-            .args(["--action-id", &format!("io.llamadeck.service.boot-{}", uid())])
+            .args([
+                "--action-id",
+                &format!("io.llamadeck.service.boot-{}", uid()),
+            ])
             .kill_on_drop(true);
         command
     }
@@ -1381,34 +1058,18 @@ mod linux {
                 installed,
                 integration_ready(),
                 daemon_available(&data),
-                systemd && (!portable || installed),
             )
         })
         .await
-        .unwrap_or((false, false, false, false, true));
-        let (supported, installed, integration_files, daemon, setup_required) = details;
-        if !setup_required {
-            return SystemServiceStatus {
-                supported: false,
-                setup_required: false,
-                control_ready: true,
-                installed: false,
-                enabled: false,
-                active: false,
-                mode: "desktop".into(),
-                reason: Some("The runner is included in this app and needs no separate service installation in portable mode or without systemd. Use a native package or a persistent source build on Linux with systemd for startup before login.".into()),
-                warning: None,
-            };
-        }
+        .unwrap_or((false, false, false, false));
+        let (supported, installed, integration_files, daemon) = details;
         let (enabled, active) = if installed {
             tokio::join!(check_unit("is-enabled"), check_unit("is-active"))
         } else {
             (Some(false), Some(false))
         };
-        let control_ready = integration_files
-            && enabled.is_some()
-            && active.is_some()
-            && policy_registered().await;
+        let control_ready =
+            integration_files && enabled.is_some() && active.is_some() && policy_registered().await;
         SystemServiceStatus {
             supported,
             setup_required: true,
@@ -1568,11 +1229,7 @@ mod linux {
         let uncertain = state
             .gui_service_uncertain
             .load(std::sync::atomic::Ordering::Acquire);
-        if !previous.installed
-            && !visible_assets
-            && !uncertain
-            && !policy_registered().await
-        {
+        if !previous.installed && !visible_assets && !uncertain && !policy_registered().await {
             return Ok(previous);
         }
         let owner = state.clone();
@@ -1842,7 +1499,10 @@ mod linux {
                 .collect();
             assert_eq!(
                 arguments,
-                ["--action-id", &format!("io.llamadeck.service.boot-{}", uid())]
+                [
+                    "--action-id",
+                    &format!("io.llamadeck.service.boot-{}", uid())
+                ]
             );
             // No --detail, process impersonation, authentication interaction,
             // or system state mutation is part of this inspection.
@@ -1851,13 +1511,23 @@ mod linux {
         #[test]
         #[ignore = "Requires an explicitly installed Llama Deck service for the current Linux user"]
         fn installed_service_status_is_readable_with_real_polkit() {
-            assert_ne!(uid(), 0, "Run this inspection as the service owner, without sudo");
+            assert_ne!(
+                uid(),
+                0,
+                "Run this inspection as the service owner, without sudo"
+            );
             tauri::async_runtime::block_on(async {
                 let unused_data = std::env::temp_dir()
                     .join(format!("ld-policy-inspection-{}", uuid::Uuid::new_v4()));
                 let status = system_status(&unused_data).await;
-                assert!(status.installed, "Install the runner service explicitly before this test");
-                assert!(status.control_ready, "Installed controls were not detected: {status:?}");
+                assert!(
+                    status.installed,
+                    "Install the runner service explicitly before this test"
+                );
+                assert!(
+                    status.control_ready,
+                    "Installed controls were not detected: {status:?}"
+                );
             });
         }
 

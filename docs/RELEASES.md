@@ -25,7 +25,7 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev \
   ninja-build libvulkan-dev glslc spirv-headers
 ```
 
-For AppImage packaging, also install `libfuse2t64` and `xdg-utils`. The Linux packages are built on Ubuntu 24.04; compatibility with older distributions is not guaranteed.
+Linux release builds produce a Debian package, which keeps the runner executable and resources at persistent paths required by its service. Temporary AppImage mounts are not a supported first-install service path. The packages are built on Ubuntu 24.04; compatibility with older distributions is not guaranteed.
 
 On Windows, use a Visual Studio developer terminal with the C++ workload and CMake available. The workflows install the official LunarG Vulkan SDK **1.4.357.0**, validate the installer's Authenticode signature, and add its `Bin` directory to `PATH`. They follow the unattended installation interface in the [LunarG Windows guide](https://vulkan.lunarg.com/doc/view/1.4.313.0/windows/getting_started.html). The current upstream [llama.cpp Vulkan workflow](https://github.com/ggml-org/llama.cpp/blob/master/.github/workflows/build-vulkan.yml) uses the same SDK version.
 
@@ -51,7 +51,7 @@ For frontend-only development, `npm run dev` provides the interface. Native file
 
 ## GitHub workflows
 
-`.github/workflows/ci.yml` checks pull requests and pushes to `main` / `codex/**`. Three native jobs run frontend checks, Rust tests, real CPU inference through the bundled runner, and a desktop compile without installers:
+`.github/workflows/ci.yml` checks pull requests and pushes to `main` / `codex/**`. Three native jobs run frontend checks, Rust tests, real CPU inference through the bundled runner, and a desktop compile without installers. The Windows job also exercises real SCM registration, authenticated control, Start/Stop and removal; the macOS job exercises a temporary user-domain launchd job:
 
 - Ubuntu 24.04 x64.
 - Windows Server 2022 x64.

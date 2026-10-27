@@ -105,13 +105,12 @@ are unsuitable for persistent boot startup; use a native package or a stable loc
 build. After source changes, use **Stop runner** before rebuilding and **Start
 runner** from the rebuilt app. No separate service restart command is needed.
 
-Portable AppImages without an existing native service and Linux systems without
-systemd keep the integrated desktop runner; no separate service setup is needed.
-Before-login startup requires a native installation or persistent source build
-on Linux with systemd. An AppImage can reuse an already configured native runner,
-but it cannot install or manage that native boot integration from a temporary
-mount. macOS and Windows also currently use the integrated desktop runner and
-support app startup at login, without Linux service setup or Linux privileges.
+Runner setup requires Linux with systemd and PolicyKit, using the native package
+or a persistent source build. There is no separate desktop-only runner fallback.
+A portable AppImage may reuse an already installed native service, but cannot
+install its persistent binary from a temporary mount. Linux release builds use
+the Debian package. macOS and Windows use their own native services through the
+same app controls; see [native services](SERVICES.md).
 
 A LUKS-encrypted system disk must still be unlocked at boot. The service can start
 after that unlock, before the graphical desktop login; it cannot bypass encryption.

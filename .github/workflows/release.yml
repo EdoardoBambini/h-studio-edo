@@ -26,7 +26,7 @@ jobs:
         include:
           - id: linux-x64
             os: ubuntu-24.04
-            bundles: deb,appimage
+            bundles: deb
           - id: windows-x64
             os: windows-2022
             bundles: nsis

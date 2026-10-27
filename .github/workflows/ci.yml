@@ -128,6 +128,13 @@ jobs:
           retention-days: 7
       - name: Compile desktop application
         run: npm run tauri -- build --no-bundle
+      - name: Verify native Windows service lifecycle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/tests/test-windows-service.ps1 -Executable ./src-tauri/target/release/llama-deck.exe -Resources ./src-tauri/resources
+      - name: Verify native macOS launchd lifecycle
+        if: runner.os == 'macOS'
+        run: node scripts/tests/test-macos-launchd.mjs --release
       - name: Preserve Linux source-validation executable
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7

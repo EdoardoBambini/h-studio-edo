@@ -190,14 +190,6 @@ impl CoreState {
     pub fn start_runner(&self) -> Result<(), String> {
         self.start_runner_checked(|_| Ok(()))
     }
-    fn start_desktop_runner(&self) -> Result<(), String> {
-        self.start_runner_checked(|_| {
-            if service::daemon_available(&self.data_dir) {
-                return Err("The runner is already owned by Llama Deck's running service".into());
-            }
-            Ok(())
-        })
-    }
     fn start_runner_checked(
         &self,
         check: impl FnOnce(&settings::Settings) -> Result<(), String>,
@@ -941,6 +933,15 @@ async fn change_runner(state: CoreState, start: bool) -> Result<(), String> {
     let _operation = state.gui_save_gate.lock().await;
     execute_runner_action(&state, start).await
 }
+fn take_pending_launch_start(state: &CoreState) -> bool {
+    state
+        .gui_launch_start_pending
+        .swap(false, std::sync::atomic::Ordering::AcqRel)
+        && state
+            .gui_exit_state
+            .load(std::sync::atomic::Ordering::Acquire)
+            == 0
+}
 async fn run_runner_action(state: &CoreState, start: bool) -> Result<(), String> {
     let _action = RunnerAction::begin(state, start)?;
     execute_runner_action(state, start).await
@@ -1381,14 +1382,7 @@ pub fn run() {
                 }
                 if start_on_launch {
                     let _operation = startup_state.gui_save_gate.lock().await;
-                    if startup_state
-                        .gui_launch_start_pending
-                        .swap(false, std::sync::atomic::Ordering::AcqRel)
-                        && startup_state
-                            .gui_exit_state
-                            .load(std::sync::atomic::Ordering::Acquire)
-                            == 0
-                    {
+                    if take_pending_launch_start(&startup_state) {
                         if let Err(error) = run_runner_action(&startup_state, true).await {
                             startup_state.log("error", error);
                         }
@@ -1695,6 +1689,54 @@ mod core_tests {
                 && !saved.close_to_tray
         );
         assert!(!state.is_runner_running());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manual_stop_cancels_deferred_startup_even_before_a_busy_action_finishes() {
+        use std::sync::atomic::Ordering;
+        tauri::async_runtime::block_on(async {
+            let root = std::env::temp_dir().join(format!(
+                "llama-deck-deferred-start-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+            state
+                .gui_launch_start_pending
+                .store(true, Ordering::Release);
+            // Keep another action open so this test never contacts an installed
+            // OS service. The actual manual Stop entry point must cancel pending
+            // launch work before checking that action or waiting for settings.
+            let active_action = RunnerAction::begin(&state, true).unwrap();
+            let error = change_runner(state.clone(), false).await.unwrap_err();
+            assert!(error.contains("already in progress"));
+            drop(active_action);
+            // The initial scan completes after the user's Stop request. This is
+            // the same claim used by the real deferred startup task.
+            let _operation = state.gui_save_gate.lock().await;
+            assert!(!take_pending_launch_start(&state));
+            std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    #[test]
+    fn deferred_startup_is_consumed_once_and_never_claimed_while_quitting() {
+        use std::sync::atomic::Ordering;
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-launch-claim-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+        state
+            .gui_launch_start_pending
+            .store(true, Ordering::Release);
+        assert!(take_pending_launch_start(&state));
+        assert!(!take_pending_launch_start(&state));
+        state
+            .gui_launch_start_pending
+            .store(true, Ordering::Release);
+        state.gui_exit_state.store(1, Ordering::Release);
+        assert!(!take_pending_launch_start(&state));
+        state.gui_exit_state.store(0, Ordering::Release);
+        assert!(!take_pending_launch_start(&state));
         std::fs::remove_dir_all(root).unwrap();
     }
 

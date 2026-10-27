@@ -89,12 +89,14 @@ See [validation](docs/VALIDATION.md) for what has actually been tested.
 
 ## Limits
 
-- Native Linux service setup needs one OS administrator approval; Start/Stop,
-  app-triggered startup and the before-login switch use its scoped permissions
-  without repeated password prompts. Pre-login startup uses systemd as the
-  desktop user. It configures future boot startup without
-  starting or stopping the current runner. Start/Stop control the whole runner;
-  Quit stops it and exits. Encrypted disks still need unlocking during boot.
+- The runner is an installed native OS service on Linux, macOS and Windows.
+  Setup and removal use the OS authorization dialog; ordinary Start/Stop and
+  app-triggered startup need no administrator password. Before-login startup
+  uses systemd on Linux, launchd on macOS and SCM on Windows. Windows requires
+  UAC when changing its service startup type; the other platforms use the
+  permissions established at setup. Boot preferences affect future startup,
+  without starting or stopping the current runner. Quit stops the runner and
+  exits. Encrypted disks still need unlocking during boot. See [service management](docs/SERVICES.md).
 - The public catalog supports public, ungated repositories; no Hugging Face sign-in
   or license-acceptance flow is implemented.
 - Individual split GGUF downloads are disabled; import complete shard groups.
