@@ -35,7 +35,13 @@ shows setup again. Cancelling authorization keeps the installed service.
 
 Use persistent application paths and keep the configured model folders available.
 On Linux use the native package or a persistent source checkout with systemd and
-PolicyKit. On macOS install the app in Applications. Windows grants its dedicated
+PolicyKit. On macOS install the app in Applications. Setup stages a verified
+private copy of its executable and bundled runtime so launchd can also run a
+source build from Desktop or Documents without inheriting the GUI's privacy
+grants. Normal Start refreshes that copy after a stopped source rebuild, without
+changing system registration. It keeps at most two runtime generations and
+never copies models. Selected model folders still follow macOS privacy rules.
+Windows grants its dedicated
 service account the read access needed for selected model folders and write
 access for app data; personal EFS encryption and mapped network drives can still
 prevent service access. A locked encrypted system disk must be unlocked before

@@ -43,6 +43,42 @@ fn marker(data_dir: &Path) -> PathBuf {
     data_dir.join("service/run-at-boot")
 }
 
+fn boot_check_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("service/launchd-boot-check")
+}
+
+fn boot_check_completed(data_dir: &Path) -> bool {
+    let path = boot_check_path(data_dir);
+    fs::symlink_metadata(&path).is_ok_and(|metadata| {
+        metadata.is_file()
+            && !metadata.file_type().is_symlink()
+            && metadata.uid() == uid()
+            && metadata.mode() & 0o077 == 0
+            && metadata.len() <= 16
+            && fs::read_to_string(path)
+                .is_ok_and(|value| value.trim().parse::<u32>().is_ok_and(|pid| pid > 1))
+    })
+}
+
+fn record_boot_check(data_dir: &Path) -> Result<(), String> {
+    let directory = private_directory(data_dir)?;
+    let temporary = directory.join(format!(".launchd-boot-check-{}", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temporary)
+            .map_err(|error| error.to_string())?;
+        writeln!(file, "{}", std::process::id()).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        fs::rename(&temporary, boot_check_path(data_dir)).map_err(|error| error.to_string())
+    })();
+    let _ = fs::remove_file(temporary);
+    result
+}
+
 fn boot_enabled(data_dir: &Path) -> bool {
     let path = marker(data_dir);
     fs::symlink_metadata(&path).is_ok_and(|metadata| {
@@ -168,6 +204,28 @@ fn activation_ready() -> bool {
         })
 }
 
+fn runtime_ready(data_dir: &Path) -> bool {
+    let current = data_dir.join("service/managed-runtime");
+    let Ok(link) = fs::symlink_metadata(&current) else {
+        return false;
+    };
+    if !link.file_type().is_symlink() || link.uid() != uid() {
+        return false;
+    }
+    let Ok(target) = fs::canonicalize(current) else {
+        return false;
+    };
+    let Ok(generations) = fs::canonicalize(data_dir.join("service/runtime-generations")) else {
+        return false;
+    };
+    target.parent() == Some(generations.as_path())
+        && target.join("llama-deck").is_file()
+        && target.join("resources/runtimes/llama-server").is_file()
+        && target
+            .join("resources/runtimes/runtime-manifest.json")
+            .is_file()
+}
+
 async fn launchd_description() -> Option<String> {
     let mut command = tokio::process::Command::new("/bin/launchctl");
     command.args(["print", &job()]).kill_on_drop(true);
@@ -192,16 +250,17 @@ fn job_pid(description: &str) -> Option<i32> {
 
 pub(super) async fn system_status(data_dir: &Path) -> SystemServiceStatus {
     let data = data_dir.to_path_buf();
-    let (installed, socket, enabled, daemon) = tokio::task::spawn_blocking(move || {
+    let (installed, socket, runtime, enabled, daemon) = tokio::task::spawn_blocking(move || {
         (
             installed_for(&data),
             activation_ready(),
+            runtime_ready(&data),
             boot_enabled(&data),
             daemon_available(&data),
         )
     })
     .await
-    .unwrap_or((false, false, false, false));
+    .unwrap_or((false, false, false, false, false));
     let description = if installed {
         launchd_description().await
     } else {
@@ -214,11 +273,11 @@ pub(super) async fn system_status(data_dir: &Path) -> SystemServiceStatus {
             && Path::new("/usr/bin/osascript").is_file(),
         setup_required: true,
         installed,
-        control_ready: installed && socket && loaded,
+        control_ready: installed && socket && runtime && loaded,
         enabled: installed && enabled,
         active: daemon || description.as_deref().and_then(job_pid).is_some(),
         mode: "service".into(),
-        reason: Some(if installed && (!socket || !loaded) {
+        reason: Some(if installed && (!socket || !runtime || !loaded) {
             "The runner service registration is incomplete. Use Check setup to repair its launchd controls.".into()
         } else {
             WARNING.into()
@@ -375,6 +434,7 @@ fn stage_runtime(
     }
     fs::set_permissions(&generations, fs::Permissions::from_mode(0o700))
         .map_err(|error| error.to_string())?;
+    let generations = fs::canonicalize(generations).map_err(|error| error.to_string())?;
     if let Ok(existing) = fs::symlink_metadata(&current) {
         if !existing.file_type().is_symlink() || existing.uid() != uid() {
             return Err(
@@ -450,6 +510,7 @@ fn stage_runtime(
         .map_err(|error| error.to_string())?;
         std::os::unix::fs::symlink(&generation, &link).map_err(|error| error.to_string())?;
         fs::rename(&link, &current).map_err(|error| error.to_string())?;
+        prune_generations(&generations, &generation);
         Ok((current.join("llama-deck"), current.join("resources")))
     })();
     if result.is_err() {
@@ -457,6 +518,31 @@ fn stage_runtime(
         let _ = fs::remove_dir_all(generation);
     }
     result
+}
+
+fn prune_generations(root: &Path, current: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut previous = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path == current
+                || uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()).is_err()
+            {
+                return None;
+            }
+            let metadata = fs::symlink_metadata(&path).ok()?;
+            (metadata.is_dir() && !metadata.file_type().is_symlink() && metadata.uid() == uid())
+                .then(|| (metadata.modified().unwrap_or(std::time::UNIX_EPOCH), path))
+        })
+        .collect::<Vec<_>>();
+    previous.sort_by(|left, right| right.0.cmp(&left.0));
+    // Retain the active generation and one previous generation for recovery.
+    for (_, path) in previous.into_iter().skip(1) {
+        let _ = fs::remove_dir_all(path);
+    }
 }
 
 fn installer(state: &CoreState) -> Result<PathBuf, String> {
@@ -596,10 +682,24 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
     if !existing.supported {
         return Err("Runner service setup requires a normal macOS user account and launchd".into());
     }
+    if existing.active {
+        return Err(
+            "Stop the runner from Llama Deck's tray menu before repairing its service installation"
+                .into(),
+        );
+    }
     // Loading a repaired job must never start inference as an installation side
     // effect. Restore its boot preference after launchd's initial boot check.
     let before = boot_enabled(&state.data_dir);
     set_boot_enabled(&state.data_dir, false)?;
+    match fs::remove_file(boot_check_path(&state.data_dir)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            let _ = set_boot_enabled(&state.data_dir, before);
+            return Err(format!("Cannot reset the runner's boot check: {error}"));
+        }
+    }
     let result = administrative_action(&state, "prepare").await;
     if let Err(error) = result {
         let restored = set_boot_enabled(&state.data_dir, before);
@@ -612,7 +712,11 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
     loop {
         let status = system_status(&state.data_dir).await;
         // The RunAtLoad boot check must finish before restoring a true marker.
-        if status.installed && status.control_ready && !status.active {
+        if status.installed
+            && status.control_ready
+            && !status.active
+            && boot_check_completed(&state.data_dir)
+        {
             set_boot_enabled(&state.data_dir, before)?;
             reconcile(&state, before).await?;
             state
@@ -857,6 +961,7 @@ pub(super) fn run_launchd_headless(mut arguments: Vec<String>) -> Result<(), Str
     }
     let listener = unsafe { UnixListener::from_raw_fd(fd) };
     let activation = consume_activations(&listener)?;
+    record_boot_check(&data)?;
     if launchd_should_start(boot_enabled(&data), activation) {
         // Another app instance may request Start while initialization is still
         // in flight. Drain those redundant connections throughout this lifetime
@@ -935,6 +1040,93 @@ mod tests {
             xml_escape("Qwen & <model> \" '"),
             "Qwen &amp; &lt;model&gt; &quot; &apos;"
         );
+    }
+
+    fn staged_fixture() -> (PathBuf, PathBuf, PathBuf) {
+        use sha2::{Digest, Sha256};
+        let root = std::env::temp_dir().join(format!("ld-runtime-stage-{}", uuid::Uuid::new_v4()));
+        let runtime = root.join("source/resources/runtimes");
+        fs::create_dir_all(&runtime).unwrap();
+        let executable = root.join("source/llama-deck");
+        fs::write(&executable, b"first app binary").unwrap();
+        fs::write(runtime.join("llama-server"), b"runtime binary").unwrap();
+        fs::set_permissions(
+            runtime.join("llama-server"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let manifest = json!({"platform":"darwin", "files":{"llama-server":format!("{:x}", Sha256::digest(b"runtime binary"))}});
+        fs::write(
+            runtime.join("runtime-manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        (root, executable, runtime.join("llama-server"))
+    }
+
+    #[test]
+    fn staging_verifies_only_runtime_files_and_keeps_two_generations() {
+        let (root, executable, runtime) = staged_fixture();
+        fs::write(
+            runtime.parent().unwrap().join("private-model.gguf"),
+            b"do not copy",
+        )
+        .unwrap();
+        let data = root.join("data");
+        let (first, resources) = stage_runtime(&data, &executable, &runtime).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"first app binary");
+        assert_eq!(
+            fs::read(resources.join("runtimes/llama-server")).unwrap(),
+            b"runtime binary"
+        );
+        assert!(!resources.join("runtimes/private-model.gguf").exists());
+        let generation = fs::canonicalize(first.parent().unwrap()).unwrap();
+        stage_runtime(&data, &executable, &runtime).unwrap();
+        assert_eq!(
+            fs::canonicalize(first.parent().unwrap()).unwrap(),
+            generation,
+            "unchanged builds reuse the verified runtime copy"
+        );
+        fs::write(&executable, b"second changed app binary").unwrap();
+        stage_runtime(&data, &executable, &runtime).unwrap();
+        fs::write(&executable, b"third changed app binary again").unwrap();
+        stage_runtime(&data, &executable, &runtime).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"third changed app binary again");
+        assert_eq!(
+            fs::read_dir(data.join("service/runtime-generations"))
+                .unwrap()
+                .count(),
+            2
+        );
+        assert_eq!(
+            fs::read(runtime.parent().unwrap().join("private-model.gguf")).unwrap(),
+            b"do not copy"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_staging_preserves_the_previous_runtime_and_source_files() {
+        let (root, executable, runtime) = staged_fixture();
+        let data = root.join("data");
+        let (installed, _) = stage_runtime(&data, &executable, &runtime).unwrap();
+        let previous = fs::canonicalize(installed.parent().unwrap()).unwrap();
+        fs::write(&executable, b"changed app source").unwrap();
+        fs::write(&runtime, b"corrupt runtime").unwrap();
+        assert!(stage_runtime(&data, &executable, &runtime).is_err());
+        assert_eq!(
+            fs::canonicalize(installed.parent().unwrap()).unwrap(),
+            previous
+        );
+        assert_eq!(fs::read(installed).unwrap(), b"first app binary");
+        assert_eq!(fs::read(executable).unwrap(), b"changed app source");
+        assert_eq!(
+            fs::read_dir(data.join("service/runtime-generations"))
+                .unwrap()
+                .count(),
+            1
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

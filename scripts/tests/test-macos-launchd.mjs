@@ -112,6 +112,7 @@ try {
       <key>SockPathMode</key><integer>384</integer>
     </dict></dict></dict></plist>`);
   bootstrap();
+  await until(async () => (await readFile(path.join(data, 'service/launchd-boot-check'), 'utf8')).trim(), 'the initial RunAtLoad boot check to execute');
   await until(async () => !pid(), 'disabled boot check to exit');
   await sleep(500);
   assert.equal(pid(), null, 'installing a job with boot preference off must not run inference');
