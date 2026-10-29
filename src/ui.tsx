@@ -224,12 +224,14 @@ export function Modal({
   description,
   children,
   footer,
+  className = "",
   onClose,
 }: {
   title: string;
   description?: string;
   children: ReactNode;
   footer?: ReactNode;
+  className?: string;
   onClose: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
@@ -284,7 +286,7 @@ export function Modal({
       <section
         ref={panel}
         tabIndex={-1}
-        className="modal"
+        className={`modal ${className}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}

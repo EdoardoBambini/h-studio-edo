@@ -552,7 +552,6 @@ export function Discover({
                           <Icon name="globe" />
                           {model.id.split("/")[0]}
                         </span>
-                        <Badge tone="neutral">GGUF</Badge>
                       </div>
                       <h3>
                         {model.id.split("/").slice(1).join("/") || model.id}

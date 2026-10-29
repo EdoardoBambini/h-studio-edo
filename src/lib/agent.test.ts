@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   agentIsWorking,
+  contextOccupancy,
+  verifyPermissionChange,
+  type AgentSession,
+  type AgentEstimate,
   approvalPreview,
   safeExternalUrl,
   sessionLabel,
@@ -62,5 +66,34 @@ describe("integrated agent controls", () => {
       "project"
     );
     expect(sessionLabel({ projectDirectory: "" })).toBe("No project");
+  });
+});
+
+describe("chat state acknowledgement and context", () => {
+  it("rejects a native process that ignores the permission change", () => {
+    const saved = { config: { permissionMode: "ask" } } as AgentSession;
+    expect(() => verifyPermissionChange(saved, "fullAccess")).toThrow(
+      "Rebuild and restart"
+    );
+    saved.config.permissionMode = "fullAccess";
+    expect(() => verifyPermissionChange(saved, "fullAccess")).not.toThrow();
+  });
+  it("estimates current context from instructions, conversation and UTF-8 draft", () => {
+    const estimate = {
+      totalOverheadTokens: 100,
+      conversationTokens: 200,
+    } as AgentEstimate;
+    expect(contextOccupancy(1000, estimate, "你好")).toEqual({
+      tokens: 302,
+      fraction: 0.302,
+    });
+    expect(contextOccupancy(null, estimate, "")).toEqual({
+      tokens: 300,
+      fraction: null,
+    });
+    expect(contextOccupancy(1000, null, "draft")).toEqual({
+      tokens: null,
+      fraction: null,
+    });
   });
 });

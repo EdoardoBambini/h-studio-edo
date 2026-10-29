@@ -1306,6 +1306,10 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            #[cfg(not(target_os = "macos"))]
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_decorations(false)?;
+            }
             let data = app.path().app_data_dir()?;
             let resources = app.path().resource_dir()?;
             let mut state = CoreState::new(data, resources).map_err(std::io::Error::other)?;

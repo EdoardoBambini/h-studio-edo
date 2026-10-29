@@ -1,5 +1,29 @@
 # Validation
 
+## Compact chat controls and native-version diagnosis, 29 October 2026
+
+The composer now keeps project/tools above the message and model/permissions
+below it. Known reasoning levels are nested in the model menu. A context ring
+shows an explicitly estimated occupancy with detailed usage on hover. Full-access
+confirmation checks the native response before closing. The header centers the
+runner status and icon action and includes section back/forward navigation.
+
+Verified: 80 frontend tests, TypeScript and production build; 116 macOS and
+111 Linux Rust tests; macOS all-target Clippy and Rustfmt. Actual App browser
+fixtures cover persisted full access, rejection by an old native process,
+reasoning sub-selection, back/forward navigation, and 1440×900/980×680 layouts.
+Connect checks cover LAN HTTPS, current-user SSH defaults, complete commands,
+immediate secure toggles and validated atomic saves. Browser fixtures mock IPC.
+
+Linux checks identified a version mismatch between an older native binary
+and the updated frontend. That binary lacked both permission-mode and
+connection-identity support, and its window retained the old decorations.
+The app now reports this mismatch; new non-macOS windows also explicitly disable
+native decorations during setup. Tests ran in isolated staging without stopping
+the user's GUI or changing its settings, services or tunnels. A native restart
+is required for an already-open old window. Native Windows execution was not
+repeated in this iteration.
+
 ## Chat workspace, desktop frame and centralized Connect, 29 October 2026
 
 The desktop uses an icon rail and a continuous custom topbar. macOS retains

@@ -23,8 +23,9 @@ import {
   humanTool,
   safeExternalUrl,
   sessionLabel,
+  verifyPermissionChange,
 } from "./lib/agent";
-import { contextLabel, resolveModelContext } from "./lib/modelContext";
+import { resolveModelContext } from "./lib/modelContext";
 import { Icon } from "./icons";
 import {
   Badge,
@@ -38,6 +39,8 @@ import {
   Tooltip,
   number,
 } from "./ui";
+import { ChatModelPicker } from "./ChatModelPicker";
+import { ContextUsage } from "./ContextUsage";
 import "./harness.css";
 
 const errorText = (error: unknown) =>
@@ -54,14 +57,13 @@ const FEATURES = [
   {
     key: "editFiles",
     label: "Edit files",
-    detail: "Preview and approve every write or edit before it runs.",
+    detail: "Write and edit files in the project.",
     icon: "file",
   },
   {
     key: "shell",
     label: "Terminal",
-    detail:
-      "Approve each command. Commands run with your account’s permissions, outside a sandbox.",
+    detail: "Run commands with your account’s permissions, outside a sandbox.",
     icon: "terminal",
   },
   {
@@ -149,7 +151,6 @@ export function Harness({
   const context = profile
     ? resolveModelContext(profile, settings.contextSize, model)
     : null;
-  const effortLevels = model?.capabilities?.reasoningEffortLevels || [];
 
   const refreshList = useCallback(async () => {
     if (!native) return;
@@ -335,14 +336,16 @@ export function Harness({
   }, [session?.messages, approval]);
 
   const operation = async (work: () => Promise<void>) => {
-    if (gate.current) return;
+    if (gate.current) return false;
     gate.current = true;
     setBusy(true);
     setError(null);
     try {
       await work();
+      return true;
     } catch (error) {
       report(error);
+      return false;
     } finally {
       gate.current = false;
       setBusy(false);
@@ -365,9 +368,9 @@ export function Harness({
     alias = session?.profileAlias,
     projectDirectory?: string
   ) => {
-    if (!session || !alias || isWorking) return;
+    if (!session || !alias || isWorking) return Promise.resolve(false);
     const id = session.id;
-    void operation(async () => {
+    return operation(async () => {
       const saved = await api.agentConfigure(
         id,
         alias,
@@ -377,6 +380,7 @@ export function Harness({
         },
         projectDirectory
       );
+      verifyPermissionChange(saved, patch.permissionMode);
       if (selectedRef.current === id) setSession(saved);
       await refreshSession(id);
     });
@@ -697,91 +701,49 @@ export function Harness({
                         <div className="agent-composer-model-row">
                           <Tooltip
                             content={
-                              isWorking
-                                ? "Stop this turn before changing model."
-                                : "Change model without starting a new chat."
+                              session.projectDirectory ||
+                              "Choose a project folder."
                             }
                           >
-                            <span className="agent-model-select">
-                              <Select
-                                aria-label="Chat model"
-                                value={session.profileAlias}
-                                disabled={busy || isWorking}
-                                onChange={(event) =>
-                                  configure(
-                                    { reasoningEffort: null },
-                                    event.target.value
-                                  )
-                                }
+                            <span>
+                              <Button
+                                small
+                                icon="folder"
+                                disabled={busy || isWorking || !native}
+                                disabledReason="Stop this turn before changing project."
+                                onClick={() => {
+                                  setProject(session.projectDirectory);
+                                  setProjectOpen(true);
+                                }}
                               >
-                                {!profile && (
-                                  <option value={session.profileAlias}>
-                                    {session.profileAlias} · unavailable
-                                  </option>
-                                )}
-                                {profiles.map((item) => (
-                                  <option value={item.apiAlias} key={item.id}>
-                                    {profileLabel(item)}
-                                  </option>
-                                ))}
-                              </Select>
+                                <span className="agent-project-label">
+                                  {session.projectDirectory
+                                    ? sessionLabel(session)
+                                    : "Add project"}
+                                </span>
+                              </Button>
                             </span>
                           </Tooltip>
-                          <Tooltip
-                            content={
-                              isWorking
-                                ? "Stop this turn before changing permissions."
-                                : session.config.permissionMode === "fullAccess"
-                                ? "Enabled tools run without asking for approval."
-                                : "Review edits, commands and internet requests before they run."
-                            }
+                          <Button
+                            small
+                            icon="settings"
+                            title="Tools, skills and token estimates"
+                            onClick={() => setToolsOpen(true)}
                           >
-                            <span className="agent-permission-select">
-                              <Select
-                                aria-label="Tool permissions"
-                                value={session.config.permissionMode || "ask"}
-                                disabled={busy || isWorking}
-                                onChange={(event) =>
-                                  event.target.value === "fullAccess"
-                                    ? setFullAccessConfirm(true)
-                                    : configure({ permissionMode: "ask" })
-                                }
-                              >
-                                <option value="ask">Ask for approval</option>
-                                <option value="fullAccess">Full access</option>
-                              </Select>
+                            Tools
+                            <span className="agent-enabled-count">
+                              {FEATURES.filter(
+                                (feature) =>
+                                  session.config[feature.key] &&
+                                  (![
+                                    "projectFiles",
+                                    "editFiles",
+                                    "shell",
+                                  ].includes(feature.key) ||
+                                    session.projectDirectory)
+                              ).length || ""}
                             </span>
-                          </Tooltip>
-                          {effortLevels.length > 0 && (
-                            <Tooltip
-                              content={
-                                isWorking
-                                  ? "Stop this turn before changing reasoning."
-                                  : "Reasoning levels declared by the selected model."
-                              }
-                            >
-                              <span className="agent-reasoning-select">
-                                <Select
-                                  aria-label="Reasoning effort"
-                                  value={session.config.reasoningEffort || ""}
-                                  disabled={busy || isWorking}
-                                  onChange={(event) =>
-                                    configure({
-                                      reasoningEffort:
-                                        event.target.value || null,
-                                    })
-                                  }
-                                >
-                                  <option value="">Model reasoning</option>
-                                  {effortLevels.map((effort) => (
-                                    <option key={effort} value={effort}>
-                                      {effort}
-                                    </option>
-                                  ))}
-                                </Select>
-                              </span>
-                            </Tooltip>
-                          )}
+                          </Button>
                         </div>
                         <textarea
                           ref={messageInput}
@@ -826,52 +788,64 @@ export function Harness({
                               disabled={busy || isWorking || !native}
                               onClick={() => fileInput.current?.click()}
                             />
+                            <ChatModelPicker
+                              options={profiles.map((item) => ({
+                                alias: item.apiAlias,
+                                label: profileLabel(item),
+                                defaultEffort: library.find(
+                                  (model) => model.path === item.modelPath
+                                )?.capabilities?.reasoningEffortDefault,
+                                efforts:
+                                  library.find(
+                                    (model) => model.path === item.modelPath
+                                  )?.capabilities?.reasoningEffortLevels || [],
+                              }))}
+                              value={session.profileAlias}
+                              effort={session.config.reasoningEffort || null}
+                              disabled={busy || isWorking}
+                              onSelect={(alias, effort) => {
+                                void configure(
+                                  { reasoningEffort: effort },
+                                  alias
+                                );
+                              }}
+                            />
                             <Tooltip
                               content={
-                                session.projectDirectory ||
-                                "Add a project to this chat. Existing messages stay here."
+                                isWorking
+                                  ? "Stop this turn before changing permissions."
+                                  : session.config.permissionMode ===
+                                    "fullAccess"
+                                  ? "Enabled tools run without asking for approval."
+                                  : "Review edits, commands and internet requests before they run."
                               }
                             >
-                              <span>
-                                <Button
-                                  small
-                                  icon="folder"
-                                  disabled={busy || isWorking || !native}
-                                  disabledReason="Stop this turn before changing project."
-                                  onClick={() => {
-                                    setProject(session.projectDirectory);
-                                    setProjectOpen(true);
-                                  }}
+                              <span className="agent-permission-select">
+                                <Select
+                                  aria-label="Tool permissions"
+                                  value={session.config.permissionMode || "ask"}
+                                  disabled={busy || isWorking}
+                                  onChange={(event) =>
+                                    event.target.value === "fullAccess"
+                                      ? (setError(null),
+                                        setFullAccessConfirm(true))
+                                      : configure({ permissionMode: "ask" })
+                                  }
                                 >
-                                  <span className="agent-project-label">
-                                    {session.projectDirectory
-                                      ? sessionLabel(session)
-                                      : "Add project"}
-                                  </span>
-                                </Button>
+                                  <option value="ask">Ask for approval</option>
+                                  <option value="fullAccess">
+                                    Full access
+                                  </option>
+                                </Select>
                               </span>
                             </Tooltip>
-                            <Button
-                              small
-                              icon="settings"
-                              title="Tools, skills and token estimates"
-                              onClick={() => setToolsOpen(true)}
-                            >
-                              Tools
-                              <span className="agent-enabled-count">
-                                {FEATURES.filter(
-                                  (feature) =>
-                                    session.config[feature.key] &&
-                                    (![
-                                      "projectFiles",
-                                      "editFiles",
-                                      "shell",
-                                    ].includes(feature.key) ||
-                                      session.projectDirectory)
-                                ).length || ""}
-                              </span>
-                            </Button>
                           </div>
+                          <ContextUsage
+                            context={context}
+                            estimate={estimate}
+                            usage={session.usage}
+                            draft={text}
+                          />
                           {isWorking ? (
                             <Button
                               small
@@ -912,42 +886,13 @@ export function Harness({
                             />
                           )}
                         </div>
-                        <div className="agent-usage">
-                          <Tooltip
-                            content={
-                              estimate?.method ||
-                              "Token estimates are available after the session opens."
-                            }
-                          >
-                            <span>
-                              Added instructions ≈
-                              {number(estimate?.totalOverheadTokens)} tokens
-                            </span>
-                          </Tooltip>
-                          <span>
-                            {session.usage.requests
-                              ? `${number(
-                                  session.usage.lastPromptTokens
-                                )} input · ${number(
-                                  session.usage.completionTokens
-                                )} output total`
-                              : "No requests yet"}
-                          </span>
-                          <Tooltip content={contextLabel(context)}>
-                            <span>
-                              {context
-                                ? `${number(context)} context`
-                                : "Context determined by model"}
-                            </span>
-                          </Tooltip>
-                        </div>
                       </div>
                     </div>
                   </div>
                   {toolsOpen && (
                     <Modal
                       title="Tools & instructions"
-                      description="Enable only what this chat needs. Token estimates cover instructions added to each request."
+                      description="Tools, skills and instructions for this chat."
                       onClose={() => setToolsOpen(false)}
                       footer={
                         <Button
@@ -1204,7 +1149,7 @@ export function Harness({
       {projectOpen && session && (
         <Modal
           title={session.projectDirectory ? "Change project" : "Add a project"}
-          description="The conversation stays in this chat. Future file tools use the selected folder; previous messages remain in the history."
+          description="Choose the folder for this chat’s file tools."
           onClose={() => {
             if (!busy) setProjectOpen(false);
           }}
@@ -1255,15 +1200,15 @@ export function Harness({
             </div>
           </Field>
           <p className="form-help">
-            Adding a folder does not enable extra tools. Adjust read, edit and
-            terminal access from Tools.
+            Configure file and terminal access in Tools.
           </p>
         </Modal>
       )}
       {fullAccessConfirm && session && (
         <Modal
-          title="Enable full access for this chat?"
-          description="Enabled tools will run without approval. You can return to Ask for approval from the composer."
+          className="permission-dialog"
+          title="Enable full access?"
+          description="Run enabled tools without approval in this chat."
           onClose={() => {
             if (!busy) setFullAccessConfirm(false);
           }}
@@ -1279,9 +1224,9 @@ export function Harness({
                 variant="primary"
                 busy={busy}
                 disabled={isWorking}
-                onClick={() => {
-                  setFullAccessConfirm(false);
-                  configure({ permissionMode: "fullAccess" });
+                onClick={async () => {
+                  if (await configure({ permissionMode: "fullAccess" }))
+                    setFullAccessConfirm(false);
                 }}
               >
                 Enable full access
@@ -1294,9 +1239,7 @@ export function Harness({
             with your account’s permissions, outside a sandbox. Internet tools
             can send queries and access public pages.
           </p>
-          <p className="form-help">
-            This changes approval behavior only. Tools that are off stay off.
-          </p>
+          {error && <Notice tone="warning">{error}</Notice>}
         </Modal>
       )}
       {deleteConfirm && session && (

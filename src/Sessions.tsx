@@ -31,7 +31,7 @@ export function Sessions({
     <>
       <PageHeading
         title="Inference activity"
-        description="A live view of work moving through your local runner."
+        description="Requests and token usage."
       >
         <Button
           icon="refresh"
@@ -180,7 +180,6 @@ export function Sessions({
       <Panel
         title="Runtime log"
         icon="terminal"
-        action={<Badge tone="neutral">Most recent events</Badge>}
       >
         {snapshot?.logs.length ? (
           <div className="log-list">

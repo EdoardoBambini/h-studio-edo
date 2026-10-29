@@ -2513,3 +2513,17 @@ html:has(.settings-save-bar) {
 #remote-access {
   scroll-margin-top: 92px;
 }
+
+/* Titlebar actions stay centered independently of navigation and window buttons. */
+.topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.section-controls { gap: 2px; }
+.section-controls .icon-button { width: 30px; height: 30px; }
+.window-controls-slot { display: flex; justify-content: flex-end; height: 100%; min-width: 0; }
+.runner-controls { background: transparent; border: 0; padding: 0; gap: 4px; }
+.runner-controls .button { width: 30px; min-width: 30px; height: 30px; min-height: 30px; padding: 0; background: transparent; border-color: transparent; }
+.runner-control-status { font-size: 11px; }
+.runner-control-status.online strong { color: #cecece; }
+.permission-dialog { max-width: 430px; border-radius: 12px; }
+.permission-dialog .modal-header h2 { font-size: 15px; }
+.permission-dialog .modal-body { font-size: 12px; line-height: 1.65; }
+.floating-tooltip { white-space: pre-line; }

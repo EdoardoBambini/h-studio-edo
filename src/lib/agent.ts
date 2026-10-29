@@ -85,6 +85,35 @@ export const agentIsWorking = (status?: string) =>
   status === "running" ||
   status === "approval" ||
   status === "awaiting_approval";
+
+export function contextOccupancy(
+  context: number | null,
+  estimate: AgentEstimate | null,
+  draft: string
+) {
+  const tokens = estimate
+    ? estimate.totalOverheadTokens +
+      estimate.conversationTokens +
+      Math.ceil(new TextEncoder().encode(draft).length / 3)
+    : null;
+  return {
+    tokens,
+    fraction:
+      tokens === null || context === null || context <= 0
+        ? null
+        : tokens / context,
+  };
+}
+
+export function verifyPermissionChange(
+  saved: AgentSession,
+  mode?: AgentConfig["permissionMode"]
+) {
+  if (mode && saved.config.permissionMode !== mode)
+    throw new Error(
+      "The desktop process did not apply this permission mode. Rebuild and restart Llama Deck."
+    );
+}
 export function humanTool(name: string): string {
   return name
     .replace(/_/g, " ")

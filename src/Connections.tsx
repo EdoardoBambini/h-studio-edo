@@ -318,7 +318,7 @@ export function Connections({
               {mode === "local" && (
                 <p className="form-help">
                   Use this endpoint for an app running on the same computer as
-                  Llama Deck. It is never advertised to other devices.
+                  Llama Deck.
                 </p>
               )}
               {operationError && (
@@ -383,7 +383,6 @@ export function Connections({
                       <>
                         <div className="connection-address-heading">
                           <strong>Runner’s LAN address</strong>
-                          <Badge tone="neutral">Detected automatically</Badge>
                         </div>
                         {selectedLan ? (
                           <CopyField
@@ -465,9 +464,8 @@ export function Connections({
                         </div>
                         <p className="form-help">
                           Connect the runner and client to the same private VPN.
-                          Use the runner’s address from that VPN, not its home
-                          LAN IP or public address. HTTPS and an API key are
-                          still required.
+                          Enter the address assigned to the runner by your VPN.
+                          The connection uses HTTPS and an API key.
                         </p>
                         <details className="connection-details">
                           <summary>Set up a private VPN</summary>
@@ -515,8 +513,7 @@ export function Connections({
                           disabled={!advertisedHost}
                         />
                         <p className="form-help">
-                          This is the configured hostname, not a detected public
-                          IP. Public access needs working DNS, router TCP
+                          Public access needs working DNS, router TCP
                           forwarding of only the HTTPS port, and a host firewall
                           rule. A private VPN is usually simpler. The server
                           check cannot prove internet reachability.
@@ -843,7 +840,7 @@ export function Connections({
                             }
                           />
                           <p className="form-help">
-                            This is a path, not the key contents. Leave blank to
+                            Private-key file on the client. Leave blank to
                             use your SSH agent or normal authentication.
                           </p>
                         </div>
@@ -915,7 +912,7 @@ export function Connections({
           <Panel
             title="2. Connect your client"
             icon="terminal"
-            subtitle="All exports include every enabled API profile and its known model capabilities."
+            subtitle="Client setup and configuration."
           >
             <div className="panel-body">
               <div className="tabs connection-modes" aria-label="Client">
@@ -1129,7 +1126,7 @@ export function Connections({
                       <Step n={2} title="Discover the model catalog">
                         Use the client’s fetch/refresh-models action if
                         available. Otherwise add the profile IDs listed here
-                        manually. A GGUF filename is not an API profile ID.{" "}
+                        manually using their API profile IDs.{" "}
                         {contextFor(selected) !== null && (
                           <>
                             For this profile, the context window is{" "}
@@ -1142,9 +1139,7 @@ export function Connections({
                       </Step>
                       <Step n={3} title="Select it and send a message">
                         The runner loads the requested profile automatically.
-                        Tools, web search and file access are provided by the
-                        client; enabling an API endpoint does not add them to
-                        every external harness.
+                        Configure tools, web search and file access in your client.
                       </Step>
                     </div>
                   )}
@@ -1207,7 +1202,7 @@ export function Connections({
           <Panel
             title="API profile catalog"
             icon="layers"
-            subtitle="Clients request these IDs. Profiles load on demand."
+            subtitle="Profile IDs available to clients."
             action={<Badge tone="neutral">{profiles.length}</Badge>}
           >
             {profiles.length ? (
@@ -1697,7 +1692,7 @@ function AdvancedConnections({
   return (
     <Modal
       title="Advanced connections"
-      description="The detected LAN address works with managed certificates. Change these options only for a custom network setup."
+      description="Custom addresses, ports and certificates."
       onClose={close}
       footer={
         <>

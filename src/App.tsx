@@ -156,6 +156,7 @@ export default function App() {
       snapshotPending.current = false;
     }
   }, [native]);
+  const [desktopNeedsRestart, setDesktopNeedsRestart] = useState(false);
   const refreshServices = useCallback(async () => {
     if (!native) return;
     const request = ++serviceStatusRequest.current;
@@ -168,7 +169,15 @@ export default function App() {
         }
       }),
       api.getConnectionIdentity().then(value => {
-        if (request === serviceStatusRequest.current) setServerUsername(value.username || undefined);
+        if (request === serviceStatusRequest.current) {
+          setServerUsername(value.username || undefined);
+          setDesktopNeedsRestart(false);
+        }
+      }).catch(error => {
+        if (request === serviceStatusRequest.current &&
+            /not found|unknown command|not registered/i.test(String(error))) {
+          setDesktopNeedsRestart(true);
+        }
       }),
       api.getRemoteAccess().then((value) => {
         if (request === serviceStatusRequest.current) setRemoteStatus(value);
@@ -415,13 +424,24 @@ export default function App() {
     : runtimeLocked
       ? "Stop the runner before deleting model files."
       : downloadHistoryReason;
+  const [pageHistory, setPageHistory] = useState<Page[]>(["overview"]);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const historyTarget = useRef<number | null>(null);
   const showPage = (next: Page) => {
+    if (historyTarget.current !== null) {
+      setHistoryIndex(historyTarget.current);
+      historyTarget.current = null;
+    } else if (next !== page) {
+      setPageHistory(current => [...current.slice(0, historyIndex + 1), next]);
+      setHistoryIndex(historyIndex + 1);
+    }
     setPage(next);
     pendingNavigationRef.current = null;
     setPendingNavigation(null);
     contentRef.current?.scrollTo(0, 0);
   };
-  const navigate = (next: Page) => {
+  const navigate = (next: Page, target: number | null = null) => {
+    historyTarget.current = target;
     if (next === page) return;
     if (page === "settings" && settingsDirty) {
       setSettingsSaveError(null);
@@ -715,6 +735,8 @@ export default function App() {
       <main className="main">
         <header className="topbar" data-tauri-drag-region>
           <div className="section-controls" data-tauri-drag-region>
+            <Tooltip content="Back"><button className="icon-button" aria-label="Back" disabled={historyIndex === 0} onClick={() => navigate(pageHistory[historyIndex - 1], historyIndex - 1)}><span aria-hidden="true">←</span></button></Tooltip>
+            <Tooltip content="Forward"><button className="icon-button" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><span aria-hidden="true">→</span></button></Tooltip>
             {page === "agent" && (
               <Tooltip content={agentSidebarOpen ? "Hide conversations" : "Show conversations"}>
                 <button className="icon-button section-sidebar-toggle"
@@ -726,7 +748,6 @@ export default function App() {
               </Tooltip>
             )}
           </div>
-          <div className="titlebar-drag-space" data-tauri-drag-region />
           <RunnerControls
             runner={runner} service={serviceStatus} native={native}
             busy={!!busy.runner} operation={runnerOperation}
@@ -734,11 +755,11 @@ export default function App() {
               : busy.settings ? "Wait for the settings operation to finish."
               : !settingsReady ? "Settings are loading." : undefined}
             onToggle={runnerAction}
-            onRefresh={() => { void refresh(); void refreshServices(); }}
           />
-          <WindowControls native={native} platform={platform} onError={text => notify(text, true)} />
+          <div className="window-controls-slot" data-tauri-drag-region><WindowControls native={native} platform={platform} onError={text => notify(text, true)} /></div>
         </header>
         <div ref={contentRef} className={`content ${page === "agent" ? "content-agent" : ""}`}>
+          {desktopNeedsRestart && <Notice tone="warning">The desktop process is out of date. Rebuild and restart Llama Deck.</Notice>}
           {!native && (
             <Notice>
               Browser preview. Runtime controls, local files and telemetry
@@ -1947,6 +1968,7 @@ export default function App() {
           description="You have unsaved changes. Save or discard them before leaving Settings."
           onClose={() => {
             pendingNavigationRef.current = null;
+            historyTarget.current = null;
             setPendingNavigation(null);
           }}
           footer={
