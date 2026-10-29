@@ -34,5 +34,9 @@
   "description": "An independent local model runner with a desktop control room and bundled llama.cpp.",
   "engines": {
     "node": ">=22.15.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": true
   }
 }

@@ -882,3 +882,28 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   after wrapping, live toast offsets, failed dismissal/retry, removal across
   polling, default control cursors and preserved Linux resize-edge cursors.
   These checks supersede the earlier Home-only persistent-notice behavior.
+
+## First Agent entry after startup, 30 October 2026
+
+- The supplied macOS startup log identifies the reset: Vite's default HTML scan
+  included local QA pages and src-tauri/target generated pages. A QA page
+  imported missing node_modules/.vite/deps files after npm ci, aborting the scan.
+  The log then shows two full reloads, including discovery of event/Markdown
+  dependencies when entering Agent.
+- optimizeDeps.entries now selects only index.html. The late-loaded event and
+  Markdown dependencies are explicitly included in optimization. The chat keeps
+  its lazy production bundle; no route persistence workaround is introduced.
+- WebKit and Chromium each pass two fresh browser sessions on an isolated dev
+  server/cache with simulated native APIs and StrictMode: first Agent entry,
+  no document reload or Home reset, preserved draft, and Back navigation.
+  Deliberately broken QA/generated HTML files in that isolated tree do not
+  interfere with the application scan. Browser errors and full-reload events
+  are checked. These are browser checks, not a replay inside the user's Tauri
+  process.
+- npm lifecycle approvals are pinned to esbuild@0.28.2 and fsevents@2.3.3. An
+  isolated npm ci succeeds without skipped-script warnings and reports zero
+  vulnerabilities. Runtime binaries, user settings, services and tunnels are
+  unchanged.
+- Production build and 130 frontend tests pass. A pre-existing memory-settings
+  test was updated to assert the RAM/VRAM controls rather than wording that
+  the user had explicitly requested removing.

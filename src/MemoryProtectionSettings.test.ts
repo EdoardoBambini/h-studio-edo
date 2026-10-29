@@ -8,12 +8,12 @@ import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 const system: AppSnapshot["system"] = {hostname:"host", os:"Linux", cpuName:"CPU", cpuPercent:0, memoryUsedBytes:12e9, memoryTotalBytes:64e9, memoryTopology:"dedicated", gpu:{name:"GPU", memoryKind:"dedicated", memoryUsedBytes:18e9, memoryTotalBytes:24e9, usagePercent:0, temperatureC:null, powerWatts:null}};
 const render = (host = system) => renderToStaticMarkup(createElement(MemoryProtectionSettings, {settings:DEFAULT_SETTINGS, system:host, onChange:()=>{}}));
 describe("memory protection settings", () => {
-  it("shows separate video and host memory settings with honest GPU-wide semantics", () => {
+  it("shows separate video and host memory controls", () => {
     const html = render();
     expect(html).toContain("VRAM reserve");
-    expect(html).toContain("Includes other apps");
+    expect(html).toContain("GPU memory limit");
     expect(html).toContain("System RAM reserve");
-    expect(html).toContain("Counts each runner process once");
+    expect(html).toContain("Runner RAM limit");
   });
   it("uses a single physical pool for detected unified memory", () => {
     const html = render({...system, memoryTopology:"unified", gpu:{...system.gpu!, memoryKind:"unified", memoryUsedBytes:null, memoryTotalBytes:null}});
