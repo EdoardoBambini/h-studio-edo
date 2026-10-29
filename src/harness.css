@@ -194,8 +194,12 @@
   transition: opacity 0.12s;
 }
 .agent-message-actions .button {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  flex: 0 0 24px;
   padding: 4px;
-  min-height: 22px;
   background: transparent;
   border-color: transparent;
   color: inherit;
@@ -482,7 +486,8 @@
   min-width: 0;
   flex-wrap: wrap;
 }
-.agent-composer-actions .button {
+.agent-composer-actions .button,
+.context-usage {
   background: transparent;
   border-color: transparent;
   color: #bbb;
@@ -491,7 +496,8 @@
   border-radius: 9px;
   min-height: 30px;
 }
-.agent-composer-actions .button:hover:not(:disabled) {
+.agent-composer-actions .button:hover:not(:disabled),
+.context-usage:hover {
   background: #ffffff08;
 }
 .agent-composer-actions .button svg {
@@ -752,11 +758,13 @@
   flex: 1;
 }
 .agent-composer-actions > .button,
-.agent-composer-actions > .tooltip-trigger > .button {
+.agent-composer-actions > .tooltip-trigger > .button,
+.context-usage {
   width: 30px;
   height: 30px;
   min-width: 30px;
   padding: 0;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), box-shadow 150ms var(--ease-out), transform 150ms var(--ease-out), opacity 150ms var(--ease-out);
 }
 .agent-permission-select {
   display: block;
@@ -932,10 +940,12 @@
 .context-usage {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  border: 1px solid transparent;
+  box-shadow: inset 0 1px 0 #ffffff05;
   flex-shrink: 0;
+  cursor: default;
 }
+.context-usage:hover { border-color: #ffffff30; }
 .context-usage circle {
   fill: none;
   stroke-width: 2.7;
