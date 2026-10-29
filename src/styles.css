@@ -2646,3 +2646,10 @@ html:has(.settings-save-bar) {
 button, a, input, textarea, select, summary, label, [role="button"], [role="menuitem"], [role="option"] {
   cursor: default;
 }
+
+input:not([type]):not(:disabled),
+input:is([type="text"], [type="search"], [type="email"], [type="url"], [type="tel"], [type="password"], [type="number"]):not(:disabled),
+textarea:not(:disabled),
+[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"] {
+  cursor: text;
+}

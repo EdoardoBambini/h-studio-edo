@@ -287,4 +287,5 @@ upper right rather than static conversation banners; modal form errors remain
 inside their dialogs.
 
 Internal controls use the default arrow cursor in enabled and disabled states.
-Native window resize edges retain their directional resize cursors.
+Enabled text-entry fields and editable text areas use the text cursor. Native
+window resize edges retain their directional resize cursors.
