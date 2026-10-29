@@ -586,3 +586,21 @@ Signed/notarized distribution and a completely offline source rebuild remain
 unverified; see [offline operation](OFFLINE.md).
 
 Model deletion regressions cover stale fingerprints, rollback on settings-save failure, complete split-shard removal, primary/draft profile cleanup and unknown IDs. Catalog tests distinguish receipt matches, imported name/size matches, destination conflicts and files removed after scanning. The opt-in pinned download test now exercises a real verified download, duplicate refusal, deletion and successful re-download while retaining the old scan data. Browser fixtures cover confirmation/cancel, pending-operation controls, row tags, blocked download buttons and availability after deletion.
+
+## Chat defaults and empty state, 29 October 2026
+
+- New chats store the actual default system prompt, visible in Tools. Explicitly
+  clearing it omits the system role and hidden operational instructions. Native
+  permissions still apply; optional skill discovery and retained context remain
+  ordinary user-role context. A versioned migration preserves legacy implicit
+  defaults without restoring deliberately cleared prompts after reopening.
+- The model picker displays the selected effort, or the known profile/model
+  default, beside its name with reduced opacity. Unknown levels remain absent.
+- Empty chats display the monochrome app mark and the conversation-start caption;
+  the old heading, description and suggestion buttons are removed.
+- Browser checks at 980 and 1440 px cover empty-state geometry, visible defaults,
+  clearing/reopening, explicit/default reasoning and absence of browser errors.
+  The existing prompt save/reopen/cancel check also passes.
+- TypeScript, production build, 98 frontend tests and native Clippy pass. Native
+  prompt tests cover default visibility, persistence, legacy migration, zero core
+  prompt cost, omitted system role, and preservation of tools/skills/context.

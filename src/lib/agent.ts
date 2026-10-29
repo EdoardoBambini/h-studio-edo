@@ -1,5 +1,6 @@
 export interface AgentConfig {
   systemPrompt: string;
+  systemPromptVersion?: number;
   permissionMode: "ask" | "fullAccess";
   // Legacy serialized fields; the native agent keeps these capabilities on.
   projectFiles: boolean;

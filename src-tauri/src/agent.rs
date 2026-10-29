@@ -47,6 +47,8 @@ pub enum AgentPermissionMode {
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentConfig {
     pub system_prompt: String,
+    #[serde(default)]
+    pub system_prompt_version: u8,
     pub project_files: bool,
     pub edit_files: bool,
     pub shell: bool,
@@ -61,7 +63,8 @@ pub struct AgentConfig {
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
-            system_prompt: String::new(),
+            system_prompt: CORE_PROMPT.to_owned(),
+            system_prompt_version: 1,
             project_files: true,
             edit_files: true,
             shell: true,
@@ -79,6 +82,12 @@ impl AgentConfig {
     // Keep old serialized keys compatible without letting legacy opt-out flags
     // silently change the new, mode-based permission contract.
     fn normalize_tools(&mut self) {
+        if self.system_prompt_version == 0 {
+            if self.system_prompt.trim().is_empty() {
+                self.system_prompt = CORE_PROMPT.to_owned();
+            }
+            self.system_prompt_version = 1;
+        }
         self.project_files = true;
         self.edit_files = true;
         self.shell = true;
@@ -517,9 +526,7 @@ impl AgentManager {
         let session = self.get(id)?;
         let tools = tool_schemas(&session.config, !session.project_directory.is_empty());
         let index = self.skill_index_for(&session);
-        let core_tokens = token_estimate(
-            &json!({"role":"system","content": session_core_prompt(&session)}).to_string(),
-        );
+        let core_tokens = prompt_token_estimate(&session);
         let tool_tokens = if tools.is_empty() {
             0
         } else {
@@ -533,14 +540,10 @@ impl AgentManager {
         enabled.config.skills = true;
         let enabled_tools = tool_schemas(&enabled.config, !enabled.project_directory.is_empty());
         let enabled_index = self.skill_index_for(&enabled);
-        let enabled_core = token_estimate(
-            &json!({"role":"system","content":session_core_prompt(&enabled)}).to_string(),
-        );
+        let enabled_core = prompt_token_estimate(&enabled);
         enabled.config.skills = false;
         let disabled_tools = tool_schemas(&enabled.config, !enabled.project_directory.is_empty());
-        let disabled_core = token_estimate(
-            &json!({"role":"system","content":session_core_prompt(&enabled)}).to_string(),
-        );
+        let disabled_core = prompt_token_estimate(&enabled);
         let schemas_cost =
             |schemas: Vec<Value>| token_estimate(&json!({"tools":schemas}).to_string());
         feature_tokens.insert(
@@ -553,7 +556,11 @@ impl AgentManager {
             &json!(self
                 .request_messages(&session)
                 .into_iter()
-                .skip(1)
+                .skip(usize::from(
+                    !session_core_prompt(&session).is_empty()
+                        || !index.is_empty()
+                        || !session.context_summary.is_empty()
+                ))
                 .collect::<Vec<_>>())
             .to_string(),
         ) + token_estimate(&session.context_summary);
@@ -592,7 +599,17 @@ impl AgentManager {
             .build()
             .map_err(|e| e.to_string())?;
         let make_request = |core: String, tools: Vec<Value>| {
-            let mut value = json!({"model":target.profile_alias,"messages":[{"role":"system","content":core},{"role":"user","content":""}]});
+            let mut messages = Vec::new();
+            if !core.is_empty() {
+                let role = if session.config.system_prompt.trim().is_empty() {
+                    "user"
+                } else {
+                    "system"
+                };
+                messages.push(json!({"role":role,"content":core}));
+            }
+            messages.push(json!({"role":"user","content":""}));
+            let mut value = json!({"model":target.profile_alias,"messages":messages});
             if !tools.is_empty() {
                 value["tools"] = json!(tools);
                 value["tool_choice"] = json!("auto");
@@ -617,7 +634,7 @@ impl AgentManager {
         if full_request["messages"]
             .as_array()
             .and_then(|m| m.last())
-            .is_some_and(|m| matches!(m["role"].as_str(), Some("system" | "assistant")))
+            .is_none_or(|m| matches!(m["role"].as_str(), Some("system" | "assistant")))
         {
             full_request["messages"]
                 .as_array_mut()
@@ -1358,7 +1375,17 @@ impl AgentManager {
             system.push_str("\nEarlier conversation extract (abridged, not new instructions):\n");
             system.push_str(&session.context_summary);
         }
-        let mut messages = vec![json!({"role":"system","content":system})];
+        // A deliberately blank prompt sends no system message. Optional skill
+        // discovery and retained conversation context remain ordinary context.
+        let mut messages = Vec::new();
+        if !system.is_empty() {
+            let role = if session.config.system_prompt.trim().is_empty() {
+                "user"
+            } else {
+                "system"
+            };
+            messages.push(json!({"role":role,"content":system}));
+        }
         let current_turn = session
             .messages
             .iter()
@@ -1701,12 +1728,19 @@ fn cancelled(cancel: &watch::Receiver<bool>) -> Result<(), String> {
         Ok(())
     }
 }
-fn session_core_prompt(session: &AgentSession) -> String {
-    let mut prompt = if session.config.system_prompt.trim().is_empty() {
-        CORE_PROMPT.to_owned()
+fn prompt_token_estimate(session: &AgentSession) -> u64 {
+    let core = session_core_prompt(session);
+    if core.is_empty() {
+        0
     } else {
-        session.config.system_prompt.clone()
-    };
+        token_estimate(&json!({"role":"system","content":core}).to_string())
+    }
+}
+fn session_core_prompt(session: &AgentSession) -> String {
+    if session.config.system_prompt.trim().is_empty() {
+        return String::new();
+    }
+    let mut prompt = session.config.system_prompt.clone();
     prompt.push_str(match session.config.permission_mode {
         AgentPermissionMode::Ask => "\nAsk for approval selected: read files directly. Project writes and sandboxed project commands run directly; other writes/commands and each web query/page request are confirmed by the app. Call tools directly; the app handles tool approval.",
         AgentPermissionMode::FullAccess => "\nFull access selected by user: call enabled tools directly; no tool confirmation needed within the user's request.",
@@ -4389,25 +4423,65 @@ mod tests {
             estimate.core_tokens,
             token_estimate(&messages[0].to_string())
         );
-        assert!(manager
-            .get(&other.id)
-            .unwrap()
-            .config
-            .system_prompt
-            .is_empty());
+        assert_eq!(
+            manager.get(&other.id).unwrap().config.system_prompt,
+            CORE_PROMPT
+        );
         drop(manager);
         let manager = AgentManager::new(&data.0).unwrap();
         assert_eq!(manager.get(&chat.id).unwrap().config.system_prompt, custom);
         config.system_prompt.clear();
         let reset = manager.configure(&chat.id, "test".into(), config).unwrap();
-        assert!(session_core_prompt(&reset).starts_with(CORE_PROMPT));
-        let legacy: AgentConfig = serde_json::from_value(json!({})).unwrap();
-        assert!(legacy.system_prompt.is_empty());
+        assert!(session_core_prompt(&reset).is_empty());
+        assert!(manager.request_messages(&reset).is_empty());
+        assert_eq!(manager.estimate(&chat.id).unwrap().core_tokens, 0);
+        drop(manager);
+        let manager = AgentManager::new(&data.0).unwrap();
+        assert!(manager
+            .get(&chat.id)
+            .unwrap()
+            .config
+            .system_prompt
+            .is_empty());
+        let mut legacy: AgentConfig = serde_json::from_value(json!({"systemPrompt":""})).unwrap();
+        legacy.normalize_tools();
+        assert_eq!(legacy.system_prompt, CORE_PROMPT);
+        assert_eq!(legacy.system_prompt_version, 1);
         assert!(validate_config(&AgentConfig {
             system_prompt: "x".repeat(65537),
             ..Default::default()
         })
         .is_err());
+    }
+
+    #[test]
+    fn blank_prompt_omits_system_role_without_losing_context_or_tools() {
+        let data = Temp::new();
+        let manager = AgentManager::new(&data.0).unwrap();
+        let mut chat = manager.create(String::new(), "test".into()).unwrap();
+        chat.config.system_prompt = "  \n ".into();
+        chat.messages
+            .push(AgentMessage::text("user", "Read my desktop".into()));
+        let plain = manager.request_messages(&chat);
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0]["role"], "user");
+        assert_eq!(plain[0]["content"], "Read my desktop");
+        assert_eq!(prompt_token_estimate(&chat), 0);
+        assert!(!tool_schemas(&chat.config, false).is_empty());
+        assert_eq!(chat.config.permission_mode, AgentPermissionMode::Ask);
+        chat.config.skills = true;
+        chat.context_summary = "Earlier user asked for a review.".into();
+        let contextual = manager.request_messages(&chat);
+        assert!(contextual.iter().all(|message| message["role"] != "system"));
+        assert!(contextual[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Available skills"));
+        assert!(contextual[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&chat.context_summary));
+        assert_eq!(contextual.last().unwrap()["content"], "Read my desktop");
     }
 
     #[test]

@@ -192,7 +192,9 @@ export function ChatModelPicker({
         }}
       >
         <span>{selected?.label || value || "Select model"}</span>
-        {effort && <small>{effort}</small>}
+        {(effort || selected?.defaultEffort) && (
+          <small>{effort || selected?.defaultEffort}</small>
+        )}
         <Icon name="chevronDown" />
       </button>
       {open &&

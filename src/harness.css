@@ -135,50 +135,32 @@
   padding: 42px 36px 26px;
   min-height: 100%;
 }
+.agent-transcript-content.is-empty {
+  display: grid;
+  place-items: center;
+}
 .agent-welcome {
-  max-width: 550px;
-  padding: 24px 0;
-  margin: 6vh auto 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 100%;
+  padding: 24px;
   text-align: center;
 }
-.agent-welcome h2 {
-  font-size: clamp(21px, 2.2vw, 28px);
-  font-weight: 500;
-  letter-spacing: -0.6px;
-  line-height: 1.4;
+.agent-welcome > svg {
+  width: 180px;
+  height: 180px;
+  color: var(--muted);
+  opacity: .2;
+  pointer-events: none;
 }
 .agent-welcome p {
   color: var(--muted);
-  margin: 14px auto 26px;
+  margin: 0;
   font-size: 12px;
   line-height: 1.7;
-  max-width: 360px;
-}
-.agent-suggestions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-}
-.agent-suggestions button {
-  color: #a2a2a2;
-  border: 1px solid #ffffff0c;
-  border-radius: 18px;
-  padding: 9px 13px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: 11px;
-}
-.agent-suggestions button:hover {
-  background: #ffffff06;
-  color: #ddd;
-}
-.agent-suggestions svg {
-  width: 12px;
-  height: 12px;
-  color: #777;
 }
 .agent-message {
   position: relative;
@@ -735,13 +717,6 @@
   }
 }
 @media (max-height: 740px) {
-  .agent-welcome {
-    margin-top: 1vh;
-    padding: 8px 0;
-  }
-  .agent-welcome p {
-    margin-bottom: 18px;
-  }
   .agent-transcript-content {
     padding-top: 24px;
   }
@@ -819,8 +794,11 @@
 .agent-permission-select .chat-permission-trigger > svg {
   flex: 0 0 12px;
 }
+.chat-model-trigger > span { min-width: 0; }
 .chat-model-trigger small {
-  color: #969696;
+  flex-shrink: 0;
+  opacity: .6;
+  color: inherit;
   font-size: 10px;
 }
 .chat-model-trigger svg,

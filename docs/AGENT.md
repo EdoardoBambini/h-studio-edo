@@ -138,6 +138,14 @@ not bypass the session's file, network or command approval rules.
 
 ## Prompt weight and context
 
+New chats contain the app’s default system prompt in the editable System prompt
+field. Saving an empty field sends no system-role message, including no hidden
+app-default or operational prompt. Tool permissions are still enforced by the
+app. Optional skill discovery and compacted conversation context use ordinary
+user-role context when the system prompt is empty. Existing chats that used the
+old implicit default are migrated once; explicitly cleared prompts stay empty
+after reopening.
+
 The core instruction is deliberately short. Core tool schemas are always
 included; enabling Skills adds its schema and index. Project content and entire
 skill manuals are not injected at session creation. Completed-turn reasoning remains

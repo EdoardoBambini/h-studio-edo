@@ -439,7 +439,8 @@ export function Harness({
         );
       if (
         patch.systemPrompt !== undefined &&
-        (saved.config.systemPrompt ?? "") !== patch.systemPrompt
+        ((saved.config.systemPrompt ?? "") !== patch.systemPrompt ||
+          saved.config.systemPromptVersion !== 1)
       ) {
         throw new Error(
           "The desktop process did not save the system prompt. Rebuild and restart Llama Deck."
@@ -600,22 +601,11 @@ export function Harness({
           )}
           <section className="agent-main" aria-label="Agent conversation">
             {!session ? (
-              <Empty
-                icon="message"
-                title={
-                  selected ? "Opening chat…" : "What would you like to work on?"
-                }
-                action={
-                  !selected ? (
-                    <Button icon="plus" disabled={!native} onClick={create}>
-                      New chat
-                    </Button>
-                  ) : undefined
-                }
-              >
-                Choose a model, attach a project and adjust tools from the
-                composer.
-              </Empty>
+              selected ? (
+                <Empty icon="message" title="Opening chat…" />
+              ) : (
+                <ChatWelcome />
+              )
             ) : (
               <>
                 <div className="agent-content">
@@ -635,32 +625,12 @@ export function Harness({
                       role="log"
                       aria-live="off"
                     >
-                      <div className="agent-transcript-content">
-                        {!session.messages.length && (
-                          <div className="agent-welcome">
-                            <h2>What would you like to work on?</h2>
-                            <p>
-                              {session.projectDirectory
-                                ? "Ask a question or describe a task for this project."
-                                : "Ask a question or describe a task. Add a project to set the working folder."}
-                            </p>
-                            <div className="agent-suggestions">
-                              {[
-                                "Explain how this project works",
-                                "Review the latest changes",
-                                "Help me investigate a bug",
-                              ].map((prompt) => (
-                                <button
-                                  key={prompt}
-                                  onClick={() => setText(prompt)}
-                                >
-                                  {prompt}
-                                  <Icon name="arrowRight" />
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                      <div
+                        className={`agent-transcript-content${
+                          !session.messages.length ? " is-empty" : ""
+                        }`}
+                      >
+                        {!session.messages.length && <ChatWelcome />}
                         {session.contextSummary && (
                           <Disclosure
                             className="agent-compaction"
@@ -872,6 +842,7 @@ export function Harness({
                                       data?.capabilities
                                         ?.reasoningEffortLevels || [],
                                     defaultEffort:
+                                      item.reasoningEffort ||
                                       data?.capabilities
                                         ?.reasoningEffortDefault,
                                   };
@@ -1038,7 +1009,7 @@ export function Harness({
                           help={
                             isWorking
                               ? "Stop this turn before changing the system prompt."
-                              : "Applies from the next message in this chat. Leave empty to use the app default."
+                              : "Applies from the next message in this chat."
                           }
                         >
                           <textarea
@@ -1083,6 +1054,7 @@ export function Harness({
                                 }
                                 onClick={() =>
                                   void configure({
+                                    systemPromptVersion: 1,
                                     systemPrompt: systemPromptDraft.trim()
                                       ? systemPromptDraft
                                       : "",
@@ -1681,5 +1653,19 @@ function Message({
         </div>
       )}
     </article>
+  );
+}
+
+function ChatWelcome() {
+  return (
+    <div className="agent-welcome">
+      <svg viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+        <path
+          d="M131 142h71v175h179v57H131zM248 142h133v58H306v75h-58z"
+          fill="currentColor"
+        />
+      </svg>
+      <p>Send a message to start a conversation</p>
+    </div>
   );
 }
