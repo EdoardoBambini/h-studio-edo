@@ -1220,6 +1220,23 @@ mod unix {
                         .context_size,
                     4096
                 );
+                state.runner.lock().unwrap().last_error = Some("A stopped runner failure".into());
+                let control = ControlState::new(state.clone(), false);
+                let request = Request {
+                    version: IPC_VERSION,
+                    method: "dismiss_runner_error".into(),
+                    params: json!({"expected":"Old failure"}),
+                };
+                assert!(dispatch(control.clone(), request).await.is_err());
+                assert!(state.runner.lock().unwrap().last_error.is_some());
+                let request = Request {
+                    version: IPC_VERSION,
+                    method: "dismiss_runner_error".into(),
+                    params: json!({"expected":"A stopped runner failure"}),
+                };
+                assert!(dispatch(control, request).await.unwrap().is_null());
+                assert!(state.runner.lock().unwrap().last_error.is_none());
+                assert!(!state.is_runner_running());
                 let request = Request {
                     version: IPC_VERSION,
                     method: "install_system_service".into(),

@@ -828,6 +828,18 @@ mod tests {
         );
         assert!(runner.last_error.as_ref().unwrap().contains("RAM budget"));
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+        let error = runner.last_error.clone().unwrap();
+        runner.clear_error(&error).unwrap();
+        assert!(runner.last_error.is_none());
+        assert!(!runner.running());
+        assert!(
+            runner.last_error.is_none(),
+            "Sampling must not restore an acknowledged error"
+        );
+        assert!(
+            runner.memory_safety_blocked(),
+            "Dismissal must not re-enable watchdog restarts"
+        );
         runner.stop().unwrap();
         assert!(!runner.memory_safety_blocked());
     }

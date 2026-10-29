@@ -260,8 +260,11 @@ Old messages without a reliable timestamp do not receive a fabricated date.
 
 
 A protective memory stop emits an error toast while any page is open. Its
-persistent reason is shown only on Home, so the chat keeps its full conversation
-area. Dedicated VRAM and system RAM are protected separately; detected unified
+persistent reason appears in an absolute application notice above the page.
+It remains anchored while scrolling or navigating, without occupying page layout.
+Closing it acknowledges the backend error while keeping the runner stopped and
+its protective restart latch intact. Important notices are measured so toasts
+start below their full height; icons and close controls stay vertically centered. Dedicated VRAM and system RAM are protected separately; detected unified
 memory uses one physical pool without a second VRAM total.
 
 Streaming Markdown fades only newly appended text; settled text remains unchanged.
@@ -282,3 +285,6 @@ starting/stopping operations keep Send and Enter gated. External providers do
 not depend on the local runner. Chat runtime notices/errors use toasts at the
 upper right rather than static conversation banners; modal form errors remain
 inside their dialogs.
+
+Internal controls use the default arrow cursor in enabled and disabled states.
+Native window resize edges retain their directional resize cursors.

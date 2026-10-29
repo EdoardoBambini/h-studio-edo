@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { api, DEFAULT_SETTINGS, isNative } from "./lib/bridge";
 import type {
   AppSnapshot,
@@ -81,6 +81,8 @@ export default function App() {
   const native = isNative();
   const platform = desktopPlatform(typeof navigator === "undefined" ? "" : navigator.userAgent);
   const contentRef = useRef<HTMLDivElement>(null);
+  const criticalNoticesRef = useRef<HTMLDivElement>(null);
+  const [toastTop, setToastTop] = useState<number | null>(null);
   const [powerModal, setPowerModal] = useState(false);
   const [powerBusy, setPowerBusy] = useState(false);
   const [powerError, setPowerError] = useState<string | null>(null);
@@ -368,9 +370,19 @@ export default function App() {
     }
   };
   const runner = snapshot?.runner;
-  const memorySafetyReason = runner?.safetyStopped
-    ? runner.error || "The runner stopped to protect memory. Use a smaller model, reduce context, or adjust memory protection in Settings."
-    : null;
+  const memorySafetyReason = runner?.safetyStopped ? runner.error || null : null;
+  const importantRunnerError = runner?.error || null;
+  const hasImportantNotice = !!(importantRunnerError || error || desktopNeedsRestart);
+  useLayoutEffect(() => {
+    const element = criticalNoticesRef.current;
+    if (!hasImportantNotice || !element) { setToastTop(null); return; }
+    const measure = () => setToastTop(element.getBoundingClientRect().bottom + 12);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    window.addEventListener("resize", measure);
+    return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
+  }, [hasImportantNotice]);
   useEffect(() => {
     const stopped = !!runner?.safetyStopped;
     if (stopped && !safetyStopNotified.current && memorySafetyReason)
@@ -740,7 +752,7 @@ export default function App() {
     (m.name + " " + m.path).toLowerCase().includes(filter.toLowerCase()),
   );
   return (
-    <div className="app" data-platform={platform}>
+    <div className="app" data-platform={platform} style={toastTop != null ? {"--toast-top": `${toastTop}px`} as CSSProperties : undefined}>
       <DesktopSurface native={native} platform={platform} />
       <aside className="app-rail" aria-label="Application navigation">
         <div className="rail-drag-region" data-tauri-drag-region />
@@ -795,28 +807,29 @@ export default function App() {
           />
           <div className="window-controls-slot" data-tauri-drag-region><WindowControls native={native} platform={platform} onError={text => notify(text, true)} /></div>
         </header>
+        {hasImportantNotice && <div ref={criticalNoticesRef} className="critical-notices" aria-label="Important notices">
+          {desktopNeedsRestart && <div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart Llama Deck.</div></div>}
+          {error && <div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>{error}</div><button className="icon-button" aria-label="Dismiss connection error" onClick={() => setError(null)}><Icon name="close" /></button></div>}
+          {importantRunnerError && <div className="notice warning critical-notice" role="alert">
+            <Icon name={runner?.safetyStopped ? "shield" : "alert"} />
+            <div className="memory-safety-content">
+              <span>{importantRunnerError}</span>
+              {runner?.safetyStopped && <Button small icon="settings" onClick={() => { setMemorySettingsRequested(true); navigate("settings"); }}>Memory settings</Button>}
+            </div>
+            <button className="icon-button" aria-label="Dismiss runner error" disabled={!!busy.dismissRunnerError} aria-busy={!!busy.dismissRunnerError}
+              onClick={() => void action("dismissRunnerError", async () => {
+                await api.dismissRunnerError(importantRunnerError);
+                setSnapshot(current => current && current.runner.error === importantRunnerError
+                  ? {...current, runner: {...current.runner, error: null, state: current.runner.state === "error" ? "stopped" : current.runner.state}}
+                  : current);
+              })}><Icon name="close" /></button>
+          </div>}
+        </div>}
         <div ref={contentRef} className={`content ${page === "agent" ? "content-agent" : ""}`}>
-          {desktopNeedsRestart && <Notice tone="warning">The desktop process is out of date. Rebuild and restart Llama Deck.</Notice>}
           {!native && (
             <Notice>
               Browser preview. Runtime controls, local files and telemetry
               require the desktop app.
-            </Notice>
-          )}
-          {error && (
-            <Notice tone="warning" icon="alert">
-              {error}
-            </Notice>
-          )}
-          {page === "overview" && memorySafetyReason && (
-            <Notice tone="warning" icon="shield">
-              <div className="memory-safety-content">
-                <span>{memorySafetyReason}</span>
-                <Button small icon="settings" onClick={() => {
-                  setMemorySettingsRequested(true);
-                  navigate("settings");
-                }}>Memory settings</Button>
-              </div>
             </Notice>
           )}
           {page === "overview" && (
@@ -881,9 +894,6 @@ export default function App() {
                     }
                   >
                     <div className="panel-body">
-                      {runner?.error && !runner.safetyStopped && (
-                        <Notice tone="warning">{runner.error}</Notice>
-                      )}
                       <div className="runner-summary">
                         <div className="runner-model-icon">
                           <Icon name="layers" />

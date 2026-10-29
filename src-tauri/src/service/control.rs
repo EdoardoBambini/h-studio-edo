@@ -162,6 +162,11 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             }
             serde_json::to_value(saved).map_err(|e| e.to_string())
         }
+        "dismiss_runner_error" => {
+            let expected = string_param(&request.params, "expected")?.to_owned();
+            blocking(move || state.clear_runner_error(&expected)).await?;
+            Ok(Value::Null)
+        }
         "get_snapshot" => {
             let mut snapshot = state.snapshot().await?;
             // An owned service remains stoppable while its engine is
@@ -174,7 +179,7 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
         "get_runner_status" => {
             let mut status = state.runner_status().await;
             let safety_stopped = !status.active && state.memory_safety_blocked();
-            if status.phase == crate::tray::Phase::Stopped {
+            if status.phase == crate::tray::Phase::Stopped && !safety_stopped {
                 status.phase = crate::tray::Phase::Starting;
             }
             status.active = !safety_stopped;

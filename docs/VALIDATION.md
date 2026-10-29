@@ -862,3 +862,23 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
 - Three native naming tests cover lookup precedence, PCI vendor/device parsing,
   exclusion of subsystem/class entries and honest unknown-device fallback.
   Production build, 130 frontend tests and macOS Clippy pass.
+
+## Anchored important notices and cursors, 30 October 2026
+
+- Runner errors share an absolute notice layer outside page scrolling. Its
+  actual height (including wrapping or multiple notices) sets the toast origin
+  through ResizeObserver; the page layout does not gain a notification row.
+- Dismissal reaches the desktop runner or authenticated service owner. It
+  compares the expected error, refuses stale acknowledgements, clears the
+  displayed error and retains memory protection's automatic-restart latch.
+  Repeated sampling cannot restore the acknowledged failure; a new start resets
+  acknowledgement, and a different failure remains visible. Logs are retained.
+- 130 frontend tests, 169 native macOS tests (8 ignored), build and Clippy pass.
+  Native tests cover acknowledgement and private service dispatch, including
+  stale-error rejection and remaining stopped. The existing real owned-process
+  safety-stop test also confirms acknowledgement preserves the watchdog latch
+  and does not restore the cleared error during subsequent sampling.
+- Browser tests cover scroll/navigation anchoring, vertically centered icon/X
+  after wrapping, live toast offsets, failed dismissal/retry, removal across
+  polling, default control cursors and preserved Linux resize-edge cursors.
+  These checks supersede the earlier Home-only persistent-notice behavior.

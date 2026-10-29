@@ -51,11 +51,11 @@ select {
   -webkit-tap-highlight-color: transparent;
 }
 button {
-  cursor: pointer;
+  cursor: default;
 }
 button:disabled {
   opacity: 0.4;
-  cursor: not-allowed;
+  cursor: default;
 }
 button,
 input,
@@ -199,6 +199,7 @@ body,
   color: #818181;
 }
 .main {
+  position: relative;
   grid-column: 2;
   min-width: 0;
   min-height: 0;
@@ -1452,7 +1453,7 @@ select {
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  cursor: pointer;
+  cursor: default;
   background: #ffffff03;
   transition: background 150ms var(--ease-out), border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
 }
@@ -1482,7 +1483,7 @@ select {
 }
 .toast-stack {
   position: fixed;
-  top: calc(var(--titlebar-height, 52px) + 16px + var(--window-gutter, 0px));
+  top: var(--toast-top, calc(var(--titlebar-height, 52px) + 16px + var(--window-gutter, 0px)));
   right: calc(26px + var(--window-gutter, 0px));
   z-index: 100;
   display: flex;
@@ -1820,7 +1821,7 @@ select {
   }
   .toast-stack {
     right: 15px;
-    top: calc(var(--titlebar-height, 52px) + 12px + var(--window-gutter, 0px));
+    top: var(--toast-top, calc(var(--titlebar-height, 52px) + 12px + var(--window-gutter, 0px)));
     left: 75px;
     max-width: none;
   }
@@ -2118,7 +2119,7 @@ select {
   border-radius: 9px;
   font-size: 11px;
   line-height: 1.5;
-  cursor: pointer;
+  cursor: default;
   overflow-wrap: anywhere;
   transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
 }
@@ -2131,7 +2132,7 @@ select {
 }
 .select-option[aria-disabled="true"] {
   color: #777;
-  cursor: not-allowed;
+  cursor: default;
 }
 .select-option > svg {
   width: 14px;
@@ -2212,7 +2213,7 @@ html:has(.settings-save-bar) {
 }
 .service-removal-modal.is-busy .modal-header > .icon-button {
   opacity: 0.4;
-  cursor: not-allowed;
+  cursor: default;
 }
 .settings-save-bar strong {
   font-size: 12px;
@@ -2356,7 +2357,7 @@ html:has(.settings-save-bar) {
   margin: 7px 0;
   appearance: none;
   background: transparent;
-  cursor: pointer;
+  cursor: default;
   height: 16px;
 }
 .sampling-range input[type="range"]::-webkit-slider-runnable-track {
@@ -2615,3 +2616,34 @@ html:has(.settings-save-bar) {
 }
 .power-access-dialog .modal-body p { margin: 0; }
 .power-access-dialog .modal-body p + p { margin-top: 12px; }
+
+.critical-notices {
+  position: absolute;
+  top: calc(var(--titlebar-height) + 16px);
+  left: var(--content-inset);
+  right: var(--content-inset);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+.critical-notice.notice {
+  margin: 0;
+  align-items: center;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  pointer-events: auto;
+}
+.critical-notice > svg,
+.critical-notice > .icon-button svg {
+  margin-top: 0;
+}
+.critical-notice > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.critical-notice > .icon-button { flex: 0 0 auto; align-self: center; }
+/* Controls keep the standard arrow; native/window resize hit areas retain theirs. */
+button, a, input, textarea, select, summary, label, [role="button"], [role="menuitem"], [role="option"] {
+  cursor: default;
+}

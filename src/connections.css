@@ -122,7 +122,7 @@
   background: #ffffff03;
   color: var(--text, #e8e8e8);
   border-radius: 12px;
-  cursor: pointer;
+  cursor: default;
   min-width: 0;
   transition: border-color 150ms var(--ease-out), background 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
 }
@@ -325,7 +325,7 @@
 }
 .connection-copy-field button:disabled {
   opacity: 0.35;
-  cursor: not-allowed;
+  cursor: default;
 }
 .connection-advanced-form {
   gap: 20px;

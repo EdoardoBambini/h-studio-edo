@@ -23,6 +23,7 @@ async function call<T>(
   return invoke<T>(command, args);
 }
 export const api = {
+  dismissRunnerError: (expected: string) => call<void>("dismiss_runner_error", {expected}),
   setPowerAccess: (enabled: boolean) => call<void>("set_power_access", {enabled}),
   agentSessions: () => call<AgentSession[]>("agent_sessions"),
   agentSession: (id: string) => call<AgentSession>("agent_session", {id}),

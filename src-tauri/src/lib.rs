@@ -106,6 +106,12 @@ impl CoreState {
             .map(|runner| runner.memory_safety_blocked())
             .unwrap_or(true)
     }
+    pub(crate) fn clear_runner_error(&self, expected: &str) -> Result<(), String> {
+        self.runner
+            .lock()
+            .map_err(|_| "Runner state unavailable")?
+            .clear_error(expected)
+    }
     pub fn settings_snapshot(&self) -> Result<settings::Settings, String> {
         Ok(self
             .settings
@@ -965,6 +971,22 @@ async fn start_runner(state: State<'_, CoreState>) -> Result<(), String> {
     change_runner(state.inner().clone(), true).await
 }
 #[tauri::command]
+async fn dismiss_runner_error(state: State<'_, CoreState>, expected: String) -> Result<(), String> {
+    if let Some(result) = service::forward(
+        &state.data_dir,
+        "dismiss_runner_error",
+        json!({"expected":expected}),
+    )
+    .await
+    {
+        return result;
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.clear_runner_error(&expected))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn stop_runner(state: State<'_, CoreState>) -> Result<(), String> {
     change_runner(state.inner().clone(), false).await
 }
@@ -1508,6 +1530,7 @@ pub fn run() {
             choose_gguf_file,
             start_runner,
             stop_runner,
+            dismiss_runner_error,
             search_models,
             list_repository_files,
             start_download,

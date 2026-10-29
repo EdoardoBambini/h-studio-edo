@@ -96,7 +96,9 @@ available-memory safeguard is measured independently of these process totals.
 
 The guard checks every 250 ms. A threshold crossing stops the owned runner/model
 tree and latches automatic retries off. An error toast appears once per stop;
-a persistent reason and Memory settings shortcut appear **only on Home**.
+an anchored application notice shows the reason and a Memory settings shortcut.
+Its close control acknowledges the runner error without restarting it or
+clearing the protective restart latch. An explicit Start runner is still required.
 Settings remain editable, preserve unsaved drafts and need no administrator
 access for these thresholds. Change the allocation/model/threshold, then use
 Start runner. This is sampled protection: brief overshoots remain possible,

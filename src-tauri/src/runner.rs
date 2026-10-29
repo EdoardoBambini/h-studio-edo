@@ -58,6 +58,7 @@ pub struct Runner {
     pub last_error: Option<String>,
     pub endpoint: Option<String>,
     memory_guard: Option<memory_guard::MemoryGuard>,
+    acknowledged_memory_failure: Option<String>,
 }
 impl Default for Runner {
     fn default() -> Self {
@@ -68,6 +69,7 @@ impl Default for Runner {
             last_error: None,
             endpoint: None,
             memory_guard: None,
+            acknowledged_memory_failure: None,
         }
     }
 }
@@ -83,7 +85,7 @@ impl Runner {
         let _lifecycle = lifecycle.as_ref().and_then(|lock| lock.lock().ok());
         let memory_failure = self.memory_guard.as_ref().and_then(|guard| guard.failure());
         if let Some(error) = &memory_failure {
-            self.last_error = Some(error.clone());
+            self.record_memory_failure(error);
         }
         if self.child.is_some() {
             if let Some(guard) = &self.memory_guard {
@@ -123,6 +125,29 @@ impl Runner {
         self.started = None;
         self.endpoint = None;
         false
+    }
+    fn record_memory_failure(&mut self, error: &str) {
+        if self.acknowledged_memory_failure.as_deref() != Some(error) {
+            self.last_error = Some(error.to_owned());
+        }
+    }
+    pub fn clear_error(&mut self, expected: &str) -> Result<(), String> {
+        let running = self.running();
+        if self.last_error.as_deref() != Some(expected) {
+            return Err(
+                "The runner error changed. Review the current message before dismissing it.".into(),
+            );
+        }
+        if running && self.memory_safety_blocked() {
+            return Err(
+                "Wait for the protective stop to finish before dismissing this error.".into(),
+            );
+        }
+        // Keep the guard and its restart latch. Acknowledgement changes only
+        // presentation, never protection or the desired running state.
+        self.acknowledged_memory_failure = Some(expected.to_owned());
+        self.last_error = None;
+        Ok(())
     }
     pub fn memory_safety_blocked(&self) -> bool {
         self.memory_guard
@@ -239,6 +264,7 @@ impl Runner {
             }
         };
         self.memory_guard = Some(guard);
+        self.acknowledged_memory_failure = None;
         let out = child.stdout.take();
         let err = child.stderr.take();
         if let Some(stream) = out {
@@ -448,6 +474,21 @@ mod tests {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+    #[test]
+    fn dismissed_error_stays_cleared_without_masking_a_new_failure() {
+        let mut runner = Runner::default();
+        runner.record_memory_failure("Memory protection stopped the runner");
+        assert!(runner.clear_error("Old error").is_err());
+        assert!(runner.last_error.is_some());
+        runner
+            .clear_error("Memory protection stopped the runner")
+            .unwrap();
+        runner.record_memory_failure("Memory protection stopped the runner");
+        assert!(runner.last_error.is_none());
+        assert!(!runner.running());
+        runner.record_memory_failure("A new failure");
+        assert_eq!(runner.last_error.as_deref(), Some("A new failure"));
+    }
     fn event(message: &str) -> LogEntry {
         LogEntry {
             timestamp: String::new(),
