@@ -30,10 +30,10 @@ export function MemoryProtectionSettings({ settings, system, onChange }: {
       {memory.dedicated && <section className="memory-protection-group" aria-label="GPU memory protection">
         <h3>GPU memory</h3>
         <div className="two-col-fields">
-          <Field label="VRAM reserve" help="Stop if free video memory falls below this margin. Automatic leaves 1 GiB, capped at a quarter on small GPUs.">
+          <Field label="VRAM reserve" help="Stop the runner if available VRAM falls below this margin. Automatic leaves 1 GiB, capped at a quarter of total memory.">
             <MemorySelect id="vram-memory-reserve" value={settings.vramReserveMib ?? 0} choices={VRAM_RESERVES} onChange={value => set("vramReserveMib", value)} />
           </Field>
-          <Field label="GPU memory limit" help="Includes other apps on the GPU used by the runner. Automatic uses total VRAM minus the reserve.">
+          <Field label="GPU memory limit" help="Stop the runner if it uses more than the limit. Automatic uses total VRAM minus the reserve.">
             <MemorySelect id="runner-vram-limit" value={settings.runnerVramLimitMib ?? 0} choices={VRAM_LIMITS} onChange={value => set("runnerVramLimitMib", value)} />
           </Field>
         </div>
@@ -43,16 +43,15 @@ export function MemoryProtectionSettings({ settings, system, onChange }: {
         {memory.dedicated && <h3>System RAM</h3>}
         {memory.unified && <p className="form-help memory-topology-note">CPU and GPU share one memory pool. These limits cover both.</p>}
         <div className="two-col-fields">
-          <Field label={memory.unified ? "Unified memory reserve" : "System RAM reserve"} help="Stop an active model if available system memory falls below this margin. Automatic leaves 10%, with a 2 GiB minimum capped at a quarter of total memory.">
+          <Field label={memory.unified ? "Unified memory reserve" : "System RAM reserve"} help="Stop the runner if available RAM falls below this margin. Automatic leaves 10% with a 2 GiB minimum capped at a quarter of total memory.">
             <MemorySelect id="system-memory-reserve" value={settings.memoryReserveMib ?? 0} choices={RAM_RESERVES} onChange={value => set("memoryReserveMib", value)} />
           </Field>
-          <Field label={memory.unified ? "Runner memory limit" : "Runner RAM limit"} help="Counts each runner process once. Automatic uses total system memory minus the reserve.">
+          <Field label={memory.unified ? "Runner memory limit" : "Runner RAM limit"} help="Stop the runner if it uses more than the limit. Automatic uses total RAM minus the reserve.">
             <MemorySelect id="runner-memory-limit" value={settings.runnerMemoryLimitMib ?? 0} choices={RAM_LIMITS} onChange={value => set("runnerMemoryLimitMib", value)} />
           </Field>
         </div>
       </section>
       {(!system || system.memoryTopology === "unknown" || !system.memoryTopology) && <p className="form-help">GPU memory type is unavailable. RAM protection remains active.</p>}
-      <p className="form-help memory-protection-note">The runner stops when a threshold is crossed and shows the reason. Brief spikes can occur between checks.</p>
     </div>
   </Panel>;
 }

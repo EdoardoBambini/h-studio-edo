@@ -2572,7 +2572,6 @@ html:has(.settings-save-bar) {
 .agent-loading { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: 12px; }
 
 .memory-protection-panel { margin-top: 20px; }
-.memory-protection-note { margin-top: 16px; }
 .memory-protection-group + .memory-protection-group {
   border-top: 1px solid var(--border);
   margin-top: 20px;
