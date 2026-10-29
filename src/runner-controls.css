@@ -16,7 +16,7 @@
   padding: 0 13px;
   border: 1px solid var(--border, #ffffff14);
   border-radius: 999px;
-  background: linear-gradient(180deg, #ffffff08, #ffffff03);
+  background: #ffffff05;
   box-shadow: inset 0 1px 0 #ffffff08, 0 2px 8px #00000010;
   color: #c9c9c9;
   font-size: 11px;
@@ -27,7 +27,7 @@
 }
 .runner-status-button:not(:disabled):hover,
 .runner-status-button:not(:disabled):focus-visible {
-  background: linear-gradient(180deg, #ffffff10, #ffffff06);
+  background: #ffffff0b;
   border-color: var(--border-strong, #ffffff24);
   box-shadow: inset 0 1px 0 #ffffff12, 0 3px 12px #00000020;
 }

@@ -9,8 +9,8 @@
   --bg: #171717;
   --panel: rgba(31, 31, 31, 0.82);
   --panel-2: rgba(43, 43, 43, 0.8);
-  --surface: linear-gradient(145deg, #ffffff05, #ffffff01), var(--panel);
-  --surface-raised: linear-gradient(145deg, #ffffff08, #ffffff02), rgba(39, 39, 39, 0.94);
+  --surface: var(--panel);
+  --surface-raised: rgba(39, 39, 39, 0.94);
   --surface-inset: rgba(18, 18, 18, 0.36);
   --line: #ffffff10;
   --border: var(--line);
@@ -383,13 +383,13 @@ body,
   border-color: #ffffff30;
 }
 .button.primary {
-  background: linear-gradient(#dedede, #cfcfcf);
+  background: #d5d5d5;
   color: #191919;
   border-color: var(--accent);
   box-shadow: 0 2px 7px #00000020, inset 0 1px 0 #ffffff33;
 }
 .button.primary:hover:not(:disabled) {
-  background: linear-gradient(#ebebeb, #dadada);
+  background: #e3e3e3;
 }
 .button.danger {
   color: var(--danger);

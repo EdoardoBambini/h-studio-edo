@@ -6,6 +6,7 @@ mod library;
 mod monitor;
 pub mod remote;
 mod runner;
+mod scroll_pointer;
 pub mod service;
 pub mod settings;
 mod template;
@@ -1472,6 +1473,7 @@ pub fn run() {
             get_settings,
             save_settings,
             get_snapshot,
+            scroll_pointer::get_scroll_pointer,
             scan_models,
             delete_model,
             choose_directories,

@@ -1,5 +1,28 @@
 # Validation
 
+## Native scrollbar continuation and unclipped approval labels, 29 October 2026
+
+DOM pointer capture alone did not cover leaving the native WebView. During an
+actual mouse drag, the desktop now samples native coordinates and primary-button
+state (GDK on the GTK UI thread, Quartz on macOS, Win32 on Windows). Lost DOM
+capture/cancel no longer ends a native-backed drag; a native button release does.
+One IPC request is outstanding at a time and sampling stops on release, cancel,
+unmount or native unavailability. Physical coordinates account for WebView DPI.
+The pointer stays an arrow. No global input hook or input injection is installed.
+
+Removed shallow 8-bit-alpha gradients from surface, bubble, runner and button
+backgrounds, retaining uniform translucent fills, blur and soft shadows. Approval
+labels reserve their intrinsic width, and the 12px arrow's flex basis matches its
+width. The model label can shrink when the composer has less available space.
+
+Verified: 88 frontend tests, TypeScript/production build, 117 macOS and 112 Linux
+Rust tests, Clippy on both platforms. Browser fixtures verify native IPC samples
+continue moving the scrollbar after DOM capture/cancel and stop on native release;
+these native samples are mocked. Both approval labels remain completely visible
+at 980 and 1440px. GTK code compiles and tests in isolated Linux staging. Physical
+mouse movement outside the native Linux window and native Windows execution were
+not exercised; a recompiled native-process restart is required for the new command.
+
 ## Window surface, captured scrolling and coherent controls, 29 October 2026
 
 The app uses shared neutral surface, border, radius, shadow and motion tokens

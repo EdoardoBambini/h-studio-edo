@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { isNative } from "./lib/bridge";
+import {
+  watchScrollPointer,
+  type NativePointerSample,
+} from "./lib/nativeScrollDrag";
 import { createPortal } from "react-dom";
 import {
   draggedScrollOffset,
@@ -24,6 +30,8 @@ interface DragState {
   startPointer: number;
   startOffset: number;
   metrics: ScrollbarMetrics;
+  native?: boolean;
+  nativeReady?: boolean;
 }
 
 /** Portalled thumb hit targets still belong to the menu/list they control. */
@@ -99,6 +107,7 @@ function visibleBounds(host: HTMLElement) {
 export function CapturedScrollbars() {
   const [tracks, setTracks] = useState<ScrollTrack[]>([]);
   const drag = useRef<DragState | null>(null);
+  const stopNative = useRef<(() => void) | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   useEffect(() => {
     let disposed = false;
@@ -307,6 +316,7 @@ export function CapturedScrollbars() {
     schedule();
     return () => {
       disposed = true;
+      stopNative.current?.();
       cancelAnimationFrame(frame);
       resize.disconnect();
       mutations.disconnect();
@@ -330,6 +340,8 @@ export function CapturedScrollbars() {
   const coordinate = (track: ScrollTrack, event: PointerEvent) =>
     track.axis === "vertical" ? event.clientY : event.clientX;
   const finish = () => {
+    stopNative.current?.();
+    stopNative.current = null;
     drag.current = null;
     setDraggedId(null);
     document.documentElement.classList.remove("scrollbar-dragging");
@@ -350,7 +362,13 @@ export function CapturedScrollbars() {
       );
       setOffset(track, startOffset);
     }
-    event.currentTarget.setPointerCapture(event.pointerId);
+    stopNative.current?.();
+    const captureTarget = event.currentTarget;
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      /* Native sampling also works without WebView capture. */
+    }
     drag.current = {
       id: track.id,
       pointerId: event.pointerId,
@@ -358,12 +376,58 @@ export function CapturedScrollbars() {
       startOffset,
       metrics: track.metrics,
     };
+    const active = drag.current;
+    if (isNative() && event.pointerType === "mouse") {
+      active.native = true;
+      let anchor: { pointer: number; offset: number } | null = null;
+      const ratio = window.devicePixelRatio || 1;
+      stopNative.current = watchScrollPointer(
+        () => invoke<NativePointerSample>("get_scroll_pointer"),
+        (sample) => {
+          if (drag.current !== active) return;
+          const point =
+            (track.axis === "vertical" ? sample.y : sample.x) /
+            (sample.physical ? ratio : 1);
+          if (!anchor) {
+            anchor = {
+              pointer: point,
+              offset:
+                track.axis === "vertical"
+                  ? track.host.scrollTop
+                  : track.host.scrollLeft,
+            };
+            active.nativeReady = true;
+          } else
+            setOffset(
+              track,
+              draggedScrollOffset(
+                anchor.offset,
+                point - anchor.pointer,
+                active.metrics
+              )
+            );
+        },
+        finish,
+        () => {
+          if (drag.current === active) {
+            active.native = false;
+            active.nativeReady = false;
+            if (!captureTarget.hasPointerCapture(active.pointerId)) finish();
+          }
+        }
+      );
+    }
     setDraggedId(track.id);
     document.documentElement.classList.add("scrollbar-dragging");
   };
   const move = (track: ScrollTrack, event: PointerEvent<HTMLDivElement>) => {
     const active = drag.current;
-    if (active?.id !== track.id || active.pointerId !== event.pointerId) return;
+    if (
+      active?.id !== track.id ||
+      active.pointerId !== event.pointerId ||
+      active.nativeReady
+    )
+      return;
     setOffset(
       track,
       draggedScrollOffset(
@@ -427,8 +491,12 @@ export function CapturedScrollbars() {
           onPointerDown={(event) => begin(track, event)}
           onPointerMove={(event) => move(track, event)}
           onPointerUp={finish}
-          onPointerCancel={finish}
-          onLostPointerCapture={finish}
+          onPointerCancel={() => {
+            if (!drag.current?.native) finish();
+          }}
+          onLostPointerCapture={() => {
+            if (!drag.current?.native) finish();
+          }}
           onKeyDown={(event) => key(track, event)}
           onWheel={(event) => {
             if (event.ctrlKey) return;

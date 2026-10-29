@@ -195,7 +195,7 @@
   padding: 13px 19px;
   border: 1px solid #ffffff07;
   border-radius: 22px 22px 7px 22px;
-  background: linear-gradient(135deg, #ffffff0e, #ffffff09);
+  background: #ffffff0b;
   box-shadow: 0 2px 8px #00000009;
 }
 .agent-message-actions {
@@ -825,8 +825,8 @@
 .agent-permission-select {
   display: block;
   width: auto;
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: 0 0 auto;
+  min-width: max-content;
 }
 .chat-model-trigger,
 .agent-permission-select .chat-permission-trigger {
@@ -858,6 +858,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.agent-permission-select .chat-permission-trigger {
+  width: max-content;
+  flex-shrink: 0;
+}
+.agent-permission-select .chat-permission-trigger > span {
+  flex: 0 0 auto;
+  overflow: visible;
+  text-overflow: clip;
+}
+.agent-permission-select .chat-permission-trigger > svg {
+  flex: 0 0 12px;
 }
 .chat-model-trigger small {
   color: #969696;
