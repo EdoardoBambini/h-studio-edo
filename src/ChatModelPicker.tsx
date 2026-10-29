@@ -1,4 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
 import { useOverlayPosition } from "./overlays";
@@ -6,6 +13,7 @@ import { scrollbarControlsTarget } from "./CapturedScrollbars";
 
 export interface ChatModelOption {
   alias: string;
+  source?: "internal" | "external";
   label: string;
   efforts: string[];
   defaultEffort?: string | null;
@@ -17,12 +25,14 @@ export function ChatModelPicker({
   effort,
   disabled,
   onSelect,
+  onAddModel,
 }: {
   options: ChatModelOption[];
   value: string;
   effort: string | null;
   disabled: boolean;
   onSelect: (alias: string, effort: string | null) => void;
+  onAddModel?: () => void;
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -96,7 +106,9 @@ export function ChatModelPicker({
           );
       (
         previous ||
-        buttons.find((button) => button.getAttribute("aria-checked") === "true") ||
+        buttons.find(
+          (button) => button.getAttribute("aria-checked") === "true"
+        ) ||
         buttons.find((button) => button.dataset.selected === "true") ||
         buttons[0]
       )?.focus();
@@ -179,7 +191,7 @@ export function ChatModelPicker({
           }
         }}
       >
-        <span>{selected?.label || value}</span>
+        <span>{selected?.label || value || "Select model"}</span>
         {effort && <small>{effort}</small>}
         <Icon name="chevronDown" />
       </button>
@@ -190,7 +202,11 @@ export function ChatModelPicker({
             id={id}
             className="chat-model-menu"
             role="menu"
-            aria-label={reasoningModel ? `Reasoning for ${reasoningModel.label}` : "Models"}
+            aria-label={
+              reasoningModel
+                ? `Reasoning for ${reasoningModel.label}`
+                : "Models"
+            }
             onKeyDown={keys}
             data-side={position?.side}
             style={{
@@ -222,7 +238,9 @@ export function ChatModelPicker({
                       type="button"
                       key={level || "default"}
                       role="menuitemradio"
-                      aria-checked={reasoningModel.alias === value && effort === level}
+                      aria-checked={
+                        reasoningModel.alias === value && effort === level
+                      }
                       onClick={() => choose(reasoningModel.alias, level)}
                     >
                       <span>
@@ -238,21 +256,67 @@ export function ChatModelPicker({
                   ))}
                 </>
               ) : (
-                options.map((option) => (
-                  <button
-                    type="button"
-                    key={option.alias}
-                    role={option.efforts.length ? "menuitem" : "menuitemradio"}
-                    aria-checked={option.efforts.length ? undefined : option.alias === value}
-                    aria-haspopup={option.efforts.length ? "menu" : undefined}
-                    data-model-alias={option.alias}
-                    data-selected={option.alias === value}
-                    onClick={() => showModel(option)}
-                  >
-                    <span>{option.label}</span>
-                    {option.alias === value && <Icon name="check" />}
-                  </button>
-                ))
+                <>
+                  {(["internal", "external"] as const).map((source) => (
+                    <div
+                      className="chat-model-group"
+                      role="group"
+                      aria-label={source}
+                      key={source}
+                    >
+                      <div
+                        className="chat-model-group-label"
+                        role="presentation"
+                      >
+                        <span>{source}</span>
+                        <i />
+                      </div>
+                      {options
+                        .filter(
+                          (option) => (option.source || "internal") === source
+                        )
+                        .map((option) => (
+                          <button
+                            type="button"
+                            key={option.alias}
+                            role={
+                              option.efforts.length
+                                ? "menuitem"
+                                : "menuitemradio"
+                            }
+                            aria-checked={
+                              option.efforts.length
+                                ? undefined
+                                : option.alias === value
+                            }
+                            aria-haspopup={
+                              option.efforts.length ? "menu" : undefined
+                            }
+                            data-model-alias={option.alias}
+                            data-selected={option.alias === value}
+                            onClick={() => showModel(option)}
+                          >
+                            <span>{option.label}</span>
+                            {option.alias === value && <Icon name="check" />}
+                          </button>
+                        ))}
+                      {source === "external" && onAddModel && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="chat-model-add"
+                          onClick={() => {
+                            close();
+                            onAddModel();
+                          }}
+                        >
+                          <Icon name="plus" />
+                          <span>Add model</span>
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </>
               )}
             </div>
           </div>,

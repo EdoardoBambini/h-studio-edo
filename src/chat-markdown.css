@@ -1,0 +1,134 @@
+.chat-markdown {
+  min-width: 0;
+  white-space: normal;
+}
+.chat-markdown > :first-child {
+  margin-top: 0;
+}
+.chat-markdown > :last-child {
+  margin-bottom: 0;
+}
+.chat-markdown p {
+  margin: 0 0 14px;
+  white-space: pre-wrap;
+}
+.chat-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 24px 0 12px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--text, #ededed);
+}
+.chat-markdown h1 {
+  font-size: 1.5em;
+}
+.chat-markdown h2 {
+  font-size: 1.3em;
+}
+.chat-markdown h3 {
+  font-size: 1.15em;
+}
+.chat-markdown :is(h4, h5, h6) {
+  font-size: 1em;
+}
+.chat-markdown :is(ul, ol) {
+  margin: 0 0 16px;
+  padding-left: 1.65em;
+}
+.chat-markdown li {
+  margin: 5px 0;
+  padding-left: 0.2em;
+}
+.chat-markdown li > :is(ul, ol) {
+  margin-top: 5px;
+  margin-bottom: 5px;
+}
+.chat-markdown li > p:last-child {
+  margin-bottom: 0;
+}
+.chat-markdown a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: #ffffff50;
+  text-underline-offset: 3px;
+  transition: text-decoration-color 140ms ease;
+}
+.chat-markdown a:hover {
+  text-decoration-color: currentColor;
+}
+.chat-markdown :not(pre) > code {
+  padding: 2px 5px;
+  border: 1px solid var(--line, #ffffff0e);
+  border-radius: 5px;
+  background: #ffffff09;
+  font-size: 0.88em;
+}
+.chat-markdown blockquote {
+  margin: 16px 0;
+  padding: 2px 0 2px 16px;
+  border-left: 3px solid var(--border-strong, #ffffff24);
+  color: var(--muted, #aaa);
+}
+.chat-markdown blockquote > :last-child {
+  margin-bottom: 0;
+}
+.chat-markdown hr {
+  height: 1px;
+  margin: 22px 0;
+  border: 0;
+  background: var(--line, #ffffff0e);
+}
+.chat-markdown .agent-code {
+  font-size: 14px;
+  white-space: normal;
+}
+.chat-markdown .agent-code pre {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.chat-markdown-table {
+  max-width: 100%;
+  margin: 16px 0;
+  overflow-x: auto;
+  border: 1px solid var(--line, #ffffff0e);
+  border-radius: 12px;
+}
+.chat-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+.chat-markdown :is(th, td) {
+  min-width: 90px;
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--line, #ffffff0e);
+  text-align: left;
+  vertical-align: top;
+}
+.chat-markdown th {
+  background: #ffffff05;
+  font-weight: 600;
+}
+.chat-markdown tbody tr:last-child td {
+  border-bottom: 0;
+}
+.chat-markdown .contains-task-list {
+  list-style: none;
+  padding-left: 0;
+}
+.chat-markdown .task-list-item input {
+  width: 13px;
+  height: 13px;
+  margin: 0 7px 0 0;
+  accent-color: #a0a0a0;
+}
+.agent-reasoning .disclosure-content > .chat-markdown {
+  white-space: normal;
+  font-size: inherit;
+  color: inherit;
+  line-height: 1.75;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-markdown a {
+    transition: none;
+  }
+}

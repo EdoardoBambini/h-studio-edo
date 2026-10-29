@@ -1,0 +1,770 @@
+//! User-configured OpenAI-compatible chat connections. Secrets never enter a
+//! session, model response, diagnostics, or the public connection summaries.
+use crate::agent::AgentTarget;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use url::Url;
+use uuid::Uuid;
+
+const MAX_STORE_BYTES: u64 = 1024 * 1024;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedModel {
+    id: String,
+    provider_id: String,
+    provider_name: String,
+    base_url: String,
+    model_id: String,
+    display_name: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    context_tokens: Option<u32>,
+    #[serde(default)]
+    reasoning_effort_levels: Vec<String>,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalModel {
+    pub id: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub base_url: String,
+    pub model_id: String,
+    pub display_name: String,
+    pub context_tokens: Option<u32>,
+    pub reasoning_effort_levels: Vec<String>,
+    pub has_api_key: bool,
+    pub header_names: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalModelInput {
+    pub id: Option<String>,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub base_url: String,
+    pub model_id: String,
+    pub display_name: String,
+    /// Omission preserves an existing secret; an empty string removes it.
+    pub api_key: Option<String>,
+    /// Omission preserves existing headers; an empty object removes them.
+    pub headers: Option<BTreeMap<String, String>>,
+    pub context_tokens: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort_levels: Vec<String>,
+}
+impl SavedModel {
+    fn public(&self) -> ExternalModel {
+        ExternalModel {
+            id: self.id.clone(),
+            provider_id: self.provider_id.clone(),
+            provider_name: self.provider_name.clone(),
+            base_url: self.base_url.clone(),
+            model_id: self.model_id.clone(),
+            display_name: self.display_name.clone(),
+            context_tokens: self.context_tokens,
+            reasoning_effort_levels: self.reasoning_effort_levels.clone(),
+            has_api_key: !self.api_key.is_empty(),
+            header_names: self.headers.keys().cloned().collect(),
+        }
+    }
+    fn request_headers(&self) -> Result<HeaderMap, String> {
+        let mut headers = HeaderMap::new();
+        for (name, value) in &self.headers {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| "Invalid provider header name")?;
+            if [
+                "host",
+                "content-length",
+                "transfer-encoding",
+                "connection",
+                "upgrade",
+                "content-type",
+                "accept",
+                "accept-encoding",
+            ]
+            .contains(&name.as_str())
+            {
+                return Err("Provider headers may contain authentication or provider options, not transport headers".into());
+            }
+            let mut value =
+                HeaderValue::from_str(value).map_err(|_| "Invalid provider header value")?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        if !self.api_key.is_empty() {
+            if headers.contains_key(AUTHORIZATION) {
+                return Err("Use an API key or a custom Authorization header, not both".into());
+            }
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", self.api_key))
+                .map_err(|_| "Invalid API key")?;
+            value.set_sensitive(true);
+            headers.insert(AUTHORIZATION, value);
+        }
+        Ok(headers)
+    }
+}
+
+pub struct ExternalModelStore {
+    directory: PathBuf,
+    models: Mutex<Vec<SavedModel>>,
+}
+impl ExternalModelStore {
+    pub fn new(data: &Path) -> Result<Self, String> {
+        let directory = data.join("agent/connections");
+        private_directory(&directory)?;
+        let path = directory.join("models.json");
+        let models = if path.exists() {
+            if fs::symlink_metadata(&path)
+                .map_err(|_| "Cannot inspect provider storage")?
+                .file_type()
+                .is_symlink()
+            {
+                return Err("Provider storage must not be a symbolic link".into());
+            }
+            protect_path(&path, false)?;
+            let metadata = fs::metadata(&path).map_err(|_| "Cannot inspect provider storage")?;
+            if metadata.len() > MAX_STORE_BYTES {
+                return Err("Provider storage exceeds its size limit".into());
+            }
+            let models: Vec<SavedModel> = serde_json::from_slice(
+                &fs::read(&path).map_err(|_| "Cannot read provider storage")?,
+            )
+            .map_err(|_| "Cannot read saved provider connections")?;
+            if models.len() > 128 {
+                return Err("Too many saved provider models".into());
+            }
+            for model in &models {
+                Uuid::parse_str(&model.id).map_err(|_| "Invalid saved provider identity")?;
+                normalize_base_url(&model.base_url)?;
+                model.request_headers()?;
+            }
+            models
+        } else {
+            vec![]
+        };
+        Ok(Self {
+            directory,
+            models: Mutex::new(models),
+        })
+    }
+    pub fn list(&self) -> Result<Vec<ExternalModel>, String> {
+        let models = self
+            .models
+            .lock()
+            .map_err(|_| "Provider storage unavailable")?;
+        Ok(models.iter().map(SavedModel::public).collect())
+    }
+    pub fn get(&self, id: &str) -> Result<ExternalModel, String> {
+        self.models
+            .lock()
+            .map_err(|_| "Provider storage unavailable")?
+            .iter()
+            .find(|m| m.id == id)
+            .map(SavedModel::public)
+            .ok_or_else(|| {
+                "External model not found. Add its connection again or select another model.".into()
+            })
+    }
+    pub fn save(&self, input: ExternalModelInput) -> Result<ExternalModel, String> {
+        let mut models = self
+            .models
+            .lock()
+            .map_err(|_| "Provider storage unavailable")?;
+        let previous = match input.id.as_deref() {
+            Some(id) => Some(
+                models
+                    .iter()
+                    .find(|m| m.id == id)
+                    .ok_or("External model not found")?,
+            ),
+            None => None,
+        };
+        let text = |value: String, label: &str, maximum: usize| -> Result<String, String> {
+            let value = value.trim();
+            if value.is_empty() || value.len() > maximum || value.chars().any(char::is_control) {
+                return Err(format!("Enter a valid {label}"));
+            }
+            Ok(value.to_owned())
+        };
+        let provider_id = text(input.provider_id, "provider ID", 128)?;
+        if !provider_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return Err(
+                "Provider ID may contain letters, numbers, hyphens, periods and underscores".into(),
+            );
+        }
+        let model = SavedModel {
+            id: previous.map_or_else(|| Uuid::new_v4().to_string(), |p| p.id.clone()),
+            provider_id,
+            provider_name: text(input.provider_name, "provider name", 160)?,
+            base_url: normalize_base_url(&input.base_url)?,
+            model_id: text(input.model_id, "model ID", 512)?,
+            display_name: text(input.display_name, "model display name", 160)?,
+            api_key: input
+                .api_key
+                .unwrap_or_else(|| previous.map(|p| p.api_key.clone()).unwrap_or_default()),
+            headers: input
+                .headers
+                .unwrap_or_else(|| previous.map(|p| p.headers.clone()).unwrap_or_default()),
+            context_tokens: input.context_tokens,
+            reasoning_effort_levels: input.reasoning_effort_levels,
+        };
+        if model.api_key.len() > 16 * 1024
+            || model.headers.len() > 32
+            || model
+                .headers
+                .iter()
+                .any(|(k, v)| k.len() > 128 || v.len() > 16 * 1024)
+        {
+            return Err("Provider credentials exceed their size limit".into());
+        }
+        if model
+            .context_tokens
+            .is_some_and(|c| !(1024..=16_777_216).contains(&c))
+        {
+            return Err("Context limit must be at least 1024 tokens, or left unknown".into());
+        }
+        if model.reasoning_effort_levels.len() > 16
+            || model.reasoning_effort_levels.iter().any(|v| {
+                v.is_empty()
+                    || v.len() > 64
+                    || !v
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            })
+        {
+            return Err("Invalid reasoning effort levels".into());
+        }
+        model.request_headers()?;
+        let mut next = models.clone();
+        if let Some(index) = next.iter().position(|m| m.id == model.id) {
+            next[index] = model.clone();
+        } else {
+            if next.len() >= 128 {
+                return Err(
+                    "Remove an external model before adding another (128 model limit)".into(),
+                );
+            }
+            next.push(model.clone());
+        }
+        self.persist(&next)?;
+        *models = next;
+        Ok(model.public())
+    }
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let mut models = self
+            .models
+            .lock()
+            .map_err(|_| "Provider storage unavailable")?;
+        let next = models
+            .iter()
+            .filter(|m| m.id != id)
+            .cloned()
+            .collect::<Vec<_>>();
+        self.persist(&next)?;
+        *models = next;
+        Ok(())
+    }
+    pub fn target(&self, id: &str) -> Result<AgentTarget, String> {
+        let models = self
+            .models
+            .lock()
+            .map_err(|_| "Provider storage unavailable")?;
+        let model = models
+            .iter()
+            .find(|m| m.id == id)
+            .ok_or("External model connection was removed")?;
+        let endpoint = normalize_base_url(&model.base_url)?;
+        Ok(AgentTarget {
+            chat_url: format!("{endpoint}/chat/completions"),
+            endpoint,
+            profile_alias: model.model_id.clone(),
+            context_tokens: model.context_tokens.unwrap_or(0),
+            external_model_id: Some(model.id.clone()),
+            headers: model.request_headers()?,
+        })
+    }
+    fn persist(&self, models: &[SavedModel]) -> Result<(), String> {
+        let bytes =
+            serde_json::to_vec(models).map_err(|_| "Cannot serialize provider connections")?;
+        if bytes.len() as u64 > MAX_STORE_BYTES {
+            return Err("Provider storage exceeds its size limit".into());
+        }
+        let temporary = self.directory.join(format!("{}.tmp", Uuid::new_v4()));
+        let result = (|| -> Result<(), String> {
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options
+                .open(&temporary)
+                .map_err(|_| "Cannot write provider connections")?;
+            protect_path(&temporary, false)?;
+            file.write_all(&bytes)
+                .and_then(|_| file.sync_all())
+                .map_err(|_| "Cannot save provider connections")?;
+            fs::rename(&temporary, self.directory.join("models.json"))
+                .map_err(|_| "Cannot replace provider connections".into())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temporary);
+        }
+        result
+    }
+}
+
+/// HTTP is confined to literal private/loopback addresses or localhost. Avoid
+/// DNS rebinding and accidental public plaintext credentials; DNS names use TLS.
+pub fn normalize_base_url(value: &str) -> Result<String, String> {
+    let mut url = Url::parse(value.trim()).map_err(|_| "Enter a complete provider base URL")?;
+    if !["https", "http"].contains(&url.scheme())
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(
+            "Use an HTTP(S) base URL without embedded credentials, query parameters or fragments"
+                .into(),
+        );
+    }
+    if url.scheme() == "http" {
+        let private = match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_private() || ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => {
+                ip.is_loopback()
+                    || (ip.segments()[0] & 0xfe00 == 0xfc00)
+                    || ip
+                        .to_ipv4_mapped()
+                        .is_some_and(|ip| ip.is_private() || ip.is_loopback())
+            }
+            Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            _ => false,
+        };
+        if !private {
+            return Err("Use HTTPS for remote providers. Local HTTP requires localhost or a private LAN IP address.".into());
+        }
+    }
+    if url.port() == Some(0) {
+        return Err("Provider port must be greater than zero".into());
+    }
+    let path = url.path().trim_end_matches('/').to_owned();
+    if path.ends_with("/chat/completions") {
+        return Err("Enter the API base URL, such as https://provider.example/v1, without /chat/completions".into());
+    }
+    url.set_path(if path.is_empty() { "/v1" } else { &path });
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+fn private_directory(path: &Path) -> Result<(), String> {
+    if path.exists()
+        && fs::symlink_metadata(path)
+            .map_err(|_| "Cannot inspect provider directory")?
+            .file_type()
+            .is_symlink()
+    {
+        return Err("Provider directory must not be a symbolic link".into());
+    }
+    fs::create_dir_all(path).map_err(|_| "Cannot create private provider storage")?;
+    protect_path(path, true)
+}
+fn protect_path(path: &Path, directory: bool) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            path,
+            fs::Permissions::from_mode(if directory { 0o700 } else { 0o600 }),
+        )
+        .map_err(|_| "Cannot protect provider credentials")?;
+    }
+    #[cfg(windows)]
+    {
+        use std::{os::windows::ffi::OsStrExt, ptr};
+        use windows_sys::Win32::{
+            Foundation::LocalFree,
+            Security::{
+                Authorization::{
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+                },
+                SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+            },
+        };
+        // Owner Rights resolves to the file owner. Inheritance is disabled;
+        // other desktop accounts and the optional runner service get no access.
+        let sddl = if directory {
+            "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)"
+        } else {
+            "D:P(A;;FA;;;OW)(A;;FA;;;SY)"
+        };
+        let sddl = sddl.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+        let mut descriptor = ptr::null_mut();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err("Cannot create private provider permissions".into());
+        }
+        let wide = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        let result = unsafe {
+            SetFileSecurityW(
+                wide.as_ptr(),
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                descriptor,
+            )
+        };
+        unsafe {
+            LocalFree(descriptor);
+        }
+        if result == 0 {
+            return Err("Cannot protect provider credentials".into());
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, directory);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("deck-providers-{}", Uuid::new_v4())))
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn input(base: &str) -> ExternalModelInput {
+        serde_json::from_value(json!({"providerId":"local-other","providerName":"Other runner","baseUrl":base,"modelId":"example/model","displayName":"Example","apiKey":"private-test-key","headers":{"x-api-version":"version-test-secret"}})).unwrap()
+    }
+    #[test]
+    fn configured_provider_urls_preserve_api_prefixes_and_require_tls_off_lan() {
+        assert_eq!(
+            normalize_base_url("https://api.example.test").unwrap(),
+            "https://api.example.test/v1"
+        );
+        assert_eq!(
+            normalize_base_url("https://api.example.test/api/v2/").unwrap(),
+            "https://api.example.test/api/v2"
+        );
+        for allowed in [
+            "http://localhost:1234/v1",
+            "http://127.0.0.1:1234",
+            "http://192.168.1.42:8083/v1",
+            "http://[::1]:1234/v1",
+            "http://[fd00::1]:1234/v1",
+        ] {
+            assert!(normalize_base_url(allowed).is_ok(), "{allowed}");
+        }
+        for denied in [
+            "http://8.8.8.8/v1",
+            "http://public.example/v1",
+            "http://host.local/v1",
+            "http://[::ffff:8.8.8.8]/v1",
+            "file:///tmp/model",
+            "https://name:secret@api.example/v1",
+            "https://api.example/v1?key=private",
+            "https://api.example/v1#private",
+            "https://api.example/v1/chat/completions",
+            "https://api.example:0/v1",
+        ] {
+            assert!(normalize_base_url(denied).is_err(), "{denied}");
+        }
+    }
+    #[test]
+    fn provider_secrets_are_native_only_persisted_privately_and_removed_with_connection() {
+        let temp = Temp::new();
+        let store = ExternalModelStore::new(&temp.0).unwrap();
+        let added = store.save(input("http://127.0.0.1:9000/v1")).unwrap();
+        assert!(added.has_api_key);
+        let public = serde_json::to_string(&store.list().unwrap()).unwrap();
+        assert!(!public.contains("private-test-key"));
+        assert!(!public.contains("version-test-secret"));
+        assert!(public.contains("x-api-version"));
+        let restored = ExternalModelStore::new(&temp.0).unwrap();
+        let target = restored.target(&added.id).unwrap();
+        assert_eq!(target.chat_url, "http://127.0.0.1:9000/v1/chat/completions");
+        assert_eq!(target.profile_alias, "example/model");
+        assert_eq!(target.context_tokens, 0); // Do not invent provider metadata.
+        assert_eq!(target.headers[AUTHORIZATION], "Bearer private-test-key");
+        let redacted =
+            target.redact_error("Bearer private-test-key, private-test-key, version-test-secret");
+        assert!(
+            !redacted.contains("private-test-key") && !redacted.contains("version-test-secret")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&store.directory).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(store.directory.join("models.json"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        let mut edit = input("http://127.0.0.1:9000/v1");
+        edit.id = Some(added.id.clone());
+        edit.api_key = None;
+        edit.headers = None;
+        store.save(edit).unwrap();
+        assert_eq!(
+            store.target(&added.id).unwrap().headers[AUTHORIZATION],
+            "Bearer private-test-key"
+        );
+        let mut clear = input("http://127.0.0.1:9000/v1");
+        clear.id = Some(added.id.clone());
+        clear.api_key = Some(String::new());
+        clear.headers = Some(BTreeMap::new());
+        store.save(clear).unwrap();
+        assert!(store.target(&added.id).unwrap().headers.is_empty());
+        store.delete(&added.id).unwrap();
+        assert!(ExternalModelStore::new(&temp.0)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
+        assert!(!fs::read_to_string(store.directory.join("models.json"))
+            .unwrap()
+            .contains("private-test-key"));
+    }
+    #[test]
+    fn credential_validation_rejects_transport_overrides_and_header_injection() {
+        let temp = Temp::new();
+        let store = ExternalModelStore::new(&temp.0).unwrap();
+        for (name, value) in [
+            ("Host", "attacker"),
+            ("content-length", "7"),
+            ("x-key", "a\r\nb"),
+            ("Authorization", "Bearer other-key"),
+        ] {
+            let mut value_input = input("https://api.example.test/v1");
+            value_input.headers = Some(BTreeMap::from([(name.into(), value.into())]));
+            assert!(store.save(value_input).is_err());
+        }
+        assert!(store.list().unwrap().is_empty());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn provider_store_rejects_credential_file_symlinks() {
+        let temp = Temp::new();
+        let store = ExternalModelStore::new(&temp.0).unwrap();
+        let outside = temp.0.join("outside.json");
+        fs::write(&outside, "[]").unwrap();
+        std::os::unix::fs::symlink(&outside, store.directory.join("models.json")).unwrap();
+        assert!(ExternalModelStore::new(&temp.0).is_err());
+    }
+    #[tokio::test]
+    async fn configured_target_sends_authentication_to_selected_api_prefix_only() {
+        use axum::{routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::channel(1);
+        let app = Router::new().route(
+            "/custom/api/chat/completions",
+            post(
+                move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                    let seen_tx = seen_tx.clone();
+                    async move {
+                        seen_tx.send((headers, body)).await.unwrap();
+                        Json(
+                            json!({"choices":[{"message":{"role":"assistant","content":"ready"}}]}),
+                        )
+                    }
+                },
+            ),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let temp = Temp::new();
+        let store = ExternalModelStore::new(&temp.0).unwrap();
+        let saved = store
+            .save(input(&format!("http://{address}/custom/api")))
+            .unwrap();
+        let target = store.target(&saved.id).unwrap();
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+            .post(&target.chat_url)
+            .headers(target.headers.clone())
+            .json(&json!({"model": target.profile_alias,"messages":[]}))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let (headers, body) = seen_rx.recv().await.unwrap();
+        assert_eq!(headers[AUTHORIZATION], "Bearer private-test-key");
+        assert_eq!(headers["x-api-version"], "version-test-secret");
+        assert_eq!(body["model"], "example/model");
+        server.abort();
+    }
+    #[test]
+    fn provider_native_ca_import_keeps_certificate_and_hostname_verification() {
+        // Native root loading supports this process-local override on all OSs.
+        // Use a child so no test thread or installed OS trust store is changed.
+        let temp = Temp::new();
+        fs::create_dir_all(&temp.0).unwrap();
+        let (ca, certificate, key) = private_tls_identity();
+        fs::write(temp.0.join("ca.pem"), ca).unwrap();
+        fs::write(temp.0.join("server.pem"), certificate).unwrap();
+        fs::write(temp.0.join("server-key.pem"), key).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "agent_providers::tests::provider_native_ca_child_fixture",
+                "--nocapture",
+            ])
+            .env("DECK_NATIVE_TLS_FIXTURE", &temp.0)
+            .env("SSL_CERT_FILE", temp.0.join("ca.pem"))
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "Native root TLS fixture failed:\n{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    fn private_tls_identity() -> (String, String, String) {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca_key = KeyPair::generate().unwrap();
+        let ca = params.self_signed(&ca_key).unwrap().pem();
+        let issuer = Issuer::from_ca_cert_pem(&ca, ca_key).unwrap();
+        let mut leaf = CertificateParams::new(vec!["localhost".into()]).unwrap();
+        leaf.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        let key = KeyPair::generate().unwrap();
+        let leaf = leaf.signed_by(&key, &issuer).unwrap().pem();
+        (ca, leaf, key.serialize_pem())
+    }
+    #[tokio::test]
+    #[ignore = "Only the parent TLS test runs this fixture with an isolated native CA environment"]
+    async fn provider_native_ca_child_fixture() {
+        use axum::{routing::get, Router};
+        use std::{net::SocketAddr, time::Duration};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let path = PathBuf::from(std::env::var_os("DECK_NATIVE_TLS_FIXTURE").unwrap());
+        let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+            fs::read(path.join("server.pem")).unwrap(),
+            fs::read(path.join("server-key.pem")).unwrap(),
+        )
+        .await
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route("/v1/models", get(|| async { "trusted" }));
+        let server = tokio::spawn(async move {
+            axum_server::from_tcp_rustls(listener, tls)
+                .unwrap()
+                .serve(app.into_make_service())
+                .await
+                .unwrap();
+        });
+        // No add_root_certificate call: this is the app's ordinary native-root
+        // client configuration, including the bundled public root set.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .resolve(
+                "localhost",
+                SocketAddr::from(([127, 0, 0, 1], address.port())),
+            )
+            .build()
+            .unwrap();
+        let response = client
+            .get(format!("https://localhost:{}/v1/models", address.port()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "trusted");
+        assert!(
+            client
+                .get(format!("https://127.0.0.1:{}/v1/models", address.port()))
+                .send()
+                .await
+                .is_err(),
+            "Native trust must still validate the requested hostname"
+        );
+        let (_, untrusted_cert, untrusted_key) = private_tls_identity();
+        let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+            untrusted_cert.into_bytes(),
+            untrusted_key.into_bytes(),
+        )
+        .await
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let untrusted = listener.local_addr().unwrap();
+        let server_untrusted = tokio::spawn(async move {
+            axum_server::from_tcp_rustls(listener, tls)
+                .unwrap()
+                .serve(
+                    Router::new()
+                        .fallback(|| async { "untrusted" })
+                        .into_make_service(),
+                )
+                .await
+                .unwrap();
+        });
+        assert!(
+            client
+                .get(format!("https://localhost:{}/v1/models", untrusted.port()))
+                .send()
+                .await
+                .is_err(),
+            "Untrusted CAs must not be accepted"
+        );
+        server.abort();
+        server_untrusted.abort();
+    }
+}

@@ -31,12 +31,20 @@ export interface AgentUsage {
   completionTokens: number;
   lastPromptTokens: number;
   requests: number;
+  reportedRequests?: number;
+  unreportedRequests?: number;
+  lastUsageReported?: boolean;
+  lastCompletionTokens?: number;
+  reasoningTokens?: number;
+  cachedPromptTokens?: number;
+  lastRequestCompleted?: boolean;
 }
 export interface AgentSession {
   id: string;
   title: string;
   projectDirectory: string;
   profileAlias: string;
+  externalModelId?: string | null;
   config: AgentConfig;
   messages: AgentMessage[];
   status: string;
@@ -67,6 +75,9 @@ export interface AgentEstimate {
   totalOverheadTokens: number;
   conversationTokens: number;
   method: string;
+  exact?: boolean;
+  requestTokens?: number;
+  templateTokens?: number;
   tools: string[];
   featureTokens?: Partial<
     Record<
@@ -94,8 +105,8 @@ export function contextOccupancy(
   draft: string
 ) {
   const tokens = estimate
-    ? estimate.totalOverheadTokens +
-      estimate.conversationTokens +
+    ? (estimate.requestTokens ??
+        estimate.totalOverheadTokens + estimate.conversationTokens) +
       Math.ceil(new TextEncoder().encode(draft).length / 3)
     : null;
   return {
@@ -115,6 +126,24 @@ export function verifyPermissionChange(
     throw new Error(
       "The desktop process did not apply this permission mode. Rebuild and restart Llama Deck."
     );
+}
+export function toolEventLabel(text?: string): string {
+  if (!text) return "Using a tool";
+  try {
+    const value: unknown = JSON.parse(text);
+    if (
+      value &&
+      typeof value === "object" &&
+      "name" in value &&
+      typeof value.name === "string"
+    )
+      return humanTool(value.name);
+    return "Using a tool";
+  } catch {
+    return /^[a-zA-Z0-9_ -]{1,80}$/.test(text)
+      ? humanTool(text)
+      : "Using a tool";
+  }
 }
 export function humanTool(name: string): string {
   return name
@@ -143,4 +172,30 @@ export function sessionLabel(
 }
 export function approvalPreview(approval: AgentApproval): string {
   return JSON.stringify(approval.arguments, null, 2);
+}
+
+/** Credentials stay in the native provider store, never in chat history. */
+export interface AgentExternalModel {
+  id: string;
+  providerId: string;
+  providerName: string;
+  baseUrl: string;
+  modelId: string;
+  displayName: string;
+  contextTokens: number | null;
+  reasoningEffortLevels: string[];
+  hasApiKey: boolean;
+  headerNames: string[];
+}
+export interface AgentExternalModelInput {
+  id?: string;
+  providerId: string;
+  providerName: string;
+  baseUrl: string;
+  apiKey?: string | null;
+  headers?: Record<string, string>;
+  modelId: string;
+  displayName: string;
+  contextTokens?: number | null;
+  reasoningEffortLevels?: string[];
 }

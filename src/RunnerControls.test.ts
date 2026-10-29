@@ -45,12 +45,15 @@ describe("runner header", () => {
     expect(html).toContain('aria-label="Runner controls"');
     expect(html).toContain('aria-label="Start runner"');
     expect(html).not.toContain('aria-label="Refresh runner status"');
-    expect(html).toContain("Stopped");
+    expect(html).not.toContain("Stopped");
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(html).toContain("runner-tag-action");
     expect(html).toContain("Start runner");
     expect(html).not.toContain("disabled");
     expect(controls("running", true)).toContain('aria-label="Stop runner"');
+    expect(controls("running", true)).toContain("Runner online");
+    expect(controls("running", true)).toContain("is-online");
+    expect(controls("stopped")).not.toContain("is-online");
   });
 
   it("shows unavailable transition actions instead of another start", () => {

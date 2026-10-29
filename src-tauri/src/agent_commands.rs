@@ -4,6 +4,7 @@ use crate::{
         AgentApproval, AgentConfig, AgentEstimate, AgentManager, AgentSession, AgentSkill,
         AgentTarget,
     },
+    agent_providers::{ExternalModel, ExternalModelInput},
     library, settings, CoreState,
 };
 use std::sync::Arc;
@@ -37,9 +38,11 @@ pub async fn agent_create(
     manager: State<'_, Arc<AgentManager>>,
     project_directory: String,
     profile_alias: String,
+    external_model_id: Option<String>,
 ) -> Result<AgentSession, String> {
-    task(&manager, move |manager| {
-        manager.create(project_directory, profile_alias)
+    task(&manager, move |manager| match external_model_id {
+        Some(id) => manager.create_selection(project_directory, profile_alias, Some(id)),
+        None => manager.create(project_directory, profile_alias),
     })
     .await
 }
@@ -50,10 +53,20 @@ pub async fn agent_configure(
     profile_alias: String,
     config: AgentConfig,
     project_directory: Option<String>,
+    external_model_id: Option<String>,
 ) -> Result<AgentSession, String> {
-    task(&manager, move |manager| match project_directory {
-        Some(project) => manager.configure_project(&id, profile_alias, config, Some(project)),
-        None => manager.configure(&id, profile_alias, config),
+    task(&manager, move |manager| match external_model_id {
+        Some(external_id) => manager.configure_selection(
+            &id,
+            profile_alias,
+            config,
+            project_directory,
+            Some(external_id),
+        ),
+        None => match project_directory {
+            Some(project) => manager.configure_project(&id, profile_alias, config, Some(project)),
+            None => manager.configure(&id, profile_alias, config),
+        },
     })
     .await
 }
@@ -62,11 +75,50 @@ pub async fn agent_delete(manager: State<'_, Arc<AgentManager>>, id: String) -> 
     task(&manager, move |manager| manager.delete(&id)).await
 }
 #[tauri::command]
+pub async fn agent_rename(
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+    title: String,
+) -> Result<AgentSession, String> {
+    task(&manager, move |manager| manager.rename(&id, title)).await
+}
+#[tauri::command]
+pub async fn agent_external_models(
+    manager: State<'_, Arc<AgentManager>>,
+) -> Result<Vec<ExternalModel>, String> {
+    task(&manager, move |manager| manager.providers.list()).await
+}
+#[tauri::command]
+pub async fn agent_save_external_model(
+    manager: State<'_, Arc<AgentManager>>,
+    model: ExternalModelInput,
+) -> Result<ExternalModel, String> {
+    task(&manager, move |manager| manager.providers.save(model)).await
+}
+#[tauri::command]
+pub async fn agent_delete_external_model(
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+) -> Result<(), String> {
+    task(&manager, move |manager| manager.delete_external_model(&id)).await
+}
+#[tauri::command]
 pub async fn agent_estimate(
+    state: State<'_, CoreState>,
     manager: State<'_, Arc<AgentManager>>,
     id: String,
 ) -> Result<AgentEstimate, String> {
-    task(&manager, move |manager| manager.estimate(&id)).await
+    let session = manager.get(&id)?;
+    let target = if session.external_model_id.is_none() && !session.profile_alias.is_empty() {
+        Some(AgentTarget::internal(
+            format!("http://127.0.0.1:{}", state.settings_snapshot()?.api_port),
+            session.profile_alias,
+            0,
+        ))
+    } else {
+        None
+    };
+    manager.estimate_for_target(&id, target.as_ref()).await
 }
 #[tauri::command]
 pub async fn agent_skills(
@@ -129,6 +181,20 @@ pub async fn agent_send(
         return Err("Llama Deck is preparing to quit".into());
     }
     let session = manager.get(&id)?;
+    if let Some(external_id) = session.external_model_id.as_deref() {
+        let model = manager.providers.get(external_id)?;
+        if let Some(effort) = session.config.reasoning_effort.as_deref() {
+            if !model
+                .reasoning_effort_levels
+                .iter()
+                .any(|level| level == effort)
+            {
+                return Err("This reasoning level is not configured for the external model. Choose Model default.".into());
+            }
+        }
+        let target = manager.providers.target(external_id)?;
+        return manager.inner().send(app, id, text, target);
+    }
     let owner = state.inner().clone();
     let alias = session.profile_alias.clone();
     let config = session.config.clone();
@@ -160,11 +226,7 @@ pub async fn agent_send(
         app,
         id,
         text,
-        AgentTarget {
-            endpoint,
-            profile_alias: profile.api_alias,
-            context_tokens: context,
-        },
+        AgentTarget::internal(endpoint, profile.api_alias, context),
     )
 }
 

@@ -1,5 +1,73 @@
 # Validation
 
+## Chat rendering, structured tools and external models, 29 October 2026
+
+Chat and reasoning use CommonMark/GFM via react-markdown and remark-gfm, including
+headings, inline formatting, lists, tables and fenced code. Raw HTML stays text,
+links are restricted to HTTP(S), and model images remain explicit links rather
+than automatic requests. Native triple-click selection is restricted to the
+clicked Markdown block within its message. Stable copy callbacks avoid reparsing
+older Markdown messages on each streamed chunk. The agent UI is loaded as a
+separate bundle so its Markdown dependencies do not enlarge the initial shell.
+
+The model picker separates internal/external models. OpenAI-compatible external
+connections persist independently of chats, use a per-chat selection, and work
+with the internal runner stopped. Add and Edit connection support optional API
+keys, protected custom headers and a manually known context limit. Saved secrets
+remain native; blank edit fields preserve them unless explicitly removed.
+Registry deletion keeps conversation history and requires choosing another model.
+HTTPS uses public and native OS roots with hostname verification; local HTTP is
+restricted to loopback/private IP endpoints. Native Anthropic/Gemini formats are
+not translated. Windows private credential ACL setup and its native-root loader
+were crosscompiled, but an actual Windows app/OS trust import was not exercised.
+
+Sidebar context menus rename and permanently delete chats. Deletion removes the
+session, stale atomic-save temporary files, in-memory entry and UI drafts. Stale
+list responses are epoch-guarded and filtered so they cannot restore a deleted
+row. There is no application trash or undo; no forensic disk-erasure guarantee
+is made. Runner controls show Start runner/Runner online, with a restrained green
+online treatment. The stopped-runner control is shared with the composer on its
+project/tools row; external inference is never gated by the internal runner.
+
+The XML tool output was traced to legacy tool settings and a prompt that
+lacked the current tool contract. The UI now detects stale native capability flags
+and requests a rebuilt desktop restart. The pinned parser is explicitly enabled
+in runtime arguments and model presets. Only structured assistant tool_calls
+execute: every function's schema is validated before execution. Plain XML,
+examples, malformed/incomplete tool calls and interrupted streams never become
+commands. Tool-call fragments update the live trace while arguments are composed.
+
+SSE parsing covers fragmented UTF-8, CRLF, multiline frames, final frames without
+LF, usage-only events, provider errors/refusals, legacy unsupported calls and
+confirmed generation completion. Usage snapshots are cumulative within a request
+and added once across requests. Reasoning/cache counts remain subsets. Missing
+or interrupted usage is marked incomplete, including attempts failing before a
+response; old transcript totals are preserved with honest unknown classification.
+Background native input_tokens counts use autoload=false, the actual tokenizer
+and chat template, and marginal instruction/tool/skill/template overhead. Explicit
+Send can load the requested internal model for exact context-budget decisions.
+External/unavailable tokenizers, drafts and skill bodies remain labelled estimates.
+Directory listing includes folders without recursively scanning the home directory
+by default, so desktop/project paths can be discovered with read tools.
+
+Verified: 98 frontend tests, TypeScript/production build, 147 macOS and 143 Linux
+Rust tests, and all-target Clippy on both. Browser checks at 980/1440px cover full
+Markdown/reasoning, native text selection, model grouping/add/edit/remove, stopped
+runner external inference, per-chat isolation, stale native flags, rename/delete
+cancel/confirm/reload, deletion races and layout; Linux/Windows browser geometry
+was simulated. The native CA test uses an isolated child CA environment and proves
+trusted certificates succeed while wrong hostnames/untrusted roots fail, without
+installing a certificate in OS trust stores.
+
+A real isolated Linux run used the same Qwen3.8 abliterator GGUF and pinned runtime:
+read_file -> write_file -> final response, three model requests, 4,478 reported
+input tokens and 203 output tokens. The native tokenizer then counted 1,655 tokens
+for the next request, with 1,344 tokens of empty-turn agent/template overhead.
+The isolated runtime was cleaned up; no normal app, model files, services,
+settings or SSH tunnels were changed. No release was created. Pulling source
+requires npm ci for the Markdown dependencies and restarting the recompiled
+native desktop process, including quitting any copy left in the system tray.
+
 ## Shared disclosures and agent permissions, 29 October 2026
 
 All expandable sections use one Disclosure component, including download memory

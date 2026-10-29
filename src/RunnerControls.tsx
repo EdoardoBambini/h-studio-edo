@@ -41,14 +41,14 @@ export function RunnerControls({
       ? "Loading"
       : "Starting"
     : runnerReady
-    ? "Online"
+    ? "Runner online"
     : state === "error"
     ? "Error"
     : running
     ? "Running"
     : state === "checking"
     ? "Checking"
-    : "Stopped";
+    : "Start runner";
   const reason = !native
     ? "Open the desktop app to control the runner."
     : changing
@@ -62,7 +62,9 @@ export function RunnerControls({
   const control = (
     <button
       type="button"
-      className={`runner-status-button ${changing ? "is-transitioning" : ""} ${
+      className={`runner-status-button ${
+        runnerReady && !changing ? "is-online" : ""
+      } ${changing ? "is-transitioning" : ""} ${
         state === "error" ? "is-error" : ""
       }`}
       onClick={onToggle}

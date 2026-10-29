@@ -90,6 +90,7 @@ impl Runner {
                 "--cors-origins",
                 "localhost",
                 "--models-autoload",
+                "--no-skip-chat-parsing",
                 "--metrics",
                 "--slots",
                 "--offline",

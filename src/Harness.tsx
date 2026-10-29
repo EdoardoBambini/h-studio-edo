@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./lib/bridge";
 import type { Settings, ScannedModel } from "./lib/types";
@@ -21,7 +15,7 @@ import {
   agentIsWorking,
   approvalPreview,
   humanTool,
-  safeExternalUrl,
+  toolEventLabel,
   sessionLabel,
   verifyPermissionChange,
 } from "./lib/agent";
@@ -42,6 +36,12 @@ import {
 import { ChatModelPicker } from "./ChatModelPicker";
 import { ContextUsage } from "./ContextUsage";
 import { Disclosure } from "./Disclosure";
+import { ChatMarkdown, containMessageSelection } from "./ChatMarkdown";
+import { AgentModelDialog } from "./AgentModelDialog";
+import { RunnerControls } from "./RunnerControls";
+import { ChatSessionMenu } from "./ChatSessionMenu";
+import type { AgentExternalModel, AgentExternalModelInput } from "./lib/agent";
+export { ChatMarkdown as Markdown } from "./ChatMarkdown";
 import "./harness.css";
 
 const errorText = (error: unknown) =>
@@ -64,7 +64,9 @@ export function Harness({
   running,
   runnerBusy,
   onStartRunner,
-  onOpenLibrary,
+  runner,
+  runnerService,
+  runnerOperation,
   onNotify,
   sidebarOpen = true,
 }: {
@@ -75,7 +77,9 @@ export function Harness({
   running: boolean;
   runnerBusy: boolean;
   onStartRunner: () => void;
-  onOpenLibrary: () => void;
+  runner?: import("./lib/types").AppSnapshot["runner"] | null;
+  runnerService?: import("./lib/types").SystemServiceStatus | null;
+  runnerOperation?: "starting" | "stopping" | null;
   onNotify: (text: string, error?: boolean) => void;
 }) {
   const profiles = settings.modelProfiles.filter((profile) => profile.enabled);
@@ -88,6 +92,23 @@ export function Harness({
     return duplicate ? `${label} · ${item.apiAlias}` : label;
   };
   const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const deletedChats = useRef(new Set<string>());
+  const listEpoch = useRef(0);
+  const [externalModels, setExternalModels] = useState<AgentExternalModel[]>(
+    []
+  );
+  const [modelDialogOpen, setModelDialogOpen] = useState(false);
+  const [editingModel, setEditingModel] = useState<AgentExternalModel | null>(
+    null
+  );
+  const [chatMenu, setChatMenu] = useState<{
+    id: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [renameChat, setRenameChat] = useState<AgentSession | null>(null);
+  const [renameTitle, setRenameTitle] = useState("");
+  const [deleteChat, setDeleteChat] = useState<AgentSession | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -105,6 +126,7 @@ export function Harness({
   const textRef = useRef(text);
   textRef.current = text;
   const [workingLabel, setWorkingLabel] = useState("Working");
+  const [turnNotice, setTurnNotice] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
   const [project, setProject] = useState("");
@@ -113,7 +135,6 @@ export function Harness({
     setSystemPromptDraft(session?.config.systemPrompt || "");
   }, [session?.id, session?.config.systemPrompt]);
   const [fullAccessConfirm, setFullAccessConfirm] = useState(false);
-  const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [searchUrl, setSearchUrl] = useState("");
   const transcript = useRef<HTMLDivElement>(null);
   const autoScroll = useRef(true);
@@ -124,17 +145,40 @@ export function Harness({
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const attachmentCount = useRef(0);
   const isWorking = agentIsWorking(session?.status);
-  const profile = profiles.find(
-    (item) => item.apiAlias === session?.profileAlias
+  const externalModel = externalModels.find(
+    (item) => item.id === session?.externalModelId
   );
+  const usesExternal = !!session?.externalModelId;
+  const profile = usesExternal
+    ? undefined
+    : profiles.find((item) => item.apiAlias === session?.profileAlias);
   const model = library.find((item) => item.path === profile?.modelPath);
-  const context = profile
+  const context = usesExternal
+    ? externalModel?.contextTokens || null
+    : profile
     ? resolveModelContext(profile, settings.contextSize, model)
     : null;
+  const modelAvailable = usesExternal ? !!externalModel : !!profile;
+  const nativeToolsReady =
+    !!session &&
+    [
+      session.config.projectFiles,
+      session.config.editFiles,
+      session.config.shell,
+      session.config.internet,
+    ].every((value) => value === true);
+  const canInfer =
+    nativeToolsReady && (usesExternal ? !!externalModel : running && !!profile);
+  const refreshModels = useCallback(async () => {
+    if (native) setExternalModels(await api.agentExternalModels());
+  }, [native]);
 
   const refreshList = useCallback(async () => {
     if (!native) return;
-    const list = await api.agentSessions();
+    const epoch = ++listEpoch.current;
+    const received = await api.agentSessions();
+    if (epoch !== listEpoch.current) return;
+    const list = received.filter((item) => !deletedChats.current.has(item.id));
     setSessions(list);
     setLoaded(true);
     setSelected((current) =>
@@ -180,8 +224,11 @@ export function Harness({
     []
   );
   useEffect(() => {
-    if (native) void refreshList().catch(report);
-  }, [native, refreshList, report]);
+    if (native) {
+      void refreshList().catch(report);
+      void refreshModels().catch(report);
+    }
+  }, [native, refreshList, refreshModels, report]);
   useEffect(() => {
     if (draftSession.current)
       drafts.current.set(draftSession.current, textRef.current);
@@ -193,6 +240,7 @@ export function Harness({
     setEstimate(null);
     setSkills([]);
     setError(null);
+    setTurnNotice(null);
     autoScroll.current = true;
     if (selected && native) void refreshSession(selected).catch(report);
   }, [selected, native, refreshSession, report]);
@@ -232,13 +280,26 @@ export function Harness({
           void refreshList().catch(report);
         return;
       }
-      if (event.kind === "delta" || event.kind === "reasoning") {
+      if (
+        event.kind === "delta" ||
+        event.kind === "reasoning" ||
+        event.kind === "tool_delta"
+      ) {
         if (!streamTimer)
           streamTimer = setTimeout(() => {
             streamTimer = undefined;
             void refreshSession(event.sessionId, false).catch(report);
           }, 120);
-        setWorkingLabel(event.kind === "reasoning" ? "Thinking" : "Responding");
+        setWorkingLabel(
+          event.kind === "reasoning"
+            ? "Thinking"
+            : event.kind === "tool_delta"
+            ? "Preparing a tool call"
+            : "Responding"
+        );
+      } else if (event.kind === "notice") {
+        if (event.text && !event.text.startsWith("Context limit is unknown."))
+          setTurnNotice(event.text);
       } else if (event.kind === "approval") {
         setApproval(event.approval || null);
         setWorkingLabel("Waiting for approval");
@@ -256,9 +317,7 @@ export function Harness({
           clearTimeout(streamTimer);
           streamTimer = undefined;
           if (event.kind === "tool_start")
-            setWorkingLabel(
-              event.text ? humanTool(event.text) : "Using a tool"
-            );
+            setWorkingLabel(toolEventLabel(event.text));
           const finished =
             event.kind === "status" &&
             ["finished", "cancelled"].includes(event.text || "");
@@ -315,6 +374,15 @@ export function Harness({
       });
   }, [session?.messages, approval]);
 
+  const copyMessage = useCallback(
+    (value: string) => {
+      void navigator.clipboard
+        .writeText(value)
+        .catch((error) => onNotify(errorText(error), true));
+    },
+    [onNotify]
+  );
+
   const operation = async (work: () => Promise<void>) => {
     if (gate.current) return false;
     gate.current = true;
@@ -337,7 +405,9 @@ export function Harness({
         "",
         session?.profileAlias && profile
           ? session.profileAlias
-          : profiles[0]?.apiAlias || ""
+          : profiles[0]?.apiAlias || "",
+        session?.externalModelId ||
+          (!profiles.length ? externalModels[0]?.id || null : null)
       );
       setSessions((current) => [created, ...current]);
       setSelected(created.id);
@@ -346,21 +416,27 @@ export function Harness({
   const configure = (
     patch: Partial<AgentConfig>,
     alias = session?.profileAlias,
-    projectDirectory?: string
+    projectDirectory?: string,
+    externalModelId: string | null = session?.externalModelId || null
   ) => {
-    if (!session || !alias || isWorking) return Promise.resolve(false);
+    if (!session || isWorking) return Promise.resolve(false);
     const id = session.id;
     return operation(async () => {
       const saved = await api.agentConfigure(
         id,
-        alias,
+        alias || "",
         {
           ...session.config,
           ...patch,
         },
-        projectDirectory
+        projectDirectory,
+        externalModelId
       );
       verifyPermissionChange(saved, patch.permissionMode);
+      if ((saved.externalModelId || null) !== externalModelId)
+        throw Error(
+          "The desktop process did not apply the model selection. Rebuild and restart Llama Deck."
+        );
       if (
         patch.systemPrompt !== undefined &&
         (saved.config.systemPrompt ?? "") !== patch.systemPrompt
@@ -381,7 +457,8 @@ export function Harness({
         id,
         session.profileAlias,
         session.config,
-        project
+        project,
+        session.externalModelId || null
       );
       if (selectedRef.current === id) setSession(saved);
       setProjectOpen(false);
@@ -389,10 +466,10 @@ export function Harness({
     });
   };
   const send = () => {
-    if (!session || !text.trim() || isWorking || busy || !running || !profile)
-      return;
+    if (!session || !text.trim() || isWorking || busy || !canInfer) return;
     const submitted = text;
     const id = session.id;
+    setTurnNotice(null);
     autoScroll.current = true;
     void operation(async () => {
       await api.agentSend(id, submitted);
@@ -430,6 +507,12 @@ export function Harness({
 
   return (
     <div className="agent-page">
+      {session && !nativeToolsReady && (
+        <Notice tone="warning">
+          This desktop process uses an older tool configuration. Rebuild and
+          restart Llama Deck to enable file, terminal and internet tools.
+        </Notice>
+      )}
       {error && (
         <Notice tone="warning">
           {error}
@@ -442,20 +525,7 @@ export function Harness({
           </button>
         </Notice>
       )}
-      {!profiles.length && (
-        <Empty
-          icon="layers"
-          title="Expose a model profile first"
-          action={
-            <Button icon="folder" onClick={onOpenLibrary}>
-              Open model library
-            </Button>
-          }
-        >
-          Create or enable an API profile, then choose it for a session.
-        </Empty>
-      )}
-      {profiles.length > 0 && (
+      {
         <div className={`agent-workspace ${sidebarOpen ? "with-sidebar" : ""}`}>
           {sidebarOpen && (
             <aside
@@ -465,11 +535,11 @@ export function Harness({
             >
               <Button
                 icon="plus"
-                disabled={!native || !profiles.length || busy}
+                disabled={!native || busy}
                 disabledReason={
                   !native
                     ? "Open the desktop app to chat."
-                    : "Expose an API profile first."
+                    : "Wait for the current action."
                 }
                 onClick={create}
               >
@@ -486,6 +556,29 @@ export function Harness({
                       selected === item.id ? "selected" : ""
                     }`}
                     onClick={() => setSelected(item.id)}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setChatMenu({
+                        id: item.id,
+                        x: event.clientX,
+                        y: event.clientY,
+                      });
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "ContextMenu" ||
+                        (event.shiftKey && event.key === "F10")
+                      ) {
+                        event.preventDefault();
+                        const bounds =
+                          event.currentTarget.getBoundingClientRect();
+                        setChatMenu({
+                          id: item.id,
+                          x: bounds.left + 12,
+                          y: bounds.bottom,
+                        });
+                      }
+                    }}
                   >
                     <span>
                       <i
@@ -514,11 +607,7 @@ export function Harness({
                 }
                 action={
                   !selected ? (
-                    <Button
-                      icon="plus"
-                      disabled={!native || !profiles.length}
-                      onClick={create}
-                    >
+                    <Button icon="plus" disabled={!native} onClick={create}>
                       New chat
                     </Button>
                   ) : undefined
@@ -594,13 +683,7 @@ export function Harness({
                               index === session.messages.length - 1 &&
                               item.role === "assistant"
                             }
-                            onCopy={(value) => {
-                              void navigator.clipboard
-                                .writeText(value)
-                                .catch((error) =>
-                                  onNotify(errorText(error), true)
-                                );
-                            }}
+                            onCopy={copyMessage}
                           />
                         ))}
                         {isWorking && !approval && (
@@ -658,6 +741,9 @@ export function Harness({
                             </div>
                           </section>
                         )}
+                        {turnNotice && (
+                          <Notice tone="warning">{turnNotice}</Notice>
+                        )}
                         {session.lastError &&
                           session.lastError !== "Cancelled" && (
                             <Notice tone="warning">{session.lastError}</Notice>
@@ -666,30 +752,13 @@ export function Harness({
                     </div>
                     <div className="agent-composer-wrap">
                       <div className="agent-composer">
-                        {!running && (
-                          <div className="agent-runner-prompt">
-                            <span>
-                              <i className="dot gray" />
-                              Runner stopped
-                            </span>
-                            <Button
-                              small
-                              variant="primary"
-                              icon="play"
-                              busy={runnerBusy}
-                              disabled={!native}
-                              onClick={onStartRunner}
-                            >
-                              Start runner
-                            </Button>
-                          </div>
-                        )}
-                        {!profile && (
-                          <Notice tone="warning">
-                            This profile is no longer exposed. Choose an
-                            available profile below.
-                          </Notice>
-                        )}
+                        {!modelAvailable &&
+                          (session.externalModelId || session.profileAlias) && (
+                            <Notice tone="warning">
+                              This model is unavailable. Choose another model
+                              below.
+                            </Notice>
+                          )}
                         <div className="agent-composer-model-row">
                           <Tooltip
                             content={
@@ -727,6 +796,24 @@ export function Harness({
                               {estimate?.tools.length || ""}
                             </span>
                           </Button>
+                          {!running && (
+                            <div className="agent-composer-runner">
+                              <RunnerControls
+                                runner={
+                                  runner ||
+                                  ({
+                                    state: "stopped",
+                                    active: false,
+                                  } as import("./lib/types").AppSnapshot["runner"])
+                                }
+                                service={runnerService}
+                                native={native}
+                                busy={runnerBusy}
+                                operation={runnerOperation}
+                                onToggle={onStartRunner}
+                              />
+                            </div>
+                          )}
                         </div>
                         <textarea
                           ref={messageInput}
@@ -772,24 +859,50 @@ export function Harness({
                               onClick={() => fileInput.current?.click()}
                             />
                             <ChatModelPicker
-                              options={profiles.map((item) => ({
-                                alias: item.apiAlias,
-                                label: profileLabel(item),
-                                defaultEffort: library.find(
-                                  (model) => model.path === item.modelPath
-                                )?.capabilities?.reasoningEffortDefault,
-                                efforts:
-                                  library.find(
+                              options={[
+                                ...profiles.map((item) => {
+                                  const data = library.find(
                                     (model) => model.path === item.modelPath
-                                  )?.capabilities?.reasoningEffortLevels || [],
-                              }))}
-                              value={session.profileAlias}
-                              effort={session.config.reasoningEffort || null}
+                                  );
+                                  return {
+                                    alias: item.apiAlias,
+                                    label: profileLabel(item),
+                                    source: "internal" as const,
+                                    efforts:
+                                      data?.capabilities
+                                        ?.reasoningEffortLevels || [],
+                                    defaultEffort:
+                                      data?.capabilities
+                                        ?.reasoningEffortDefault,
+                                  };
+                                }),
+                                ...externalModels.map((item) => ({
+                                  alias: `external:${item.id}`,
+                                  label: item.displayName,
+                                  source: "external" as const,
+                                  efforts: item.reasoningEffortLevels || [],
+                                })),
+                              ]}
+                              value={
+                                session.externalModelId
+                                  ? `external:${session.externalModelId}`
+                                  : session.profileAlias
+                              }
+                              effort={session.config.reasoningEffort}
                               disabled={busy || isWorking}
+                              onAddModel={() => {
+                                setEditingModel(null);
+                                setModelDialogOpen(true);
+                              }}
                               onSelect={(alias, effort) => {
+                                const external = externalModels.find(
+                                  (item) => `external:${item.id}` === alias
+                                );
                                 void configure(
                                   { reasoningEffort: effort },
-                                  alias
+                                  external ? session.profileAlias : alias,
+                                  undefined,
+                                  external?.id || null
                                 );
                               }}
                             />
@@ -841,17 +954,15 @@ export function Harness({
                               icon="arrowUp"
                               ariaLabel="Send message"
                               disabled={
-                                busy ||
-                                !text.trim() ||
-                                !native ||
-                                !running ||
-                                !profile
+                                busy || !text.trim() || !native || !canInfer
                               }
                               disabledReason={
-                                !running
-                                  ? "Start the runner first."
-                                  : !profile
-                                  ? "Choose an exposed profile."
+                                !usesExternal && !running
+                                  ? "Start the runner or select an external model"
+                                  : !nativeToolsReady
+                                  ? "Rebuild and restart the desktop app."
+                                  : !modelAvailable
+                                  ? "Select a model."
                                   : "Enter a message."
                               }
                               busy={busy}
@@ -875,7 +986,7 @@ export function Harness({
                           disabledReason="Stop the current turn before deleting this chat."
                           onClick={() => {
                             setToolsOpen(false);
-                            setDeleteConfirm(true);
+                            setDeleteChat(session);
                           }}
                         >
                           Delete chat
@@ -884,10 +995,35 @@ export function Harness({
                     >
                       <div className="agent-tools">
                         {error && <Notice tone="warning">{error}</Notice>}
+                        {externalModel && (
+                          <section className="agent-model-connection">
+                            <div>
+                              <strong>{externalModel.displayName}</strong>
+                              <small>
+                                {externalModel.providerName} ·{" "}
+                                {externalModel.baseUrl}
+                              </small>
+                            </div>
+                            <Button
+                              small
+                              icon="settings"
+                              disabled={busy || isWorking}
+                              disabledReason="Stop this turn before changing its connection."
+                              onClick={() => {
+                                setToolsOpen(false);
+                                setEditingModel(externalModel);
+                                setModelDialogOpen(true);
+                              }}
+                            >
+                              Edit connection
+                            </Button>
+                          </section>
+                        )}
                         <div className="agent-tools-cost">
                           <span>Added instructions</span>
                           <strong>
-                            ≈{number(estimate?.totalOverheadTokens)} tokens
+                            {estimate?.exact ? "" : "≈"}
+                            {number(estimate?.totalOverheadTokens)} tokens
                           </strong>
                         </div>
                         <p className="agent-small">
@@ -990,25 +1126,47 @@ export function Harness({
                         <div className="agent-token-breakdown">
                           <div>
                             <span>Core instructions</span>
-                            <strong>≈{number(estimate?.coreTokens)}</strong>
+                            <strong>
+                              {estimate?.exact ? "" : "≈"}
+                              {number(estimate?.coreTokens)}
+                            </strong>
                           </div>
                           <div>
                             <span>Tool definitions</span>
-                            <strong>≈{number(estimate?.toolTokens)}</strong>
+                            <strong>
+                              {estimate?.exact ? "" : "≈"}
+                              {number(estimate?.toolTokens)}
+                            </strong>
                           </div>
                           <div>
                             <span>Skill index</span>
                             <strong>
-                              ≈{number(estimate?.skillIndexTokens)}
+                              {estimate?.exact ? "" : "≈"}
+                              {number(estimate?.skillIndexTokens)}
                             </strong>
                           </div>
+                          {!!estimate?.templateTokens && (
+                            <div>
+                              <span>Chat template</span>
+                              <strong>
+                                {estimate.exact ? "" : "≈"}
+                                {number(estimate.templateTokens)}
+                              </strong>
+                            </div>
+                          )}
                           <div>
                             <span>Conversation before next message</span>
                             <strong>
-                              ≈{number(estimate?.conversationTokens)}
+                              {estimate?.exact ? "" : "≈"}
+                              {number(estimate?.conversationTokens)}
                             </strong>
                           </div>
                         </div>
+                        {estimate?.method && (
+                          <p className="agent-small agent-estimate-method">
+                            {estimate.method}
+                          </p>
+                        )}
                         <Disclosure
                           className="agent-tool-settings"
                           summary="Web search provider"
@@ -1076,7 +1234,9 @@ export function Harness({
                                       await api.agentConfigure(
                                         session.id,
                                         session.profileAlias,
-                                        config
+                                        config,
+                                        undefined,
+                                        session.externalModelId || null
                                       );
                                       await refreshSession(session.id);
                                     }
@@ -1153,6 +1313,108 @@ export function Harness({
             )}
           </section>
         </div>
+      }
+      {modelDialogOpen && (
+        <AgentModelDialog
+          initial={editingModel}
+          onRemove={async (id) => {
+            await api.agentDeleteExternalModel(id);
+            await refreshModels();
+          }}
+          onClose={() => {
+            setModelDialogOpen(false);
+            setEditingModel(null);
+          }}
+          onSave={async (input: AgentExternalModelInput) => {
+            const saved = await api.agentSaveExternalModel(input);
+            await refreshModels();
+            if (session && !isWorking) {
+              const selected = await configure(
+                { reasoningEffort: null },
+                session.profileAlias,
+                undefined,
+                saved.id
+              );
+              if (!selected)
+                onNotify(
+                  "The connection was saved. Select its model from the menu to continue.",
+                  true
+                );
+            }
+            return saved;
+          }}
+        />
+      )}
+      {chatMenu && (
+        <ChatSessionMenu
+          x={chatMenu.x}
+          y={chatMenu.y}
+          busy={busy}
+          active={agentIsWorking(
+            sessions.find((item) => item.id === chatMenu.id)?.status
+          )}
+          onClose={() => setChatMenu(null)}
+          onRename={() => {
+            const item = sessions.find((item) => item.id === chatMenu.id);
+            setChatMenu(null);
+            if (item) {
+              setRenameChat(item);
+              setRenameTitle(item.title);
+            }
+          }}
+          onDelete={() => {
+            const item = sessions.find((item) => item.id === chatMenu.id);
+            setChatMenu(null);
+            if (item) setDeleteChat(item);
+          }}
+        />
+      )}
+      {renameChat && (
+        <Modal
+          title="Rename chat"
+          onClose={() => {
+            if (!busy) setRenameChat(null);
+          }}
+          footer={
+            <>
+              <Button disabled={busy} onClick={() => setRenameChat(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                busy={busy}
+                disabled={busy || !renameTitle.trim()}
+                onClick={() =>
+                  void operation(async () => {
+                    const saved = await api.agentRename(
+                      renameChat.id,
+                      renameTitle.trim()
+                    );
+                    setSessions((items) =>
+                      items.map((item) => (item.id === saved.id ? saved : item))
+                    );
+                    if (selectedRef.current === saved.id) setSession(saved);
+                    setRenameChat(null);
+                  })
+                }
+              >
+                Save
+              </Button>
+            </>
+          }
+        >
+          <Field label="Chat name">
+            <input
+              className="text-input"
+              aria-label="Chat name"
+              autoFocus
+              maxLength={160}
+              value={renameTitle}
+              disabled={busy}
+              onChange={(event) => setRenameTitle(event.target.value)}
+            />
+          </Field>
+        </Modal>
       )}
       {projectOpen && session && (
         <Modal
@@ -1251,22 +1513,47 @@ export function Harness({
           {error && <Notice tone="warning">{error}</Notice>}
         </Modal>
       )}
-      {deleteConfirm && session && (
+      {deleteChat && (
         <Modal
           title="Delete this chat?"
-          description="This removes the conversation history from Llama Deck. Project files and models are kept."
-          onClose={() => setDeleteConfirm(false)}
+          description="Permanently delete this chat and its history. This cannot be undone."
+          onClose={() => {
+            if (!busy) setDeleteChat(null);
+          }}
           footer={
             <>
-              <Button onClick={() => setDeleteConfirm(false)}>Cancel</Button>
+              <Button disabled={busy} onClick={() => setDeleteChat(null)}>
+                Cancel
+              </Button>
               <Button
                 variant="danger"
                 busy={busy}
+                disabled={agentIsWorking(deleteChat.status)}
+                disabledReason="Stop this chat’s current turn before deleting it."
                 onClick={() =>
                   void operation(async () => {
-                    await api.agentDelete(session.id);
-                    setDeleteConfirm(false);
-                    setSelected(null);
+                    const id = deleteChat.id;
+                    await api.agentDelete(id);
+                    deletedChats.current.add(id);
+                    ++listEpoch.current;
+                    drafts.current.delete(id);
+                    if (draftSession.current === id) {
+                      draftSession.current = null;
+                      textRef.current = "";
+                      setText("");
+                    }
+                    if (selectedRef.current === id) {
+                      selectedRef.current = null;
+                      ++refreshEpoch.current;
+                      setSelected(null);
+                      setSession(null);
+                      setEstimate(null);
+                      setApproval(null);
+                    }
+                    setDeleteChat(null);
+                    setSessions((items) =>
+                      items.filter((item) => item.id !== id)
+                    );
                     await refreshList();
                   })
                 }
@@ -1276,7 +1563,7 @@ export function Harness({
             </>
           }
         >
-          <p>{session.title}</p>
+          <p>{deleteChat.title}</p>
         </Modal>
       )}
     </div>
@@ -1355,17 +1642,22 @@ function Message({
       </Disclosure>
     );
   return (
-    <article className={`agent-message ${message.role}`}>
+    <article
+      className={`agent-message ${message.role}`}
+      onMouseDown={containMessageSelection}
+    >
       {message.reasoning && (
         <Disclosure
           className="agent-reasoning"
           summary="Reasoning"
           open={streaming && !message.content}
         >
-          <div>{message.reasoning}</div>
+          <ChatMarkdown text={message.reasoning} onCopy={onCopy} />
         </Disclosure>
       )}
-      {message.content && <Markdown text={message.content} onCopy={onCopy} />}
+      {message.content && (
+        <ChatMarkdown text={message.content} onCopy={onCopy} />
+      )}
       {message.toolCalls?.map((tool) => (
         <div className="agent-tool-call" key={tool.id}>
           <Icon name="bolt" />
@@ -1390,66 +1682,4 @@ function Message({
       )}
     </article>
   );
-}
-
-// Render model output as text/React nodes. HTML is never interpreted, and links
-// cannot execute scripts or navigate the privileged WebView away from the app.
-export function Markdown({
-  text,
-  onCopy,
-}: {
-  text: string;
-  onCopy: (text: string) => void;
-}) {
-  const blocks = text.split(/```([^\n`]*)\n([\s\S]*?)(?:```|$)/g);
-  const result: ReactNode[] = [];
-  for (let index = 0; index < blocks.length; index += 3) {
-    const prose = blocks[index];
-    if (prose)
-      result.push(
-        <div className="agent-prose" key={`text-${index}`}>
-          {prose.split(/\n\s*\n/).map((paragraph, part) => {
-            const heading = paragraph.match(/^(#{1,4})\s+(.+)$/);
-            if (heading) return <h3 key={part}>{inline(heading[2])}</h3>;
-            return <p key={part}>{inline(paragraph)}</p>;
-          })}
-        </div>
-      );
-    if (blocks[index + 2] !== undefined) {
-      const code = blocks[index + 2];
-      result.push(
-        <div className="agent-code" key={`code-${index}`}>
-          <div>
-            <span>{blocks[index + 1] || "Code"}</span>
-            <Button small icon="copy" onClick={() => onCopy(code)}>
-              Copy
-            </Button>
-          </div>
-          <pre>
-            <code>{code}</code>
-          </pre>
-        </div>
-      );
-    }
-  }
-  return <div className="agent-markdown">{result}</div>;
-}
-function inline(text: string): ReactNode[] {
-  const matcher =
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
-  return text.split(matcher).map((part, index) => {
-    if (part.startsWith("`") && part.endsWith("`"))
-      return <code key={index}>{part.slice(1, -1)}</code>;
-    if (part.startsWith("**") && part.endsWith("**"))
-      return <strong key={index}>{part.slice(2, -2)}</strong>;
-    const link = part.match(/^\[([^\]]+)\]\((.+)\)$/);
-    const safe = link && safeExternalUrl(link[2]);
-    if (link && safe)
-      return (
-        <a href={safe} key={index} target="_blank" rel="noopener noreferrer">
-          {link[1]}
-        </a>
-      );
-    return part;
-  });
 }

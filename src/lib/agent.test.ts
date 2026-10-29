@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   agentIsWorking,
+  toolEventLabel,
   contextOccupancy,
   verifyPermissionChange,
   type AgentSession,
@@ -50,6 +51,19 @@ describe("integrated agent controls", () => {
     expect(html).not.toContain("<script>");
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain("Copy");
+  });
+  it("uses only the structured tool name for live status", () => {
+    expect(
+      toolEventLabel(
+        JSON.stringify({
+          id: "call1",
+          name: "read_file",
+          arguments: { path: "/private/file" },
+        })
+      )
+    ).toBe("Read file");
+    expect(toolEventLabel("shell")).toBe("Shell");
+    expect(toolEventLabel("{incomplete")).toBe("Using a tool");
   });
   it("keeps exact approval arguments and handles project paths on all targets", () => {
     const approval = {
@@ -110,6 +124,13 @@ describe("chat state acknowledgement and context", () => {
       tokens: 300,
       fraction: null,
     });
+    expect(
+      contextOccupancy(
+        1000,
+        { ...estimate, requestTokens: 275, exact: true },
+        "你好"
+      )
+    ).toEqual({ tokens: 277, fraction: 0.277 });
     expect(contextOccupancy(1000, null, "draft")).toEqual({
       tokens: null,
       fraction: null,

@@ -1,4 +1,4 @@
-import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill } from "./agent";
+import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput } from "./agent";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSnapshot,
@@ -25,8 +25,12 @@ async function call<T>(
 export const api = {
   agentSessions: () => call<AgentSession[]>("agent_sessions"),
   agentSession: (id: string) => call<AgentSession>("agent_session", {id}),
-  agentCreate: (projectDirectory: string, profileAlias: string) => call<AgentSession>("agent_create", {projectDirectory, profileAlias}),
-  agentConfigure: (id: string, profileAlias: string, config: AgentConfig, projectDirectory?: string) => call<AgentSession>("agent_configure", {id, profileAlias, config, projectDirectory}),
+  agentCreate: (projectDirectory: string, profileAlias: string, externalModelId: string | null = null) => call<AgentSession>("agent_create", {projectDirectory, profileAlias, externalModelId}),
+  agentConfigure: (id: string, profileAlias: string, config: AgentConfig, projectDirectory?: string, externalModelId: string | null = null) => call<AgentSession>("agent_configure", {id, profileAlias, config, projectDirectory, externalModelId}),
+  agentRename: (id: string, title: string) => call<AgentSession>("agent_rename", {id, title}),
+  agentExternalModels: () => call<AgentExternalModel[]>("agent_external_models"),
+  agentSaveExternalModel: (model: AgentExternalModelInput) => call<AgentExternalModel>("agent_save_external_model", {model}),
+  agentDeleteExternalModel: (id: string) => call<void>("agent_delete_external_model", {id}),
   getConnectionIdentity: () => call<{username: string | null}>("get_connection_identity"),
   agentDelete: (id: string) => call<void>("agent_delete", {id}),
   agentEstimate: (id: string) => call<AgentEstimate>("agent_estimate", {id}),

@@ -499,7 +499,7 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
         return Err("Expose at least one model profile before starting the API runner".into());
     }
     // Preserve validated GPU allocation; profiles may explicitly override fit and flash.
-    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = off\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\n",settings.context_size,settings.gpu_layers);
+    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = off\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\nskip-chat-parsing = false\n",settings.context_size,settings.gpu_layers);
     let timeout = if settings.model_idle_timeout_seconds == 0 {
         -1
     } else {

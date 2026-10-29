@@ -1,18 +1,67 @@
 # Integrated agent
 
-The Agent page uses the app's local runner and enabled API profiles. It does not
-require Node, an external agent installation, a hosted model account or another
-inference provider. Start the runner, open a chat, choose an exposed profile
-and optionally add a project from the composer. The first request loads the model through
-the same router used by external clients.
+The Agent page can use the app's enabled API profiles or a saved external
+OpenAI-compatible model connection. It does not require Node or a separate
+agent installation. Open a chat, select a model and optionally add a project.
+For an internal model, start the runner; the first request loads the selected
+profile through the same router used by external clients. External models work
+while the app's runner is stopped.
+
+## Model connections
+
+The model selector groups enabled app profiles under **internal** and saved
+connections under **external**. **Add model** connects another Llama Deck
+instance, a local OpenAI-compatible server, or a hosted compatible API. Enter its
+API base URL and exact model ID; an API key is optional for endpoints that do
+not require authentication or use a custom authentication header. Display name,
+provider name/ID, context limit and custom headers are connection options. A
+base URL without an API path defaults to `/v1`; a custom API path is preserved.
+Do not include `/chat/completions` in the base URL.
+
+Remote endpoints require HTTPS with normal certificate verification. HTTP is
+accepted only for `localhost`, loopback or private LAN IP addresses. For local
+HTTP, use the host's private IP rather than an mDNS hostname. Redirects and
+proxy-environment handling are disabled; credentials are sent only to the saved
+endpoint. The client loads public roots and the OS's trusted certificate
+authorities. For another Llama Deck installation using managed HTTPS, export
+its public CA and trust it on the client computer using the Connect page's
+platform instructions. macOS uses Keychain trust settings, Windows the current
+user's Root store, and Linux its system CA bundle. The endpoint's certificate
+must also cover the hostname or IP used in the URL. There is no skip-verification
+option. A new chat turn creates a client with current trust settings;
+an in-progress turn is not reconnected. An external server may instead be
+reached through a user-managed local SSH forward using a loopback HTTP URL.
+
+These connections use the OpenAI-compatible Chat Completions protocol. Native
+Anthropic or Gemini request formats are not translated; use a compatible
+endpoint if offered by the provider. Tool calls must arrive as structured API
+function calls. Unknown context limits and reasoning capabilities remain
+unknown, rather than being inferred from a model's display name.
+
+Provider credentials are saved separately in `agent/connections/models.json`
+under the app's per-user data folder. Unix files use mode `0600` inside a `0700`
+directory; Windows uses a protected owner/System ACL. This is permission-protected
+storage, not an encrypted credential vault. Session files and frontend model
+summaries contain a connection identifier and non-secret metadata, not API keys
+or custom header values. Removing a connection removes its saved credentials;
+existing chat transcripts remain. A connection cannot be removed while a chat
+is actively using it.
 
 ## Sessions and tools
 
-Sessions contain the selected project, profile, tool choices, full transcript,
-reasoning returned by the model, tool results and reported token usage. They are
+Sessions contain the selected project, internal profile or external connection,
+tool choices, full transcript, reasoning returned by the model, tool results and
+reported token usage. They are
 saved under the app's data folder in `agent/sessions`. Closing the window to the
 tray keeps a turn running. Quitting cancels active work; opening after a crash
 marks interrupted turns and never automatically replays commands.
+
+Right-click a chat in the sidebar to rename it or permanently delete it.
+Deletion removes its session file, unfinished temporary saves, in-memory entry
+and unsent draft. It uses no trash, recovery journal or undo action. Other chats,
+model files and provider connections are preserved. Active turns must be stopped
+before deletion. This removes the app's copies; it does not promise forensic
+erasure from filesystem snapshots, external backups or the storage device.
 
 The composer contains model, project, permissions, tools and attachments. User
 messages appear on the right; assistant responses use the conversation column.
@@ -20,6 +69,11 @@ The topbar toggles the conversation sidebar. A model can be changed or a project
 added, replaced or removed in the same idle chat without clearing its transcript
 or unsent text. Changing a project updates the working folder and the scope for edits without
 approval. Earlier messages do not grant permission to change a previous project.
+The model selection belongs to that chat, including changes between internal
+and external models. Sending a conversation to an external model sends its
+current instructions, retained conversation and required tool results to that
+endpoint. File and terminal tools still execute on the computer running the
+desktop app, with that chat's permission mode.
 
 File reading, file editing, terminal and internet tools are always available,
 including chats without a selected project. Skills remain optional. File tools
@@ -62,9 +116,15 @@ filesystem metadata operations that the kernel cannot scope to a project. A
 command needing those operations must request broader execution with approval. Shell commands needing access outside the sandbox can request
 `outsideProject: true`; this never bypasses Ask-mode approval.
 
-Native tool calling depends on the model's chat template. The app's detected
-reasoning effort levels appear in the model selector when available; otherwise
-it uses the profile/model default.
+Native tool calling depends on the model's chat template. The local runtime is
+asked to parse its native tool format into API calls. A model response that
+contains tool-call markup as ordinary text is reported as a compatibility error;
+it is never interpreted as a command to execute. Invalid, incomplete or
+interrupted tool calls do not run. Tool preparation, approval, execution and
+results are streamed separately from response text.
+
+The app's detected reasoning effort levels appear in the model selector when
+available; otherwise it uses the profile/model default.
 
 ## Skills
 
@@ -84,21 +144,35 @@ skill manuals are not injected at session creation. Completed-turn reasoning rem
 visible in history but is omitted from subsequent user turns; reasoning needed
 by an unfinished tool loop is retained.
 
-The Tools panel estimates the added core instructions, tool definitions and skill
-index, including the incremental cost of Skills and the cost of loading each skill.
-These are estimates derived from the actual serialized UTF-8 payload (bytes / 3,
-rounded up), **not the model tokenizer**. Chat-template formatting and model
-tokenization vary. Disabling Skills updates the request and its estimate; it does not erase
-messages or tool results already in the conversation. Text
-attachments explicitly become user-message content and contribute to context.
+The Tools panel counts the added core instructions, tool definitions and skill
+index, including the incremental cost of Skills and the cost of loading each
+skill. For a loaded internal model, the app asks the pinned runtime's input-token
+endpoint to apply the actual tokenizer and chat template. This does not load or
+switch models or generate a completion. Component counts are marginal
+differences against an empty user turn, including template framing; they are
+not standalone tokenizations that must be additive.
 
-The runner's actual `usage` is shown separately after inference: the latest
-request's input and accumulated generated tokens. For known profile contexts,
-the agent reserves output room and compacts earlier complete turns into an
-explicit short extract when its estimated budget fills. The full transcript
+If exact counting is unavailable, including external connections, the interface
+labels an estimate based on actual UTF-8 request bytes divided by three and
+rounded up. Draft text and skill-body load costs remain estimates. The retained
+request includes project instructions, tool schemas/results, current-turn
+reasoning and any earlier-conversation extract. Disabling Skills updates the
+request and its count; it does not erase messages or tool results already in the
+conversation. Text attachments explicitly become user-message content and
+contribute to context.
+
+The provider's reported `usage` is shown separately: the latest request's input
+and output, cumulative request input/output and reported reasoning/cache details
+when present. Repeated streaming usage snapshots are not added as token deltas.
+Missing or interrupted usage is marked incomplete rather than presented as an
+exact zero; reasoning/cache details are subsets, not extra tokens added again.
+For known model contexts, the agent reserves output room and compacts earlier
+complete turns into an explicit short extract when its budget fills. Internal
+requests use the native tokenizer for this decision when available; an explicit
+Send may load its selected model, while background UI counts never load models. The full transcript
 stays saved and can be inspected; the extract is not described as a complete
 semantic summary. An oversized current turn is rejected instead of silently
-discarding its instructions. Unknown context is delegated to the runner and has
+discarding its instructions. Unknown context is delegated to the provider and has
 no fabricated automatic budget.
 
 ## Internet and trust
@@ -107,8 +181,8 @@ Web search works without an account or API key using the
 [official Exa MCP service](https://exa.ai/mcp). Anonymous requests have public
 rate limits; the app reports quota and provider failures instead of fabricating
 results. Ask mode requires approval of the query; Full access authorizes
-internet requests for that chat. This uses a hosted search
-provider, while inference stays on your runner. It receives the shown query and
+internet requests for that chat. This uses a hosted search provider separately
+from the selected inference connection. It receives the shown query and
 your public IP, not the full conversation. Review queries for private information;
 the app does not automatically attach project files. Search highlights
 keep returned context small; page reading is a separate request that also asks for approval in Ask mode.
@@ -125,8 +199,9 @@ owned by the desktop, even when the runner is an optional before-login service.
 It is not part of the inference gateway or headless control protocol. Public web
 tools reject private, loopback, link-local and reserved addresses, validate and
 pin DNS results, recheck redirects, bound content and do not forward the app's
-credentials or proxy environment. Tool content and model output are rendered as
-text, not executable HTML.
+credentials or proxy environment. Chat messages and reasoning render Markdown,
+including headings, lists, tables and fenced code. Model HTML is not executed;
+images become explicit links instead of automatic network loads.
 
 The protocol follows the bundled llama.cpp server's
 [chat-completion and tool-calling API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).

@@ -2557,3 +2557,5 @@ html:has(.settings-save-bar) {
     --glass-blur: none;
   }
 }
+
+.agent-loading { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: 12px; }

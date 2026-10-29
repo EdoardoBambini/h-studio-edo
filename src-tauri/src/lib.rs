@@ -1,5 +1,6 @@
 mod agent;
 mod agent_commands;
+mod agent_providers;
 mod downloads;
 mod gguf;
 mod library;
@@ -1500,6 +1501,10 @@ pub fn run() {
             agent_commands::agent_create,
             agent_commands::agent_configure,
             agent_commands::agent_delete,
+            agent_commands::agent_rename,
+            agent_commands::agent_external_models,
+            agent_commands::agent_save_external_model,
+            agent_commands::agent_delete_external_model,
             agent_commands::agent_estimate,
             agent_commands::agent_skills,
             agent_commands::agent_pending_approval,

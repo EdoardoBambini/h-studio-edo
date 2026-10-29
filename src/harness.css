@@ -977,3 +977,44 @@
 
 .agent-system-prompt { resize: vertical; min-height: 120px; max-height: 320px; line-height: 1.65; }
 .agent-system-prompt-actions { justify-content: flex-end; margin-top: 10px; }
+
+.agent-composer-runner { margin-left: auto; flex: 0 0 auto; }
+.chat-model-group-label {
+  display: flex; align-items: center; gap: 9px;
+  padding: 8px 9px 5px; color: var(--muted); font-size: 10px; line-height: 1.4;
+  user-select: none;
+}
+.chat-model-group-label i { flex: 1; height: 1px; min-width: 18px; background: var(--line); }
+.chat-model-group + .chat-model-group { margin-top: 4px; }
+.chat-model-menu .chat-model-add { justify-content: flex-start; color: var(--muted); }
+.agent-model-form { display: grid; gap: 20px; }
+.agent-model-options .disclosure-content { display: grid; gap: 18px; padding-top: 8px; }
+.agent-model-headers { display: grid; gap: 10px; }
+.agent-model-header { display: grid; grid-template-columns: 1fr 1fr auto; align-items: center; gap: 8px; }
+.agent-model-header .text-input { min-width: 0; }
+.agent-chat-menu {
+  position: fixed; z-index: 110; min-width: 166px; max-width: calc(100vw - 24px);
+  padding: 5px; border: 1px solid var(--border-strong); border-radius: 14px;
+  background: var(--surface-raised); box-shadow: var(--shadow-popover);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  animation: chat-submenu-in 130ms ease-out;
+}
+.agent-chat-menu button {
+  display: flex; align-items: center; width: 100%; padding: 9px 10px; gap: 9px;
+  text-align: left; font-size: 12px; line-height: 1.5; border-radius: 9px;
+  color: var(--text); transition: background-color 130ms ease;
+}
+.agent-chat-menu button:not(:disabled):is(:hover,:focus-visible) { background: #ffffff0b; outline: none; }
+.agent-chat-menu button svg { width: 14px; height: 14px; flex: 0 0 14px; }
+.agent-chat-menu button.danger { color: var(--danger); }
+.agent-chat-menu button:disabled { opacity: .45; }
+.agent-chat-menu .control-hint { display: block; }
+@media (prefers-reduced-motion: reduce) {
+  .agent-chat-menu { animation: none; }
+  .agent-chat-menu button { transition: none; }
+}
+.agent-model-connection { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 0 0 20px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
+.agent-model-connection > div { min-width: 0; }
+.agent-model-connection strong { display: block; font-size: 12px; font-weight: 500; }
+.agent-model-connection small { display: block; color: var(--muted); font-size: 11px; margin-top: 5px; overflow-wrap: anywhere; }
+.agent-model-connection > .button { flex: 0 0 auto; }

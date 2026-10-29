@@ -18,19 +18,50 @@ export function ContextUsage({
 }) {
   const { tokens, fraction } = contextOccupancy(context, estimate, draft);
   const count = (value: number) => value.toLocaleString();
+  const exact = estimate?.exact && !draft;
   const details = [
     context === null
       ? "Context limit unavailable"
       : `Context: ${count(context)} tokens`,
     tokens === null
       ? "Usage unavailable"
-      : `Estimated use: ≈${count(tokens)}${
+      : `${exact ? "Next request" : "Estimated next request"}: ${
+          exact ? "" : "≈"
+        }${count(tokens)}${
           fraction === null ? "" : ` (${Math.round(fraction * 100)}%)`
         }`,
     ...(usage.requests
       ? [
-          `Last input: ${count(usage.lastPromptTokens)} tokens`,
-          `Generated in this chat: ${count(usage.completionTokens)} tokens`,
+          usage.lastUsageReported
+            ? `Last input: ${count(usage.lastPromptTokens)} tokens`
+            : "Last input: not reported by the provider",
+          `Reported input in this chat: ${count(usage.promptTokens)} tokens`,
+          `Reported output in this chat: ${count(
+            usage.completionTokens
+          )} tokens`,
+          ...(usage.reasoningTokens
+            ? [
+                `Reasoning: ${count(
+                  usage.reasoningTokens
+                )} tokens (included in output)`,
+              ]
+            : []),
+          ...(usage.cachedPromptTokens
+            ? [
+                `Cached input: ${count(
+                  usage.cachedPromptTokens
+                )} tokens (included in input)`,
+              ]
+            : []),
+          ...(usage.unreportedRequests ||
+          (usage.reportedRequests === undefined ? usage.requests : 0)
+            ? [
+                "Totals may be incomplete: one or more requests did not report usage.",
+              ]
+            : []),
+          ...(usage.lastRequestCompleted === false
+            ? ["The last request ended before completion."]
+            : []),
         ]
       : []),
   ].join("\n");

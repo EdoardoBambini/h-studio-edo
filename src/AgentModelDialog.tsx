@@ -1,0 +1,375 @@
+import { useState } from "react";
+import type { AgentExternalModel, AgentExternalModelInput } from "./lib/agent";
+import { Button, Field, Modal, Notice } from "./ui";
+import { Disclosure } from "./Disclosure";
+
+export function AgentModelDialog({
+  onClose,
+  onSave,
+  initial,
+  onRemove,
+}: {
+  onClose: () => void;
+  onSave: (model: AgentExternalModelInput) => Promise<AgentExternalModel>;
+  initial?: AgentExternalModel | null;
+  onRemove?: (id: string) => Promise<void>;
+}) {
+  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl || "");
+  const [apiKey, setApiKey] = useState("");
+  const [modelId, setModelId] = useState(initial?.modelId || "");
+  const [displayName, setDisplayName] = useState(initial?.displayName || "");
+  const [providerName, setProviderName] = useState(initial?.providerName || "");
+  const [providerId, setProviderId] = useState(initial?.providerId || "");
+  const [context, setContext] = useState(
+    initial?.contextTokens ? String(initial.contextTokens) : ""
+  );
+  const [clearKey, setClearKey] = useState(false);
+  const [replaceHeaders, setReplaceHeaders] = useState(!initial);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [headers, setHeaders] = useState<{ name: string; value: string }[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    if (busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const url = new URL(baseUrl.trim());
+      if (!["http:", "https:"].includes(url.protocol))
+        throw Error("Use an http:// or https:// API URL.");
+      const name = providerName.trim() || url.hostname;
+      const id =
+        providerId.trim() ||
+        name
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-|-$/g, "") ||
+        "provider";
+      const customHeaders: Record<string, string> = {};
+      for (const header of headers) {
+        if (!header.name.trim() && !header.value.trim()) continue;
+        if (!header.name.trim() || !header.value.trim())
+          throw Error("Enter both a header name and value.");
+        if (
+          Object.keys(customHeaders).some(
+            (key) => key.toLowerCase() === header.name.trim().toLowerCase()
+          )
+        )
+          throw Error("Header names must be unique.");
+        customHeaders[header.name.trim()] = header.value;
+      }
+      const contextTokens = context.trim() ? Number(context) : null;
+      if (
+        contextTokens !== null &&
+        (!Number.isSafeInteger(contextTokens) ||
+          contextTokens < 1024 ||
+          contextTokens > 16777216)
+      )
+        throw Error(
+          "Context tokens must be a whole number between 1,024 and 16,777,216."
+        );
+      await onSave({
+        id: initial?.id,
+        providerId: id,
+        providerName: name,
+        baseUrl: url.href,
+        apiKey: clearKey ? "" : apiKey || undefined,
+        modelId: modelId.trim(),
+        displayName: displayName.trim() || modelId.trim(),
+        contextTokens,
+        headers: replaceHeaders ? customHeaders : undefined,
+        reasoningEffortLevels: initial?.reasoningEffortLevels,
+      });
+      setApiKey("");
+      setHeaders([]);
+      onClose();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (confirmRemove && initial && onRemove)
+    return (
+      <Modal
+        title="Remove model connection?"
+        description="Chats using this model keep their history. Select another model to continue them."
+        onClose={() => {
+          if (!busy) setConfirmRemove(false);
+        }}
+        footer={
+          <>
+            <Button disabled={busy} onClick={() => setConfirmRemove(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              busy={busy}
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(null);
+                try {
+                  await onRemove(initial.id);
+                  onClose();
+                } catch (error) {
+                  setError(
+                    error instanceof Error ? error.message : String(error)
+                  );
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Remove connection
+            </Button>
+          </>
+        }
+      >
+        <p>{initial.displayName}</p>
+        {error && <Notice tone="warning">{error}</Notice>}
+      </Modal>
+    );
+  return (
+    <Modal
+      title={initial ? "Model connection" : "Add model"}
+      description="Connect an OpenAI-compatible API."
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      footer={
+        <>
+          {initial && onRemove && (
+            <Button
+              variant="danger"
+              disabled={busy}
+              onClick={() => setConfirmRemove(true)}
+            >
+              Remove connection
+            </Button>
+          )}
+          <Button disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            busy={busy}
+            disabled={busy || !baseUrl.trim() || !modelId.trim()}
+            onClick={() => void save()}
+          >
+            {initial ? "Save connection" : "Add model"}
+          </Button>
+        </>
+      }
+    >
+      <div className="agent-model-form">
+        {error && <Notice tone="warning">{error}</Notice>}
+        <Field
+          label="Base URL"
+          help="For example http://localhost:1234/v1 or your provider’s HTTPS API URL."
+        >
+          <input
+            className="text-input"
+            aria-label="Base URL"
+            type="url"
+            value={baseUrl}
+            disabled={busy}
+            autoFocus
+            placeholder="https://api.example.com/v1"
+            onChange={(event) => setBaseUrl(event.target.value)}
+          />
+        </Field>
+        <Field
+          label="API key"
+          help={
+            clearKey
+              ? "The saved key will be removed when you save."
+              : initial?.hasApiKey
+              ? "Leave empty to keep the saved key."
+              : "Optional when the endpoint needs no authentication or uses a custom header."
+          }
+        >
+          <input
+            className="text-input"
+            aria-label="API key"
+            type="password"
+            autoComplete="off"
+            value={apiKey}
+            disabled={busy}
+            onChange={(event) => {
+              setApiKey(event.target.value);
+              if (event.target.value) setClearKey(false);
+            }}
+          />
+          {initial?.hasApiKey && (
+            <Button
+              small
+              disabled={busy}
+              onClick={() => {
+                setClearKey(!clearKey);
+                setApiKey("");
+              }}
+            >
+              {clearKey ? "Keep saved key" : "Remove saved key"}
+            </Button>
+          )}
+        </Field>
+        <Field
+          label="Model ID"
+          help="The exact model identifier used by the provider."
+        >
+          <input
+            className="text-input"
+            aria-label="Model ID"
+            value={modelId}
+            disabled={busy}
+            placeholder="model-name"
+            onChange={(event) => setModelId(event.target.value)}
+          />
+        </Field>
+        <Field label="Display name" help="Optional. Defaults to the model ID.">
+          <input
+            className="text-input"
+            aria-label="Model display name"
+            value={displayName}
+            disabled={busy}
+            onChange={(event) => setDisplayName(event.target.value)}
+          />
+        </Field>
+        <Disclosure
+          summary="Connection options"
+          className="agent-model-options"
+        >
+          <Field
+            label="Provider name"
+            help="Optional. Defaults to the hostname."
+          >
+            <input
+              className="text-input"
+              aria-label="Provider name"
+              value={providerName}
+              disabled={busy}
+              onChange={(event) => setProviderName(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="Provider ID"
+            help="Optional. Generated from the provider name."
+          >
+            <input
+              className="text-input"
+              aria-label="Provider ID"
+              value={providerId}
+              disabled={busy}
+              onChange={(event) => setProviderId(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="Context tokens"
+            help="Optional. Leave empty if the provider’s context limit is unknown."
+          >
+            <input
+              className="text-input"
+              aria-label="External context tokens"
+              type="number"
+              min="1024"
+              max="16777216"
+              step="1"
+              value={context}
+              disabled={busy}
+              onChange={(event) => setContext(event.target.value)}
+            />
+          </Field>
+          <div className="agent-model-headers">
+            <div className="agent-tools-title">
+              <h3>Headers</h3>
+              <Button
+                small
+                icon="plus"
+                disabled={busy}
+                onClick={() => {
+                  setReplaceHeaders(true);
+                  setHeaders((items) => [...items, { name: "", value: "" }]);
+                }}
+              >
+                {initial && !replaceHeaders && initial.headerNames.length
+                  ? "Replace headers"
+                  : "Add header"}
+              </Button>
+            </div>
+            {initial && !replaceHeaders && initial.headerNames.length > 0 && (
+              <>
+                <p className="form-help">
+                  Saved headers: {initial.headerNames.join(", ")}. Their values
+                  are kept unless replaced.
+                </p>
+                <Button
+                  small
+                  disabled={busy}
+                  onClick={() => {
+                    setReplaceHeaders(true);
+                    setHeaders([]);
+                  }}
+                >
+                  Remove saved headers
+                </Button>
+              </>
+            )}
+            {initial && replaceHeaders && initial.headerNames.length > 0 && (
+              <p className="form-help">
+                Saved headers will be replaced when you save.
+              </p>
+            )}
+            {headers.map((header, index) => (
+              <div className="agent-model-header" key={index}>
+                <input
+                  className="text-input"
+                  aria-label={`Header ${index + 1} name`}
+                  value={header.name}
+                  placeholder="Header name"
+                  disabled={busy}
+                  onChange={(event) =>
+                    setHeaders((items) =>
+                      items.map((item, i) =>
+                        i === index
+                          ? { ...item, name: event.target.value }
+                          : item
+                      )
+                    )
+                  }
+                />
+                <input
+                  className="text-input"
+                  aria-label={`Header ${index + 1} value`}
+                  type="password"
+                  autoComplete="off"
+                  value={header.value}
+                  placeholder="Value"
+                  disabled={busy}
+                  onChange={(event) =>
+                    setHeaders((items) =>
+                      items.map((item, i) =>
+                        i === index
+                          ? { ...item, value: event.target.value }
+                          : item
+                      )
+                    )
+                  }
+                />
+                <Button
+                  small
+                  icon="close"
+                  ariaLabel={`Remove header ${index + 1}`}
+                  disabled={busy}
+                  onClick={() =>
+                    setHeaders((items) => items.filter((_, i) => i !== index))
+                  }
+                />
+              </div>
+            ))}
+          </div>
+        </Disclosure>
+      </div>
+    </Modal>
+  );
+}

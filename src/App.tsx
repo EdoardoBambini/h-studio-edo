@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api, DEFAULT_SETTINGS, isNative } from "./lib/bridge";
 import type {
   AppSnapshot,
@@ -36,7 +36,6 @@ import { Sessions } from "./Sessions";
 import { Discover } from "./Discover";
 import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerControls } from "./RunnerControls";
-import { Harness } from "./Harness";
 import { DesktopSurface, desktopPlatform, WindowControls } from "./DesktopChrome";
 import { resolveModelContext, contextLabel, declaredModelContext } from "./lib/modelContext";
 import {
@@ -48,6 +47,8 @@ import {
 import { serviceRemovalAllowsDesktopRunner } from "./lib/serviceRemoval";
 import "./styles.css";
 import "./runner-controls.css";
+
+const Harness = lazy(() => import("./Harness").then(module => ({default: module.Harness})));
 type Page =
   | "overview"
   | "agent"
@@ -1429,9 +1430,11 @@ export default function App() {
             />
           )}
           {page === "agent" && (
-            <Harness sidebarOpen={agentSidebarOpen} native={native} settings={settings} library={library} running={running}
+            <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
+            <Harness sidebarOpen={agentSidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
               onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Runner started.")}
-              runnerBusy={!!busy.runner || transitioning} onOpenLibrary={() => navigate("library")} onNotify={notify} />
+              runnerBusy={!!busy.runner || transitioning} onNotify={notify} />
+            </Suspense>
           )}
           {page === "sessions" && (
             <Sessions

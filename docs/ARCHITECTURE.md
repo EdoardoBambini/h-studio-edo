@@ -139,7 +139,60 @@ The frontend receives structured data and invokes a small set of Rust commands. 
 
 Public downloads contact Hugging Face only when invoked. External harnesses contact the app's inference endpoint. The design has no required account, analytics service, automatic model update or online license check. An optional catalog can become unavailable without invalidating local GGUF files or the installed app. See [offline operation](OFFLINE.md) for what must be archived to reproduce an installation.
 
-The optional integrated agent runs only in the signed-in desktop. It uses the local router and its enabled profiles, persists chat sessions and streams tool calls. File and terminal tools are always available: Ask mode permits reads and project edits, confines automatic project commands, and requires approval for broader changes and external network requests. Full access removes those prompts within OS permissions. Its tools are not exposed by the HTTPS gateway or service IPC. External harnesses retain their own workspaces and permissions. Core file, terminal and internet schemas are always included; optional skills add a small index and load their bodies on demand. Token overhead estimates and actual runner usage are distinct. See [integrated agent](AGENT.md).
+The optional integrated agent runs only in the signed-in desktop. Each chat
+selects an enabled local API profile or a saved external OpenAI-compatible model.
+External chat inference is independent of the bundled runner's process state.
+Changing a chat's model preserves its transcript and does not change another
+chat's selection. Chat rename changes only its metadata. Permanent deletion
+removes the session JSON, abandoned save files and in-memory/draft state without
+a trash or app recovery mechanism; model files and provider connections remain.
+Filesystem snapshots and backups are outside that deletion guarantee.
+
+File and terminal tools are always available: Ask mode permits reads and project
+edits, confines automatic project commands, and requires approval for broader
+changes and external network requests. Full access removes those prompts within
+OS permissions. Tools execute on the desktop computer even when inference uses
+an external provider. Their results and retained conversation then form part of
+the next request to that provider. Agent tools are not exposed by the HTTPS
+gateway or service IPC; external harnesses retain their own workspaces and
+permissions. Core file, terminal and internet schemas are always included;
+optional skills add an index and load their bodies on demand.
+
+The native stream parser accepts structured function calls, validates their
+completion and arguments, and separates their progress from response/reasoning
+text. Tool-call markup emitted as text is a diagnostic, never executable input.
+Markdown is rendered without executable model HTML or automatic image fetches.
+The runtime's tokenizer/template supplies exact internal input counts when
+available; fallback UTF-8 estimates and provider-reported usage are labeled
+separately. Usage snapshots are cumulative per request rather than deltas.
+See [integrated agent](AGENT.md).
+
+### External agent providers
+
+Provider connections are native-owned, bounded records. The frontend receives
+non-secret model summaries and sends an opaque connection ID in chat selection;
+it cannot put an arbitrary inference target into a model-generated tool call.
+API keys and custom header values live separately from session history in
+`agent/connections/models.json`, protected with Unix `0700`/`0600` permissions or
+a Windows owner/System DACL. They are not included in public list responses or
+application error messages. This store uses OS permissions rather than an
+encrypted keychain. Saving a connection does not contact its provider; sending a
+chat request does.
+
+The outbound protocol is OpenAI-compatible Chat Completions, including SSE,
+structured tools and optional reported usage. Native Anthropic/Gemini formats
+are not adapted. Missing model context/reasoning metadata stays unknown.
+Remote connections require certificate-verified HTTPS. Clients merge the bundled
+webPKI roots with native OS trust (macOS Keychain, Windows current-user Root,
+Linux system CA locations), so trusting another installation's managed CA uses
+the same platform setup as Connect. Both chain and hostname verification remain
+enabled. Plain HTTP is restricted
+to localhost or literal private/loopback addresses; mDNS HTTP names are rejected
+to avoid DNS rebinding. Requests disable redirects and proxy-environment
+handling so configured authentication does not move to an unselected host.
+Custom headers cannot override transport framing. There is no insecure TLS
+bypass; another Llama Deck instance must use a trusted HTTPS endpoint, an
+available private HTTP endpoint, or user-managed loopback forwarding.
 
 ## Secure inference boundary
 

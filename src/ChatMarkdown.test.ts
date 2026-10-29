@@ -1,0 +1,79 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { ChatMarkdown } from "./ChatMarkdown";
+
+const render = (text: string) =>
+  renderToStaticMarkup(createElement(ChatMarkdown, { text, onCopy: () => {} }));
+
+describe("chat Markdown", () => {
+  it("parses headings and nested formatting without requiring blank lines", () => {
+    const html = render(
+      "# Heading\n## Subheading\nA **bold and *emphasized*** sentence with `inline code`.\n\n> A quotation\n\n---"
+    );
+    expect(html).toContain("<h1>Heading</h1>");
+    expect(html).toContain("<h2>Subheading</h2>");
+    expect(html).toContain("<strong>bold and <em>emphasized</em></strong>");
+    expect(html).toContain("<code>inline code</code>");
+    expect(html).toContain("<blockquote>");
+    expect(html).toContain("<hr/>");
+  });
+
+  it("supports GFM tables, nested lists, task lists and strikethrough", () => {
+    const html = render(
+      "| Name | Value |\n| --- | ---: |\n| One | 1 |\n\n1. First\n   - Nested\n2. Second\n\n- [x] Complete\n- [ ] Pending\n\n~~Removed~~"
+    );
+    expect(html).toContain('class="chat-markdown-table"');
+    expect(html).toContain("<table>");
+    expect(html).toContain("<th>Name</th>");
+    expect(html).toContain('<td style="text-align:right">1</td>');
+    expect(html).toContain("<ol>");
+    expect(html).toContain("<ul>");
+    expect(html).toContain("Nested");
+    expect(html).toContain('type="checkbox"');
+    expect(html).toContain('disabled=""');
+    expect(html).toContain("<del>Removed</del>");
+  });
+
+  it("keeps fenced and unfinished streaming code literal, with a copy action", () => {
+    for (const ending of ["\n```", ""]) {
+      const html = render(
+        "```html\n<script>unsafe()</script>\n**literal**" + ending
+      );
+      expect(html).toContain('class="agent-code"');
+      expect(html).toContain('class="language-html"');
+      expect(html).toContain('aria-label="Copy code"');
+      expect(html).toContain("&lt;script&gt;unsafe()&lt;/script&gt;");
+      expect(html).toContain("**literal**");
+      expect(html).not.toContain("<script>");
+      expect(html).not.toContain("<strong>");
+    }
+  });
+
+  it("never interprets model HTML or executable, local and credentialed links", () => {
+    const html = render(
+      "<img src=x onerror=alert(1)>\n\n<script>bad()</script>\n\n[JS](javascript:alert%281%29) [Data](data:text/html,bad) [Local](file:///etc/passwd) [Credentials](https://user:password@example.com) [Source](https://example.com/docs)"
+    );
+    expect(html).toContain("&lt;img");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain('href="javascript:');
+    expect(html).not.toContain('href="data:');
+    expect(html).not.toContain('href="file:');
+    expect(html).not.toContain("user:password");
+    expect(html).toContain('href="https://example.com/docs"');
+    expect(html).toContain('target="_blank" rel="noopener noreferrer"');
+  });
+
+  it("does not fetch images while displaying model output", () => {
+    const html = render(
+      "![Diagram](https://example.com/image.png) ![Unsafe](data:image/png;base64,a)"
+    );
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<link");
+    expect(html).toContain('href="https://example.com/image.png"');
+    expect(html).toContain("Image: Diagram");
+    expect(html).not.toContain('href="data:');
+  });
+});

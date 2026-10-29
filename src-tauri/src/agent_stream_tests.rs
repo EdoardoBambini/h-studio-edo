@@ -1,0 +1,600 @@
+use super::*;
+use axum::{routing::post, Json, Router};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("deck-agent-stream-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    (
+        format!("http://{address}"),
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
+    )
+}
+fn start(manager: &AgentManager, content: &str) -> AgentSession {
+    let session = manager
+        .create(String::new(), "internal-not-running".into())
+        .unwrap();
+    manager
+        .update(&session.id, |s| {
+            s.messages.push(AgentMessage::text("user", content.into()))
+        })
+        .unwrap()
+}
+#[test]
+fn every_tool_validates_its_declared_schema_before_execution() {
+    let config = AgentConfig {
+        skills: true,
+        ..Default::default()
+    };
+    let tools = tool_schemas(&config, false);
+    let arguments = [
+        ("list_files", json!({})),
+        (
+            "read_file",
+            json!({"path":"x","startLine":1,"lineCount":400}),
+        ),
+        ("search_files", json!({"query":"x"})),
+        (
+            "write_file",
+            json!({"path":"x","content":"x","expectedContent":""}),
+        ),
+        ("edit_file", json!({"path":"x","oldText":"x","newText":"y"})),
+        (
+            "shell",
+            json!({"command":"pwd","timeoutSeconds":120,"outsideProject":false}),
+        ),
+        ("fetch_url", json!({"url":"https://example.com"})),
+        ("search_web", json!({"query":"x"})),
+        (
+            "load_skill",
+            json!({"name":"debugging","resource":"SKILL.md"}),
+        ),
+    ];
+    assert_eq!(tools.len(), arguments.len());
+    for (name, arguments) in arguments {
+        let call = ToolCall {
+            id: "test".into(),
+            name: name.into(),
+            arguments: arguments.to_string(),
+        };
+        assert_eq!(validate_tool_arguments(&tools, &call).unwrap(), arguments);
+        let mut extra = arguments.clone();
+        extra["ignoredSurprise"] = json!(true);
+        assert!(validate_tool_arguments(
+            &tools,
+            &ToolCall {
+                arguments: extra.to_string(),
+                ..call.clone()
+            }
+        )
+        .is_err());
+    }
+    for args in [
+        json!({"command":"pwd","outsideProject":"false"}),
+        json!({"command":"pwd","timeoutSeconds":0}),
+        json!({"command":"pwd","timeoutSeconds":121}),
+        json!({"command":"pwd","timeoutSeconds":1.5}),
+        json!({"command":null}),
+    ] {
+        assert!(validate_tool_arguments(
+            &tools,
+            &ToolCall {
+                id: "test".into(),
+                name: "shell".into(),
+                arguments: args.to_string()
+            }
+        )
+        .is_err());
+    }
+    assert!(validate_tool_arguments(
+        &tools,
+        &ToolCall {
+            id: "test".into(),
+            name: "read_file".into(),
+            arguments: "{}".into()
+        }
+    )
+    .is_err());
+}
+#[test]
+fn legacy_usage_is_preserved_without_inventing_complete_historical_reports() {
+    let mut usage: AgentUsage = serde_json::from_value(
+        json!({"promptTokens":123,"completionTokens":9,"lastPromptTokens":42,"requests":2}),
+    )
+    .unwrap();
+    usage.normalize_accounting();
+    assert_eq!(usage.unreported_requests, 2);
+    assert!(!usage.last_usage_reported);
+    let mut response = ResponseAccumulator::default();
+    response
+        .consume(&json!({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":0}}))
+        .unwrap();
+    update_request_usage(&mut usage, &response, true);
+    assert_eq!(usage.requests, 3);
+    assert_eq!(usage.reported_requests, 1);
+    assert_eq!(usage.unreported_requests, 2);
+    assert_eq!(usage.prompt_tokens, 128);
+    assert_eq!(usage.completion_tokens, 9);
+    assert!(usage.last_usage_reported);
+}
+#[test]
+fn folder_listing_discovers_desktop_directories_without_recursing_by_default() {
+    let project = Temp::new();
+    std::fs::create_dir(project.0.join("Desktop")).unwrap();
+    std::fs::create_dir(project.0.join("Documents")).unwrap();
+    std::fs::write(project.0.join("Desktop/note.txt"), "note").unwrap();
+    std::fs::write(project.0.join("root.txt"), "root").unwrap();
+    let (_tx, rx) = watch::channel(false);
+    let direct = file_tool_cancellable(&project.0, "list_files", &json!({}), &rx, None).unwrap();
+    let direct: Value = serde_json::from_str(&direct).unwrap();
+    assert_eq!(direct["directories"], json!(["Desktop", "Documents"]));
+    assert_eq!(direct["files"], json!(["root.txt"]));
+    assert_eq!(direct["recursive"], false);
+    let recursive = file_tool_cancellable(
+        &project.0,
+        "list_files",
+        &json!({"recursive":true}),
+        &rx,
+        None,
+    )
+    .unwrap();
+    let recursive: Value = serde_json::from_str(&recursive).unwrap();
+    assert!(recursive["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|path| path.as_str().unwrap().replace('\\', "/") == "Desktop/note.txt"));
+    assert!(file_tool_cancellable(
+        &project.0,
+        "list_files",
+        &json!({"path":"root.txt"}),
+        &rx,
+        None
+    )
+    .unwrap_err()
+    .contains("folder"));
+}
+#[tokio::test]
+async fn external_provider_uses_saved_endpoint_headers_model_and_executes_structured_tools_without_runner(
+) {
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured = requests.clone();
+    let router=Router::new().route("/custom/v1/chat/completions",post(move |headers:axum::http::HeaderMap,Json(request):Json<Value>| {
+        let captured=captured.clone();async move {
+            assert_eq!(headers["authorization"],"Bearer private-test-credential");
+            assert_eq!(headers["x-test-provider"],"deck");
+            assert_eq!(request["model"],"provider/model-id");
+            let done=request["messages"].as_array().unwrap().iter().any(|m|m["role"]=="tool");
+            captured.lock().unwrap().push(request);
+            let events=if done {
+                vec![json!({"choices":[{"delta":{"content":"Read complete."},"finish_reason":"stop"}]}),json!({"choices":[],"usage":{"prompt_tokens":80,"completion_tokens":3}})]
+            } else {
+                vec![json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_read","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":50,"completion_tokens":10}}),json!({"choices":[],"usage":{"prompt_tokens":50,"completion_tokens":10}})]
+            };
+            let body=events.iter().map(|e|format!("data: {e}\n\n")).collect::<String>()+"data: [DONE]\n\n";
+            ([("content-type","text/event-stream")],body)
+        }
+    }));
+    let (endpoint, server) = serve(router).await;
+    let data = Temp::new();
+    let project = Temp::new();
+    std::fs::write(project.0.join("fixture.txt"), "LOCAL_FIXTURE").unwrap();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = start(&manager, "Read fixture.txt");
+    manager
+        .configure_project(
+            &session.id,
+            session.profile_alias.clone(),
+            session.config,
+            Some(project.0.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    let mut target = AgentTarget::internal(endpoint.clone(), "provider/model-id".into(), 32768);
+    target.chat_url = format!("{endpoint}/custom/v1/chat/completions");
+    target.external_model_id = Some("saved-model".into());
+    target.headers.insert(
+        "authorization",
+        "Bearer private-test-credential".parse().unwrap(),
+    );
+    target
+        .headers
+        .insert("x-test-provider", "deck".parse().unwrap());
+    let (_tx, rx) = watch::channel(false);
+    manager
+        .run(None, &session.id, "run", target, rx)
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["role"] == "tool"
+            && m["tool_call_id"] == "call_read"
+            && m["content"].as_str().unwrap().contains("LOCAL_FIXTURE")));
+    let saved = manager.get(&session.id).unwrap();
+    assert_eq!(saved.messages.last().unwrap().content, "Read complete.");
+    assert_eq!(saved.usage.prompt_tokens, 130);
+    assert_eq!(saved.usage.completion_tokens, 13);
+    assert_eq!(saved.usage.requests, 2);
+    assert_eq!(saved.usage.reported_requests, 2);
+    assert_eq!(saved.usage.unreported_requests, 0);
+    assert!(saved.usage.last_usage_reported);
+    assert!(!serde_json::to_string(&saved)
+        .unwrap()
+        .contains("private-test-credential"));
+    server.abort();
+}
+#[tokio::test]
+async fn exact_counts_use_current_template_and_never_autoload_a_model() {
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured = calls.clone();
+    let count = |request: &Value| {
+        10 + request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["content"].as_str().unwrap_or("").len() as u64)
+            .sum::<u64>()
+            + request["tools"]
+                .as_array()
+                .map_or(0, |t| t.len() as u64 * 8)
+    };
+    let router = Router::new().route(
+        "/v1/chat/completions/input_tokens",
+        post(move |uri: axum::http::Uri, Json(request): Json<Value>| {
+            let captured = captured.clone();
+            async move {
+                assert_eq!(uri.query(), Some("autoload=false"));
+                let n = count(&request);
+                captured.lock().unwrap().push(request);
+                Json(json!({"input_tokens":n}))
+            }
+        }),
+    );
+    let (endpoint, server) = serve(router).await;
+    let data = Temp::new();
+    let manager = AgentManager::new(&data.0).unwrap();
+    let session = start(&manager, "Current user request");
+    manager
+        .update(&session.id, |s| {
+            s.context_summary = "retained extract".into();
+            s.config.skills = true;
+        })
+        .unwrap();
+    let target = AgentTarget::internal(endpoint, "test".into(), 4096);
+    let estimate = manager
+        .estimate_for_target(&session.id, Some(&target))
+        .await
+        .unwrap();
+    assert!(estimate.exact);
+    assert_eq!(estimate.template_tokens, 10);
+    assert_eq!(
+        estimate.total_overhead_tokens,
+        estimate.template_tokens
+            + estimate.core_tokens
+            + estimate.skill_index_tokens
+            + estimate.tool_tokens
+    );
+    let session = manager.get(&session.id).unwrap();
+    let request = manager.inference_request(&session, &target);
+    assert_eq!(estimate.request_tokens, count(&request));
+    assert_eq!(
+        estimate.request_tokens,
+        estimate.total_overhead_tokens + estimate.conversation_tokens
+    );
+    assert!(calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|v| v["messages"][0]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("retained extract")));
+    assert!(
+        !manager
+            .estimate_for_target(&session.id, None)
+            .await
+            .unwrap()
+            .exact
+    );
+    server.abort();
+}
+#[tokio::test]
+async fn native_context_budget_uses_exact_tokens_and_compacts_only_complete_old_turns() {
+    let router = Router::new().route(
+        "/v1/chat/completions/input_tokens",
+        post(
+            |uri: axum::http::Uri, Json(request): Json<Value>| async move {
+                assert_eq!(uri.query(), Some("autoload=true"));
+                // A repetitive request can be much smaller in actual model tokens than
+                // in UTF-8 bytes. The compactor must honor the tokenizer, not /3.
+                let is_old = request["messages"][1]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with("older ");
+                Json(json!({"input_tokens":if is_old {1000} else {100}}))
+            },
+        ),
+    );
+    let (endpoint, server) = serve(router).await;
+    let data = Temp::new();
+    let manager = AgentManager::new(&data.0).unwrap();
+    let session = start(&manager, &"x".repeat(6000));
+    assert!(manager
+        .prepare_context(&session.id, 1024, None, "run")
+        .is_err());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let target = AgentTarget::internal(endpoint, "test".into(), 1024);
+    let (_tx, mut cancel) = watch::channel(false);
+    let current = manager
+        .prepare_context_for_target(&session.id, &target, &client, None, "run", &mut cancel)
+        .await
+        .unwrap();
+    assert_eq!(current.context_start, 0);
+    manager
+        .update(&session.id, |s| {
+            s.messages[0].content = "older ".repeat(1000);
+            s.messages
+                .push(AgentMessage::text("assistant", "old answer".into()));
+            s.messages
+                .push(AgentMessage::text("user", "current request".into()));
+        })
+        .unwrap();
+    let compacted = manager
+        .prepare_context_for_target(&session.id, &target, &client, None, "run", &mut cancel)
+        .await
+        .unwrap();
+    assert_eq!(compacted.context_start, 2);
+    assert_eq!(compacted.messages.len(), 3);
+    assert!(!compacted.context_summary.is_empty());
+    server.abort();
+}
+#[tokio::test]
+async fn interrupted_stream_accounts_known_partial_usage_and_marks_total_incomplete() {
+    use axum::body::Body;
+    let router=Router::new().route("/v1/chat/completions",post(||async {
+        let first=format!("data: {}\n\n",json!({"choices":[{"delta":{"content":"Partial response"}}],"usage":{"prompt_tokens":42,"completion_tokens":2}}));
+        let stream=futures_util::stream::once(async move {Ok::<_,std::io::Error>(first)}).chain(futures_util::stream::pending());
+        ([("content-type","text/event-stream")],Body::from_stream(stream))
+    }));
+    let (endpoint, server) = serve(router).await;
+    let data = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = start(&manager, "Continue");
+    let (tx, rx) = watch::channel(false);
+    let worker = manager.clone();
+    let id = session.id.clone();
+    let run = tokio::spawn(async move {
+        worker
+            .run(
+                None,
+                &id,
+                "run",
+                AgentTarget::internal(endpoint, "test".into(), 4096),
+                rx,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if manager
+                .get(&session.id)
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .content
+                == "Partial response"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tx.send(true).unwrap();
+    assert_eq!(run.await.unwrap().unwrap_err(), "Cancelled");
+    let saved = manager.get(&session.id).unwrap();
+    assert_eq!(saved.usage.requests, 1);
+    assert_eq!(saved.usage.prompt_tokens, 42);
+    assert_eq!(saved.usage.completion_tokens, 2);
+    assert_eq!(saved.usage.unreported_requests, 1);
+    assert_eq!(saved.usage.reported_requests, 0);
+    assert!(!saved.usage.last_usage_reported);
+    assert!(!saved.usage.last_request_completed);
+    assert_eq!(
+        AgentManager::new(&data.0)
+            .unwrap()
+            .get(&session.id)
+            .unwrap()
+            .usage
+            .requests,
+        1
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn provider_errors_redact_credentials_and_account_the_unreported_attempt() {
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                "Authorization Bearer private-credential was rejected",
+            )
+        }),
+    );
+    let (endpoint, server) = serve(router).await;
+    let data = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = start(&manager, "Hello");
+    let mut target = AgentTarget::internal(endpoint, "model".into(), 0);
+    target.external_model_id = Some("external".into());
+    target.headers.insert(
+        "authorization",
+        "Bearer private-credential".parse().unwrap(),
+    );
+    let (_tx, rx) = watch::channel(false);
+    let error = manager
+        .run(None, &session.id, "run", target, rx)
+        .await
+        .unwrap_err();
+    assert!(error.contains("400"));
+    assert!(!error.contains("private-credential"));
+    let usage = manager.get(&session.id).unwrap().usage;
+    assert_eq!(usage.requests, 1);
+    assert_eq!(usage.unreported_requests, 1);
+    assert_eq!(usage.prompt_tokens, 0);
+    assert!(!usage.last_usage_reported);
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "Starts an isolated runtime and executes safe fixture file tools; set LLAMA_DECK_AGENT_SMOKE_RUNTIME and LLAMA_DECK_AGENT_SMOKE_MODEL to a tool-capable existing model"]
+async fn real_runtime_structured_file_tool_loop_and_exact_tokens() {
+    let runtime = std::env::var_os("LLAMA_DECK_AGENT_SMOKE_RUNTIME")
+        .expect("Set LLAMA_DECK_AGENT_SMOKE_RUNTIME");
+    let model =
+        std::env::var_os("LLAMA_DECK_AGENT_SMOKE_MODEL").expect("Set LLAMA_DECK_AGENT_SMOKE_MODEL");
+    let data = Temp::new();
+    let project = Temp::new();
+    std::fs::write(project.0.join("fixture.txt"), "DECK_TOOL_FIXTURE_638").unwrap();
+    let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = reservation.local_addr().unwrap().port();
+    drop(reservation);
+    let layers = std::env::var("LLAMA_DECK_AGENT_SMOKE_GPU_LAYERS").unwrap_or_else(|_| "0".into());
+    let log = std::fs::File::create(data.0.join("runtime.log")).unwrap();
+    let mut child = tokio::process::Command::new(runtime)
+        .arg("-m")
+        .arg(model)
+        .args([
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--ctx-size",
+            "8192",
+            "--n-gpu-layers",
+            &layers,
+            "--parallel",
+            "1",
+            "--alias",
+            "agent-tool-smoke",
+            "--jinja",
+            "--no-skip-chat-parsing",
+            "--flash-attn",
+            "on",
+            "--no-ui",
+            "--offline",
+            "--no-mmproj",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let endpoint = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(180), async {
+        loop {
+            if client
+                .get(format!("{endpoint}/health"))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                break;
+            }
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "{}",
+                std::fs::read_to_string(data.0.join("runtime.log")).unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = manager
+        .create(
+            project.0.to_string_lossy().into_owned(),
+            "agent-tool-smoke".into(),
+        )
+        .unwrap();
+    manager
+        .configure(
+            &session.id,
+            "agent-tool-smoke".into(),
+            AgentConfig {
+                reasoning_effort: Some("low".into()),
+                max_steps: 8,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    manager.update(&session.id,|s|s.messages.push(AgentMessage::text("user","Use read_file to read fixture.txt, then use write_file to copy its entire content verbatim into copied.txt in the same project. Do not use shell. After the write succeeds, reply DONE.".into()))).unwrap();
+    let (_tx, rx) = watch::channel(false);
+    tokio::time::timeout(
+        Duration::from_secs(180),
+        manager.run(
+            None,
+            &session.id,
+            "tool-smoke",
+            AgentTarget::internal(endpoint.clone(), "agent-tool-smoke".into(), 8192),
+            rx,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project.0.join("copied.txt")).unwrap(),
+        "DECK_TOOL_FIXTURE_638"
+    );
+    let saved = manager.get(&session.id).unwrap();
+    assert!(saved
+        .messages
+        .iter()
+        .any(|m| m.tool_name.as_deref() == Some("read_file")));
+    assert!(saved
+        .messages
+        .iter()
+        .any(|m| m.tool_name.as_deref() == Some("write_file")));
+    assert!(saved.usage.requests >= 3);
+    assert_eq!(saved.usage.reported_requests, saved.usage.requests);
+    assert_eq!(saved.usage.unreported_requests, 0);
+    assert!(saved.usage.prompt_tokens > 0);
+    assert!(saved.usage.last_usage_reported);
+    let target = AgentTarget::internal(endpoint, "agent-tool-smoke".into(), 8192);
+    let estimate = manager
+        .estimate_for_target(&session.id, Some(&target))
+        .await
+        .unwrap();
+    assert!(estimate.exact, "{}", estimate.method);
+    assert!(estimate.tool_tokens > 0);
+    assert!(estimate.request_tokens > estimate.total_overhead_tokens);
+    println!("Structured file loop: {} model requests; {} reported input / {} output tokens; exact next-request context {} tokens (agent overhead {}).",saved.usage.requests,saved.usage.prompt_tokens,saved.usage.completion_tokens,estimate.request_tokens,estimate.total_overhead_tokens);
+    child.kill().await.unwrap();
+}
