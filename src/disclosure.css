@@ -1,0 +1,107 @@
+.disclosure {
+  --disclosure-inset: 14px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface-inset);
+  box-shadow: inset 0 1px 0 #ffffff03;
+}
+.disclosure-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 11px var(--disclosure-inset);
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #bfbfbf;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-align: left;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background-color 180ms var(--ease-out),
+    color 180ms var(--ease-out);
+}
+.disclosure-trigger:hover {
+  color: var(--text);
+  background: #ffffff05;
+}
+.disclosure-trigger:active {
+  background: #ffffff09;
+}
+.disclosure-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.disclosure-label {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.disclosure-label > svg,
+.disclosure-chevron {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+.disclosure-chevron {
+  color: var(--muted);
+  transform: rotate(0deg);
+  transition: transform 240ms var(--ease-out), color 180ms var(--ease-out);
+}
+.disclosure[data-expanded="true"] > .disclosure-trigger > .disclosure-chevron {
+  transform: rotate(90deg);
+}
+.disclosure-region {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  opacity: 0;
+  transition: grid-template-rows 260ms var(--ease-out), opacity 180ms ease,
+    visibility 0s 260ms;
+}
+.disclosure[data-expanded="true"] > .disclosure-region {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  opacity: 1;
+  transition: grid-template-rows 260ms var(--ease-out), opacity 220ms ease,
+    visibility 0s;
+}
+.disclosure-clip {
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 0 0 12px 12px;
+}
+.disclosure-content {
+  min-width: 0;
+  padding: 2px var(--disclosure-inset) var(--disclosure-inset);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.75;
+}
+.disclosure-content > :first-child {
+  margin-top: 0;
+}
+.disclosure-content > :last-child {
+  margin-bottom: 0;
+}
+.disclosure-content > p + p {
+  margin-top: 10px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .disclosure-trigger,
+  .disclosure-chevron,
+  .disclosure-region,
+  .disclosure[data-expanded="true"] > .disclosure-region {
+    transition: none;
+  }
+}

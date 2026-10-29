@@ -16,6 +16,7 @@ import {
   downloadAvailability,
 } from "./lib/discovery";
 import { Icon } from "./icons";
+import { Disclosure } from "./Disclosure";
 import {
   Badge,
   Button,
@@ -940,15 +941,14 @@ export function Discover({
                           )}
                         </div>
                       )}
-                      <details className="fit-explanation">
-                        <summary>Calculation and limitations</summary>
+                      <Disclosure className="fit-explanation" summary="Calculation and limitations">
                         <p>{selectedFit.reason}</p>
                         <p>
                           Memory fit does not establish architecture support or
                           generation speed. llama.cpp checks runtime
                           compatibility when the file is loaded.
                         </p>
-                      </details>
+                      </Disclosure>
                     </>
                   )}
                 </section>

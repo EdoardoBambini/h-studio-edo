@@ -132,7 +132,6 @@ pub async fn agent_send(
     let owner = state.inner().clone();
     let alias = session.profile_alias.clone();
     let config = session.config.clone();
-    let has_project = !session.project_directory.is_empty();
     // Header reads and validation stay outside the UI thread. Request targets
     // cannot be supplied by a model or arbitrary webview input.
     let (settings, profile, context) = tauri::async_runtime::spawn_blocking(move || {
@@ -140,8 +139,8 @@ pub async fn agent_send(
         let profile = settings.effective_profiles().into_iter().find(|p| p.enabled && p.api_alias == alias).ok_or("Enable this API profile in Model library first")?;
         let metadata = crate::gguf::read(std::path::Path::new(&profile.model_path)).ok();
         validate_reasoning(&config, metadata.as_ref())?;
-        if ((has_project && (config.project_files || config.edit_files || config.shell)) || config.internet || config.skills) && metadata.as_ref().is_some_and(|m| m.capabilities.tool_calls == Some(false)) {
-            return Err("This model's template declares no tool support. Turn off tools or choose another profile.".into());
+        if metadata.as_ref().is_some_and(|m| m.capabilities.tool_calls == Some(false)) {
+            return Err("This model's template declares no tool support. Choose a profile with tool support for the agent.".into());
         }
         let context = library::profile_context_size(&profile, settings.context_size, metadata.as_ref().and_then(|m| m.context_length)).unwrap_or(0);
         Ok::<(settings::Settings, settings::ModelProfile, u32), String>((settings, profile, context))

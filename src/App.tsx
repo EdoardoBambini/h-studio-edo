@@ -739,8 +739,8 @@ export default function App() {
       <main className="main">
         <header className="topbar" data-tauri-drag-region>
           <div className="section-controls" data-tauri-drag-region>
-            <Tooltip content="Back"><button className="icon-button" aria-label="Back" disabled={historyIndex === 0} onClick={() => navigate(pageHistory[historyIndex - 1], historyIndex - 1)}><span aria-hidden="true">←</span></button></Tooltip>
-            <Tooltip content="Forward"><button className="icon-button" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><span aria-hidden="true">→</span></button></Tooltip>
+            <Tooltip content="Back"><button className="icon-button" aria-label="Back" disabled={historyIndex === 0} onClick={() => navigate(pageHistory[historyIndex - 1], historyIndex - 1)}><Icon name="arrowLeft" /></button></Tooltip>
+            <Tooltip content="Forward"><button className="icon-button" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><Icon name="arrowRight" /></button></Tooltip>
             {page === "agent" && (
               <Tooltip content={agentSidebarOpen ? "Hide conversations" : "Show conversations"}>
                 <button className="icon-button section-sidebar-toggle"

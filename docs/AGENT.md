@@ -18,41 +18,53 @@ The composer contains model, project, permissions, tools and attachments. User
 messages appear on the right; assistant responses use the conversation column.
 The topbar toggles the conversation sidebar. A model can be changed or a project
 added, replaced or removed in the same idle chat without clearing its transcript
-or unsent text. Changing a project updates subsequent file-tool scope; earlier
-messages remain history, not permission to access the previous project.
+or unsent text. Changing a project updates the working folder and the scope for edits without
+approval. Earlier messages do not grant permission to change a previous project.
 
-Each session can enable:
+File reading, file editing, terminal and internet tools are always available,
+including chats without a selected project. Skills remain optional. File tools
+accept absolute paths; relative paths use the selected project or the account's
+home folder. Reads and edits are bounded, existing-file writes require exact
+expected content, and cancellation terminates command descendants.
 
-- **Read project:** list, search and read bounded text from the selected folder.
-- **Edit files:** write or replace exact text with overwrite protection.
-- **Terminal:** execute a command with a bounded timeout and
-  captured output. Cancellation also terminates command descendants.
-- **Internet:** search the web, fetch public HTTPS pages and search Wikipedia.
-  General search uses Exa's
-  anonymous hosted MCP endpoint, or an optional user-supplied SearXNG HTTPS server
-  with JSON search enabled.
-- **Skills:** advertise a small index and load a relevant skill's body only when
-  the model calls `load_skill`.
+Internet tools search the web and fetch public HTTPS pages. Search uses Exa's
+anonymous hosted MCP endpoint, or an optional SearXNG HTTPS server with JSON
+search enabled. The public-page network restrictions and output limits apply in
+both permission modes.
 
-Editing, terminal, internet and skills start off. Project file tools are scoped
-to the selected directory, reject traversal and symlinks, and exclude common
-credential files and generated folders. The terminal is **not a security
-sandbox**: commands run as the signed-in user and can access that user's
-files and network.
+## Permissions
 
-New chats and older saved chats without a permission mode default to **Ask for approval**: writes, edits, commands
-and outbound internet requests wait for approval of their exact payload. Choose
-**Full access** in the composer and confirm once to run enabled tools without
-these prompts in that chat. Tools that are off remain off; paths, time/output
-limits, overwrite checks and cancellation still apply. This does not elevate the
-app's OS privileges or install a service. Changing mode requires an idle turn.
-Review the exact payload in Ask mode. Denial becomes a tool result; it is not a
-success. A tool-step limit stops unbounded agent loops.
+New chats and older chats without a permission mode use **Ask for approval**:
 
-Native tool calling depends on the model's chat template. A known template
-without tools can still chat with tools disabled. Unknown support is not
-invented. The app's detected effort levels appear in the session's reasoning
-selector; otherwise it uses the profile/model default.
+- File reads, directory listings and text searches use the account's OS access
+  without asking for approval.
+- File writes and edits inside the selected project run without approval.
+  Changes outside the project, or any change without a project, ask for approval.
+  Resolved paths determine the scope, including symlink targets.
+- Project terminal commands can run without approval only inside an enforced
+  sandbox with project-only writes and no network. Broader execution requires
+  approval of the exact command. If the OS sandbox is unavailable, commands ask
+  for approval rather than running unrestricted automatically.
+- Every internet query or page request asks for approval.
+
+**Full access** runs file, terminal and internet tools without those approval
+prompts, including outside the project. OS permissions, output/time limits,
+concurrent-edit protection and cancellation still apply. This mode does not
+request administrator rights or install a service. Changing mode requires an
+idle turn. Denied approval becomes a tool result, not a successful operation.
+
+The project shell sandbox uses macOS Seatbelt (`sandbox-exec`) or Linux
+Landlock with a syscall filter (kernel Landlock ABI 3 or later). Windows currently asks for approval of commands
+in Ask mode because there is no bundled equivalent write-confinement mechanism.
+Missing or unusable sandbox support on macOS/Linux uses the same approval
+fallback. Linux confines writes with Landlock and blocks network/IPC access and
+filesystem metadata operations that the kernel cannot scope to a project. A
+command needing those operations must request broader execution with approval. Shell commands needing access outside the sandbox can request
+`outsideProject: true`; this never bypasses Ask-mode approval.
+
+Native tool calling depends on the model's chat template. The app's detected
+reasoning effort levels appear in the model selector when available; otherwise
+it uses the profile/model default.
 
 ## Skills
 
@@ -66,18 +78,18 @@ not bypass the session's file, network or command approval rules.
 
 ## Prompt weight and context
 
-The core instruction is deliberately short. Tool schemas are included only when
-their features are enabled and applicable. Project content and entire skill
-manuals are not injected at session creation. Completed-turn reasoning remains
+The core instruction is deliberately short. Core tool schemas are always
+included; enabling Skills adds its schema and index. Project content and entire
+skill manuals are not injected at session creation. Completed-turn reasoning remains
 visible in history but is omitted from subsequent user turns; reasoning needed
 by an unfinished tool loop is retained.
 
 The Tools panel estimates the added core instructions, tool definitions and skill
-index, including a cost next to each feature and the cost of loading each skill.
+index, including the incremental cost of Skills and the cost of loading each skill.
 These are estimates derived from the actual serialized UTF-8 payload (bytes / 3,
 rounded up), **not the model tokenizer**. Chat-template formatting and model
-tokenization vary. Disabling features updates the request and its estimate; it
-does not erase messages or tool results already in the conversation. Text
+tokenization vary. Disabling Skills updates the request and its estimate; it does not erase
+messages or tool results already in the conversation. Text
 attachments explicitly become user-message content and contribute to context.
 
 The runner's actual `usage` is shown separately after inference: the latest
@@ -94,12 +106,12 @@ no fabricated automatic budget.
 Web search works without an account or API key using the
 [official Exa MCP service](https://exa.ai/mcp). Anonymous requests have public
 rate limits; the app reports quota and provider failures instead of fabricating
-results. Ask mode requires approval of the query; Full access authorizes enabled
-internet tools for that chat. This uses a hosted search
+results. Ask mode requires approval of the query; Full access authorizes
+internet requests for that chat. This uses a hosted search
 provider, while inference stays on your runner. It receives the shown query and
 your public IP, not the full conversation. Review queries for private information;
 the app does not automatically attach project files. Search highlights
-keep returned context small; page reading is a separate approved operation.
+keep returned context small; page reading is a separate request that also asks for approval in Ask mode.
 
 To use your own search provider, enter a SearXNG HTTPS address in Tools; many
 public instances disable JSON requests. Clear the address to return to Exa.

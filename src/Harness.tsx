@@ -41,6 +41,7 @@ import {
 } from "./ui";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { ContextUsage } from "./ContextUsage";
+import { Disclosure } from "./Disclosure";
 import "./harness.css";
 
 const errorText = (error: unknown) =>
@@ -48,31 +49,6 @@ const errorText = (error: unknown) =>
 // Keep unsent session drafts when moving to another page in the desktop app.
 const SESSION_DRAFTS = new Map<string, string>();
 const FEATURES = [
-  {
-    key: "projectFiles",
-    label: "Read project",
-    detail: "List, search and read files inside the selected folder.",
-    icon: "folder",
-  },
-  {
-    key: "editFiles",
-    label: "Edit files",
-    detail: "Write and edit files in the project.",
-    icon: "file",
-  },
-  {
-    key: "shell",
-    label: "Terminal",
-    detail: "Run commands with your account’s permissions, outside a sandbox.",
-    icon: "terminal",
-  },
-  {
-    key: "internet",
-    label: "Internet",
-    detail:
-      "Search the web and read public HTTPS pages. Approve each query or page request.",
-    icon: "globe",
-  },
   {
     key: "skills",
     label: "Skills",
@@ -576,8 +552,8 @@ export function Harness({
                             <h2>What would you like to work on?</h2>
                             <p>
                               {session.projectDirectory
-                                ? "The selected project stays on this computer. Enable tools to let the agent work with it."
-                                : "Choose a model below. Add a project when you need to work with files."}
+                                ? "Ask a question or describe a task for this project."
+                                : "Ask a question or describe a task. Add a project to set the working folder."}
                             </p>
                             <div className="agent-suggestions">
                               {[
@@ -597,13 +573,17 @@ export function Harness({
                           </div>
                         )}
                         {session.contextSummary && (
-                          <details className="agent-compaction">
-                            <summary>
-                              <Icon name="layers" />
-                              Earlier context compacted
-                            </summary>
+                          <Disclosure
+                            className="agent-compaction"
+                            summary={
+                              <>
+                                <Icon name="layers" />
+                                Earlier context compacted
+                              </>
+                            }
+                          >
                             <pre>{session.contextSummary}</pre>
-                          </details>
+                          </Disclosure>
                         )}
                         {session.messages.map((item, index) => (
                           <Message
@@ -744,16 +724,7 @@ export function Harness({
                           >
                             Tools
                             <span className="agent-enabled-count">
-                              {FEATURES.filter(
-                                (feature) =>
-                                  session.config[feature.key] &&
-                                  (![
-                                    "projectFiles",
-                                    "editFiles",
-                                    "shell",
-                                  ].includes(feature.key) ||
-                                    session.projectDirectory)
-                              ).length || ""}
+                              {estimate?.tools.length || ""}
                             </span>
                           </Button>
                         </div>
@@ -923,8 +894,8 @@ export function Harness({
                           Tool results and skills loaded later add their own
                           tokens.{" "}
                           {session.config.permissionMode === "fullAccess"
-                            ? "Full access is enabled: active tools run without asking."
-                            : "Edits, commands and internet requests ask for approval."}
+                            ? "Full access: files, commands and internet requests run without approval."
+                            : "Reads, project edits and sandboxed commands run directly. Other changes, unrestricted commands and internet requests ask for approval."}
                         </p>
                         <Field
                           label="System prompt"
@@ -987,60 +958,35 @@ export function Harness({
                             </div>
                           )}
                         </Field>
-                        {FEATURES.map((feature) => {
-                          const needsProject =
-                            ["projectFiles", "editFiles", "shell"].includes(
-                              feature.key
-                            ) && !session.projectDirectory;
-                          return (
-                            <div className="agent-feature" key={feature.key}>
-                              <div>
-                                <div className="agent-feature-name">
-                                  <Icon name={feature.icon} />
-                                  <strong>{feature.label}</strong>
-                                  <span>
-                                    ≈
-                                    {number(
-                                      estimate?.featureTokens?.[feature.key]
-                                    )}{" "}
-                                    tok
-                                  </span>
-                                </div>
-                                <p>
-                                  {feature.key === "editFiles" &&
-                                  session.config.permissionMode === "fullAccess"
-                                    ? "Write and edit files inside the selected project without asking."
-                                    : feature.key === "shell" &&
-                                      session.config.permissionMode ===
-                                        "fullAccess"
-                                    ? "Run commands without asking, with your account’s permissions and outside a sandbox."
-                                    : feature.key === "internet" &&
-                                      session.config.permissionMode ===
-                                        "fullAccess"
-                                    ? "Send search queries and read public HTTPS pages without asking."
-                                    : feature.detail}
-                                </p>
+                        {FEATURES.map((feature) => (
+                          <div className="agent-feature" key={feature.key}>
+                            <div>
+                              <div className="agent-feature-name">
+                                <Icon name={feature.icon} />
+                                <strong>{feature.label}</strong>
+                                <span>
+                                  ≈
+                                  {number(
+                                    estimate?.featureTokens?.[feature.key]
+                                  )}{" "}
+                                  tok
+                                </span>
                               </div>
-                              <Switch
-                                label={feature.label}
-                                checked={
-                                  session.config[feature.key] && !needsProject
-                                }
-                                disabled={busy || isWorking || needsProject}
-                                disabledReason={
-                                  needsProject
-                                    ? "Add a project from the composer first."
-                                    : "Stop this turn before changing its tools."
-                                }
-                                onChange={() =>
-                                  configure({
-                                    [feature.key]: !session.config[feature.key],
-                                  })
-                                }
-                              />
+                              <p>{feature.detail}</p>
                             </div>
-                          );
-                        })}
+                            <Switch
+                              label={feature.label}
+                              checked={session.config[feature.key]}
+                              disabled={busy || isWorking}
+                              disabledReason="Stop this turn before changing its tools."
+                              onChange={() =>
+                                configure({
+                                  [feature.key]: !session.config[feature.key],
+                                })
+                              }
+                            />
+                          </div>
+                        ))}
                         <div className="agent-token-breakdown">
                           <div>
                             <span>Core instructions</span>
@@ -1063,49 +1009,47 @@ export function Harness({
                             </strong>
                           </div>
                         </div>
-                        {session.config.internet && (
-                          <details className="agent-tool-settings">
-                            <summary>Web search provider</summary>
-                            <p className="agent-small">
-                              Searches use Exa without an API key, subject to
-                              its public limits. Each query is sent to the
-                              provider
-                              {session.config.permissionMode === "fullAccess"
-                                ? "when a tool runs."
-                                : "only after your approval."}{" "}
-                              You can use a SearXNG server with JSON search
-                              enabled instead.
-                            </p>
-                            <Field
-                              label="SearXNG HTTPS address (optional)"
-                              help="Leave empty to use Exa."
-                            >
-                              <input
-                                className="text-input"
-                                type="url"
-                                placeholder="https://search.example.net"
-                                value={searchUrl}
-                                disabled={isWorking || busy}
-                                onChange={(event) =>
-                                  setSearchUrl(event.target.value)
-                                }
-                              />
-                            </Field>
-                            <Button
-                              small
-                              disabled={
-                                busy ||
-                                isWorking ||
-                                searchUrl === session.config.searxngUrl
+                        <Disclosure
+                          className="agent-tool-settings"
+                          summary="Web search provider"
+                        >
+                          <p className="agent-small">
+                            Searches use Exa without an API key, subject to its
+                            public limits. Each query is sent to the provider
+                            {session.config.permissionMode === "fullAccess"
+                              ? "when a tool runs."
+                              : "only after your approval."}{" "}
+                            You can use a SearXNG server with JSON search
+                            enabled instead.
+                          </p>
+                          <Field
+                            label="SearXNG HTTPS address (optional)"
+                            help="Leave empty to use Exa."
+                          >
+                            <input
+                              className="text-input"
+                              type="url"
+                              aria-label="SearXNG HTTPS address (optional)"
+                              placeholder="https://search.example.net"
+                              value={searchUrl}
+                              disabled={isWorking || busy}
+                              onChange={(event) =>
+                                setSearchUrl(event.target.value)
                               }
-                              onClick={() =>
-                                configure({ searxngUrl: searchUrl })
-                              }
-                            >
-                              Apply search provider
-                            </Button>
-                          </details>
-                        )}
+                            />
+                          </Field>
+                          <Button
+                            small
+                            disabled={
+                              busy ||
+                              isWorking ||
+                              searchUrl === session.config.searxngUrl
+                            }
+                            onClick={() => configure({ searxngUrl: searchUrl })}
+                          >
+                            Apply search provider
+                          </Button>
+                        </Disclosure>
                         {session.config.skills && (
                           <div className="agent-skills">
                             <div className="agent-tools-title">
@@ -1213,7 +1157,7 @@ export function Harness({
       {projectOpen && session && (
         <Modal
           title={session.projectDirectory ? "Change project" : "Add a project"}
-          description="Choose the folder for this chat’s file tools."
+          description="Choose the working folder for this chat."
           onClose={() => {
             if (!busy) setProjectOpen(false);
           }}
@@ -1238,7 +1182,7 @@ export function Harness({
               <input
                 className="text-input"
                 value={project}
-                placeholder="No project · chat only"
+                placeholder="No project selected"
                 readOnly
               />
               <Button
@@ -1264,7 +1208,9 @@ export function Harness({
             </div>
           </Field>
           <p className="form-help">
-            Configure file and terminal access in Tools.
+            In Ask for approval mode, edits inside this folder and sandboxed
+            project commands can run without asking. Changes outside it need
+            approval.
           </p>
         </Modal>
       )}
@@ -1272,7 +1218,7 @@ export function Harness({
         <Modal
           className="permission-dialog"
           title="Enable full access?"
-          description="Run enabled tools without approval in this chat."
+          description="Run file, terminal and internet tools without approval in this chat."
           onClose={() => {
             if (!busy) setFullAccessConfirm(false);
           }}
@@ -1299,9 +1245,8 @@ export function Harness({
           }
         >
           <p>
-            File tools stay within the selected project. Terminal commands run
-            with your account’s permissions, outside a sandbox. Internet tools
-            can send queries and access public pages.
+            The agent can read and change files across this computer, execute
+            commands and access the internet with your account’s OS permissions.
           </p>
           {error && <Notice tone="warning">{error}</Notice>}
         </Modal>
@@ -1338,17 +1283,32 @@ export function Harness({
   );
 }
 
-function ApprovalContent({ approval }: { approval: AgentApproval }) {
+export function ApprovalContent({ approval }: { approval: AgentApproval }) {
   const args =
     approval.arguments && typeof approval.arguments === "object"
       ? (approval.arguments as Record<string, unknown>)
       : {};
-  if (typeof args.command === "string") return <pre>{args.command}</pre>;
+  if (typeof args.command === "string")
+    return (
+      <div className="agent-change-preview">
+        {typeof args.workingDirectory === "string" && (
+          <>
+            <span>Working directory</span>
+            <strong>{args.workingDirectory}</strong>
+          </>
+        )}
+        <pre>{args.command}</pre>
+      </div>
+    );
   if (typeof args.path === "string" && typeof args.content === "string")
     return (
       <div className="agent-change-preview">
         <strong>{args.path}</strong>
-        <span>New file content</span>
+        <span>
+          {typeof args.expectedContent === "string"
+            ? "Updated file content"
+            : "New file content"}
+        </span>
         <pre>{args.content}</pre>
       </div>
     );
@@ -1382,36 +1342,37 @@ function Message({
 }) {
   if (message.role === "tool")
     return (
-      <details className="agent-tool-result">
-        <summary>
-          <Icon name="terminal" />
-          <span>{humanTool(message.toolName || "Tool result")}</span>
-          <span className="agent-result-hint">Show result</span>
-          <Icon name="chevronDown" />
-        </summary>
+      <Disclosure
+        className="agent-tool-result"
+        summary={
+          <>
+            <Icon name="terminal" />
+            <span>{humanTool(message.toolName || "Tool result")}</span>
+          </>
+        }
+      >
         <pre>{message.content}</pre>
-      </details>
+      </Disclosure>
     );
   return (
     <article className={`agent-message ${message.role}`}>
       {message.reasoning && (
-        <details
+        <Disclosure
           className="agent-reasoning"
+          summary="Reasoning"
           open={streaming && !message.content}
         >
-          <summary>Reasoning</summary>
           <div>{message.reasoning}</div>
-        </details>
+        </Disclosure>
       )}
       {message.content && <Markdown text={message.content} onCopy={onCopy} />}
       {message.toolCalls?.map((tool) => (
         <div className="agent-tool-call" key={tool.id}>
           <Icon name="bolt" />
           <span>{humanTool(tool.name)}</span>
-          <details>
-            <summary>Arguments</summary>
+          <Disclosure summary="Arguments">
             <pre>{tool.arguments}</pre>
-          </details>
+          </Disclosure>
         </div>
       ))}
       {!streaming && message.content && (

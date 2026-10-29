@@ -92,20 +92,6 @@
 }
 .fit-explanation {
   margin-top: 16px;
-  padding: 12px;
-  background: var(--surface-inset);
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  color: #aaa;
-  font-size: 11px;
-  line-height: 1.7;
-}
-.fit-explanation summary {
-  color: #d0d0d0;
-  cursor: pointer;
-}
-.fit-explanation p {
-  margin-top: 9px;
 }
 .memory-estimate {
   margin-top: 18px;
@@ -209,8 +195,6 @@
   margin-top: 8px;
 }
 .memory-estimate .fit-explanation {
-  padding: 0;
-  border: 0;
   margin-top: 14px;
 }
 .memory-estimate .notice {

@@ -63,25 +63,15 @@
 }
 .connection-details {
   margin: 20px 0;
-  padding-top: 15px;
-  border-top: 1px solid var(--line);
-}
-.connection-details > summary {
-  cursor: pointer;
-  color: #c6c6c6;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 4px 0;
-}
-.connection-details > summary:focus-visible {
-  outline: 2px solid var(--accent, #c8c8c8);
-  outline-offset: 4px;
 }
 .connection-details .code-wrap {
   margin-top: 14px;
 }
-.connection-details > .form-help {
+.connection-details .disclosure-content > .form-help {
   margin-top: 14px;
+}
+.connection-details .disclosure-content > .form-help:first-child {
+  margin-top: 0;
 }
 .catalog-id-row {
   display: flex;

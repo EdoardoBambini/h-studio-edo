@@ -11,7 +11,7 @@ import {
 } from "./agent";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Markdown } from "../Harness";
+import { ApprovalContent, Markdown } from "../Harness";
 
 describe("integrated agent controls", () => {
   it("keeps approval waits active so cancellation remains available", () => {
@@ -66,6 +66,25 @@ describe("integrated agent controls", () => {
       "project"
     );
     expect(sessionLabel({ projectDirectory: "" })).toBe("No project");
+  });
+  it("shows the working directory as well as the exact command being approved", () => {
+    const html = renderToStaticMarkup(
+      createElement(ApprovalContent, {
+        approval: {
+          id: "outside-project",
+          toolName: "shell",
+          arguments: {
+            command: "printf '<changed>' > ../result.txt",
+            workingDirectory: "/home/user/project",
+          },
+          explanation: "This command needs broader access.",
+        },
+      })
+    );
+    expect(html).toContain("Working directory");
+    expect(html).toContain("/home/user/project");
+    expect(html).toContain("&lt;changed&gt;");
+    expect(html).toContain("../result.txt");
   });
 });
 

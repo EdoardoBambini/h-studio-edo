@@ -116,12 +116,19 @@ export function CapturedScrollbars() {
     const pendingRoots = new Set<Element>([document.body]);
     let sequence = 0;
     const hosts = new Map<HTMLElement, string>();
+    const disclosureRegions = new Set<HTMLElement>();
     const generatedIds = new Set<HTMLElement>();
     const resize = new ResizeObserver(() => schedule());
 
     function update() {
       frame = 0;
       if (disposed) return;
+      for (const region of disclosureRegions) {
+        if (!region.isConnected) {
+          resize.unobserve(region);
+          disclosureRegions.delete(region);
+        }
+      }
       for (const [host] of hosts) {
         if (!host.isConnected) {
           resize.unobserve(host);
@@ -145,6 +152,12 @@ export function CapturedScrollbars() {
             host.closest(".captured-scrollbar-layer, [data-native-scrollbar]")
           )
             continue;
+          // The scroll host can keep its intrinsic height while its animated
+          // disclosure clips it. Observe that clip as well to keep tracks aligned.
+          if (host.matches(".disclosure-region") && !disclosureRegions.has(host)) {
+            disclosureRegions.add(host);
+            resize.observe(host);
+          }
           const style = getComputedStyle(host);
           const scrollable = /(auto|scroll)/.test(
             `${style.overflowX} ${style.overflowY}`
@@ -306,7 +319,9 @@ export function CapturedScrollbars() {
       characterData: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["class", "style", "open"],
+      attributeFilter: [
+        "class", "style", "open", "inert", "aria-hidden", "data-expanded",
+      ],
     });
     document.addEventListener("scroll", geometry, true);
     document.addEventListener("load", geometry, true);

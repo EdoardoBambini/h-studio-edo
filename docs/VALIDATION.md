@@ -1,5 +1,50 @@
 # Validation
 
+## Shared disclosures and agent permissions, 29 October 2026
+
+All expandable sections use one Disclosure component, including download memory
+calculations, reasoning, tool output and connection instructions. It provides
+SVG chevrons, consistent padding, animated height/opacity/rotation, keyboard
+activation, inert closed content and reduced-motion support. Captured scrollbars
+observe the animated clipping regions and remove tracks when content closes.
+Back/Forward navigation uses SVG icons instead of platform-dependent text glyphs.
+
+File, terminal and web tools are always available, including without a project.
+Legacy saved opt-outs normalize to enabled. Ask mode permits OS-wide reads and
+project writes, confirms external/no-project changes and each web tool call,
+and permits automatic project commands only with native write/network
+confinement. Full access skips app approvals. Canonical file destinations are
+shown and rechecked after approval; skill resources keep their separate scope.
+
+Native command confinement uses macOS Seatbelt and Linux Landlock ABI >= 3 plus
+seccomp. Linux needs no Bubblewrap installation, user namespaces or administrative
+setup. The initial Bubblewrap approach was removed because it required
+namespace access that AppArmor can restrict. If confinement is unavailable
+(including the current Windows implementation), Ask-mode commands require
+approval; there is no automatic unrestricted retry. Linux filesystem metadata
+operations that Landlock cannot scope are denied in the sandbox and need an
+explicit broader command request. Full access keeps OS permissions and existing
+bounded tool/output/concurrent-edit safeguards.
+
+Verified: 89 frontend tests, TypeScript/production build, 127 macOS and 123 Linux
+Rust tests, and all-target Clippy on both. Native sandbox tests were required
+with REQUIRE_PROJECT_SANDBOX=1, so unavailable sandboxes could not silently skip
+checks. Real commands cover project writes/global reads, external/symlink and
+hardlink escapes, internet/loopback/Unix sockets, host process signals, metadata
+changes and quoted project names; Linux also rejects process-group detachment.
+Backend regressions cover no-project reads, scoped writes, approved/denied
+external writes, repeated web approvals, Full access, legacy migration,
+cancellation and changed symlink targets. Windows native execution was not run.
+Deliberately detached macOS descendants remain constrained by inherited Seatbelt,
+although process-group cleanup does not provide a universal process supervisor.
+
+Browser fixtures exercise actual Discover/Connect/Agent screens at 980px, smooth
+intermediate expansion heights, arrow rotation, keyboard controls, hidden tab
+stops, streamed reasoning, reduced motion, scrollbar clipping, always-available
+search configuration, removal of capability switches and saved permission mode.
+The normal Linux app, services, models and tunnels were not changed. A recompiled
+desktop-process restart is required. No release was created.
+
 ## Per-chat system prompt, 29 October 2026
 
 Tools & instructions now includes a saved system prompt for the current chat.

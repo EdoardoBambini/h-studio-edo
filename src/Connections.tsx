@@ -21,6 +21,7 @@ import {
   type NetworkRoute,
 } from "./lib/connections";
 import { Icon } from "./icons";
+import { Disclosure } from "./Disclosure";
 import {
   Badge,
   Button,
@@ -444,8 +445,7 @@ export function Connections({
                             VPN. Enter the address assigned to the runner by
                             your VPN. The connection uses HTTPS and an API key.
                           </p>
-                          <details className="connection-details">
-                            <summary>Set up a private VPN</summary>
+                          <Disclosure className="connection-details" summary="Set up a private VPN">
                             <p className="form-help">
                               <a
                                 href="https://tailscale.com/kb/1017/install"
@@ -475,7 +475,7 @@ export function Connections({
                               use a VPN DNS name, add it in Advanced connection
                               options so the certificate covers it.
                             </p>
-                          </details>
+                          </Disclosure>
                         </>
                       ) : (
                         <>
@@ -762,8 +762,7 @@ export function Connections({
                         />
                       </div>
                     </div>
-                    <details className="connection-details">
-                      <summary>Ports and optional key file</summary>
+                    <Disclosure className="connection-details" summary="Ports and optional key file">
                       <div className="connection-form-grid connection-actions">
                         <div className="form-field">
                           <label htmlFor="ssh-local-port">
@@ -818,7 +817,7 @@ export function Connections({
                           </p>
                         </div>
                       </div>
-                    </details>
+                    </Disclosure>
                   </Step>
                   <Step
                     n={2}
@@ -1012,10 +1011,7 @@ export function Connections({
                         </a>
                       </p>
                       {network && (
-                        <details className="connection-details">
-                          <summary>
-                            Advanced · use an environment variable instead
-                          </summary>
+                        <Disclosure className="connection-details" summary="Advanced · use an environment variable instead">
                           <p className="form-help">
                             Start the client with{" "}
                             <code>LLAMA_DECK_API_KEY</code> set. This
@@ -1023,7 +1019,7 @@ export function Connections({
                             of a saved provider credential.
                           </p>
                           <Code text={config.opencode} onCopy={onCopy} />
-                        </details>
+                        </Disclosure>
                       )}
                     </>
                   )}
@@ -1346,8 +1342,7 @@ function TrustGuide({
   onCopy: (value: string) => void;
 }) {
   return (
-    <details className="connection-details">
-      <summary>Client certificate setup</summary>
+    <Disclosure className="connection-details" summary="Client certificate setup">
       <div
         className="tabs connection-client-tabs"
         aria-label="Client operating system"
@@ -1411,7 +1406,7 @@ function TrustGuide({
         A client that uses another TLS runtime may require its own CA setting. A
         publicly trusted custom certificate avoids private-CA setup.
       </p>
-    </details>
+    </Disclosure>
   );
 }
 function CopyField({
@@ -1461,10 +1456,9 @@ function Config({
   title: string;
 }) {
   return (
-    <details className="connection-details">
-      <summary>{title}</summary>
+    <Disclosure className="connection-details" summary={title}>
       <Code text={text} onCopy={onCopy} />
-    </details>
+    </Disclosure>
   );
 }
 function Code({
@@ -1749,8 +1743,7 @@ function AdvancedConnections({
             </p>
           </div>
         </div>
-        <details className="connection-details">
-          <summary>Custom TLS certificate</summary>
+        <Disclosure className="connection-details" summary="Custom TLS certificate">
           <p className="form-help">
             Leave both paths empty to use the managed CA and automatically
             covered LAN addresses. A custom certificate must cover the address
@@ -1781,9 +1774,8 @@ function AdvancedConnections({
               onChange={(event) => update("privateKeyPath", event.target.value)}
             />
           </div>
-        </details>
-        <details className="connection-details">
-          <summary>Local API port</summary>
+        </Disclosure>
+        <Disclosure className="connection-details" summary="Local API port">
           <div className="form-field connection-actions">
             <label htmlFor="local-api-port">Loopback inference port</label>
             <ControlHint
@@ -1811,7 +1803,7 @@ function AdvancedConnections({
                 : "Update existing local clients and SSH tunnels if you change it."}
             </p>
           </div>
-        </details>
+        </Disclosure>
       </div>
     </Modal>
   );

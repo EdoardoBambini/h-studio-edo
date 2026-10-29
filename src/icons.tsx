@@ -15,6 +15,7 @@ export type IconName =
   | "chevronDown"
   | "arrow"
   | "arrowUp"
+  | "arrowLeft"
   | "arrowRight"
   | "refresh"
   | "play"
@@ -106,6 +107,7 @@ const paths: Record<IconName, React.ReactNode> = {
       <path d="M4 12h16m-6-6 6 6-6 6" />
     </>
   ),
+  arrowLeft: <path d="M20 12H4m6-6-6 6 6 6" />,
   refresh: (
     <>
       <path d="M20 8a8 8 0 0 0-14-2L3 9m0-6v6h6m-5 7a8 8 0 0 0 14 2l3-3m0 6v-6h-6" />

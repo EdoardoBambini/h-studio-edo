@@ -1978,16 +1978,6 @@ select {
   font-size: 10px;
   color: #999999;
 }
-.advanced-settings {
-  margin: 4px 0 18px;
-}
-.advanced-settings summary {
-  font-size: 11px;
-  color: #bbbbbb;
-  cursor: pointer;
-  padding: 9px 0;
-}
-
 @media (max-width: 610px) {
   .section-lock {
     padding: 14px;
