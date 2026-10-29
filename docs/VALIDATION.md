@@ -1,5 +1,39 @@
 # Validation
 
+## Secure connections and integrated agent, 29 October 2026
+
+This iteration removes the plaintext LAN inference listener, uses each model's
+maximum declared context as the new default policy, adds the desktop-owned agent
+and replaces purple interface accents with neutrals. Existing explicit context
+allocations are preserved.
+
+Verified locally on Apple Silicon:
+
+- 63 frontend tests, TypeScript checks and production frontend build.
+- 99 Rust library tests; opt-in network/runtime tests are separate. Clippy on all
+  targets with warnings denied and formatting checks passed.
+- Actual bundled-runtime CPU inference for router/headless control, HTTPS
+  trust/authentication/streaming, idle model release and the integrated agent.
+- Real public HTTPS page fetch and live Wikipedia API search using the agent
+  network client, including its normal DNS validation and TLS verification.
+- Mock HTTP streaming through the complete agent tool loop, approval before a
+  write, matching tool results in the next request, and cancellation before any
+  approved effect. Tests cover project/skill path guards, public-address checks,
+  bounded shell output, killed descendants and safe shutdown draining.
+- Browser fixtures using explicit mocked IPC at 1440, 1100 and 980px, including
+  a 680px-high window: feature changes update estimates, new sessions use their
+  selected project, and Stop cancels pending approval. The composer stays visible;
+  chat and tool drawers scroll independently. Native app-frame Connections checks
+  at 1400, 980 and 900px show no horizontal overflow, including long commands.
+- Real frontend preview has no console errors. Tooltips/dropdowns stay inside
+  the viewport, accent controls are neutral, and generated client code contains
+  no credentials or insecure remote URL.
+
+The browser/IPC fixtures do not claim native OS shell or permission dialogs were
+exercised there. Native cross-platform source CI must pass separately before
+claiming Windows/Linux validation for the new agent. No workstation services,
+user models, tunnels or existing client configurations were changed by these tests.
+
 ## Optional startup service, 27 October 2026
 
 The desktop now runs inference as the current user without installing a system

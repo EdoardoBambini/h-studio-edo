@@ -8,7 +8,6 @@ import type {
   ScannedModel,
   ModelProfile,
   RemoteAccessStatus,
-  LanAccessStatus,
   RemoteHealthCheck,
   SystemServiceStatus,
 } from "./lib/types";
@@ -39,6 +38,8 @@ import { Sessions } from "./Sessions";
 import { Discover } from "./Discover";
 import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerControls } from "./RunnerControls";
+import { Harness } from "./Harness";
+import { resolveModelContext, contextLabel, declaredModelContext } from "./lib/modelContext";
 import {
   bootStartupBlockedReason,
   DESKTOP_STARTUP_FIELDS as STARTUP_FIELDS,
@@ -49,6 +50,7 @@ import { serviceRemovalAllowsDesktopRunner } from "./lib/serviceRemoval";
 import "./styles.css";
 type Page =
   | "overview"
+  | "agent"
   | "library"
   | "discover"
   | "sessions"
@@ -56,6 +58,7 @@ type Page =
   | "settings";
 type Toast = { id: number; text: string; error: boolean };
 const NAV: { id: Page; label: string; icon: IconName }[] = [
+  { id: "agent", label: "Agent", icon: "message" },
   { id: "overview", label: "Overview", icon: "grid" },
   { id: "library", label: "Model library", icon: "folder" },
   { id: "discover", label: "Discover", icon: "compass" },
@@ -111,12 +114,11 @@ export default function App() {
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(
     null,
   );
-  const [lanStatus, setLanStatus] = useState<LanAccessStatus | null>(null);
   const automaticHealthSignatures = useRef<
-    Partial<Record<"https" | "lan", string>>
+    Partial<Record<"https", string>>
   >({});
   const [accessHealth, setAccessHealth] = useState<
-    Partial<Record<"https" | "lan", RemoteHealthCheck>>
+    Partial<Record<"https", RemoteHealthCheck>>
   >({});
   const [serviceStatus, setServiceStatus] =
     useState<SystemServiceStatus | null>(null);
@@ -173,9 +175,6 @@ export default function App() {
           if (request === serviceStatusRequest.current)
             setServiceStatusChecking(false);
         }),
-      api.getLanAccess().then((value) => {
-        if (request === serviceStatusRequest.current) setLanStatus(value);
-      }),
     ]);
   }, [native]);
   const adoptSettings = (
@@ -449,10 +448,6 @@ export default function App() {
           JSON.stringify(saved.remoteAccess)
         )
           delete next.https;
-        if (
-          JSON.stringify(previous.lanAccess) !== JSON.stringify(saved.lanAccess)
-        )
-          delete next.lan;
         return next;
       });
       if (destination && pendingNavigationRef.current === destination) {
@@ -597,11 +592,11 @@ export default function App() {
       "Model deleted.",
     );
   };
-  const checkAccess = (transport: "https" | "lan") =>
+  const checkAccess = (transport: "https") =>
     void action(
-      transport === "https" ? "healthHttps" : "healthLan",
+      "healthHttps",
       async () => {
-        const key = transport === "https" ? "remoteAccess" : "lanAccess";
+        const key = "remoteAccess";
         const signature = JSON.stringify(settingsRef.current[key]);
         const epoch = healthEpoch.current;
         const result = await api.checkRemoteAccess(transport);
@@ -627,18 +622,12 @@ export default function App() {
         live: remoteStatus?.running,
         config: settings.remoteAccess,
       },
-      {
-        transport: "lan" as const,
-        enabled: settings.lanAccess.enabled && settingsDraft.lanAccess.enabled,
-        live: lanStatus?.running,
-        config: settings.lanAccess,
-      },
     ];
     for (const endpoint of endpoints) {
       if (!endpoint.enabled || !endpoint.live) continue;
       if (
         pending.current.has(
-          endpoint.transport === "https" ? "healthHttps" : "healthLan",
+          "healthHttps",
         )
       )
         continue;
@@ -653,13 +642,9 @@ export default function App() {
     page,
     running,
     settings.remoteAccess,
-    settings.lanAccess,
     settingsDraft.remoteAccess.enabled,
-    settingsDraft.lanAccess.enabled,
     remoteStatus?.running,
-    lanStatus?.running,
     busy.healthHttps,
-    busy.healthLan,
     busy.runner,
   ]);
   const updateRemote = <K extends keyof Settings["remoteAccess"]>(
@@ -672,9 +657,8 @@ export default function App() {
     }));
   const profileForActive = profiles.find((p) => p.apiAlias === activeModel?.id);
   const context =
-    activeModel?.contextSize ??
-    profileForActive?.contextSize ??
-    settings.contextSize;
+    declaredModelContext(activeModel?.contextSize) ??
+    (profileForActive ? resolveModelContext(profileForActive, settings.contextSize, library.find((model) => model.path === profileForActive.modelPath)) : null);
   const runnerState = !native ? "Browser preview" : runner?.state || "Checking";
   const filtered = library.filter((m) =>
     (m.name + " " + m.path).toLowerCase().includes(filter.toLowerCase()),
@@ -1352,9 +1336,7 @@ export default function App() {
                                   </div>
                                 </td>
                                 <td>
-                                  {number(
-                                    profile.contextSize ?? settings.contextSize,
-                                  )}
+                                  {contextLabel(resolveModelContext(profile, settings.contextSize, library.find((model) => model.path === profile.modelPath)))}
                                 </td>
                                 <td>
                                   {profile.draft
@@ -1446,6 +1428,11 @@ export default function App() {
               onRefresh={refresh}
             />
           )}
+          {page === "agent" && (
+            <Harness native={native} settings={settings} library={library} running={running}
+              onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Runner started.")}
+              runnerBusy={!!busy.runner || transitioning} onOpenLibrary={() => navigate("library")} onNotify={notify} />
+          )}
           {page === "sessions" && (
             <Sessions
               snapshot={snapshot}
@@ -1460,9 +1447,11 @@ export default function App() {
               library={library}
               settings={settings}
               remoteStatus={remoteStatus}
-              lanStatus={lanStatus}
               hostname={snapshot?.system.hostname}
               onCopy={(text) => void copy(text)}
+              onCheckAccess={() => checkAccess("https")}
+              checkingAccess={!!busy.healthHttps}
+              onExportCa={() => void action("export-ca", async () => { await api.exportRemoteCa(); })}
               onOpenSettings={() => navigate("settings")}
               onOpenLibrary={() => navigate("library")}
             />
@@ -1746,7 +1735,7 @@ export default function App() {
                         </Field>
                         <Field
                           label="Default context"
-                          help="Profiles can override this allocation."
+                          help="Model maximum uses each model’s declared context. Larger contexts require more memory and may not fit this computer. Profiles can set a smaller allocation."
                         >
                           <Select
                             id="default-context"
@@ -1758,6 +1747,7 @@ export default function App() {
                               }))
                             }
                           >
+                            <option value={0}>Model maximum</option>
                             {CONTEXT_PRESETS.map((n) => (
                               <option key={n} value={n}>
                                 {n.toLocaleString()} tokens
@@ -1887,144 +1877,6 @@ export default function App() {
                     </Field>
                   </div>
                 </Panel>
-                <div id="lan-access">
-                  <LockedSection
-                    locked={transitioning || !!busy.service}
-                    title="Runner state is changing"
-                    reason="Wait for the runner or boot startup update to finish."
-                  >
-                    <Panel
-                      title="LAN access"
-                      icon="plug"
-                      action={
-                        <Badge
-                          tone={lanStatus?.running ? "success" : "neutral"}
-                        >
-                          {lanStatus?.running ? "Running" : "Stopped"}
-                        </Badge>
-                      }
-                    >
-                      <Setting
-                        title="Enable LAN inference"
-                        description="Allow clients on your trusted local network to connect over HTTP with a Bearer API key."
-                      >
-                        <Switch
-                          label="Enable LAN inference"
-                          checked={settingsDraft.lanAccess.enabled}
-                          disabled={!native || !!busy.settings}
-                          disabledReason={
-                            !native ? nativeReason : "Settings are being saved."
-                          }
-                          onChange={() =>
-                            setSettingsDraft((value) => ({
-                              ...value,
-                              lanAccess: {
-                                ...value.lanAccess,
-                                enabled: !value.lanAccess.enabled,
-                              },
-                            }))
-                          }
-                        />
-                      </Setting>
-                      <LockedSection
-                        locked={!settingsDraft.lanAccess.enabled}
-                        title="LAN access is off"
-                        reason="Enable LAN inference to configure its endpoint."
-                      >
-                        <div className="panel-body network-settings-body">
-                          <Notice tone="warning">
-                            HTTP sends requests and the API key without
-                            encryption. Use this only on a trusted LAN; use
-                            HTTPS or an SSH tunnel across untrusted networks.
-                          </Notice>
-                          <div className="two-col-fields">
-                            <Field
-                              label="LAN hostname"
-                              help="Optional LAN IP or hostname advertised to clients. Empty uses a detected local address."
-                            >
-                              <input
-                                id="lan-hostname"
-                                className="text-input"
-                                placeholder="192.168.1.42"
-                                value={settingsDraft.lanAccess.advertisedHost}
-                                onChange={(event) =>
-                                  setSettingsDraft((value) => ({
-                                    ...value,
-                                    lanAccess: {
-                                      ...value.lanAccess,
-                                      advertisedHost: event.target.value,
-                                    },
-                                  }))
-                                }
-                              />
-                            </Field>
-                            <Field label="LAN port">
-                              <input
-                                id="lan-port"
-                                type="number"
-                                min={1024}
-                                max={65535}
-                                className="text-input"
-                                value={settingsDraft.lanAccess.port}
-                                onChange={(event) =>
-                                  setSettingsDraft((value) => ({
-                                    ...value,
-                                    lanAccess: {
-                                      ...value.lanAccess,
-                                      port: Number(event.target.value),
-                                    },
-                                  }))
-                                }
-                              />
-                            </Field>
-                            <Field
-                              label="LAN bind address"
-                              help="0.0.0.0 listens on all IPv4 interfaces."
-                            >
-                              <input
-                                id="lan-bind-address"
-                                className="text-input"
-                                value={settingsDraft.lanAccess.bindAddress}
-                                onChange={(event) =>
-                                  setSettingsDraft((value) => ({
-                                    ...value,
-                                    lanAccess: {
-                                      ...value.lanAccess,
-                                      bindAddress: event.target.value,
-                                    },
-                                  }))
-                                }
-                              />
-                            </Field>
-                          </div>
-                          <p className="form-help">
-                            LAN and HTTPS use the same API key. Only inference
-                            endpoints are exposed; desktop administration stays
-                            on loopback.
-                          </p>
-                          {lanStatus?.error && (
-                            <Notice tone="warning">{lanStatus.error}</Notice>
-                          )}
-                        </div>
-                      </LockedSection>
-                    </Panel>
-                  </LockedSection>
-                </div>
-                {settingsDraft.lanAccess.enabled &&
-                  settings.lanAccess.enabled &&
-                  running && (
-                    <AccessHealthPanel
-                      transport="lan"
-                      health={accessHealth.lan}
-                      endpoint={lanStatus?.url}
-                      busy={!!busy.healthLan}
-                      disabled={
-                        JSON.stringify(settingsDraft.lanAccess) !==
-                        JSON.stringify(settings.lanAccess)
-                      }
-                      onCheck={() => checkAccess("lan")}
-                    />
-                  )}
                 <div id="remote-access">
                   <LockedSection
                     locked={transitioning || !!busy.service}
@@ -2032,7 +1884,7 @@ export default function App() {
                     reason="Wait for the runner or boot startup update to finish before changing network access."
                   >
                     <Panel
-                      title="Remote HTTPS access"
+                      title="Secure access from another computer"
                       icon="globe"
                       action={
                         <Badge
@@ -2043,11 +1895,11 @@ export default function App() {
                       }
                     >
                       <Setting
-                        title="Enable remote inference"
-                        description="Serve inference over HTTPS with a Bearer API key. Administrative routes remain on loopback."
+                        title="Allow secure connections"
+                        description="Use HTTPS and an API key on your home network or over a private VPN. Local connections on this computer always remain available."
                       >
                         <Switch
-                          label="Enable remote inference"
+                          label="Allow secure connections"
                           checked={settingsDraft.remoteAccess.enabled}
                           onChange={() =>
                             updateRemote(
@@ -2064,13 +1916,13 @@ export default function App() {
                       <LockedSection
                         locked={!settingsDraft.remoteAccess.enabled}
                         title="HTTPS access is off"
-                        reason="Enable remote inference to configure HTTPS access."
+                        reason="Allow secure connections to configure HTTPS access."
                       >
                         <div className="panel-body network-settings-body">
                           <div className="two-col-fields">
                             <Field
-                              label="Advertised hostname"
-                              help="Reachable hostname or IP address, included in the TLS certificate."
+                              label="Address clients will use"
+                              help="The server’s LAN IP, private VPN address or DNS name. It must match the address entered in the client."
                             >
                               <input
                                 id="advertised-hostname"
@@ -2078,7 +1930,7 @@ export default function App() {
                                 value={
                                   settingsDraft.remoteAccess.advertisedHost
                                 }
-                                placeholder="models.example.com or LAN IP"
+                                placeholder="192.168.1.42 or host.example.net"
                                 onChange={(e) =>
                                   updateRemote("advertisedHost", e.target.value)
                                 }
@@ -2156,9 +2008,9 @@ export default function App() {
                             </div>
                           </details>
                           <p className="form-help">
-                            Outside the LAN, use a reachable public address with
-                            TCP port forwarding, or a VPN. Llama Deck does not
-                            create a relay or change router configuration.
+                            Use Connections for the client setup guide and certificate trust steps.
+                            For access away from home, a private VPN avoids opening a public router port.
+                            HTTPS remains required over the VPN.
                           </p>
                           {settings.remoteAccess.enabled &&
                             !remoteStatus?.running &&
@@ -2223,13 +2075,10 @@ export default function App() {
                   )}
                 <LockedSection
                   locked={
-                    !(
-                      settingsDraft.remoteAccess.enabled ||
-                      settingsDraft.lanAccess.enabled
-                    ) || !(remoteStatus?.configured || lanStatus?.configured)
+                    !settingsDraft.remoteAccess.enabled || !remoteStatus?.configured
                   }
                   title="Remote credentials are unavailable"
-                  reason="Enable LAN or HTTPS access, save your settings and start the runner to generate credentials."
+                  reason="Allow secure connections, save your settings and start the runner to generate credentials."
                   action={
                     <Button
                       onClick={() =>
@@ -2258,7 +2107,7 @@ export default function App() {
                         <Button
                           disabled={
                             !native ||
-                            !(remoteStatus?.configured || lanStatus?.configured)
+                            !remoteStatus?.configured
                           }
                           disabledReason={
                             !native
@@ -2278,7 +2127,7 @@ export default function App() {
                           icon="copy"
                           disabled={
                             !native ||
-                            !(remoteStatus?.configured || lanStatus?.configured)
+                            !remoteStatus?.configured
                           }
                           disabledReason={
                             !native
@@ -2298,7 +2147,7 @@ export default function App() {
                           variant="danger"
                           disabled={
                             !native ||
-                            !(remoteStatus?.configured || lanStatus?.configured)
+                            !remoteStatus?.configured
                           }
                           disabledReason={
                             !native
@@ -2345,6 +2194,7 @@ export default function App() {
                                 "Not generated"}
                             </div>
                           </Field>
+                          <Button icon="download" disabled={!remoteStatus?.caCertificate} disabledReason="Start secure access to generate the certificate." onClick={() => void action("export-ca", async () => { await api.exportRemoteCa(); })}>Save CA certificate</Button>
                           <Button
                             icon="copy"
                             disabled={!remoteStatus?.caCertificate}
@@ -2358,8 +2208,7 @@ export default function App() {
                         </div>
                       </LockedSection>
                       <p className="form-help">
-                        LAN uses HTTP and needs no certificate. For HTTPS, trust
-                        the exported CA on each client, or use a publicly
+                        Trust the exported CA on each client, or use a publicly
                         trusted custom certificate. Compare the fingerprint over
                         a trusted channel.
                       </p>
@@ -2679,7 +2528,7 @@ function AccessHealthPanel({
   disabled,
   onCheck,
 }: {
-  transport: "https" | "lan";
+  transport: "https";
   health?: RemoteHealthCheck;
   endpoint?: string | null;
   busy: boolean;
@@ -2700,7 +2549,7 @@ function AccessHealthPanel({
     !!health && !health.error && checks.every(([, value]) => value !== false);
   return (
     <Panel
-      title={`${transport === "https" ? "HTTPS" : "LAN"} connection health`}
+      title="HTTPS connection health"
       icon="activity"
       action={
         <Button

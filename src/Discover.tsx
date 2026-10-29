@@ -24,6 +24,7 @@ import {
   Notice,
   PageHeading,
   Panel,
+  Select,
   Tooltip,
   bytes,
   transferRate,
@@ -767,16 +768,18 @@ export function Discover({
                     </div>
                     <label className="estimate-context">
                       Context tokens
-                      <input
-                        type="number"
-                        min={1}
-                        max={2097152}
-                        step={256}
-                        value={estimateContext || ""}
+                      <Select
+                        id="estimate-context"
+                        value={estimateContext}
                         onChange={(event) =>
                           setEstimateContext(Number(event.target.value))
                         }
-                      />
+                      >
+                        <option value={0}>Model maximum</option>
+                        {[...new Set([4096, 8192, 16384, 32768, 65536, 131072, ...(estimateContext > 0 ? [estimateContext] : [])])].sort((a, b) => a - b).map((tokens) => (
+                          <option key={tokens} value={tokens}>{number(tokens)} tokens</option>
+                        ))}
+                      </Select>
                     </label>
                   </div>
                   {!selected.isAuxiliary && !selected.unsupportedReason && (
@@ -849,7 +852,7 @@ export function Discover({
                           <dt>
                             KV cache{" "}
                             <small>
-                              {number(estimateContext)} tokens · f16
+                              {selectedFit.contextTokens === null ? "Model maximum unknown" : `${number(selectedFit.contextTokens)} tokens`} · f16
                             </small>
                           </dt>
                           <dd>

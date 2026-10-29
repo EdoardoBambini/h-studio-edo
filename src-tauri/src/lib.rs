@@ -1,3 +1,5 @@
+mod agent;
+mod agent_commands;
 mod downloads;
 mod gguf;
 mod library;
@@ -482,7 +484,7 @@ impl CoreState {
                                     let state = m["status"]["value"].as_str().unwrap_or("unknown");
                                     let profiles = settings.effective_profiles();
                                     let profile = profiles.iter().find(|p| p.api_alias == id);
-                                    models.push(json!({"id":id,"name":profile.map(|p|p.name.as_str()).filter(|n|!n.is_empty()).unwrap_or(id),"path":m["path"],"state":state,"contextSize":m["meta"]["n_ctx"].as_u64().unwrap_or(profile.and_then(|p|p.context_size).unwrap_or(settings.context_size) as u64),"sizeBytes":m["meta"]["size"]}));
+                                    models.push(json!({"id":id,"name":profile.map(|p|p.name.as_str()).filter(|n|!n.is_empty()).unwrap_or(id),"path":m["path"],"state":state,"contextSize":m["meta"]["n_ctx"].as_u64().filter(|value| *value > 0).or_else(|| { let path = profile.map(|p| p.model_path.as_str())?; let context = self.library.lock().ok()?.iter().find(|model| model.path == path).and_then(|model| model.context_length); profile.and_then(|p| library::profile_context_size(p, settings.context_size, context)).map(u64::from) }),"sizeBytes":m["meta"]["size"]}));
                                 }
                             }
                         }
@@ -522,8 +524,9 @@ impl CoreState {
                             if let Ok(v) = r.json::<Value>().await {
                                 sleeping = v["is_sleeping"].as_bool().unwrap_or(sleeping);
                                 version = v["build_info"].clone();
-                                if let Some(actual) =
-                                    v["default_generation_settings"]["n_ctx"].as_u64()
+                                if let Some(actual) = v["default_generation_settings"]["n_ctx"]
+                                    .as_u64()
+                                    .filter(|value| *value > 0)
                                 {
                                     m["contextSize"] = json!(actual);
                                 }
@@ -705,10 +708,12 @@ fn request_app_quit(app: tauri::AppHandle) {
 }
 
 fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
+    agent_commands::cancel_all(&app);
     use std::sync::atomic::Ordering;
     tauri::async_runtime::spawn(async move {
         let _operation = state.gui_save_gate.lock().await;
         let result = async {
+            agent_commands::prepare_close(&app).await?;
             state.downloads.prepare_close().await?;
             stop_owned_runner(state.clone()).await
         }
@@ -719,6 +724,7 @@ fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
                 app.exit(0);
             }
             Err(error) => {
+                agent_commands::cancel_close(&app);
                 state.downloads.cancel_close();
                 state.gui_exit_state.store(0, Ordering::Release);
                 state.log("error", format!("Could not quit: {error}"));
@@ -728,7 +734,7 @@ fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
                 }
                 app.dialog()
                     .message(format!(
-                        "Downloads could not be saved or the runner could not be stopped. Llama Deck will stay open.\n\n{error}"
+                        "Background work could not be stopped or saved. Llama Deck will stay open.\n\n{error}"
                     ))
                     .title("Could not quit Llama Deck")
                     .kind(tauri_plugin_dialog::MessageDialogKind::Error)
@@ -1328,6 +1334,9 @@ pub fn run() {
                 }
             });
             let settings = state.settings_snapshot().map_err(std::io::Error::other)?;
+            app.manage(Arc::new(
+                agent::AgentManager::new(&state.data_dir).map_err(std::io::Error::other)?,
+            ));
             app.manage(state.clone());
             let startup_state = state.clone();
             let login = std::env::args().any(|a| a == "--autostart");
@@ -1474,7 +1483,20 @@ pub fn run() {
             rotate_remote_key,
             system_service_status,
             uninstall_runner_service,
-            install_system_service
+            install_system_service,
+            agent_commands::agent_sessions,
+            agent_commands::agent_session,
+            agent_commands::agent_create,
+            agent_commands::agent_configure,
+            agent_commands::agent_delete,
+            agent_commands::agent_estimate,
+            agent_commands::agent_skills,
+            agent_commands::agent_pending_approval,
+            agent_commands::agent_cancel,
+            agent_commands::agent_approve,
+            agent_commands::agent_send,
+            agent_commands::choose_agent_directory,
+            agent_commands::export_remote_ca
         ]);
     let app = builder
         .build(tauri::generate_context!())
@@ -1492,6 +1514,7 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
+            agent_commands::cancel_all(app);
             let _ = app.state::<CoreState>().stop_runner();
         }
         _ => {}
@@ -1513,7 +1536,8 @@ mod core_tests {
         let before = state.persist_settings(before).unwrap();
         let mut daemon_saved = before.clone();
         daemon_saved.context_size = 8192;
-        daemon_saved.lan_access.enabled = true;
+        daemon_saved.remote_access.enabled = true;
+        daemon_saved.remote_access.advertised_host = "192.168.1.42".into();
         settings::save(&root.join("settings.json"), &daemon_saved).unwrap();
         state.complete_service_removal().unwrap();
         let mut expected = daemon_saved;

@@ -1,0 +1,243 @@
+//! The integrated agent belongs to the signed-in desktop, never the boot service.
+use crate::{
+    agent::{
+        AgentApproval, AgentConfig, AgentEstimate, AgentManager, AgentSession, AgentSkill,
+        AgentTarget,
+    },
+    library, settings, CoreState,
+};
+use std::sync::Arc;
+use tauri::{Manager, State};
+
+async fn task<T: Send + 'static>(
+    manager: &Arc<AgentManager>,
+    f: impl FnOnce(Arc<AgentManager>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let manager = manager.clone();
+    tauri::async_runtime::spawn_blocking(move || f(manager))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn agent_sessions(
+    manager: State<'_, Arc<AgentManager>>,
+) -> Result<Vec<AgentSession>, String> {
+    task(&manager, |manager| manager.list()).await
+}
+#[tauri::command]
+pub async fn agent_session(
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+) -> Result<AgentSession, String> {
+    task(&manager, move |manager| manager.get(&id)).await
+}
+#[tauri::command]
+pub async fn agent_create(
+    manager: State<'_, Arc<AgentManager>>,
+    project_directory: String,
+    profile_alias: String,
+) -> Result<AgentSession, String> {
+    task(&manager, move |manager| {
+        manager.create(project_directory, profile_alias)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn agent_configure(
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+    profile_alias: String,
+    config: AgentConfig,
+) -> Result<AgentSession, String> {
+    task(&manager, move |manager| {
+        manager.configure(&id, profile_alias, config)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn agent_delete(manager: State<'_, Arc<AgentManager>>, id: String) -> Result<(), String> {
+    task(&manager, move |manager| manager.delete(&id)).await
+}
+#[tauri::command]
+pub async fn agent_estimate(
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+) -> Result<AgentEstimate, String> {
+    task(&manager, move |manager| manager.estimate(&id)).await
+}
+#[tauri::command]
+pub async fn agent_skills(
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+) -> Result<Vec<AgentSkill>, String> {
+    task(&manager, move |manager| manager.skills(&id)).await
+}
+#[tauri::command]
+pub async fn agent_pending_approval(
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+) -> Result<Option<AgentApproval>, String> {
+    manager.pending_approval(&id)
+}
+#[tauri::command]
+pub async fn agent_cancel(manager: State<'_, Arc<AgentManager>>, id: String) -> Result<(), String> {
+    manager.cancel(&id)
+}
+#[tauri::command]
+pub async fn agent_approve(
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+    approval_id: String,
+    allow: bool,
+) -> Result<(), String> {
+    manager.approve(&id, &approval_id, allow)
+}
+
+fn validate_reasoning(
+    config: &AgentConfig,
+    metadata: Option<&crate::gguf::Metadata>,
+) -> Result<(), String> {
+    if let Some(effort) = &config.reasoning_effort {
+        if !metadata
+            .and_then(|m| m.capabilities.reasoning_effort_levels.as_ref())
+            .is_some_and(|levels| levels.contains(effort))
+        {
+            return Err(
+                "This reasoning level is not declared by the model. Choose Model default.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn agent_send(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+    text: String,
+) -> Result<String, String> {
+    if state
+        .gui_exit_state
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
+    {
+        return Err("Llama Deck is preparing to quit".into());
+    }
+    let session = manager.get(&id)?;
+    let owner = state.inner().clone();
+    let alias = session.profile_alias.clone();
+    let config = session.config.clone();
+    let has_project = !session.project_directory.is_empty();
+    // Header reads and validation stay outside the UI thread. Request targets
+    // cannot be supplied by a model or arbitrary webview input.
+    let (settings, profile, context) = tauri::async_runtime::spawn_blocking(move || {
+        let settings = owner.settings_snapshot()?;
+        let profile = settings.effective_profiles().into_iter().find(|p| p.enabled && p.api_alias == alias).ok_or("Enable this API profile in Model library first")?;
+        let metadata = crate::gguf::read(std::path::Path::new(&profile.model_path)).ok();
+        validate_reasoning(&config, metadata.as_ref())?;
+        if ((has_project && (config.project_files || config.edit_files || config.shell)) || config.internet || config.skills) && metadata.as_ref().is_some_and(|m| m.capabilities.tool_calls == Some(false)) {
+            return Err("This model's template declares no tool support. Turn off tools or choose another profile.".into());
+        }
+        let context = library::profile_context_size(&profile, settings.context_size, metadata.as_ref().and_then(|m| m.context_length)).unwrap_or(0);
+        Ok::<(settings::Settings, settings::ModelProfile, u32), String>((settings, profile, context))
+    }).await.map_err(|error| error.to_string())??;
+    let endpoint = format!("http://127.0.0.1:{}", settings.api_port);
+    let response = state
+        .client
+        .get(format!("{endpoint}/health"))
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await
+        .map_err(|_| "Start the runner before sending a message")?;
+    if !response.status().is_success() {
+        return Err("The runner is not ready. Wait for startup to finish.".into());
+    }
+    manager.inner().send(
+        app,
+        id,
+        text,
+        AgentTarget {
+            endpoint,
+            profile_alias: profile.api_alias,
+            context_tokens: context,
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn choose_agent_directory(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(app
+            .dialog()
+            .file()
+            .set_title("Choose a project or skills folder")
+            .blocking_pick_folder()
+            .and_then(|path| path.into_path().ok())
+            .map(|path| path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_remote_ca(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let status = if let Some(result) =
+        crate::service::forward(&state.data_dir, "get_remote_access", serde_json::json!({})).await
+    {
+        result?
+    } else {
+        crate::remote::status(&state).await
+    };
+    let certificate = status
+        .ca_certificate
+        .ok_or("Start secure access first to generate its public certificate")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = app
+            .dialog()
+            .file()
+            .set_title("Save public trust certificate")
+            .set_file_name("llama-deck-ca.crt")
+            .add_filter("Certificate", &["crt", "pem"])
+            .blocking_save_file()
+            .and_then(|path| path.into_path().ok())
+        else {
+            return Ok(None);
+        };
+        std::fs::write(&path, certificate.as_bytes()).map_err(|error| error.to_string())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub fn cancel_all(app: &tauri::AppHandle) {
+    if let Some(manager) = app.try_state::<Arc<AgentManager>>() {
+        manager.cancel_all();
+    }
+}
+
+pub async fn prepare_close(app: &tauri::AppHandle) -> Result<(), String> {
+    let manager = app
+        .try_state::<Arc<AgentManager>>()
+        .map(|state| state.inner().clone());
+    if let Some(manager) = manager {
+        manager
+            .prepare_close(std::time::Duration::from_secs(8))
+            .await?;
+    }
+    Ok(())
+}
+
+pub fn cancel_close(app: &tauri::AppHandle) {
+    if let Some(manager) = app.try_state::<Arc<AgentManager>>() {
+        manager.cancel_close();
+    }
+}

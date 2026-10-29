@@ -186,7 +186,8 @@ impl Default for Settings {
             runner_autostart: false,
             app_autostart: false,
             start_minimized: false,
-            context_size: 32768,
+            // llama.cpp resolves zero from the model's declared training context.
+            context_size: 0,
             model_idle_timeout_seconds: 60,
             gpu_layers: "all".into(),
             device: String::new(),
@@ -255,6 +256,9 @@ pub fn load(path: &Path) -> Result<Settings, String> {
     let content = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut settings: Settings =
         serde_json::from_slice(&content).map_err(|e| format!("Settings file is invalid: {e}"))?;
+    // Older versions exposed plain HTTP on the LAN. Preserve its configuration
+    // for diagnostics, but never reopen an unencrypted listener after an update.
+    settings.lan_access.enabled = false;
     settings.normalize_profiles();
     settings.validate()?;
     Ok(settings)
@@ -282,8 +286,8 @@ fn validate(settings: &Settings) -> Result<(), String> {
     if settings.api_port < 1024 {
         return Err("Use an API port between 1024 and 65535".into());
     }
-    if !(512..=2_097_152).contains(&settings.context_size) {
-        return Err("Context must be between 512 and 2,097,152 tokens".into());
+    if settings.context_size != 0 && !(512..=2_097_152).contains(&settings.context_size) {
+        return Err("Context must be model maximum (0) or between 512 and 2,097,152 tokens".into());
     }
     if settings.gpu_layers != "all"
         && settings.gpu_layers != "auto"
@@ -333,7 +337,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
         }
         validate_model_path(&p.model_path)?;
         if let Some(context) = p.context_size {
-            if !(512..=2_097_152).contains(&context) {
+            if context != 0 && !(512..=2_097_152).contains(&context) {
                 return Err(format!(
                     "Profile {} has an invalid context size",
                     p.api_alias
@@ -435,30 +439,13 @@ fn validate(settings: &Settings) -> Result<(), String> {
         }
     }
     let lan = &settings.lan_access;
-    if lan.port < 1024
-        || (lan.enabled
-            && (lan.port == settings.api_port || (remote.enabled && lan.port == remote.port)))
-    {
+    if lan.enabled {
         return Err(
-            "LAN port must be between 1024 and 65535 and differ from private API and HTTPS ports"
-                .into(),
+            "Unencrypted LAN access is no longer supported. Use HTTPS or SSH forwarding.".into(),
         );
     }
-    if lan.bind_address.parse::<std::net::IpAddr>().is_err() {
-        return Err("LAN bind address must be an IPv4 or IPv6 address".into());
-    }
-    if !lan.advertised_host.is_empty()
-        && lan.advertised_host.parse::<std::net::IpAddr>().is_err()
-        && (lan.advertised_host.len() > 253
-            || !lan
-                .advertised_host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c)))
-    {
-        return Err(
-            "LAN advertised host must be a hostname or IP address, without a URL or path".into(),
-        );
-    }
+    // Retained only so older settings files remain readable. Inactive legacy
+    // HTTP fields must not prevent the user from configuring a secure listener.
     Ok(())
 }
 
@@ -484,6 +471,49 @@ fn validate_model_path(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_maximum_is_default_and_explicit_contexts_survive_reload() {
+        assert_eq!(Settings::default().context_size, 0);
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-context-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = root.join("settings.json");
+        let settings = Settings {
+            context_size: 32768,
+            ..Settings::default()
+        };
+        save(&config, &settings).unwrap();
+        assert_eq!(load(&config).unwrap().context_size, 32768);
+        let settings = Settings {
+            context_size: 0,
+            ..settings
+        };
+        save(&config, &settings).unwrap();
+        assert_eq!(load(&config).unwrap().context_size, 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_plain_lan_is_disabled_on_load_and_cannot_be_enabled_again() {
+        let root =
+            std::env::temp_dir().join(format!("llama-deck-legacy-lan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = root.join("settings.json");
+        let certificate = root.join("cert.pem").to_string_lossy().to_string();
+        let private_key = root.join("key.pem").to_string_lossy().to_string();
+        std::fs::write(&config, serde_json::to_vec(&serde_json::json!({
+            "lanAccess": { "enabled": true, "port": 80, "advertisedHost": "legacy host" },
+            "remoteAccess": { "advertisedHost": "secure.example", "certificatePath": certificate, "privateKeyPath": private_key }
+        })).unwrap()).unwrap();
+        let mut loaded = load(&config).unwrap();
+        assert!(!loaded.lan_access.enabled);
+        assert_eq!(loaded.lan_access.port, 80);
+        assert_eq!(loaded.remote_access.advertised_host, "secure.example");
+        assert_eq!(loaded.remote_access.private_key_path, private_key);
+        loaded.lan_access.enabled = true;
+        assert!(loaded.validate().unwrap_err().contains("Unencrypted LAN"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn rejects_invalid_runtime_configuration_before_persisting() {
         let path =

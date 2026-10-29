@@ -139,13 +139,24 @@ The frontend receives structured data and invokes a small set of Rust commands. 
 
 Public downloads contact Hugging Face only when invoked. External harnesses contact the app's inference endpoint. The design has no required account, analytics service, automatic model update or online license check. An optional catalog can become unavailable without invalidating local GGUF files or the installed app. See [offline operation](OFFLINE.md) for what must be archived to reproduce an installation.
 
-The application has no embedded chat or coding harness, terminal or project file tools. External harnesses retain their own workspaces and permission controls. Running a harness on the same Linux machine requires only its normal installation and the local provider connection.
+The optional integrated agent runs only in the signed-in desktop. It uses the local router and its enabled profiles, persists separate project sessions, streams tool calls and requires approval for writes, commands and external network requests. Its tools are not exposed by the HTTPS gateway or service IPC. External harnesses retain their own workspaces and permissions. Tool schemas and a small skill index are included only when enabled; skill bodies load on demand. Token overhead estimates and actual runner usage are distinct. See [integrated agent](AGENT.md).
 
-## LAN and HTTPS inference boundary
+## Secure inference boundary
 
-The optional gateways own separate LAN HTTP and Rustls HTTPS listeners with a
-shared CSPRNG Bearer key. LAN HTTP additionally accepts only private/loopback peers,
-rejects browser-origin requests and requires explicit opt-in. It forwards only explicit OpenAI inference routes to the private loopback engine. Admin/control routes and the private Unix socket are never forwarded. Credential material is separate from settings and excluded from snapshots and provider exports. Local CA trust and external routing are explicit setup steps; see [remote access](REMOTE_ACCESS.md).
+The private engine listens on loopback. The optional Rustls HTTPS gateway requires
+a CSPRNG Bearer key and forwards only explicit OpenAI inference routes. Plaintext
+LAN sharing has been removed: loading legacy settings disables it, attempted new
+enables are rejected, and no HTTP network listener can be created even by stale
+in-memory configuration. The compatibility LAN status method is discovery-only.
+
+Admin/control routes and the private control socket are never forwarded.
+Credential material is separate from settings and excluded from snapshots and
+provider exports. The gateway does not forward the Bearer key to the private
+engine and disables HTTP proxy-environment handling for that loopback hop.
+Certificate trust and external routing are explicit setup steps. Private VPN plus
+HTTPS is the recommended off-LAN route; SSH forwarding is an encrypted fallback.
+A server-side self-check cannot prove client trust or outside reachability.
+See [connections](CONNECTIONS.md) and [secure access](REMOTE_ACCESS.md).
 
 Filesystem scans and process transitions run on blocking workers. Brief state locks and independent frontend busy states keep navigation and unrelated operations responsive. Changing a running router's catalog requires stopping it, because llama.cpp reads its profile INI at startup. The app preserves profile configuration when a model directory is temporarily unavailable.
 
@@ -162,5 +173,11 @@ pretending unsaved changes have already reached the listener.
 Sampling defaults are read from GGUF `general.sampling.*` metadata when available.
 Unknown values are not described as model recommendations. Null profile fields
 leave native model/runtime inheritance intact; a client request overrides profile
-fallbacks. Context allocation is separate from the model's training-context limit.
+fallbacks. The default context policy is model maximum (`contextSize: 0`), resolved
+independently from each GGUF header and emitted in its router preset section.
+Explicit saved allocations remain unchanged. Unknown model maxima are delegated
+to native `ctx-size = 0` resolution and stay unknown in harness exports.
+Sampling, output budgets, reasoning effort and speculative draft counts are not
+maximized: increasing them is not a general quality or performance improvement.
+The maximum context can require substantially more memory than a short allocation.
 See [profile semantics](PROFILES.md).

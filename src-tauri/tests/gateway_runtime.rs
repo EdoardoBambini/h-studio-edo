@@ -1,7 +1,7 @@
-//! Opt-in real owned engine + authenticated LAN/TLS gateway validation.
+//! Opt-in real owned engine + authenticated TLS gateway validation.
 use llama_deck_lib::{
     remote,
-    settings::{LanAccessSettings, ModelProfile, RemoteAccessSettings, Settings},
+    settings::{ModelProfile, RemoteAccessSettings, Settings},
     CoreState,
 };
 use reqwest::StatusCode;
@@ -35,7 +35,7 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
         std::env::temp_dir().join(format!("llama-deck-gateway-smoke-{}", uuid::Uuid::new_v4()));
     let state = CoreState::new(root.clone(), resources).unwrap();
     let _owned = Owned(state.clone());
-    let reservations: Vec<_> = (0..3)
+    let reservations: Vec<_> = (0..2)
         .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
         .collect();
     let ports: Vec<_> = reservations
@@ -54,16 +54,10 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
             model_path: model.to_string_lossy().into(),
             ..Default::default()
         }],
-        lan_access: LanAccessSettings {
-            enabled: true,
-            bind_address: "127.0.0.1".into(),
-            port: ports[1],
-            advertised_host: "127.0.0.1".into(),
-        },
         remote_access: RemoteAccessSettings {
             enabled: true,
             bind_address: "127.0.0.1".into(),
-            port: ports[2],
+            port: ports[1],
             advertised_host: "127.0.0.1".into(),
             ..Default::default()
         },
@@ -91,13 +85,12 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     remote::sync(&state).await.unwrap();
-    let lan = remote::check(&state, "lan").await.unwrap();
-    assert!(
-        lan.listener_ready && lan.authentication_valid && lan.upstream_ready,
-        "{lan:?}"
-    );
-    assert_eq!(lan.external_reachability, "not-tested");
-    assert_eq!(lan.tls_trusted, None);
+    assert!(remote::check(&state, "lan")
+        .await
+        .unwrap_err()
+        .contains("Only HTTPS"));
+    let legacy = remote::lan_status(&state).await;
+    assert!(!legacy.running && !legacy.configured && legacy.url.is_none());
     let https = remote::check(&state, "https").await.unwrap();
     assert!(
         https.listener_ready && https.authentication_valid && https.upstream_ready,
@@ -106,7 +99,22 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
     assert_eq!(https.tls_trusted, Some(true));
     assert_eq!(https.advertised_host_matches, Some(true));
     assert_eq!(https.external_reachability, "not-tested");
-    let base = format!("http://127.0.0.1:{}", configuration.lan_access.port);
+    let base = format!("https://127.0.0.1:{}", configuration.remote_access.port);
+    assert!(
+        client
+            .get(format!("{base}/v1/models"))
+            .send()
+            .await
+            .is_err(),
+        "A client without the installation's CA must reject managed TLS"
+    );
+    let ca = remote::status(&state).await.ca_certificate.unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes()).unwrap())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
     let key = remote::reveal_key(&state).await.unwrap();
     assert_eq!(
         client
@@ -158,7 +166,7 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
     let snapshot = state.snapshot().await.unwrap();
     for value in [
         serde_json::to_string(&snapshot).unwrap(),
-        serde_json::to_string(&lan).unwrap(),
+        serde_json::to_string(&legacy).unwrap(),
         serde_json::to_string(&https).unwrap(),
         serde_json::to_string(&remote::lan_status(&state).await).unwrap(),
     ] {
@@ -198,7 +206,7 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
     assert!(!wrong_host.authentication_valid);
     state.stop_runner().unwrap();
     remote::sync(&state).await.unwrap();
-    let stopped = remote::check(&state, "lan").await.unwrap();
+    let stopped = remote::check(&state, "https").await.unwrap();
     assert!(!stopped.listener_ready && !stopped.upstream_ready);
     fs::remove_dir_all(root).unwrap();
 }

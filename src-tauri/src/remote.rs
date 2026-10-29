@@ -2,7 +2,7 @@
 use crate::{settings::RemoteAccessSettings, CoreState};
 use axum::{
     body::{to_bytes, Body},
-    extract::{ConnectInfo, State},
+    extract::State,
     http::{header, Method, Request, Response, StatusCode},
     routing::any,
     Router,
@@ -63,7 +63,6 @@ struct Gateway {
     backend: String,
     token: Arc<RwLock<String>>,
     client: reqwest::Client,
-    lan_only: bool,
 }
 struct Running {
     signature: String,
@@ -74,9 +73,7 @@ struct Running {
     ca_certificate: Option<String>,
 }
 static GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
-static LAN_GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
 static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-static LAN_LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static CREDENTIALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // Unit fixtures share the process-wide gateway slots. IPC tests that apply
 // settings must not shut down another fixture's live TLS listener.
@@ -84,14 +81,6 @@ static CREDENTIALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) static TEST_GATEWAY_LOCK: Mutex<()> = Mutex::const_new(());
 fn gateway() -> &'static Mutex<Option<Running>> {
     GATEWAY.get_or_init(|| Mutex::new(None))
-}
-fn lan_gateway() -> &'static Mutex<Option<Running>> {
-    LAN_GATEWAY.get_or_init(|| Mutex::new(None))
-}
-fn lan_error(value: Option<String>) {
-    if let Ok(mut stored) = LAN_LAST_ERROR.lock() {
-        *stored = value;
-    }
 }
 fn error_message(value: Option<String>) {
     if let Ok(mut stored) = LAST_ERROR.lock() {
@@ -397,145 +386,25 @@ fn network_addresses() -> Vec<String> {
     addresses.dedup();
     addresses
 }
-fn endpoint_url(scheme: &str, host: &str, port: u16) -> Option<String> {
-    if host.is_empty() {
-        return None;
-    }
-    let host = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.to_owned()
-    };
-    Some(format!("{scheme}://{host}:{port}/v1"))
-}
-pub async fn lan_status(state: &CoreState) -> LanStatus {
-    let configuration = match state.settings_snapshot() {
-        Ok(settings) => settings.lan_access,
-        Err(error) => {
-            return LanStatus {
-                running: false,
-                error: Some(error),
-                url: None,
-                configured: false,
-                addresses: vec![],
-            }
-        }
-    };
+/// Compatibility status for older clients. Plain HTTP is never served off-device.
+/// Retain address discovery so a client can offer a reachable HTTPS hostname.
+pub async fn lan_status(_state: &CoreState) -> LanStatus {
     let addresses = tokio::task::spawn_blocking(network_addresses)
         .await
         .unwrap_or_default();
-    let host = if !configuration.advertised_host.is_empty() {
-        configuration.advertised_host.clone()
-    } else if configuration.bind_address != "0.0.0.0" && configuration.bind_address != "::" {
-        configuration.bind_address.clone()
-    } else {
-        addresses.first().cloned().unwrap_or_default()
-    };
     LanStatus {
-        running: lan_gateway()
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|current| !current.task.is_finished()),
-        error: LAN_LAST_ERROR.lock().ok().and_then(|value| value.clone()),
-        url: endpoint_url("http", &host, configuration.port),
-        configured: configuration.enabled,
+        running: false,
+        error: Some(
+            "Unencrypted LAN access has been removed. Configure HTTPS access or an SSH tunnel."
+                .into(),
+        ),
+        url: None,
+        configured: false,
         addresses,
     }
 }
-async fn sync_lan(state: &CoreState) -> Result<LanStatus, String> {
-    let settings = state.settings_snapshot()?;
-    let endpoint = state.endpoint().ok();
-    let signature =
-        serde_json::to_string(&(&settings.lan_access, settings.api_port, &state.data_dir))
-            .map_err(|e| e.to_string())?;
-    let mut current = lan_gateway().lock().await;
-    let desired = settings.lan_access.enabled && endpoint.is_some();
-    if current
-        .as_ref()
-        .is_some_and(|running| running.signature == signature && !running.task.is_finished())
-        && desired
-    {
-        drop(current);
-        return Ok(lan_status(state).await);
-    }
-    if let Some(previous) = current.take() {
-        previous.handle.shutdown();
-        let mut task = previous.task;
-        if tokio::time::timeout(Duration::from_secs(3), &mut task)
-            .await
-            .is_err()
-        {
-            task.abort();
-        }
-    }
-    if !desired {
-        lan_error(None);
-        drop(current);
-        return Ok(lan_status(state).await);
-    }
-    let data_dir = state.data_dir.clone();
-    let key = tokio::task::spawn_blocking(move || secret(&data_dir, false))
-        .await
-        .map_err(|e| e.to_string())??;
-    let address = SocketAddr::new(
-        settings
-            .lan_access
-            .bind_address
-            .parse()
-            .map_err(|_| "Invalid LAN bind address")?,
-        settings.lan_access.port,
-    );
-    let listener = std::net::TcpListener::bind(address).map_err(|error| {
-        let message = format!("Cannot bind LAN inference listener: {error}");
-        lan_error(Some(message.clone()));
-        message
-    })?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| error.to_string())?;
-    let token = Arc::new(RwLock::new(key));
-    let gateway_data = Gateway {
-        backend: endpoint.unwrap(),
-        token: token.clone(),
-        client: reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| error.to_string())?,
-        lan_only: true,
-    };
-    let app = Router::new().fallback(any(proxy)).with_state(gateway_data);
-    let server = axum_server::from_tcp(listener).map_err(|error| error.to_string())?;
-    let handle = axum_server::Handle::new();
-    let task_handle = handle.clone();
-    let task = tokio::spawn(async move {
-        if let Err(error) = server
-            .handle(task_handle)
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-            .await
-        {
-            lan_error(Some(format!("LAN inference gateway stopped: {error}")));
-        }
-    });
-    *current = Some(Running {
-        signature,
-        handle,
-        task,
-        token,
-        certificate_fingerprint: None,
-        ca_certificate: None,
-    });
-    lan_error(None);
-    drop(current);
-    Ok(lan_status(state).await)
-}
 pub async fn sync(state: &CoreState) -> Result<RemoteStatus, String> {
-    // Configure both transports independently: invalid HTTPS settings must not
-    // silently prevent an explicitly enabled LAN listener, or its shutdown.
-    let https = sync_https(state).await;
-    let lan = sync_lan(state).await;
-    https.and_then(|status| lan.map(|_| status))
+    sync_https(state).await
 }
 
 fn certificate_matches(der: &[u8], host: &str) -> bool {
@@ -550,8 +419,11 @@ fn certificate_matches(der: &[u8], host: &str) -> bool {
 }
 
 pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthCheck, String> {
-    if !["https", "lan"].contains(&transport) {
-        return Err("Choose https or lan for the connection check".into());
+    if transport != "https" {
+        return Err(
+            "Only HTTPS network connections are supported. Use https for the connection check"
+                .into(),
+        );
     }
     let settings = state.settings_snapshot()?;
     let https = transport == "https";
@@ -566,25 +438,14 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
         external_reachability: "not-tested".into(),
         error: None,
     };
-    let (running, bind, port, advertised_host, ca) = if https {
-        let status = status(state).await;
-        (
-            status.running,
-            settings.remote_access.bind_address,
-            settings.remote_access.port,
-            settings.remote_access.advertised_host,
-            status.ca_certificate,
-        )
-    } else {
-        let status = lan_status(state).await;
-        (
-            status.running,
-            settings.lan_access.bind_address,
-            settings.lan_access.port,
-            settings.lan_access.advertised_host,
-            None,
-        )
-    };
+    let status = status(state).await;
+    let (running, bind, port, advertised_host, ca) = (
+        status.running,
+        settings.remote_access.bind_address,
+        settings.remote_access.port,
+        settings.remote_access.advertised_host,
+        status.ca_certificate,
+    );
     if !running {
         result.error = Some(
             "The app's listener is not running. Start its runner and enable this transport first"
@@ -783,11 +644,11 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
         backend: endpoint.unwrap(),
         token: token.clone(),
         client: reqwest::Client::builder()
+            .no_proxy()
             .connect_timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?,
-        lan_only: false,
     };
     let app = Router::new().fallback(any(proxy)).with_state(data);
     let handle = axum_server::Handle::new();
@@ -829,9 +690,6 @@ pub async fn rotate_key(state: &CoreState) -> Result<String, String> {
     if let Some(current) = gateway().lock().await.as_ref() {
         *current.token.write().await = key.clone();
     }
-    if let Some(current) = lan_gateway().lock().await.as_ref() {
-        *current.token.write().await = key.clone();
-    }
     Ok(key)
 }
 
@@ -861,17 +719,6 @@ async fn proxy(State(state): State<Gateway>, request: Request<Body>) -> Response
         return response(
             StatusCode::FORBIDDEN,
             r#"{"error":{"message":"Browser origins are not allowed","type":"access_denied"}}"#,
-        );
-    }
-    if state.lan_only
-        && !request
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .is_some_and(|peer| private_peer(peer.0.ip()))
-    {
-        return response(
-            StatusCode::FORBIDDEN,
-            r#"{"error":{"message":"This HTTP listener accepts local-network peers only","type":"access_denied"}}"#,
         );
     }
     let supplied = request
@@ -981,6 +828,38 @@ mod tests {
             assert!(!private_peer(address.parse().unwrap()), "{address}");
         }
     }
+    #[tokio::test]
+    async fn legacy_plaintext_settings_cannot_start_a_network_listener() {
+        let _isolation = TEST_GATEWAY_LOCK.lock().await;
+        let directory = std::env::temp_dir().join(format!("ld-no-http-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(directory.clone(), directory.join("resources")).unwrap();
+        // Simulate stale in-memory settings that bypass the on-disk migration.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        {
+            let mut settings = state.settings.lock().unwrap();
+            settings.lan_access.enabled = true;
+            settings.lan_access.bind_address = "127.0.0.1".into();
+            settings.lan_access.port = port;
+        }
+        sync(&state).await.unwrap();
+        let status = lan_status(&state).await;
+        assert!(!status.running && !status.configured);
+        assert!(status.url.is_none());
+        assert!(check(&state, "lan")
+            .await
+            .unwrap_err()
+            .contains("Only HTTPS"));
+        let proof =
+            std::net::TcpListener::bind(("127.0.0.1", port)).expect("legacy HTTP port was opened");
+        drop(proof);
+        drop(state);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn local_ca_survives_host_changes_and_keys_are_not_in_status() {
         let directory =
@@ -1065,7 +944,6 @@ mod tests {
             backend: format!("http://{backend_address}"),
             token: token.clone(),
             client: reqwest::Client::new(),
-            lan_only: false,
         };
         let app = Router::new().fallback(any(proxy)).with_state(data);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

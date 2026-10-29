@@ -21,15 +21,13 @@ function model(contextLength: number | null): ScannedModel {
   };
 }
 describe("new API profile allocation", () => {
-  it("starts below the app allocation when a model declares a smaller training limit", () => {
-    expect(newProfile(model(4096), 32768).contextSize).toBe(4096);
+  it("inherits the model-derived policy rather than baking a global token cap", () => {
+    expect(newProfile(model(4096)).contextSize).toBeNull();
+    expect(newProfile(model(131072)).contextSize).toBeNull();
   });
-  it("does not allocate a model’s full training limit when the app default is smaller", () => {
-    expect(newProfile(model(131072), 32768).contextSize).toBe(32768);
-  });
-  it("uses the current app allocation when no valid model limit is available", () => {
-    expect(newProfile(model(null), 16384).contextSize).toBe(16384);
-    expect(newProfile(model(256), 16384).contextSize).toBe(16384);
+  it("keeps inheritance when the declared model context is unknown or app default is custom", () => {
+    expect(newProfile(model(null), 16384).contextSize).toBeNull();
+    expect(newProfile(model(131072), 32768).contextSize).toBeNull();
   });
   it("leaves sampling and effort unset so GGUF and request defaults remain effective", () => {
     const source = model(32768);

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, DEFAULT_SETTINGS } from "./lib/bridge";
+import { api } from "./lib/bridge";
+import { contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
 import type {
   ModelDefaults,
   ModelProfile,
@@ -52,19 +53,15 @@ export function samplingProfileForSave(
 }
 export function newProfile(
   model: ScannedModel,
-  appContext = DEFAULT_SETTINGS.contextSize,
+  _appContext = 0,
 ): ModelProfile {
-  const trainingMaximum =
-    model.contextLength && model.contextLength >= 512
-      ? model.contextLength
-      : appContext;
   return {
     id: crypto.randomUUID(),
     apiAlias: model.id,
     name: model.name,
     modelPath: model.path,
     enabled: true,
-    contextSize: Math.max(512, Math.min(appContext, trainingMaximum)),
+    contextSize: null,
     reasoning: "auto",
     reasoningBudget: null,
     reasoningEffort: null,
@@ -111,7 +108,9 @@ export function ProfileEditor({
     profile.reasoningEffort != null,
   );
   const model = library.find((file) => file.path === profile.modelPath);
-  const modelMaximum = model?.contextLength;
+  const modelMaximum = declaredModelContext(model?.contextLength);
+  const effectiveContext = resolveModelContext(draft, settings.contextSize, model);
+  const inheritedContext = resolveModelContext({ contextSize: null }, settings.contextSize, model);
   const contextChoices = [
     ...new Set([
       ...CONTEXT_PRESETS,
@@ -282,7 +281,7 @@ export function ProfileEditor({
           </Field>
           <Field
             label="Context window"
-            help={`App default: ${settings.contextSize.toLocaleString()} tokens. ${modelMaximum ? `This GGUF declares a training limit of ${modelMaximum.toLocaleString()} tokens.` : "This GGUF does not declare a training context limit."}`}
+            help={modelMaximum ? `This GGUF declares a maximum of ${modelMaximum.toLocaleString()} tokens.` : "The GGUF header does not declare a usable context limit. The engine determines its allocation when the model loads."}
           >
             <Select
               id="context-window"
@@ -295,8 +294,11 @@ export function ProfileEditor({
               }
             >
               <option value="">
-                App default · {settings.contextSize.toLocaleString()} tokens
+                {settings.contextSize === 0 ? "Model maximum" : "App default"} · {inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
               </option>
+              {settings.contextSize !== 0 && (
+                <option value="0">Model maximum · {contextLabel(modelMaximum)}</option>
+              )}
               {contextChoices.map((value) => (
                 <option key={value} value={value}>
                   {value.toLocaleString()} tokens
@@ -306,7 +308,7 @@ export function ProfileEditor({
             </Select>
           </Field>
           {modelMaximum &&
-            (draft.contextSize ?? settings.contextSize) > modelMaximum && (
+            effectiveContext !== null && effectiveContext > modelMaximum && (
               <Notice tone="warning">
                 This allocation exceeds the GGUF training limit. Select a
                 smaller context unless you have verified extended-context
@@ -314,8 +316,9 @@ export function ProfileEditor({
               </Notice>
             )}
           <p className="profile-context-note">
-            Larger contexts reserve more memory. A training limit does not
-            guarantee the allocation will fit your hardware.
+            The default uses the model's full declared context. Larger contexts
+            reserve more memory; they do not improve short answers and may not
+            fit your hardware. Choose a smaller allocation if loading fails.
           </p>
           <Setting
             title="Expose through API"

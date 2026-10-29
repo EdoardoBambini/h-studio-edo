@@ -33,6 +33,16 @@ const llama: ModelMemoryMetadata = {
   hasPerLayerAttention: false,
 };
 describe("metadata-based memory guidance", () => {
+  it("estimates the full declared context for the model-maximum policy", () => {
+    const fit = modelFit(file(17), desktop, 0, "all", llama);
+    expect(fit.contextTokens).toBe(131072);
+    expect(fit.kvCacheBytes).toBe(16 * G);
+    const missing = modelFit(file(17), desktop, 0, "all", null);
+    expect(missing.contextTokens).toBeNull();
+    expect(missing.kvCacheBytes).toBeNull();
+    expect(missing.kvCacheReason).toContain("model maximum");
+    expect(modelFit(file(17), desktop, 8192, "all", llama).contextTokens).toBe(8192);
+  });
   it("keeps disk size separate from a runtime estimate when KV metadata is missing", () => {
     const fit = modelFit(file(17), desktop, 32768);
     expect(fit.diskBytes).toBe(17 * G);
@@ -165,7 +175,7 @@ describe("metadata-based memory guidance", () => {
       },
     ])
       expect(estimateKvCache(metadata, 32768).bytes).toBeNull();
-    for (const context of [NaN, -1, 0, 1.5, 2097153])
+    for (const context of [NaN, -1, 0, 1.5, 2147483648])
       expect(estimateKvCache(llama, context).bytes).toBeNull();
     expect(modelFit(file(1), null, 32768).tone).toBe("neutral");
     expect(

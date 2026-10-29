@@ -1,9 +1,13 @@
 import { describe, it, expect } from "vitest";
-import { connectionConfig } from "./connections";
+import {
+  connectionConfig,
+  secureRemoteEndpoint,
+  sshTunnelCommand,
+} from "./connections";
 import type { ModelProfile, ScannedModel } from "./types";
 const profile = (
   apiAlias: string,
-  contextSize: number | null = null,
+  contextSize: number | null = null
 ): ModelProfile => ({
   id: apiAlias,
   apiAlias,
@@ -42,12 +46,12 @@ describe("multi-model harness exports", () => {
     ]);
     expect(oc.provider["llama-deck"].models.coder.limit.context).toBe(32768);
     expect(oc.provider["llama-deck"].models["long-context"].limit.context).toBe(
-      65536,
+      65536
     );
     expect(
       pi.providers["llama-deck"].models.map(
-        (m: { contextWindow: number }) => m.contextWindow,
-      ),
+        (m: { contextWindow: number }) => m.contextWindow
+      )
     ).toEqual([32768, 65536]);
   });
   it("inherits context per profile and keeps every output budget smaller than its context", () => {
@@ -65,53 +69,96 @@ describe("multi-model harness exports", () => {
       [profile("coder")],
       32768,
       "direct",
-      "https://models.example:8443/v1",
+      "https://models.example:8443/v1"
     );
     expect(x.api).toBe("https://models.example:8443/v1");
     expect(JSON.parse(x.opencode).provider["llama-deck"].options.apiKey).toBe(
-      "{env:LLAMA_DECK_API_KEY}",
+      "{env:LLAMA_DECK_API_KEY}"
     );
     expect(JSON.parse(x.pi).providers["llama-deck"].apiKey).toBe(
-      "$LLAMA_DECK_API_KEY",
+      "$LLAMA_DECK_API_KEY"
     );
     expect(x.curlFor("coder")).toContain(
-      "Authorization: Bearer $LLAMA_DECK_API_KEY",
+      "Authorization: Bearer $LLAMA_DECK_API_KEY"
     );
   });
-  it("uses authenticated LAN inference without changing local or SSH URLs", () => {
+  it("refuses plaintext remote URLs and legacy LAN mode", () => {
+    expect(() =>
+      connectionConfig(
+        8082,
+        [profile("coder")],
+        32768,
+        "direct",
+        "http://192.168.1.42:8083/v1"
+      )
+    ).toThrow("HTTPS");
+    expect(() =>
+      connectionConfig(8082, [profile("coder")], 32768, "lan" as never)
+    ).toThrow("Unencrypted");
+    for (const value of [
+      "https://key@host.test/v1",
+      "https://host.test/api/v1",
+      "https://host.test/v1?key=secret",
+      "https://host.test/v1#secret",
+    ]) {
+      expect(() => secureRemoteEndpoint(value)).toThrow();
+    }
+    expect(secureRemoteEndpoint("https://[fd00::1]:8443/v1/")).toBe(
+      "https://[fd00::1]:8443/v1"
+    );
+  });
+  it("can use OpenCode's saved key without embedding secrets or requiring an environment variable", () => {
     const x = connectionConfig(
       8082,
       [profile("coder")],
       32768,
-      "lan",
-      null,
-      "http://192.168.1.42:8083/v1/",
+      "direct",
+      "https://models.test:8443"
     );
-    expect(x.api).toBe("http://192.168.1.42:8083/v1");
-    expect(JSON.parse(x.opencode).provider["llama-deck"].options.apiKey).toBe(
-      "{env:LLAMA_DECK_API_KEY}",
+    const stored = JSON.parse(x.opencodeStoredKey).provider["llama-deck"];
+    expect(stored.options).not.toHaveProperty("apiKey");
+    expect(stored.options.baseURL).toBe("https://models.test:8443/v1");
+    expect(Object.keys(stored.models)).toEqual(["coder"]);
+  });
+  it("binds SSH forwarding to loopback, fails on a busy port, and quotes destinations", () => {
+    expect(sshTunnelCommand(8082, "user@server.local")).toContain(
+      "-L 127.0.0.1:18082:127.0.0.1:8082"
     );
-    expect(JSON.parse(x.pi).providers["llama-deck"]).toMatchObject({
-      apiKey: "$LLAMA_DECK_API_KEY",
-      authHeader: true,
-    });
-    expect(x.curlFor("coder")).toContain(
-      "Authorization: Bearer $LLAMA_DECK_API_KEY",
+    expect(sshTunnelCommand(8082, "user@server.local")).toContain(
+      "ExitOnForwardFailure=yes"
     );
-    expect(connectionConfig(8082, [profile("coder")], 32768).api).toBe(
-      "http://127.0.0.1:8082/v1",
+    expect(sshTunnelCommand(8082, "user@server's-host")).toContain(
+      "server'\\''s-host"
     );
+    expect(() => sshTunnelCommand(8082, "-oProxyCommand=evil")).toThrow();
+    expect(() => sshTunnelCommand(8082, "user@host\nextra")).toThrow();
+  });
+  it("generates a PowerShell request with real environment syntax and managed CA, avoiding native JSON quoting", () => {
+    const x = connectionConfig(
+      8082,
+      [profile("coder")],
+      32768,
+      "direct",
+      "https://models.test:8443"
+    );
+    const command = x.curlFor("coder", "powershell", true);
+    expect(command).toContain(" | curl.exe '");
+    expect(command).toContain("$env:LLAMA_DECK_API_KEY");
+    expect(command).toContain("--cacert 'llama-deck-ca.pem'");
+    expect(command).toContain("--data-binary '@-'");
+    expect(command).not.toContain("--data-raw");
+    expect(x.curlFor("coder", "posix", true)).toContain("$LLAMA_DECK_API_KEY");
   });
   it("keeps the loopback SSH endpoint distinct from the direct endpoint", () => {
     expect(connectionConfig(11435, [profile("x")], 32768, "ssh").api).toBe(
-      "http://127.0.0.1:18082/v1",
+      "http://127.0.0.1:18082/v1"
     );
   });
   it("escapes shell JSON while preserving exact aliases and rejects duplicate aliases", () => {
     const x = connectionConfig(8082, [profile("publisher's-model")], 32768);
     expect(x.curlFor("publisher's-model")).toContain("publisher'\\''s-model");
     expect(() =>
-      connectionConfig(8082, [profile("same"), profile("same")], 32768),
+      connectionConfig(8082, [profile("same"), profile("same")], 32768)
     ).toThrow("unique");
   });
   it("reasoning flags stay per profile, with auto omitted instead of guessed", () => {
@@ -122,7 +169,7 @@ describe("multi-model harness exports", () => {
         profile("auto"),
         { ...profile("off"), reasoning: "off" },
       ],
-      32768,
+      32768
     );
     const models = JSON.parse(x.pi).providers["llama-deck"].models;
     expect(models[0].reasoning).toBe(true);
@@ -175,6 +222,20 @@ describe("GGUF-backed harness capabilities", () => {
     expect(m.limit.context).toBe(32768);
     expect(m.variants.none.reasoningEffort).toBe("none");
   });
+  it("resolves model maximum independently for each profile and omits unknown limits", () => {
+    const known = profile("qwen");
+    const unknown = profile("unknown");
+    const x = connectionConfig(8082, [known, unknown], 0, "local", null, null, [
+      model,
+    ]);
+    const oc = JSON.parse(x.opencode).provider["llama-deck"].models;
+    const pi = JSON.parse(x.pi).providers["llama-deck"].models;
+    expect(oc.qwen.limit.context).toBe(262144);
+    expect(oc.unknown).not.toHaveProperty("limit");
+    expect(pi[0].contextWindow).toBe(262144);
+    expect(pi[1]).not.toHaveProperty("contextWindow");
+    expect(pi[1]).not.toHaveProperty("maxTokens");
+  });
   it("Pi disables unmapped levels instead of fabricating aliases and includes known sampling", () => {
     const m = JSON.parse(config().pi).providers["llama-deck"].models[0];
     expect(m.thinkingLevelMap).toEqual({
@@ -198,7 +259,7 @@ describe("GGUF-backed harness capabilities", () => {
   });
   it("honors profile overrides and omits unknown capabilities", () => {
     const off = JSON.parse(
-      config({ ...profile("qwen"), reasoning: "off" }).opencode,
+      config({ ...profile("qwen"), reasoning: "off" }).opencode
     ).provider["llama-deck"].models.qwen;
     expect(off.reasoning).toBe(false);
     expect(off.reasoning_options).toBeUndefined();
@@ -215,7 +276,7 @@ describe("GGUF-backed harness capabilities", () => {
     ])
       expect(unknown).not.toHaveProperty(key);
     const invalid = JSON.parse(
-      config({ ...profile("qwen"), reasoningEffort: "high" }).opencode,
+      config({ ...profile("qwen"), reasoningEffort: "high" }).opencode
     ).provider["llama-deck"].models.qwen;
     expect(invalid.options).toBeUndefined();
   });
@@ -236,7 +297,7 @@ describe("GGUF-backed harness capabilities", () => {
     expect(oc.options).toBeUndefined();
     const pi = JSON.parse(x.pi).providers["llama-deck"].models[0];
     expect(Object.values(pi.thinkingLevelMap).every((v) => v === null)).toBe(
-      true,
+      true
     );
     expect(pi.compat.supportsReasoningEffort).toBe(false);
   });

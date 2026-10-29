@@ -1,4 +1,5 @@
 import type { HubFile, HubModel, ModelMemoryMetadata } from "./types";
+import { declaredModelContext, resolveContextSize } from "./modelContext";
 
 const GiB = 1024 ** 3;
 export interface FitHardware {
@@ -60,10 +61,10 @@ export function estimateKvCache(
   metadata: ModelMemoryMetadata | null,
   context: number,
 ): { bytes: number | null; reason: string; paddedTokens: number | null } {
-  if (!positiveInteger(context) || context > 2097152)
+  if (declaredModelContext(context) === null)
     return {
       bytes: null,
-      reason: "Choose a context between 1 and 2,097,152 tokens.",
+      reason: "A valid context allocation is needed to estimate KV memory.",
       paddedTokens: null,
     };
   const paddedTokens = Math.ceil(context / 256) * 256;
@@ -207,9 +208,10 @@ export function modelFit(
       ? metadata.tensorDataBytes
       : null;
   const weightsBytes = tensorBytes || diskBytes;
-  const contextTokens =
-    positiveInteger(contextSize) && contextSize <= 2097152 ? contextSize : null;
-  const kv = estimateKvCache(metadata, contextSize);
+  const contextTokens = resolveContextSize(contextSize, metadata?.contextLength);
+  const kv = contextSize === 0 && contextTokens === null
+    ? { bytes: null, reason: "The model maximum is not available until its GGUF header is inspected.", paddedTokens: null }
+    : estimateKvCache(metadata, contextTokens ?? 0);
   const hybrid =
     metadata && ["qwen35", "qwen35moe"].includes(metadata.architecture || "");
   const recurrentStateBytes = hybrid

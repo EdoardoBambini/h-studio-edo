@@ -1,4 +1,7 @@
-use crate::{gguf, settings::Settings};
+use crate::{
+    gguf,
+    settings::{ModelProfile, Settings},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -457,6 +460,34 @@ fn split_size(path: &Path) -> Result<u64, String> {
     Ok(size)
 }
 
+/// Resolve the allocation policy without inventing a model limit. A zero app
+/// or profile value means llama.cpp's model-derived maximum, never zero tokens.
+pub fn profile_context_size(
+    profile: &ModelProfile,
+    default_context: u32,
+    model_context: Option<u64>,
+) -> Option<u32> {
+    let configured = profile.context_size.unwrap_or(default_context);
+    if configured != 0 {
+        return Some(configured);
+    }
+    model_context
+        .filter(|value| *value > 0 && *value <= i32::MAX as u64)
+        .map(|value| value as u32)
+}
+
+pub fn read_profile_context_size(profile: &ModelProfile, default_context: u32) -> Option<u32> {
+    // Explicit overrides need no disk access. GGUF reads are bounded to metadata,
+    // and failure remains unknown until the native engine reports its allocation.
+    if profile.context_size.unwrap_or(default_context) != 0 {
+        return profile_context_size(profile, default_context, None);
+    }
+    let maximum = gguf::read(Path::new(&profile.model_path))
+        .ok()?
+        .context_length;
+    profile_context_size(profile, default_context, maximum)
+}
+
 pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     settings.validate()?;
     let profiles = settings
@@ -487,9 +518,10 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
             "\n[{}]\nmodel = {}\nreasoning = {}\n",
             p.api_alias, p.model_path, p.reasoning
         ));
-        if let Some(value) = p.context_size {
-            ini.push_str(&format!("ctx-size = {value}\n"));
-        }
+        // Resolve each profile independently. Zero asks the engine to derive
+        // its maximum if a usable limit is absent from our header inspection.
+        let context = read_profile_context_size(&p, settings.context_size).unwrap_or(0);
+        ini.push_str(&format!("ctx-size = {context}\n"));
         if let Some(value) = p.reasoning_budget {
             ini.push_str(&format!("reasoning-budget = {value}\n"));
         }
@@ -752,6 +784,101 @@ mod tests {
         assert_eq!(result.models[0].size_bytes, 48);
         assert!(result.models[0].error.is_none());
         assert!(generate_preset(&settings).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn model_maximum_context_is_resolved_per_profile_and_custom_values_survive() {
+        use crate::settings::ModelProfile;
+        let root = std::env::temp_dir().join(format!(
+            "llama-deck-context-profiles-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut profiles = vec![];
+        for (alias, context) in [
+            ("small", Some(4096u32)),
+            ("large", Some(262144u32)),
+            ("unknown", None),
+        ] {
+            let path = root.join(format!("{alias}.gguf"));
+            let mut header = b"GGUF".to_vec();
+            header.extend(3u32.to_le_bytes());
+            header.extend(0u64.to_le_bytes());
+            header.extend(if context.is_some() { 2u64 } else { 0u64 }.to_le_bytes());
+            if let Some(context) = context {
+                let mut text = |value: &str| {
+                    header.extend((value.len() as u64).to_le_bytes());
+                    header.extend(value.as_bytes());
+                };
+                text("general.architecture");
+                header.extend(8u32.to_le_bytes());
+                header.extend(5u64.to_le_bytes());
+                header.extend(b"llama");
+                header.extend(20u64.to_le_bytes());
+                header.extend(b"llama.context_length");
+                header.extend(4u32.to_le_bytes());
+                header.extend(context.to_le_bytes());
+            }
+            std::fs::write(&path, header).unwrap();
+            profiles.push(ModelProfile {
+                id: alias.into(),
+                api_alias: alias.into(),
+                model_path: path.to_string_lossy().to_string(),
+                ..ModelProfile::default()
+            });
+        }
+        let settings = Settings {
+            model_profiles: profiles,
+            ..Settings::default()
+        };
+        let preset = generate_preset(&settings).unwrap();
+        assert!(preset
+            .split("[small]")
+            .nth(1)
+            .unwrap()
+            .starts_with(&format!(
+                "\nmodel = {}\nreasoning = auto\nctx-size = 4096\n",
+                settings.model_profiles[0].model_path
+            )));
+        assert!(preset
+            .split("[large]")
+            .nth(1)
+            .unwrap()
+            .contains("ctx-size = 262144\n"));
+        assert!(preset
+            .split("[unknown]")
+            .nth(1)
+            .unwrap()
+            .contains("ctx-size = 0\n"));
+        let mut custom = settings.clone();
+        custom.context_size = 16384;
+        custom.model_profiles[1].context_size = Some(8192);
+        custom.model_profiles[2].context_size = Some(0);
+        let preset = generate_preset(&custom).unwrap();
+        assert!(preset
+            .split("[small]")
+            .nth(1)
+            .unwrap()
+            .contains("ctx-size = 16384\n"));
+        assert!(preset
+            .split("[large]")
+            .nth(1)
+            .unwrap()
+            .contains("ctx-size = 8192\n"));
+        assert!(preset
+            .split("[unknown]")
+            .nth(1)
+            .unwrap()
+            .contains("ctx-size = 0\n"));
+        assert_eq!(
+            profile_context_size(&custom.model_profiles[2], 16384, None),
+            None
+        );
+        assert_eq!(
+            profile_context_size(&custom.model_profiles[2], 16384, Some(u64::MAX)),
+            None
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -1,3 +1,4 @@
+import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill } from "./agent";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSnapshot,
@@ -22,6 +23,19 @@ async function call<T>(
   return invoke<T>(command, args);
 }
 export const api = {
+  agentSessions: () => call<AgentSession[]>("agent_sessions"),
+  agentSession: (id: string) => call<AgentSession>("agent_session", {id}),
+  agentCreate: (projectDirectory: string, profileAlias: string) => call<AgentSession>("agent_create", {projectDirectory, profileAlias}),
+  agentConfigure: (id: string, profileAlias: string, config: AgentConfig) => call<AgentSession>("agent_configure", {id, profileAlias, config}),
+  agentDelete: (id: string) => call<void>("agent_delete", {id}),
+  agentEstimate: (id: string) => call<AgentEstimate>("agent_estimate", {id}),
+  agentSkills: (id: string) => call<AgentSkill[]>("agent_skills", {id}),
+  agentPendingApproval: (id: string) => call<AgentApproval | null>("agent_pending_approval", {id}),
+  agentSend: (id: string, text: string) => call<string>("agent_send", {id, text}),
+  agentCancel: (id: string) => call<void>("agent_cancel", {id}),
+  agentApprove: (id: string, approvalId: string, allow: boolean) => call<void>("agent_approve", {id, approvalId, allow}),
+  chooseAgentDirectory: () => call<string | null>("choose_agent_directory"),
+  exportRemoteCa: () => call<string | null>("export_remote_ca"),
   getSnapshot: () => call<AppSnapshot>("get_snapshot"),
   getSettings: () => call<Settings>("get_settings"),
   saveSettings: (settings: Settings) =>
@@ -76,7 +90,7 @@ export const DEFAULT_SETTINGS: Settings = {
   appAutostart: false,
   startMinimized: false,
   closeToTray: true,
-  contextSize: 32768,
+  contextSize: 0,
   modelIdleTimeoutSeconds: 60,
   gpuLayers: "all",
   device: "",

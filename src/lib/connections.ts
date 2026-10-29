@@ -1,13 +1,48 @@
 import type { ModelProfile, ScannedModel } from "./types";
-export type ConnectionMode = "local" | "ssh" | "lan" | "direct";
+import { resolveModelContext } from "./modelContext";
+export type ConnectionMode = "local" | "ssh" | "direct";
 export function outputBudget(context: number) {
   return Math.min(8192, Math.max(256, context - 1024));
 }
-export function profileContext(profile: ModelProfile, defaultContext: number) {
-  const value = profile.contextSize ?? defaultContext;
-  if (!Number.isInteger(value) || value < 512)
-    throw new Error(`Invalid context for ${profile.apiAlias}`);
-  return value;
+export function profileContext(
+  profile: ModelProfile,
+  defaultContext: number,
+  library: ScannedModel[] = []
+): number | null {
+  return resolveModelContext(
+    profile,
+    defaultContext,
+    library.find((m) => m.path === profile.modelPath)
+  );
+}
+/** Do not export credentials, alternate paths, or plaintext remote endpoints. */
+export function secureRemoteEndpoint(value: string): string {
+  const parsed = new URL(value);
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    !["", "/", "/v1", "/v1/"].includes(parsed.pathname)
+  ) {
+    throw new Error(
+      "Network access requires an HTTPS URL without credentials, query parameters or an extra path."
+    );
+  }
+  return parsed.origin + "/v1";
+}
+export function sshTunnelCommand(port: number, destination: string) {
+  // Quote an argument, never interpolate shell syntax or permit SSH options as a destination.
+  if (
+    !destination ||
+    destination.startsWith("-") ||
+    /[\r\n\0]/.test(destination)
+  )
+    throw new Error("Enter an SSH destination such as user@server.local.");
+  return `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:18082:127.0.0.1:${port} -- ${quoteShell(
+    destination
+  )}`;
 }
 function quoteShell(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
@@ -17,7 +52,7 @@ export function harnessMetadata(p: ModelProfile, library: ScannedModel[]) {
   const model = library.find((m) => m.path === p.modelPath);
   const caps = model?.capabilities;
   const reasoning =
-    p.reasoning === "auto" ? (caps?.reasoning ?? null) : p.reasoning === "on";
+    p.reasoning === "auto" ? caps?.reasoning ?? null : p.reasoning === "on";
   const levels =
     reasoning === false ? [] : [...new Set(caps?.reasoningEffortLevels || [])];
   const fallback = p.reasoningEffort ?? caps?.reasoningEffortDefault;
@@ -32,7 +67,7 @@ export function harnessMetadata(p: ModelProfile, library: ScannedModel[]) {
         "repeat_penalty",
         p.repeatPenalty ?? model?.modelDefaults?.repeatPenalty,
       ],
-    ].filter(([, v]) => typeof v === "number" && Number.isFinite(v)),
+    ].filter(([, v]) => typeof v === "number" && Number.isFinite(v))
   );
   return {
     reasoning,
@@ -51,26 +86,24 @@ export function connectionConfig(
   defaultContext: number,
   mode: ConnectionMode = "local",
   remoteUrl?: string | null,
-  lanUrl?: string | null,
-  library: ScannedModel[] = [],
+  _legacyLanUrl?: string | null,
+  library: ScannedModel[] = []
 ) {
   const enabled = profiles.filter((p) => p.enabled);
   const ids = enabled.map((p) => p.apiAlias);
   if (new Set(ids).size !== ids.length)
     throw new Error("API aliases must be unique.");
+  if (!["local", "ssh", "direct"].includes(mode))
+    throw new Error("Unencrypted network access is no longer supported.");
   const api =
-    mode === "direct" || mode === "lan"
-      ? (mode === "lan"
-          ? lanUrl || "http://server.local:8083"
-          : remoteUrl || "https://server.example:8443"
-        )
-          .replace(/\/+$/, "")
-          .replace(/\/v1$/, "") + "/v1"
+    mode === "direct"
+      ? secureRemoteEndpoint(remoteUrl || "https://server.example:8443")
       : `http://127.0.0.1:${mode === "ssh" ? 18082 : port}/v1`;
-  const authenticated = mode === "direct" || mode === "lan";
+  const authenticated = mode === "direct";
   const ocModels = Object.fromEntries(
     enabled.map((p) => {
       const m = harnessMetadata(p, library);
+      const context = profileContext(p, defaultContext, library);
       return [
         p.apiAlias,
         {
@@ -101,13 +134,12 @@ export function connectionConfig(
             : {}),
           modalities: { input: ["text"], output: ["text"] },
           cost: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
-          limit: {
-            context: profileContext(p, defaultContext),
-            output: outputBudget(profileContext(p, defaultContext)),
-          },
+          ...(context === null
+            ? {}
+            : { limit: { context, output: outputBudget(context) } }),
         },
       ];
-    }),
+    })
   );
   const opencode = JSON.stringify(
     {
@@ -125,7 +157,7 @@ export function connectionConfig(
       },
     },
     null,
-    2,
+    2
   );
   const pi = JSON.stringify(
     {
@@ -137,11 +169,12 @@ export function connectionConfig(
           ...(authenticated ? { authHeader: true } : {}),
           models: enabled.map((p) => {
             const m = harnessMetadata(p, library);
+            const context = profileContext(p, defaultContext, library);
             const mapped = Object.fromEntries(
               PI_LEVELS.map((level) => [
                 level,
                 m.levels.includes(level) ? level : null,
-              ]),
+              ])
             );
             return {
               id: p.apiAlias,
@@ -164,8 +197,9 @@ export function connectionConfig(
                 ? { samplingParams: m.sampling }
                 : {}),
               input: ["text"],
-              contextWindow: profileContext(p, defaultContext),
-              maxTokens: outputBudget(profileContext(p, defaultContext)),
+              ...(context === null
+                ? {}
+                : { contextWindow: context, maxTokens: outputBudget(context) }),
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             };
           }),
@@ -173,9 +207,13 @@ export function connectionConfig(
       },
     },
     null,
-    2,
+    2
   );
-  const curlFor = (alias: string) => {
+  const curlFor = (
+    alias: string,
+    shell: "posix" | "powershell" = "posix",
+    useManagedCa = false
+  ) => {
     const p = enabled.find((p) => p.apiAlias === alias);
     if (!p) throw new Error("Select an enabled API profile.");
     const payload = JSON.stringify({
@@ -183,13 +221,36 @@ export function connectionConfig(
       messages: [{ role: "user", content: "Hello." }],
       stream: true,
     });
-    return `curl ${quoteShell(
-      api + "/chat/completions",
-    )} \\\n  -H 'Content-Type: application/json' \\\n${
-      authenticated
-        ? `  -H "Authorization: Bearer $LLAMA_DECK_API_KEY" \\\n`
-        : ""
-    }  -d ${quoteShell(payload)}`;
+    const quote =
+      shell === "powershell"
+        ? (value: string) => "'" + value.replaceAll("'", "''") + "'"
+        : quoteShell;
+    const lines = [
+      `${
+        shell === "powershell" ? `${quote(payload)} | curl.exe` : "curl"
+      } ${quote(api + "/chat/completions")}`,
+      "  -H 'Content-Type: application/json'",
+      ...(authenticated
+        ? [
+            `  -H "Authorization: Bearer ${
+              shell === "powershell"
+                ? "$env:LLAMA_DECK_API_KEY"
+                : "$LLAMA_DECK_API_KEY"
+            }"`,
+          ]
+        : []),
+      ...(authenticated && useManagedCa
+        ? ["  --cacert 'llama-deck-ca.pem'"]
+        : []),
+      shell === "powershell"
+        ? "  --data-binary '@-'"
+        : `  --data-raw ${quote(payload)}`,
+    ];
+    return lines.join(shell === "powershell" ? " `\n" : " \\\n");
   };
-  return { api, profiles: enabled, opencode, pi, curlFor };
+  const storedProvider = JSON.parse(opencode);
+  if (authenticated)
+    delete storedProvider.provider["llama-deck"].options.apiKey;
+  const opencodeStoredKey = JSON.stringify(storedProvider, null, 2);
+  return { api, profiles: enabled, opencode, opencodeStoredKey, pi, curlFor };
 }

@@ -305,7 +305,10 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
             .and_then(|a| kv.get(&format!("{a}.{suffix}")))
             .and_then(|v| v.parse::<u64>().ok())
     };
-    let context_length = architecture_number("context_length");
+    // The runtime parses --ctx-size as a signed 32-bit integer. Do not publish
+    // zero or an unusable metadata value as a client's supported token budget.
+    let context_length = architecture_number("context_length")
+        .filter(|value| *value > 0 && *value <= i32::MAX as u64);
     let memory_metadata = MemoryMetadata {
         architecture: architecture.clone(),
         block_count: architecture_number("block_count"),
@@ -471,6 +474,19 @@ mod tests {
         assert_eq!(m.memory_metadata.ssm_state_size, Some(128));
         assert!(!m.memory_metadata.has_per_layer_attention);
         println!("{}", serde_json::to_string(&m).unwrap());
+    }
+    #[test]
+    fn invalid_declared_context_remains_unknown() {
+        for context in [0u64, i32::MAX as u64 + 1, u64::MAX] {
+            let path = fixture(vec![
+                ("general.architecture", 8, text("llama")),
+                ("llama.context_length", 10, context.to_le_bytes().to_vec()),
+            ]);
+            let metadata = read(&path).unwrap();
+            assert_eq!(metadata.context_length, None);
+            assert_eq!(metadata.memory_metadata.context_length, None);
+            std::fs::remove_file(path).unwrap();
+        }
     }
     #[test]
     fn metadata_defaults_and_capabilities_come_from_the_file() {

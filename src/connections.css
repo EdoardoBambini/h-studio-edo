@@ -74,7 +74,7 @@
   padding: 4px 0;
 }
 .connection-details > summary:focus-visible {
-  outline: 2px solid var(--accent, #a988eb);
+  outline: 2px solid var(--accent, #c8c8c8);
   outline-offset: 4px;
 }
 .connection-details .code-wrap {
@@ -100,7 +100,10 @@
 .connection-help-space {
   margin-top: 14px;
 }
-.connections-layout .step-copy { flex: 1; min-width: 0; }
+.connections-layout .step-copy {
+  flex: 1;
+  min-width: 0;
+}
 
 /* One spacing rhythm for endpoint copy, notices and explanatory text. */
 .connection-endpoint-content > .locked-content {
@@ -111,4 +114,104 @@
 .connection-endpoint-content > .locked-content > * {
   margin-top: 0;
   margin-bottom: 0;
+}
+
+.connection-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.connection-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+  padding: 13px;
+  border: 1px solid var(--border, #333);
+  background: #1b1b1b;
+  color: var(--text, #e8e8e8);
+  border-radius: 8px;
+  cursor: pointer;
+  min-width: 0;
+}
+.connection-choice strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+.connection-choice span {
+  font-size: 11px;
+  color: var(--text-muted, #929292);
+  line-height: 1.5;
+}
+.connection-choice.selected {
+  border-color: var(--accent, #c8c8c8);
+  background: #292929;
+}
+.connection-choice:focus-visible {
+  outline: 2px solid var(--accent, #c8c8c8);
+  outline-offset: 3px;
+}
+.connection-security-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+  font-size: 12px;
+  margin: 18px 0;
+}
+.connection-security-state svg {
+  width: 16px;
+  height: 16px;
+}
+.connection-security-state .badge {
+  margin-left: auto;
+}
+.connection-setup-steps {
+  margin: 20px 0;
+}
+.connection-actions {
+  margin-top: 12px;
+}
+.connection-troubleshooting p {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-muted, #929292);
+  margin: 0 0 15px;
+}
+.connection-troubleshooting p:last-child {
+  margin-bottom: 0;
+}
+.connection-troubleshooting strong {
+  color: var(--text, #e8e8e8);
+}
+.connections-layout a {
+  color: var(--accent, #c8c8c8);
+}
+@media (max-width: 850px) {
+  .connection-choice-grid {
+    grid-template-columns: 1fr;
+  }
+}
+/* Long generated commands scroll inside the code block, never the page. */
+.connections-layout > .stack,
+.connections-layout .panel,
+.connections-layout .code-wrap {
+  min-width: 0;
+}
+
+/* Keep section spacing independent of whether a disclosure is expanded. */
+.connections-layout .panel-body > :last-child,
+.connection-step-body > .connection-details:last-child {
+  margin-bottom: 0;
+}
+.connections-layout .panel-body > .connection-copy-field.prominent {
+  margin-top: 16px;
+}
+.connections-layout a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.connections-layout a:hover {
+  color: var(--text, #eeeeee);
 }

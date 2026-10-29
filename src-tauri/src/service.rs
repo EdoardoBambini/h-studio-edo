@@ -1091,14 +1091,14 @@ mod unix {
             });
         }
         #[test]
-        fn old_settings_writes_are_rejected_without_losing_enabled_lan_settings() {
+        fn old_settings_writes_are_rejected_without_losing_secure_access_settings() {
             tauri::async_runtime::block_on(async {
                 let _isolation = crate::remote::TEST_GATEWAY_LOCK.lock().await;
                 let root = directory();
                 let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
                 let mut settings = state.settings_snapshot().unwrap();
-                settings.lan_access.enabled = true;
-                settings.lan_access.advertised_host = "192.168.1.42".into();
+                settings.remote_access.enabled = true;
+                settings.remote_access.advertised_host = "192.168.1.42".into();
                 let settings = state.persist_settings(settings).unwrap();
                 let persisted = fs::read(root.join("settings.json")).unwrap();
                 let owner = bind(&root).unwrap();
@@ -1141,11 +1141,12 @@ mod unix {
                     .unwrap()
                     .unwrap();
                 assert_eq!(saved["contextSize"], 4096);
-                assert_eq!(saved["lanAccess"]["enabled"], true);
+                assert_eq!(saved["remoteAccess"]["enabled"], true);
+                assert_eq!(saved["lanAccess"]["enabled"], false);
                 assert!(
                     crate::settings::load(&root.join("settings.json"))
                         .unwrap()
-                        .lan_access
+                        .remote_access
                         .enabled
                 );
                 drop(server.await.unwrap());
@@ -1864,7 +1865,8 @@ mod linux {
                 let mut previous = state.settings_snapshot().unwrap();
                 previous.context_size = 8192;
                 previous.close_to_tray = false;
-                previous.lan_access.enabled = true;
+                previous.remote_access.enabled = true;
+                previous.remote_access.advertised_host = "192.168.1.42".into();
                 let previous = state.persist_settings(previous).unwrap();
                 let mut candidate = previous.clone();
                 candidate.runner_before_login = true;
@@ -1892,7 +1894,8 @@ mod linux {
                 let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
                 let mut previous = state.settings_snapshot().unwrap();
                 previous.context_size = 8192;
-                previous.lan_access.enabled = true;
+                previous.remote_access.enabled = true;
+                previous.remote_access.advertised_host = "192.168.1.42".into();
                 let previous = state.persist_settings(previous).unwrap();
                 let error =
                     installation_failed(&state, previous.clone(), true, "Timed out".into()).await;

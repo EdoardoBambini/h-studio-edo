@@ -1,145 +1,63 @@
-# HTTPS inference access
+# Secure network access
 
-Llama Deck's private llama.cpp API stays on loopback. An optional, separate HTTPS
-listener exposes inference routes with a standard `Authorization: Bearer` API key.
-The gateway uses open-source Rustls/Axum, needs no hosted relay or subscription,
-and runs in the same Llama Deck process that owns the inference engine.
+The simplest connection depends on where the client runs:
 
-## Choose the connection
+- On the same computer, use Llama Deck's loopback URL. No network setup is needed.
+- On another computer, use **HTTPS with an API key**, including on the same LAN.
+- Outside the LAN, use that HTTPS endpoint through a **private VPN**. This avoids publishing the runner or opening a router port.
+- An existing **SSH connection** can carry encrypted forwarding to a client-side loopback URL instead.
 
-- **This computer / SSH:** the private loopback engine stays on port `8082`.
-- **Local network:** enable the separate HTTP+Bearer listener, default `8083`,
-  for clients on the same trusted private network. No tunnel or router forwarding
-  is needed. Its key is shared with HTTPS. See [LAN setup](CONNECTIONS.md#direct-lan-connection).
-- **Remote HTTPS:** the TLS listener, default `8443`, supports encrypted network
-  access. It still requires certificate trust, authentication and a network route.
+There is no plaintext LAN inference option. Old configurations are migrated with HTTP sharing disabled; HTTPS settings, API keys and certificates are retained. The private engine is never rebound to a network interface.
 
-The LAN gateway accepts private/loopback peers and inference routes only. It is
-not a substitute for HTTPS on untrusted networks. Do not forward its HTTP port.
+## Set up HTTPS
 
-## Configure the app
+1. Open **Settings → Secure access from another computer** on the runner computer and enable secure access.
+2. Enter the exact hostname or IP the client will use, without a scheme, port or path. For LAN use, reserve the computer's DHCP address or use a working stable hostname. For VPN use, enter its VPN hostname/address.
+3. Keep the default HTTPS port `8443` unless it is occupied. The bind address is an advanced setting; `0.0.0.0` listens on IPv4 interfaces. To limit exposure to a VPN, select that interface's address instead.
+4. Leave certificate paths empty for a managed certificate authority and server certificate. A custom PEM certificate chain and matching private key are an advanced alternative. Use a certificate covering the client hostname.
+5. Save, then start the runner. The HTTPS listener starts with the runner. Use **Check connection** to verify its local operation.
+6. Copy the API key and export the **public CA certificate** from the app. Transfer them privately to the intended client. The public CA is for trust; the API key is a secret. Never transfer server or CA private keys.
+7. On the client, complete the certificate instructions shown in **Connections**, then copy its client-specific fields or generated configuration. Select an exposed API profile and send a short message.
 
-1. Start the runner and open **Settings → Remote access**.
-2. Enter the public hostname or IP clients will use. Do not include `https://`,
-   a port or a path. Use a fixed hostname with DDNS when the public IP changes.
-3. Keep the default HTTPS port `8443` and listener `0.0.0.0` for IPv4 access.
-4. Leave certificate paths empty to generate a local certificate authority and
-   server certificate. Alternatively supply a certificate chain and matching
-   unencrypted private-key file that the runner user can read.
-5. Save and enable HTTPS. Verify that its status is running before forwarding ports.
-6. In **Settings → API credentials**, reveal/copy the key and export the CA certificate to each
-   trusted client. The CA certificate is public; its private key stays on the server.
+Changing the advertised hostname issues a new server certificate under the same managed CA, so clients can keep the same trusted CA. Managed server certificates last a year and renew at gateway startup when fewer than 30 days remain; restart a continuously running listener periodically. The managed CA lasts ten years. Custom certificate renewal belongs to the user. Replacing custom files at the same paths requires a runner restart. Status shows the identity currently being served.
 
-The advertised hostname/IP must match the certificate. Changing that field issues
-a new server certificate under the same local CA, so clients do not need a new CA.
-Automatic server certificates last one year and are renewed at gateway startup
-when fewer than 30 days remain. Restart the runner periodically; a continuously
-running listener does not replace its identity mid-connection. The local CA lasts
-10 years. Custom certificates remain the administrator's renewal responsibility. After replacing a certificate or key at the same paths, restart the runner to reload the identity; the displayed fingerprint describes the identity actually served while HTTPS is running.
+## Client trust
 
-API keys are generated from 32 random bytes, stored separately from app settings,
-and revealed only by an explicit command. Rotation immediately invalidates the old
-key for subsequent requests; an inference stream already accepted is not revoked.
-Configuration exports reference `LLAMA_DECK_API_KEY`, rather than embedding a secret.
+A managed CA is not publicly trusted. The Connections page provides macOS Keychain and Windows current-user certificate-store steps, plus Linux/client-runtime guidance. For Node-based agents, set [`NODE_EXTRA_CA_CERTS`](https://nodejs.org/api/cli.html#node_extra_ca_certsfile) to the exported PEM file **before** starting the client. A running process does not adopt changes to this environment variable. A GUI background backend must inherit the setting too. Other TLS runtimes may use their own CA configuration.
 
-## What the health card verifies
+A custom publicly trusted certificate generally requires no additional import. Both issuer trust and hostname matching must succeed. Never use an insecure flag or disable certificate verification to make a client connect.
 
-While the runner and HTTPS listener are active, **Check connection** makes a real
-local probe: listener, certificate chain and hostname, Bearer rejection/acceptance,
-profile catalog and upstream API health. **Stop runner** ends the whole runner
-process and its network listeners. Enabling remote settings or boot startup alone
-does not start the runner.
+## Outside the LAN
 
-This is a **local HTTPS check**, not an Internet reachability test. It connects to
-the local listener while validating the advertised identity, so it does not depend
-on router hairpin/NAT-loopback support. Port forwarding, ISP routing and the
-client's certificate trust still need a client-side test. The result explicitly
-reports external reachability as not tested.
+The recommended route is a private VPN on both computers. [Tailscale's install guide](https://tailscale.com/kb/1017/install) provides a guided option. [WireGuard](https://www.wireguard.com/quickstart/) and [Headscale](https://headscale.net/stable/) support user-managed infrastructure. The app does not require or install a paid relay, configure a VPN, or alter the router. Review the chosen VPN's account and access policies separately.
 
-For connection problems, check these layers in order:
+Use the runner's VPN name/address as the HTTPS client hostname and permit its selected HTTPS port in the host firewall. Keep HTTPS and API-key authentication enabled over the VPN. Encryption in a VPN does not make a remote HTTP URL an accepted Llama Deck endpoint.
 
-1. Runner **Ready** and the selected listener **Running**. A boot startup switch
-   being on does not mean the runner is currently active.
-2. Correct Base URL including `/v1`, and a real API profile ID from the catalog.
-3. Matching API key. OpenCode can use its saved credential; an absent `apiKey`
-   property in the config is not itself an authentication error.
-4. The actual client/backend trusts the CA if using a managed certificate.
-5. The intended provider/profile is selected in the current conversation.
-6. Finally test from another network to verify forwarding and public reachability.
+Direct internet HTTPS is an advanced alternative. It needs a reachable public address or DDNS hostname, TCP forwarding of the chosen HTTPS port to the runner, and a matching host-firewall rule. Do not forward the private engine port (`8082` by default), expose administrative endpoints, or use a DMZ. With upstream NAT or carrier-grade NAT, configuring your own router alone may not create inbound reachability; use a VPN instead. Router menus vary by firmware, so use the router vendor's current port-forwarding documentation.
 
-## Router setup for remote HTTPS
+## SSH alternative
 
-If you need direct internet access, reserve the host's LAN address in your
-router's DHCP settings. Forward only the TCP port selected for the HTTPS
-listener (default `8443`) to that host. Keep the private engine and any
-unencrypted LAN listener off the public internet. Avoid a DMZ.
+Choose **SSH tunnel** in Connections, enter the destination normally used by SSH, and run the generated command on the client. The command explicitly binds `127.0.0.1:18082`, fails if forwarding cannot be established, and enables liveness checks. Verify the server's host-key fingerprint before a first connection. Leave the terminal running and point the harness to `http://127.0.0.1:18082/v1`; the network segment is encrypted and authenticated by SSH. Stop with Ctrl+C.
 
-If Ubuntu's firewall is enabled, allow the selected listener port there too:
+SSH must already be enabled and reachable, usually over a private VPN outside the LAN. Llama Deck does not create, update or silently launch a tunnel. The HTTPS listener is unnecessary for this route.
 
-```sh
-sudo ufw status
-sudo ufw allow 8443/tcp comment 'Llama Deck HTTPS'
-```
+## Diagnose the right layer
 
-A dynamic public IP can change after a router reconnect. Either update the app's
-advertised IP and clients or configure a dynamic DNS hostname on the router.
-You still need inbound connectivity and a forwarding rule.
+The app's local check proves that the listener is running, its actual certificate chains to the expected CA and covers the advertised name, anonymous requests are refused, the current key works, the profile catalog is valid, and the private engine responds. It deliberately connects locally to avoid depending on router hairpin-NAT behavior. **External reachability remains not tested.**
 
-## Verify from outside the LAN
+Run the generated request from the real client's machine to check its network path and trust. The expected results are:
 
-Use a client on another network to avoid relying on NAT loopback.
-Save the exported CA as
-`~/.config/llama-deck/ca.pem` and set the real key in your shell without putting it
-in command history:
+| Result | Check |
+| --- | --- |
+| Timeout / cannot connect | Runner state, exact address, VPN, host firewall and, for advanced public use, public routing. |
+| Certificate error | Correct public CA imported in the actual client runtime, exact hostname covered by certificate, client restarted after trust changes. |
+| HTTP 401 | Current API key present in the correct client's credential store or environment. Rotation invalidates the old key. |
+| Empty or missing model picker | API profiles enabled, full provider configuration registered, client catalog refreshed, conversation's profile selected. |
 
-```sh
-read -r -s LLAMA_DECK_API_KEY
-export LLAMA_DECK_API_KEY
-curl --cacert "$HOME/.config/llama-deck/ca.pem" \
-  -H "Authorization: Bearer $LLAMA_DECK_API_KEY" \
-  https://YOUR_HOST:8443/v1/models
-```
-
-Without a valid key the response must be `401`. With the key, the catalog should
-contain the enabled API aliases. An administrative path such as `/models/load`
-returns `404` even with the key. Make one real inference request before considering
-remote operation verified. Do not bypass certificate verification.
-
-If no connection reaches the listener, compare the router's WAN IPv4 with the
-public IPv4 seen outside. A WAN address in `10.0.0.0/8`, `172.16.0.0/12`,
-`192.168.0.0/16` or `100.64.0.0/10` indicates upstream/private addressing; local
-port forwarding alone cannot traverse that. Ask the ISP about a reachable public
-IPv4 or use a separately configured VPN/SSH route. Llama Deck does not claim that
-saving a forwarding rule proves external reachability.
-
-## External harnesses
-
-Copy the **HTTPS** configuration from Connections: it contains all enabled profiles,
-uses `https://YOUR_HOST:8443/v1`, and references the API-key environment variable.
-For a local CA, configure the client's trust store before starting it. For Node/Bun
-clients such as Pi and supported OpenCode CLI versions:
-
-```sh
-export NODE_EXTRA_CA_CERTS="$HOME/.config/llama-deck/ca.pem"
-opencode
-```
-
-A managed OpenCode background service needs the variable in its own environment
-and a restart; see [OpenCode network settings](https://opencode.ai/v2/docs/network/).
-Other clients may use the OS certificate store or a provider-specific CA setting.
-A custom certificate signed by a public CA avoids private-CA setup on clients.
-
-The existing SSH mode remains available and needs no HTTPS listener. Keep both
-SSH and local provider URLs on loopback; use the generated connection examples.
+OpenCode's `/connect` stores credentials; it does not itself register a custom provider's model catalog. The app exports a configuration using saved credentials as the primary route and an environment-variable alternative. See [client setup](CONNECTIONS.md).
 
 ## Exposed surface
 
-Only `GET /v1/models` and POST requests to `/v1/chat/completions`, `/v1/completions`,
-`/v1/embeddings` and `/v1/rerank` pass through. A route being allowed does not mean
-every model implements it. Admin endpoints, settings, logs, slots, downloads and
-filesystem access are not exposed. Request bodies are capped at 16 MiB and have
-a 30-second upload deadline; output remains streamed, including SSE.
+Only `GET /v1/models` and POST requests to `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` and `/v1/rerank` are allowed. An allowed route does not guarantee every model implements it. Authentication is required for every shared route. Admin settings, control, logs, slots, downloads and filesystem access stay private. Browser-origin requests are rejected, uploads have a 16 MiB cap and 30-second deadline, and output streams without buffering the whole response.
 
-The key grants use of inference resources and access to advertised model aliases.
-This is a single-owner runner, without multi-user quotas or request billing.
-Close the forwarding rule or disable remote access when it is no longer needed.
+Keys use 32 random bytes, are stored separately from settings and never included in status or exports. Rotation affects subsequent requests; it does not revoke an already accepted inference stream. A key grants inference resource use and access to exposed profile IDs. This is a single-owner runner, without per-user quotas or billing.

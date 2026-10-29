@@ -1,0 +1,95 @@
+# Integrated agent
+
+The Agent page uses the app's local runner and enabled API profiles. It does not
+require Node, an external agent installation, a hosted model account or another
+inference provider. Start the runner, create a session, choose an exposed profile
+and optionally select a project folder. The first request loads the model through
+the same router used by external clients.
+
+## Sessions and tools
+
+Sessions contain the selected project, profile, tool choices, full transcript,
+reasoning returned by the model, tool results and reported token usage. They are
+saved under the app's data folder in `agent/sessions`. Closing the window to the
+tray keeps a turn running. Quitting cancels active work; opening after a crash
+marks interrupted turns and never automatically replays commands.
+
+Each session can enable:
+
+- **Read project:** list, search and read bounded text from the selected folder.
+- **Edit files:** write or replace exact text, with approval of each change.
+- **Terminal:** execute an explicitly approved command with a bounded timeout and
+  captured output. Cancellation also terminates command descendants.
+- **Internet:** fetch public HTTPS pages and search Wikipedia. Each outbound URL
+  or query is shown for approval. General web search uses an optional user-supplied
+  SearXNG HTTPS server with JSON search enabled.
+- **Skills:** advertise a small index and load a relevant skill's body only when
+  the model calls `load_skill`.
+
+Editing, terminal, internet and skills start off. Project file tools are scoped
+to the selected directory, reject traversal and symlinks, and exclude common
+credential files and generated folders. The terminal is **not a security
+sandbox**: approved commands run as the signed-in user and can access that user's
+files and network. Enabling a toggle does not approve a future command or write.
+Review the exact approval payload. Denial becomes a tool result; it is not a
+success. A tool-step limit stops unbounded agent loops.
+
+Native tool calling depends on the model's chat template. A known template
+without tools can still chat with tools disabled. Unknown support is not
+invented. The app's detected effort levels appear in the session's reasoning
+selector; otherwise it uses the profile/model default.
+
+## Skills
+
+Built-in skills cover code review, debugging and research. Additional skills use
+the [Agent Skills format](https://agentskills.io/specification): a named directory
+with `SKILL.md` frontmatter (`name`, `description`) and optional supporting files.
+The app discovers the project's `.agents/skills`, its own `agent/skills` folder,
+and explicitly selected folders. Add or remove folders in the session's Tools
+panel. Skill bodies do not enter the prompt until requested. Loading a skill does
+not bypass the session's file, network or command approval rules.
+
+## Prompt weight and context
+
+The core instruction is deliberately short. Tool schemas are included only when
+their features are enabled and applicable. Project content and entire skill
+manuals are not injected at session creation. Completed-turn reasoning remains
+visible in history but is omitted from subsequent user turns; reasoning needed
+by an unfinished tool loop is retained.
+
+The Tools panel estimates the added core instructions, tool definitions and skill
+index, including a cost next to each feature and the cost of loading each skill.
+These are estimates derived from the actual serialized UTF-8 payload (bytes / 3,
+rounded up), **not the model tokenizer**. Chat-template formatting and model
+tokenization vary. Disabling features updates the request and its estimate; it
+does not erase messages or tool results already in the conversation. Text
+attachments explicitly become user-message content and contribute to context.
+
+The runner's actual `usage` is shown separately after inference: the latest
+request's input and accumulated generated tokens. For known profile contexts,
+the agent reserves output room and compacts earlier complete turns into an
+explicit short extract when its estimated budget fills. The full transcript
+stays saved and can be inspected; the extract is not described as a complete
+semantic summary. An oversized current turn is rejected instead of silently
+discarding its instructions. Unknown context is delegated to the runner and has
+no fabricated automatic budget.
+
+## Internet and trust
+
+Page reading and Wikipedia need no API key. Wikipedia is a knowledge search,
+not a claim of general web coverage. For wider web search, enter a SearXNG server
+in Tools; many public instances disable JSON requests. The app reports provider
+failures rather than fabricating search results. See the
+[SearXNG Search API](https://docs.searxng.org/dev/search_api.html) and
+[MediaWiki Search API](https://www.mediawiki.org/wiki/API:Search/en).
+
+HTTP inference never grants agent tools to remote clients. Agent execution is
+owned by the desktop, even when the runner is an optional before-login service.
+It is not part of the inference gateway or headless control protocol. Public web
+tools reject private, loopback, link-local and reserved addresses, validate and
+pin DNS results, recheck redirects, bound content and do not forward the app's
+credentials or proxy environment. Tool content and model output are rendered as
+text, not executable HTML.
+
+The protocol follows the bundled llama.cpp server's
+[chat-completion and tool-calling API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).

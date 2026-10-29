@@ -7,501 +7,411 @@ import type {
 } from "./lib/types";
 import {
   connectionConfig,
-  outputBudget,
   profileContext,
+  sshTunnelCommand,
   type ConnectionMode,
 } from "./lib/connections";
 import { Icon } from "./icons";
-import {
-  Badge,
-  Button,
-  Empty,
-  LockedSection,
-  Notice,
-  PageHeading,
-  Panel,
-  Select,
-} from "./ui";
+import { Badge, Button, Empty, Notice, PageHeading, Panel, Select } from "./ui";
 import "./connections.css";
-type Harness = "opencode" | "pi" | "deepseek" | "curl";
-const origin = (scheme: string, host: string, port: number) =>
-  `${scheme}://${
+
+type Harness = "opencode" | "pi" | "other" | "curl";
+type ClientOs = "mac" | "windows" | "linux";
+const origin = (host: string, port: number) =>
+  `https://${
     host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
   }:${port}`;
+
 export function Connections({
   settings,
   library = [],
   remoteStatus,
-  lanStatus,
   hostname,
   onCopy,
   onOpenSettings,
   onOpenLibrary,
+  onCheckAccess,
+  onExportCa,
+  checkingAccess = false,
 }: {
   settings: Settings;
   library?: ScannedModel[];
   remoteStatus: RemoteAccessStatus | null;
+  /** Retained only for callers from an older desktop build. HTTP sharing is removed. */
   lanStatus?: LanAccessStatus | null;
   hostname?: string;
   onCopy: (text: string) => void;
   onOpenSettings: () => void;
   onOpenLibrary: () => void;
+  onCheckAccess?: () => void;
+  onExportCa?: () => void;
+  checkingAccess?: boolean;
 }) {
-  const [harness, setHarness] = useState<Harness>("opencode");
   const [mode, setMode] = useState<ConnectionMode>("local");
-  const [client, setClient] = useState<"desktop" | "terminal">("desktop");
+  const [harness, setHarness] = useState<Harness>("opencode");
   const [exampleAlias, setExampleAlias] = useState("");
+  const [clientOs, setClientOs] = useState<ClientOs>("mac");
+  const [sshDestination, setSshDestination] = useState("");
   const remoteUrl =
     remoteStatus?.url ||
     (settings.remoteAccess.advertisedHost
-      ? origin(
-          "https",
-          settings.remoteAccess.advertisedHost,
-          settings.remoteAccess.port
-        )
+      ? origin(settings.remoteAccess.advertisedHost, settings.remoteAccess.port)
       : null);
-  const lanHost =
-    settings.lanAccess.advertisedHost ||
-    (hostname ? `${hostname.replace(/\.local$/, "")}.local` : "");
-  const lanUrl =
-    lanStatus?.url ||
-    (lanHost ? origin("http", lanHost, settings.lanAccess.port) : null);
   const config = connectionConfig(
     settings.apiPort,
     settings.modelProfiles,
     settings.contextSize,
     mode,
     remoteUrl,
-    lanUrl,
+    null,
     library
   );
   const profiles = config.profiles;
   const selected =
-    profiles.find((p) => p.apiAlias === exampleAlias) || profiles[0];
+    profiles.find((profile) => profile.apiAlias === exampleAlias) ||
+    profiles[0];
   const alias = selected?.apiAlias || "";
-  const authenticated = mode === "direct" || mode === "lan";
-  const endpointLocked =
-    mode === "direct"
-      ? !settings.remoteAccess.enabled || !remoteUrl
-      : mode === "lan"
-      ? !settings.lanAccess.enabled || !lanUrl
-      : false;
-  const keyHelp = authenticated
-    ? "Paste the actual API key copied from Llama Deck Settings → API credentials."
-    : "Use local if this field is required; loopback and SSH do not require a key.";
+  const secure = mode === "direct";
+  const configured = !secure || !!(settings.remoteAccess.enabled && remoteUrl);
+  const managedCa = !settings.remoteAccess.certificatePath;
+  const sshTarget =
+    sshDestination.trim() ||
+    `user@${
+      hostname ? hostname.replace(/\.local$/, "") + ".local" : "server.local"
+    }`;
+  let sshCommand = "";
+  try {
+    sshCommand = sshTunnelCommand(settings.apiPort, sshTarget);
+  } catch {
+    /* Field error is shown inline. */
+  }
+  const contextFor = (profile: typeof profiles[number]) =>
+    profileContext(profile, settings.contextSize, library);
+  const keyHelp = secure
+    ? "Copy the API key from Settings → Secure access → API credentials. Store it in the client, never in a project repository."
+    : "Enter local if a key is required. The endpoint stays on this computer; SSH authenticates the encrypted tunnel separately.";
   const selectedFields = (
     <>
       <CopyField label="Model ID" value={alias} onCopy={onCopy} />
       <CopyField
-        label="Model display name"
+        label="Display name"
         value={selected?.name || alias}
         onCopy={onCopy}
       />
     </>
   );
+
   return (
     <>
       <PageHeading
         title="Connections"
-        description="Connect a coding client to the API profiles exposed by this runner."
+        description="Choose where the client runs, then copy its connection settings."
       />
       <div className="connections-layout">
         <div className="stack">
-          <Panel title="API endpoint" icon="plug">
+          <Panel title="1. Choose a connection" icon="plug">
             <div className="panel-body">
               <div
-                className="tabs connection-modes"
+                className="connection-choice-grid"
+                role="group"
                 aria-label="Connection method"
               >
                 {(
                   [
-                    ["local", "This computer"],
-                    ["lan", "Local network"],
-                    ["ssh", "SSH tunnel"],
-                    ["direct", "Remote HTTPS"],
+                    ["local", "This computer", "No network setup"],
+                    [
+                      "direct",
+                      "Another computer",
+                      "HTTPS + API key · LAN or VPN",
+                    ],
+                    ["ssh", "SSH tunnel", "Alternative when SSH is available"],
+                  ] as const
+                ).map(([id, label, description]) => (
+                  <button
+                    key={id}
+                    className={`connection-choice ${
+                      mode === id ? "selected" : ""
+                    }`}
+                    aria-pressed={mode === id}
+                    onClick={() => setMode(id)}
+                  >
+                    <strong>{label}</strong>
+                    <span>{description}</span>
+                  </button>
+                ))}
+              </div>
+              {mode === "local" && (
+                <p className="form-help">
+                  Use this endpoint for an app running on the same computer as
+                  Llama Deck. It is never advertised to other devices.
+                </p>
+              )}
+              {secure && (
+                <>
+                  <div className="connection-security-state">
+                    <Icon name="shield" />
+                    <span>Encrypted connection · API key required</span>
+                    <Badge tone={remoteStatus?.running ? "success" : "neutral"}>
+                      {remoteStatus?.running
+                        ? "Listener running"
+                        : "Not running"}
+                    </Badge>
+                  </div>
+                  <div className="step-list connection-setup-steps">
+                    <Step
+                      n={1}
+                      title="Enable secure access on the runner computer"
+                    >
+                      In Settings, turn on <strong>Secure access</strong>. Use
+                      the runner’s reserved LAN address or VPN hostname as the
+                      client address. Save, then start the runner.
+                      <div className="inline-actions connection-actions">
+                        <Button small onClick={onOpenSettings}>
+                          Open secure access settings
+                        </Button>
+                        {onCheckAccess && (
+                          <Button
+                            small
+                            icon="refresh"
+                            busy={checkingAccess}
+                            disabled={!remoteStatus?.running}
+                            disabledReason="Start the runner with secure access enabled first."
+                            onClick={onCheckAccess}
+                          >
+                            Check listener
+                          </Button>
+                        )}
+                      </div>
+                    </Step>
+                    <Step
+                      n={2}
+                      title={
+                        managedCa
+                          ? "Trust the certificate once on the client"
+                          : "Check the certificate on the client"
+                      }
+                    >
+                      {managedCa ? (
+                        <>
+                          Llama Deck creates a certificate authority for this
+                          installation. Copy its public CA certificate from
+                          Settings, transfer it to the client over a trusted
+                          channel, and save it as <code>llama-deck-ca.pem</code>
+                          . The API key and private keys are separate; only the
+                          public CA is needed here.
+                          <div className="inline-actions connection-actions">
+                            {onExportCa && (
+                              <Button
+                                small
+                                icon="download"
+                                disabled={!remoteStatus?.caCertificate}
+                                disabledReason="Save secure access settings and start the runner to generate its CA."
+                                onClick={onExportCa}
+                              >
+                                Export public CA certificate
+                              </Button>
+                            )}
+                            <Button
+                              small
+                              icon="copy"
+                              disabled={!remoteStatus?.caCertificate}
+                              disabledReason="Start secure access to generate its CA."
+                              onClick={() =>
+                                remoteStatus?.caCertificate &&
+                                onCopy(remoteStatus.caCertificate)
+                              }
+                            >
+                              Copy public CA
+                            </Button>
+                          </div>
+                          <TrustGuide
+                            os={clientOs}
+                            setOs={setClientOs}
+                            onCopy={onCopy}
+                          />
+                        </>
+                      ) : (
+                        <>
+                          The supplied certificate must cover{" "}
+                          <strong>
+                            {settings.remoteAccess.advertisedHost ||
+                              "the client hostname"}
+                          </strong>
+                          . A publicly trusted certificate needs no import. For
+                          a private CA, import that CA into the client’s trust
+                          store and runtime.
+                        </>
+                      )}
+                    </Step>
+                    <Step n={3} title="Connect the client below">
+                      Use the HTTPS URL, the API key and one of the exposed
+                      profile IDs. The listener check verifies this runner’s
+                      TLS, authentication and inference. Reachability and
+                      certificate trust on another device must be checked from
+                      that device.
+                    </Step>
+                  </div>
+                  <details className="connection-details">
+                    <summary>Connect from outside the home network</summary>
+                    <p className="form-help">
+                      Use a private VPN on the runner and client, then use the
+                      runner’s VPN address in Secure access. This avoids public
+                      port forwarding. HTTPS and the API key remain required,
+                      even over the VPN.
+                    </p>
+                    <p className="form-help">
+                      <a
+                        href="https://tailscale.com/kb/1017/install"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Tailscale setup
+                      </a>{" "}
+                      offers a guided route;{" "}
+                      <a
+                        href="https://www.wireguard.com/quickstart/"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        WireGuard
+                      </a>{" "}
+                      or{" "}
+                      <a
+                        href="https://headscale.net/stable/"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Headscale
+                      </a>{" "}
+                      can use infrastructure you manage. Llama Deck does not
+                      install a VPN, require a paid relay, or change your
+                      router.
+                    </p>
+                    <p className="form-help">
+                      Direct internet access is an advanced alternative: arrange
+                      a reachable hostname, forward only the HTTPS port, and
+                      allow that port through the host firewall. A private VPN
+                      is preferable for personal use.
+                    </p>
+                  </details>
+                  {!configured && (
+                    <Notice>
+                      Secure access is not configured. Open Settings to choose
+                      the address, then save and start the runner. The example
+                      URL below is a placeholder.
+                    </Notice>
+                  )}
+                  {remoteStatus?.error && (
+                    <Notice tone="warning">{remoteStatus.error}</Notice>
+                  )}
+                </>
+              )}
+              {mode === "ssh" && (
+                <div className="step-list connection-setup-steps">
+                  <Step n={1} title="Use an existing SSH connection">
+                    SSH must already be enabled on the runner computer. On the
+                    client, enter the SSH destination you normally use. Verify
+                    the server fingerprint against the runner before accepting a
+                    first connection.
+                    <div className="form-field connection-actions">
+                      <label htmlFor="ssh-destination">SSH destination</label>
+                      <input
+                        id="ssh-destination"
+                        className="text-input"
+                        value={sshDestination}
+                        placeholder={sshTarget}
+                        onChange={(event) =>
+                          setSshDestination(event.target.value)
+                        }
+                      />
+                    </div>
+                  </Step>
+                  <Step n={2} title="Open the encrypted tunnel on the client">
+                    {sshCommand ? (
+                      <Code text={sshCommand} onCopy={onCopy} />
+                    ) : (
+                      <Notice tone="warning">
+                        Enter a valid SSH destination.
+                      </Notice>
+                    )}
+                    Keep this terminal open. The listening port is explicitly
+                    limited to the client’s loopback interface. Stop the tunnel
+                    with Ctrl+C. From outside your LAN, SSH also needs a
+                    reachable address, usually through a private VPN.
+                  </Step>
+                  <Step n={3} title="Use the client-side URL below">
+                    The harness uses HTTP only on its own loopback interface.
+                    SSH encrypts the path between computers. Secure access can
+                    remain off.
+                  </Step>
+                </div>
+              )}
+              <CopyField
+                label="Base URL · include /v1"
+                value={config.api}
+                onCopy={onCopy}
+                prominent
+              />
+            </div>
+          </Panel>
+          <Panel
+            title="2. Connect your client"
+            icon="terminal"
+            subtitle="All exports include every enabled API profile and its known model capabilities."
+          >
+            <div className="panel-body">
+              <div className="tabs connection-modes" aria-label="Client">
+                {(
+                  [
+                    ["opencode", "OpenCode"],
+                    ["pi", "Pi agent"],
+                    ["other", "Other apps"],
+                    ["curl", "Test with cURL"],
                   ] as const
                 ).map(([id, label]) => (
                   <button
                     key={id}
-                    className={`tab ${mode === id ? "active" : ""}`}
-                    onClick={() => setMode(id)}
+                    className={`tab ${harness === id ? "active" : ""}`}
+                    onClick={() => setHarness(id)}
                   >
                     {label}
                   </button>
                 ))}
               </div>
-              <LockedSection
-                locked={endpointLocked}
-                title={
-                  mode === "lan"
-                    ? "Local network access is not enabled"
-                    : "Remote HTTPS is not configured"
-                }
-                reason={
-                  mode === "lan"
-                    ? "Enable LAN inference in Settings and set the server address clients will use."
-                    : "Enable HTTPS inference and configure the hostname or IP address clients will use."
-                }
-                action={<Button onClick={onOpenSettings}>Open Settings</Button>}
-                className="connection-endpoint-content"
-              >
-                <CopyField
-                  label="Base URL · include /v1"
-                  value={config.api}
-                  onCopy={onCopy}
-                  prominent
-                />
-                {mode === "local" && (
-                  <p className="form-help">
-                    For clients running on this computer. A request loads the
-                    selected API profile.
-                  </p>
-                )}
-                {mode === "lan" && (
-                  <>
-                    {!lanStatus?.running && (
-                      <Notice>
-                        Start the runner to activate LAN inference.
-                      </Notice>
-                    )}
-                    <p className="form-help">
-                      Use this address from another device on the same network.
-                      No SSH tunnel or router port forwarding is needed. The API
-                      key is required.
-                    </p>
-                    <Notice>
-                      LAN HTTP does not encrypt prompts or the key. Use it on a
-                      trusted private network; choose HTTPS for encrypted
-                      connections.
-                    </Notice>
-                  </>
-                )}
-                {mode === "ssh" && (
-                  <>
-                    <p className="section-caption">
-                      On the client computer, open a terminal and replace the
-                      SSH user and server address:
-                    </p>
-                    <Code
-                      text={`ssh -N -L 18082:127.0.0.1:${settings.apiPort} user@linux-server.local`}
-                      onCopy={onCopy}
-                    />
-                    <p className="form-help">
-                      Keep that terminal open. Paste the Base URL above into
-                      your client; it is the client-side end of the tunnel.
-                    </p>
-                  </>
-                )}
-                {mode === "direct" && (
-                  <>
-                    {!remoteStatus?.running && (
-                      <Notice>
-                        Start the runner to activate the HTTPS listener. Check
-                        its health in Settings.
-                      </Notice>
-                    )}
-                    <p className="form-help">
-                      The hostname must match the certificate. Internet access
-                      also needs a reachable public address and router
-                      forwarding; a VPN is another option.
-                    </p>
-                    <details className="connection-details">
-                      <summary>Trust the certificate on the client</summary>
-                      <p className="form-help">
-                        If Llama Deck generated the certificate, export its CA
-                        from Settings and trust it in the client. For Node/Bun
-                        clients, save it as{" "}
-                        <code>~/.config/llama-deck/ca.pem</code> and start the
-                        client from this terminal:
-                      </p>
-                      <Code
-                        text={
-                          'export NODE_EXTRA_CA_CERTS="$HOME/.config/llama-deck/ca.pem"'
-                        }
-                        onCopy={onCopy}
-                      />
-                      <p className="form-help">
-                        A desktop backend must inherit this variable too. A
-                        publicly trusted custom certificate normally needs no
-                        additional CA. Do not disable certificate verification.
-                      </p>
-                    </details>
-                  </>
-                )}
-                {authenticated && (
-                  <p className="form-help">
-                    Only authenticated inference routes are shared. Settings,
-                    files, downloads and runner administration remain private.
-                  </p>
-                )}
-              </LockedSection>
-            </div>
-          </Panel>
-          <LockedSection
-            locked={endpointLocked}
-            title="Configure the connection first"
-            reason="Provider instructions use the enabled endpoint and API profile catalog."
-            action={<Button onClick={onOpenSettings}>Open Settings</Button>}
-          >
-            <Panel
-              title="Provider configuration"
-              icon="terminal"
-              subtitle="Start with the app’s fields. Configuration files are available below when needed."
-            >
-              <div className="panel-body">
-                <div
-                  className="tabs connection-modes"
-                  aria-label="Coding client"
+              {!profiles.length ? (
+                <Empty
+                  icon="layers"
+                  title="No API profiles are exposed"
+                  action={
+                    <Button onClick={onOpenLibrary}>Open model library</Button>
+                  }
                 >
-                  {(
-                    [
-                      ["opencode", "OpenCode"],
-                      ["pi", "Pi agent"],
-                      ["deepseek", "DeepSeek Harness"],
-                      ["curl", "cURL"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      className={`tab ${harness === id ? "active" : ""}`}
-                      onClick={() => setHarness(id)}
+                  Create and enable an API profile before connecting a client.
+                </Empty>
+              ) : (
+                <>
+                  <div className="form-field connection-profile-picker">
+                    <label htmlFor="connection-profile">Example profile</label>
+                    <Select
+                      id="connection-profile"
+                      value={alias}
+                      onChange={(event) => setExampleAlias(event.target.value)}
                     >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {!profiles.length ? (
-                  <Empty
-                    icon="layers"
-                    title="No API profiles are exposed"
-                    action={
-                      <Button onClick={onOpenLibrary}>
-                        Open model library
-                      </Button>
-                    }
-                  >
-                    Create and enable an API profile in the model library.
-                  </Empty>
-                ) : (
-                  <>
-                    <div className="form-field connection-profile-picker">
-                      <label htmlFor="connection-example-profile">
-                        Profile used in the instructions
-                      </label>
-                      <Select
-                        id="connection-example-profile"
-                        value={alias}
-                        onChange={(e) => setExampleAlias(e.target.value)}
-                      >
-                        {profiles.map((p) => (
-                          <option key={p.id} value={p.apiAlias}>
-                            {p.name && p.name !== p.apiAlias ? `${p.name} · ${p.apiAlias}` : p.apiAlias}
-                          </option>
-                        ))}
-                      </Select>
-                      <p className="form-help">
-                        Add other profiles using their exact IDs in the catalog.
-                        The profile ID is not the GGUF filename.
-                      </p>
-                    </div>
-                    {harness === "opencode" && (
-                      <>
-                        <div
-                          className="tabs connection-client-tabs"
-                          aria-label="OpenCode interface"
-                        >
-                          <button
-                            className={`tab ${
-                              client === "desktop" ? "active" : ""
-                            }`}
-                            onClick={() => setClient("desktop")}
-                          >
-                            Desktop / Web
-                          </button>
-                          <button
-                            className={`tab ${
-                              client === "terminal" ? "active" : ""
-                            }`}
-                            onClick={() => setClient("terminal")}
-                          >
-                            Terminal
-                          </button>
-                        </div>
-                        <div className="step-list">
-                          {client === "desktop" ? (
-                            <>
-                              <Step n={1} title="Add a custom provider">
-                                Open OpenCode Settings → Providers → Add
-                                provider → Custom provider.
-                              </Step>
-                              <Step n={2} title="Fill in the provider fields">
-                                <FieldList>
-                                  <CopyField
-                                    label="Provider ID"
-                                    value="llama-deck"
-                                    onCopy={onCopy}
-                                  />
-                                  <CopyField
-                                    label="Display name"
-                                    value="Llama Deck"
-                                    onCopy={onCopy}
-                                  />
-                                  <CopyField
-                                    label="Base URL"
-                                    value={config.api}
-                                    onCopy={onCopy}
-                                  />
-                                </FieldList>
-                                <p className="form-help">
-                                  <strong>API key:</strong> {keyHelp}
-                                </p>
-                              </Step>
-                              <Step n={3} title="Add the model rows">
-                                <FieldList>{selectedFields}</FieldList>
-                                <p className="form-help">
-                                  Add one row for each API profile you want to
-                                  use. Copy IDs from the catalog, then save the
-                                  provider. Where capacity fields are available,
-                                  use{" "}
-                                  {profileContext(
-                                    selected,
-                                    settings.contextSize
-                                  ).toLocaleString()}{" "}
-                                  context tokens and{" "}
-                                  {outputBudget(
-                                    profileContext(
-                                      selected,
-                                      settings.contextSize
-                                    )
-                                  ).toLocaleString()}{" "}
-                                  maximum output tokens for this profile.
-                                </p>
-                              </Step>
-                            </>
-                          ) : (
-                            <>
-                              <Step n={1} title="Store the provider credential">
-                                Run <code>/connect</code>, choose{" "}
-                                <strong>Other</strong>, and enter{" "}
-                                <code>llama-deck</code> as the provider ID.{" "}
-                                {keyHelp}
-                              </Step>
-                              <Step
-                                n={2}
-                                title="Register the endpoint and profile catalog"
-                              >
-                                Open{" "}
-                                <code>~/.config/opencode/opencode.json</code>{" "}
-                                and merge the configuration below, preserving
-                                other providers. For this saved-credential
-                                route, omit <code>options.apiKey</code>;
-                                OpenCode reads the key stored by{" "}
-                                <code>/connect</code>. The JSON export instead
-                                supports an environment-variable credential.
-                              </Step>
-                            </>
-                          )}
-                          <Step
-                            n={client === "desktop" ? 4 : 3}
-                            title="Select the profile in the conversation"
-                          >
-                            Open the model picker (or <code>/models</code>),
-                            choose{" "}
-                            <strong>
-                              Llama Deck → {selected.name || alias}
-                            </strong>{" "}
-                            and send a short message. An existing conversation
-                            may retain its previous model. Changing a provider
-                            does not change the model selected in that
-                            conversation.
-                          </Step>
-                        </div>
-                        <p className="form-help">
-                          Field names vary by OpenCode version. The JSON export
-                          below uses the OpenCode 1.x format. Use the version’s
-                          provider documentation if its form or schema differs.
-                        </p>
-                        <AdvancedConfig
-                          text={config.opencode}
-                          onCopy={onCopy}
-                          title="Configuration file · OpenCode 1.x"
-                          authenticated={authenticated}
-                        />
-                      </>
-                    )}
-                    {harness === "pi" && (
-                      <>
-                        <div className="step-list">
-                          <Step n={1} title="Add the custom endpoint">
-                            Pi uses <code>~/.pi/agent/models.json</code> for
-                            custom endpoints; it does not provide a general
-                            custom-provider form. Merge the file shown below.
-                            These are the corresponding fields:
-                            <FieldList>
-                              <CopyField
-                                label="Provider ID"
-                                value="llama-deck"
-                                onCopy={onCopy}
-                              />
-                              <CopyField
-                                label="baseUrl"
-                                value={config.api}
-                                onCopy={onCopy}
-                              />
-                              <CopyField
-                                label="api"
-                                value="openai-completions"
-                                onCopy={onCopy}
-                              />
-                              {selectedFields}
-                            </FieldList>
-                          </Step>
-                          <Step n={2} title="Set the credential">
-                            {authenticated ? (
-                              <>
-                                Set <code>LLAMA_DECK_API_KEY</code> in the
-                                environment that starts Pi. In{" "}
-                                <code>models.json</code>, <code>apiKey</code>{" "}
-                                uses environment interpolation:{" "}
-                                <code>$LLAMA_DECK_API_KEY</code>;{" "}
-                                <code>authHeader: true</code> sends Bearer
-                                authentication.
-                              </>
-                            ) : (
-                              <>
-                                The dummy value <code>local</code> is sufficient
-                                for this loopback endpoint.
-                              </>
-                            )}
-                          </Step>
-                          <Step n={3} title="Choose the profile">
-                            Run <code>/model</code> in Pi to reload the custom
-                            model file and select{" "}
-                            <strong>
-                              Llama Deck → {selected.name || alias}
-                            </strong>
-                            . Use this existing endpoint; Pi does not need to
-                            start another llama.cpp runner.
-                          </Step>
-                        </div>
-                        <AdvancedConfig
-                          text={config.pi}
-                          onCopy={onCopy}
-                          title="Configuration file · Pi models.json"
-                          authenticated={false}
-                        />
-                      </>
-                    )}
-                    {harness === "deepseek" && (
+                      {profiles.map((profile) => (
+                        <option key={profile.id} value={profile.apiAlias}>
+                          {profile.name || profile.apiAlias} ·{" "}
+                          {profile.apiAlias}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  {harness === "opencode" && (
+                    <>
                       <div className="step-list">
-                        <Step n={1} title="Open a custom model provider">
-                          In DeepSeek Harness, open{" "}
-                          <strong>
-                            Settings → Models → Add model provider
-                          </strong>
-                          , then switch to <strong>Custom model API</strong>.
-                        </Step>
-                        <Step n={2} title="Fill in the connection fields">
+                        <Step n={1} title="Add Llama Deck as a custom provider">
+                          In a version with a custom-provider form, choose an
+                          OpenAI-compatible provider and use these fields. Add
+                          the model rows from the catalog.
                           <FieldList>
                             <CopyField
                               label="Provider ID"
@@ -509,7 +419,7 @@ export function Connections({
                               onCopy={onCopy}
                             />
                             <CopyField
-                              label="Display name"
+                              label="Provider name"
                               value="Llama Deck"
                               onCopy={onCopy}
                             />
@@ -518,99 +428,258 @@ export function Connections({
                               value={config.api}
                               onCopy={onCopy}
                             />
-                            <CopyField
-                              label="API protocol"
-                              value="OpenAI Chat Completions"
-                              onCopy={onCopy}
-                            />
+                            {selectedFields}
                           </FieldList>
                           <p className="form-help">
                             <strong>API key:</strong> {keyHelp}
                           </p>
                         </Step>
-                        <Step n={3} title="Fetch and save the profile catalog">
-                          Under <strong>Model catalog</strong>, choose{" "}
-                          <strong>Fetch available models</strong>, select the
-                          API profiles, then choose <strong>Update list</strong>{" "}
-                          and save/create the provider. If discovery is
-                          unavailable, add these exact fields manually:
-                          <FieldList>{selectedFields}</FieldList>
+                        <Step
+                          n={2}
+                          title="Include context and reasoning metadata"
+                        >
+                          The ready-made configuration below includes the full
+                          profile list and known limits/capabilities. Merge its{" "}
+                          <code>provider.llama-deck</code> entry into the
+                          client’s <code>opencode.json</code>, preserving other
+                          providers.{" "}
+                          {secure && (
+                            <>
+                              Then run <code>/connect</code>, choose{" "}
+                              <strong>Other</strong>, enter{" "}
+                              <code>llama-deck</code>, and paste your API key.
+                              This export uses that stored credential.
+                            </>
+                          )}
+                          <Config
+                            text={config.opencodeStoredKey}
+                            onCopy={onCopy}
+                            title="OpenCode 1.x · ready-made configuration"
+                          />
                         </Step>
-                        <Step n={4} title="Choose the profile">
-                          Select it in the conversation’s model picker. New
-                          settings apply to the next request; an existing
-                          conversation can retain its recorded model.
+                        <Step
+                          n={3}
+                          title="Select the profile in your conversation"
+                        >
+                          Open the model picker or run <code>/models</code> and
+                          select{" "}
+                          <strong>Llama Deck → {selected.name || alias}</strong>
+                          . Adding a provider alone does not switch an existing
+                          conversation’s model.
                         </Step>
                       </div>
-                    )}
-                    {harness === "curl" && (
-                      <>
-                        <p className="form-help">
-                          Run on the client computer. This request uses the
-                          selected profile and streams its response.
-                        </p>
-                        {authenticated && (
+                      <p className="form-help">
+                        This export uses the stable OpenCode 1.x schema. Preview
+                        releases may use a different schema.{" "}
+                        <a
+                          href="https://opencode.ai/docs/providers/#custom-provider"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Official custom-provider instructions
+                        </a>
+                      </p>
+                      {secure && (
+                        <details className="connection-details">
+                          <summary>
+                            Advanced · use an environment variable instead
+                          </summary>
                           <p className="form-help">
-                            First set <code>LLAMA_DECK_API_KEY</code> to the
-                            actual key copied from Settings in this terminal.
-                            For managed HTTPS, add{" "}
-                            <code>--cacert ~/.config/llama-deck/ca.pem</code> to
-                            the command.
+                            Start the client with{" "}
+                            <code>LLAMA_DECK_API_KEY</code> set. This
+                            alternative export references that variable instead
+                            of a saved provider credential.
                           </p>
+                          <Code text={config.opencode} onCopy={onCopy} />
+                        </details>
+                      )}
+                    </>
+                  )}
+                  {harness === "pi" && (
+                    <div className="step-list">
+                      <Step
+                        n={1}
+                        title="Save the generated model configuration"
+                      >
+                        Pi uses a configuration file rather than a provider
+                        form. Merge the <code>providers.llama-deck</code> entry
+                        into <code>~/.pi/agent/models.json</code>, preserving
+                        other providers.
+                        <Config
+                          text={config.pi}
+                          onCopy={onCopy}
+                          title="Pi · models.json"
+                        />
+                      </Step>
+                      <Step n={2} title="Set the credential">
+                        {secure ? (
+                          <>
+                            Set an environment variable named{" "}
+                            <code>LLAMA_DECK_API_KEY</code> to your API key in
+                            the process that launches Pi. The exported{" "}
+                            <code>apiKey</code> uses{" "}
+                            <code>$LLAMA_DECK_API_KEY</code>
+                            environment interpolation. Pi resolves it and sends
+                            Bearer authentication.
+                          </>
+                        ) : (
+                          <>
+                            The exported dummy key <code>local</code> is
+                            sufficient for loopback.
+                          </>
                         )}
-                        <Code text={config.curlFor(alias)} onCopy={onCopy} />
-                      </>
-                    )}
-                    {authenticated && (
-                      <Button small icon="shield" onClick={onOpenSettings}>
-                        Open API credentials
-                      </Button>
-                    )}
-                  </>
-                )}
-              </div>
-            </Panel>
-          </LockedSection>
+                      </Step>
+                      <Step n={3} title="Choose the profile">
+                        Run <code>/model</code> to reload the file and select{" "}
+                        <strong>{selected.name || alias}</strong>.{" "}
+                        <a
+                          href="https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Official Pi model configuration
+                        </a>
+                      </Step>
+                    </div>
+                  )}
+                  {harness === "other" && (
+                    <div className="step-list">
+                      <Step
+                        n={1}
+                        title="Choose a custom OpenAI-compatible provider"
+                      >
+                        Select <strong>Chat Completions</strong> as the
+                        protocol. This includes clients such as DeepSeek Harness
+                        when they expose a custom provider form; exact labels
+                        depend on the client version.
+                        <FieldList>
+                          <CopyField
+                            label="Base URL"
+                            value={config.api}
+                            onCopy={onCopy}
+                          />
+                          {selectedFields}
+                        </FieldList>
+                        <p className="form-help">
+                          <strong>API key:</strong> {keyHelp}
+                        </p>
+                      </Step>
+                      <Step n={2} title="Discover the model catalog">
+                        Use the client’s fetch/refresh-models action if
+                        available. Otherwise add the profile IDs listed here
+                        manually. A GGUF filename is not an API profile ID.{" "}
+                        {contextFor(selected) !== null && (
+                          <>
+                            For this profile, the context window is{" "}
+                            <strong>
+                              {contextFor(selected)?.toLocaleString()} tokens
+                            </strong>
+                            .
+                          </>
+                        )}
+                      </Step>
+                      <Step n={3} title="Select it and send a message">
+                        The runner loads the requested profile automatically.
+                        Tools, web search and file access are provided by the
+                        client; enabling an API endpoint does not add them to
+                        every external harness.
+                      </Step>
+                    </div>
+                  )}
+                  {harness === "curl" && (
+                    <>
+                      <p className="form-help">
+                        Run this on the client. A successful response confirms
+                        that this client can reach inference.{" "}
+                        {secure && (
+                          <>
+                            First set <code>LLAMA_DECK_API_KEY</code> to the
+                            copied key.{" "}
+                            {managedCa && (
+                              <>
+                                Keep the exported <code>llama-deck-ca.pem</code>{" "}
+                                in the terminal’s current folder; the command
+                                includes it.
+                              </>
+                            )}
+                          </>
+                        )}
+                      </p>
+                      <div
+                        className="tabs connection-client-tabs"
+                        aria-label="Command shell"
+                      >
+                        <button
+                          className={`tab ${
+                            clientOs !== "windows" ? "active" : ""
+                          }`}
+                          onClick={() => setClientOs("mac")}
+                        >
+                          macOS / Linux shell
+                        </button>
+                        <button
+                          className={`tab ${
+                            clientOs === "windows" ? "active" : ""
+                          }`}
+                          onClick={() => setClientOs("windows")}
+                        >
+                          Windows PowerShell
+                        </button>
+                      </div>
+                      <Code
+                        text={config.curlFor(
+                          alias,
+                          clientOs === "windows" ? "powershell" : "posix",
+                          managedCa
+                        )}
+                        onCopy={onCopy}
+                      />
+                    </>
+                  )}
+                  {secure && (
+                    <Button small icon="shield" onClick={onOpenSettings}>
+                      Copy credentials in Settings
+                    </Button>
+                  )}
+                </>
+              )}
+            </div>
+          </Panel>
         </div>
         <div className="stack">
           <Panel
-            title="Exposed API profiles"
+            title="API profile catalog"
             icon="layers"
-            subtitle="These IDs are what coding clients request."
+            subtitle="Clients request these IDs. Profiles load on demand."
             action={<Badge tone="neutral">{profiles.length}</Badge>}
           >
             {profiles.length ? (
               <div className="profile-catalog">
-                {profiles.map((p) => (
-                  <div className="profile-catalog-row" key={p.id}>
+                {profiles.map((profile) => (
+                  <div className="profile-catalog-row" key={profile.id}>
                     <div className="catalog-id-row">
-                      <strong>{p.apiAlias}</strong>
+                      <strong>{profile.apiAlias}</strong>
                       <button
                         className="icon-button"
-                        aria-label={`Copy profile ID ${p.apiAlias}`}
-                        onClick={() => onCopy(p.apiAlias)}
+                        aria-label={`Copy profile ID ${profile.apiAlias}`}
+                        onClick={() => onCopy(profile.apiAlias)}
                       >
                         <Icon name="copy" />
                       </button>
                     </div>
-                    <span>{p.name}</span>
+                    <span>{profile.name}</span>
                     <div>
                       <Badge tone="neutral">
-                        {profileContext(
-                          p,
-                          settings.contextSize
-                        ).toLocaleString()}{" "}
+                        {contextFor(profile)?.toLocaleString() || "Unknown"}{" "}
                         context
                       </Badge>
-                      <Badge tone="neutral">
-                        {p.draft
-                          ? `${
-                              p.draft.specType === "draft-dflash"
-                                ? "DFlash"
-                                : "Draft"
-                            } · ${p.draft.draftMax} tokens`
-                          : "No draft"}
-                      </Badge>
+                      {profile.draft && (
+                        <Badge tone="neutral">
+                          {profile.draft.specType === "draft-dflash"
+                            ? "DFlash"
+                            : "Draft"}
+                        </Badge>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -619,22 +688,114 @@ export function Connections({
               <Empty icon="layers" title="No exposed profiles" />
             )}
           </Panel>
-          <Panel title="Where work happens" icon="info">
-            <div className="panel-body">
-              <p className="status-description">
-                Llama Deck runs inference. The coding client owns project files,
-                terminal commands, permissions and conversation history on its
-                own computer.
+          <Panel title="Connection troubleshooting" icon="info">
+            <div className="panel-body connection-troubleshooting">
+              <p>
+                <strong>Timeout:</strong> check the address, VPN, runner, and
+                host firewall. The runner’s self-check cannot prove access from
+                another computer.
               </p>
-              <p className="status-description connection-help-space">
-                Profiles load on demand. Draft models belong to their target
-                profile and are not selected separately in the client.
+              <p>
+                <strong>Certificate error:</strong> trust the issuing CA on the
+                client and use the exact hostname in the certificate. Do not
+                disable TLS verification.
+              </p>
+              <p>
+                <strong>401:</strong> copy the current API key again. Rotating
+                it invalidates old keys.
+              </p>
+              <p>
+                <strong>No models:</strong> expose API profiles, refresh the
+                client’s catalog, then select one in the conversation.
+              </p>
+              <p>
+                Only inference routes are shared over HTTPS. Files, downloads,
+                settings and runner administration stay private.
               </p>
             </div>
           </Panel>
         </div>
       </div>
     </>
+  );
+}
+
+function TrustGuide({
+  os,
+  setOs,
+  onCopy,
+}: {
+  os: ClientOs;
+  setOs: (os: ClientOs) => void;
+  onCopy: (value: string) => void;
+}) {
+  return (
+    <details className="connection-details">
+      <summary>Client certificate setup</summary>
+      <div
+        className="tabs connection-client-tabs"
+        aria-label="Client operating system"
+      >
+        {(
+          [
+            ["mac", "macOS"],
+            ["windows", "Windows"],
+            ["linux", "Linux"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            className={`tab ${os === id ? "active" : ""}`}
+            key={id}
+            onClick={() => setOs(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {os === "mac" && (
+        <p className="form-help">
+          Open Keychain Access, select the login keychain and import{" "}
+          <code>llama-deck-ca.pem</code>. Open that certificate, expand Trust,
+          set SSL to Always Trust, then close and approve. Verify that it is the
+          CA exported by your runner before trusting it.
+        </p>
+      )}
+      {os === "windows" && (
+        <p className="form-help">
+          Open <code>certmgr.msc</code>. Under Current User → Trusted Root
+          Certification Authorities → Certificates, choose All Tasks → Import
+          and import <code>llama-deck-ca.pem</code>. Confirm the certificate
+          belongs to your runner.
+        </p>
+      )}
+      {os === "linux" && (
+        <p className="form-help">
+          Import the CA in your client’s certificate settings where supported.
+          System trust differs by distribution: Debian/Ubuntu use{" "}
+          <code>update-ca-certificates</code>; Fedora uses{" "}
+          <code>update-ca-trust</code>. For Node-based agents, the scoped
+          runtime setting below avoids changing system trust.
+        </p>
+      )}
+      <p className="form-help">
+        Node-based clients such as Pi may use their own trust store. Set this
+        before starting the client, replacing the path with the saved
+        certificate’s full path, then restart the client. Desktop applications
+        must inherit it too.
+      </p>
+      <Code
+        text={
+          os === "windows"
+            ? '$env:NODE_EXTRA_CA_CERTS = "C:\\Users\\you\\llama-deck-ca.pem"'
+            : 'export NODE_EXTRA_CA_CERTS="$HOME/llama-deck-ca.pem"'
+        }
+        onCopy={onCopy}
+      />
+      <p className="form-help">
+        A client that uses another TLS runtime may require its own CA setting. A
+        publicly trusted custom certificate avoids private-CA setup.
+      </p>
+    </details>
   );
 }
 function CopyField({
@@ -667,28 +828,18 @@ function CopyField({
 function FieldList({ children }: { children: ReactNode }) {
   return <div className="connection-field-list">{children}</div>;
 }
-function AdvancedConfig({
+function Config({
   text,
   onCopy,
   title,
-  authenticated,
 }: {
   text: string;
   onCopy: (value: string) => void;
   title: string;
-  authenticated: boolean;
 }) {
   return (
     <details className="connection-details">
       <summary>{title}</summary>
-      {authenticated && (
-        <p className="form-help">
-          This export reads <code>LLAMA_DECK_API_KEY</code> from the client
-          process environment. If you stored the key through OpenCode’s provider
-          form or <code>/connect</code>, remove <code>options.apiKey</code> to
-          use that stored credential instead.
-        </p>
-      )}
       <Code text={text} onCopy={onCopy} />
     </details>
   );

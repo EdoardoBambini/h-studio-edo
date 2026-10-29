@@ -14,13 +14,26 @@ chat model in a coding client.
 
 ## Context allocation
 
-The GGUF training context is a model limit, not an instruction to allocate that
-many tokens on this hardware. New profiles start with the app's allocation capped
-by a valid known model limit, and display that concrete value. The dropdown offers
-common allocations and the known model limit. Existing profiles that deliberately
-inherit an allocation retain that choice.
+The default is **Model maximum**. Each profile independently uses the context
+declared in its GGUF header; a 4,096-token model and a 262,144-token model do not
+share an arbitrary global cap. New profiles inherit this policy. Settings stores
+the policy as `contextSize: 0`, matching llama.cpp's native `--ctx-size 0`
+semantics. Profile `null` means inherit the app policy; a profile can also choose
+**Model maximum** explicitly while the app uses a smaller global allocation.
 
-Larger context increases working memory and KV-cache requirements. Use the actual
+Previously saved positive app and profile allocations remain explicit choices.
+An existing 32,768-token setting is not silently replaced because it may have
+been deliberately chosen for memory constraints. Choose **Model maximum** in
+Settings to opt existing inherited profiles into the new policy.
+
+The editor and model-file memory estimates use the same resolved context.
+Harness exports advertise that profile allocation, not a fabricated number.
+When the header has no usable context limit, the engine resolves its allocation
+at load time and exports omit an unknown numeric context until it is known.
+
+Larger context increases working memory and KV-cache requirements; the maximum
+does not improve short answers or guarantee that the model fits this computer.
+Select a smaller profile allocation if needed. Use the actual
 allocated context in the client, not the maximum advertised by the model. The app
 uses one main profile resident at a time; a request for another alias can evict it.
 
