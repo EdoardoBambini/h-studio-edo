@@ -810,35 +810,25 @@ export function Harness({
                                 );
                               }}
                             />
-                            <Tooltip
-                              content={
-                                isWorking
-                                  ? "Stop this turn before changing permissions."
-                                  : session.config.permissionMode ===
-                                    "fullAccess"
-                                  ? "Enabled tools run without asking for approval."
-                                  : "Review edits, commands and internet requests before they run."
-                              }
-                            >
-                              <span className="agent-permission-select">
-                                <Select
-                                  aria-label="Tool permissions"
-                                  value={session.config.permissionMode || "ask"}
-                                  disabled={busy || isWorking}
-                                  onChange={(event) =>
-                                    event.target.value === "fullAccess"
-                                      ? (setError(null),
-                                        setFullAccessConfirm(true))
-                                      : configure({ permissionMode: "ask" })
-                                  }
-                                >
-                                  <option value="ask">Ask for approval</option>
-                                  <option value="fullAccess">
-                                    Full access
-                                  </option>
-                                </Select>
-                              </span>
-                            </Tooltip>
+                            <span className="agent-permission-select">
+                              <Select
+                                aria-label="Tool permissions"
+                                className="chat-permission-trigger"
+                                menuClassName="chat-permission-menu"
+                                fitContent
+                                value={session.config.permissionMode || "ask"}
+                                disabled={busy || isWorking}
+                                onChange={(event) =>
+                                  event.target.value === "fullAccess"
+                                    ? (setError(null),
+                                      setFullAccessConfirm(true))
+                                    : configure({ permissionMode: "ask" })
+                                }
+                              >
+                                <option value="ask">Ask for approval</option>
+                                <option value="fullAccess">Full access</option>
+                              </Select>
+                            </span>
                           </div>
                           <ContextUsage
                             context={context}

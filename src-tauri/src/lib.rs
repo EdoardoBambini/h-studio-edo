@@ -1310,6 +1310,10 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_decorations(false)?;
             }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_shadow(true);
+            }
             let data = app.path().app_data_dir()?;
             let resources = app.path().resource_dir()?;
             let mut state = CoreState::new(data, resources).map_err(std::io::Error::other)?;

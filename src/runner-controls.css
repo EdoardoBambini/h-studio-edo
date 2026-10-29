@@ -1,0 +1,94 @@
+.topbar .runner-controls {
+  display: flex;
+  align-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.runner-controls .runner-status-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 104px;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid var(--border, #ffffff14);
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffffff08, #ffffff03);
+  box-shadow: inset 0 1px 0 #ffffff08, 0 2px 8px #00000010;
+  color: #c9c9c9;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 180ms ease, border-color 180ms ease,
+    box-shadow 180ms ease, transform 140ms ease;
+}
+.runner-status-button:not(:disabled):hover,
+.runner-status-button:not(:disabled):focus-visible {
+  background: linear-gradient(180deg, #ffffff10, #ffffff06);
+  border-color: var(--border-strong, #ffffff24);
+  box-shadow: inset 0 1px 0 #ffffff12, 0 3px 12px #00000020;
+}
+.runner-status-button:not(:disabled):active {
+  transform: scale(0.96);
+  background: #ffffff0d;
+  box-shadow: inset 0 1px 3px #00000026;
+}
+.runner-tag-text {
+  display: grid;
+  align-items: center;
+  min-width: 67px;
+  text-align: center;
+}
+.runner-tag-text > span {
+  grid-area: 1 / 1;
+  transition: opacity 160ms ease, transform 180ms ease;
+}
+.runner-tag-action {
+  opacity: 0;
+  transform: translateY(4px);
+}
+.runner-status-button:not(:disabled):is(:hover, :focus-visible)
+  .runner-tag-state {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+.runner-status-button:not(:disabled):is(:hover, :focus-visible)
+  .runner-tag-action {
+  opacity: 1;
+  transform: translateY(0);
+}
+.runner-status-button:disabled {
+  opacity: 0.65;
+}
+.runner-status-button.is-transitioning .dot {
+  animation: runner-state-pulse 1.4s ease-in-out infinite;
+}
+.runner-status-button.is-error .runner-tag-state {
+  color: var(--danger);
+}
+.runner-status-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@keyframes runner-state-pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .runner-status-button,
+  .runner-tag-text > span {
+    transition: none;
+  }
+  .runner-status-button.is-transitioning .dot {
+    animation: none;
+  }
+}

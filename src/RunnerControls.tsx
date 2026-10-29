@@ -1,6 +1,7 @@
 import type { AppSnapshot, SystemServiceStatus } from "./lib/types";
 import { runnerControlState } from "./lib/runnerControls";
-import { Button } from "./ui";
+import { useId } from "react";
+import { ControlHint } from "./ui";
 
 /** One control surface for the runner, regardless of its process owner. */
 export function RunnerControls({
@@ -20,6 +21,7 @@ export function RunnerControls({
   blockedReason?: string;
   onToggle: () => void;
 }) {
+  const statusId = useId();
   const { running, runnerReady, transitioning } = runnerControlState(
     runner,
     service
@@ -52,37 +54,46 @@ export function RunnerControls({
     : changing
     ? "The runner is changing state."
     : blockedReason;
+  const action = changing
+    ? `${status} runner`
+    : running
+    ? "Stop runner"
+    : "Start runner";
+  const control = (
+    <button
+      type="button"
+      className={`runner-status-button ${changing ? "is-transitioning" : ""} ${
+        state === "error" ? "is-error" : ""
+      }`}
+      onClick={onToggle}
+      disabled={!!reason}
+      aria-label={action}
+      aria-describedby={statusId}
+      aria-busy={changing}
+    >
+      <span
+        aria-hidden="true"
+        className={`dot ${
+          runnerReady && !changing ? "" : state === "error" ? "red" : "gray"
+        }`}
+      />
+      <span className="runner-tag-text" aria-hidden="true">
+        <span className="runner-tag-state">{status}</span>
+        <span className="runner-tag-action">{changing ? status : action}</span>
+      </span>
+    </button>
+  );
   return (
     <div className="runner-controls" role="group" aria-label="Runner controls">
-      <div
-        className={`runner-control-status ${
-          runnerReady && !changing ? "online" : state === "error" ? "error" : ""
-        }`}
+      {reason ? <ControlHint reason={reason}>{control}</ControlHint> : control}
+      <span
+        id={statusId}
+        className="runner-status-announcement"
         role="status"
         aria-live="polite"
       >
-        <span
-          className={`dot ${
-            runnerReady && !changing ? "" : state === "error" ? "red" : "gray"
-          }`}
-        />
-        <strong>{status}</strong>
-      </div>
-      <Button
-        small
-        icon={running ? "stop" : "play"}
-        busy={changing}
-        disabled={!!reason}
-        disabledReason={reason}
-        onClick={onToggle}
-        ariaLabel={
-          changing
-            ? `${status} runner`
-            : running
-            ? "Stop runner"
-            : "Start runner"
-        }
-      />
+        {status}
+      </span>
     </div>
   );
 }

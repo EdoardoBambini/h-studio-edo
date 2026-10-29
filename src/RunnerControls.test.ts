@@ -6,21 +6,30 @@ import { RunnerControls } from "./RunnerControls";
 import App from "./App";
 
 vi.mock("./lib/bridge", async (original) => ({
-  ...await original<typeof import("./lib/bridge")>(),
+  ...(await original<typeof import("./lib/bridge")>()),
   isNative: () => true,
 }));
 
 const runner = (state: string, active = false): AppSnapshot["runner"] => ({
-  state, active,
+  state,
+  active,
   endpoint: "http://127.0.0.1:8082/v1",
-  version: null, pid: null, latencyMs: null, error: null, runtimePath: null,
+  version: null,
+  pid: null,
+  latencyMs: null,
+  error: null,
+  runtimePath: null,
 });
-const controls = (state: string, active = false, busy = false) => renderToStaticMarkup(
-  createElement(RunnerControls, {
-    runner: runner(state, active), service: null, native: true, busy,
-    onToggle: () => {},
-  }),
-);
+const controls = (state: string, active = false, busy = false) =>
+  renderToStaticMarkup(
+    createElement(RunnerControls, {
+      runner: runner(state, active),
+      service: null,
+      native: true,
+      busy,
+      onToggle: () => {},
+    })
+  );
 
 describe("runner header", () => {
   it("keeps the app accessible without any installed service", () => {
@@ -31,12 +40,15 @@ describe("runner header", () => {
     expect(html).not.toContain("Install runner service");
   });
 
-  it("groups status and action in one header control", () => {
+  it("uses the status itself as the only runner action", () => {
     const html = controls("stopped");
     expect(html).toContain('aria-label="Runner controls"');
     expect(html).toContain('aria-label="Start runner"');
     expect(html).not.toContain('aria-label="Refresh runner status"');
     expect(html).toContain("Stopped");
+    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).toContain("runner-tag-action");
+    expect(html).toContain("Start runner");
     expect(html).not.toContain("disabled");
     expect(controls("running", true)).toContain('aria-label="Stop runner"');
   });
@@ -51,12 +63,21 @@ describe("runner header", () => {
       const html = controls(state, active);
       expect(html).toContain(`aria-label="${label} runner"`);
       expect(html).toMatch(/disabled=""[^>]*aria-label=/);
+      expect(html).toContain('aria-busy="true"');
       expect(html).toContain(label);
     }
-    expect(renderToStaticMarkup(createElement(RunnerControls, {
-      runner: runner("stopped"), service: { active: true }, native: true,
-      busy: true, operation: "starting", onToggle: () => {},
-    }))).toContain("Starting");
+    expect(
+      renderToStaticMarkup(
+        createElement(RunnerControls, {
+          runner: runner("stopped"),
+          service: { active: true },
+          native: true,
+          busy: true,
+          operation: "starting",
+          onToggle: () => {},
+        })
+      )
+    ).toContain("Starting");
     expect(controls("stopped", false, true)).toContain("Starting");
     expect(controls("running", true, true)).toContain("Stopping");
   });

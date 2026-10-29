@@ -1,4 +1,20 @@
 {
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Llama Deck",
+        "width": 1384,
+        "height": 924,
+        "minWidth": 1004,
+        "minHeight": 704,
+        "backgroundColor": "#00000000",
+        "transparent": true,
+        "decorations": false,
+        "shadow": false
+      }
+    ]
+  },
   "bundle": {
     "targets": ["deb"]
   }

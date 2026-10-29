@@ -1,0 +1,464 @@
+import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent, PointerEvent } from "react";
+import { createPortal } from "react-dom";
+import {
+  draggedScrollOffset,
+  scrollbarMetrics,
+  type ScrollAxis,
+  type ScrollbarMetrics,
+} from "./lib/scrollbars";
+
+interface ScrollTrack {
+  id: string;
+  host: HTMLElement;
+  axis: ScrollAxis;
+  top: number;
+  left: number;
+  metrics: ScrollbarMetrics;
+  offset: number;
+}
+
+interface DragState {
+  id: string;
+  pointerId: number;
+  startPointer: number;
+  startOffset: number;
+  metrics: ScrollbarMetrics;
+}
+
+/** Portalled thumb hit targets still belong to the menu/list they control. */
+export function scrollbarControlsTarget(
+  target: EventTarget | null,
+  owner: Element | null
+) {
+  if (!(target instanceof Element) || !owner) return false;
+  const id = target
+    .closest('[role="scrollbar"]')
+    ?.getAttribute("aria-controls");
+  const host = id ? document.getElementById(id) : null;
+  return !!host && (owner === host || owner.contains(host));
+}
+
+function sameTracks(before: ScrollTrack[], after: ScrollTrack[]) {
+  return (
+    before.length === after.length &&
+    before.every((track, index) => {
+      const next = after[index];
+      return (
+        track.id === next.id &&
+        track.top === next.top &&
+        track.left === next.left &&
+        track.offset === next.offset &&
+        track.metrics.trackLength === next.metrics.trackLength &&
+        track.metrics.thumbLength === next.metrics.thumbLength &&
+        track.metrics.thumbOffset === next.metrics.thumbOffset &&
+        track.metrics.maxScroll === next.metrics.maxScroll
+      );
+    })
+  );
+}
+
+function visibleBounds(host: HTMLElement) {
+  const rect = host.getBoundingClientRect();
+  const bounds = {
+    top: Math.max(0, rect.top + host.clientTop),
+    left: Math.max(0, rect.left + host.clientLeft),
+    right: Math.min(innerWidth, rect.left + host.clientLeft + host.clientWidth),
+    bottom: Math.min(
+      innerHeight,
+      rect.top + host.clientTop + host.clientHeight
+    ),
+  };
+  // A portalled thumb must respect the clipping of nested panels and modals.
+  for (let parent = host.parentElement; parent; parent = parent.parentElement) {
+    const style = getComputedStyle(parent);
+    const parentRect = parent.getBoundingClientRect();
+    if (/(auto|scroll|hidden|clip)/.test(style.overflowY)) {
+      bounds.top = Math.max(bounds.top, parentRect.top + parent.clientTop);
+      bounds.bottom = Math.min(
+        bounds.bottom,
+        parentRect.top + parent.clientTop + parent.clientHeight
+      );
+    }
+    if (/(auto|scroll|hidden|clip)/.test(style.overflowX)) {
+      bounds.left = Math.max(bounds.left, parentRect.left + parent.clientLeft);
+      bounds.right = Math.min(
+        bounds.right,
+        parentRect.left + parent.clientLeft + parent.clientWidth
+      );
+    }
+  }
+  return bounds;
+}
+
+/**
+ * Native wheel, touch, selection and keyboard scrolling stay on the real element.
+ * Only scrollbar hit targets are replaced, so pointer capture owns a thumb drag
+ * until release instead of cancelling it when the pointer leaves the window.
+ */
+export function CapturedScrollbars() {
+  const [tracks, setTracks] = useState<ScrollTrack[]>([]);
+  const drag = useRef<DragState | null>(null);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    let frame = 0;
+    let resizeTimer = 0;
+    const pendingRoots = new Set<Element>([document.body]);
+    let sequence = 0;
+    const hosts = new Map<HTMLElement, string>();
+    const generatedIds = new Set<HTMLElement>();
+    const resize = new ResizeObserver(() => schedule());
+
+    function update() {
+      frame = 0;
+      if (disposed) return;
+      for (const [host] of hosts) {
+        if (!host.isConnected) {
+          resize.unobserve(host);
+          host.removeAttribute("data-captured-scroll");
+          if (generatedIds.delete(host)) host.removeAttribute("id");
+          hosts.delete(host);
+        }
+      }
+      // Discover only newly added/changed subtrees. Streaming text updates merely
+      // remeasure existing scroll hosts, rather than scanning the entire app.
+      const roots = [...pendingRoots].filter(
+        (root, index, all) =>
+          !all.some((other, i) => i !== index && other.contains(root))
+      );
+      pendingRoots.clear();
+      for (const root of roots) {
+        for (const node of [root, ...root.querySelectorAll("*")]) {
+          if (!(node instanceof HTMLElement)) continue;
+          const host = node;
+          if (
+            host.closest(".captured-scrollbar-layer, [data-native-scrollbar]")
+          )
+            continue;
+          const style = getComputedStyle(host);
+          const scrollable = /(auto|scroll)/.test(
+            `${style.overflowX} ${style.overflowY}`
+          );
+          if (hosts.has(host)) {
+            if (!scrollable) {
+              resize.unobserve(host);
+              host.removeAttribute("data-captured-scroll");
+              if (generatedIds.delete(host)) host.removeAttribute("id");
+              hosts.delete(host);
+            }
+            continue;
+          }
+          if (!scrollable) continue;
+          const id = `captured-scroll-${++sequence}`;
+          hosts.set(host, id);
+          if (!host.id) {
+            host.id = id;
+            generatedIds.add(host);
+          }
+          host.setAttribute("data-captured-scroll", "");
+          resize.observe(host);
+        }
+      }
+      const next: ScrollTrack[] = [];
+      const modal = [...document.querySelectorAll('[aria-modal="true"]')].at(
+        -1
+      );
+      const floating = [
+        ...document.querySelectorAll<HTMLElement>(
+          ".select-menu, .chat-model-menu, .floating-tooltip, .toast-stack, .settings-save-bar"
+        ),
+      ]
+        .filter(
+          (element) =>
+            element.getClientRects().length > 0 &&
+            getComputedStyle(element).visibility === "visible"
+        )
+        .map((element) => ({
+          element,
+          rect: element.getBoundingClientRect(),
+        }));
+      for (const [host, id] of hosts) {
+        if (
+          modal &&
+          !modal.contains(host) &&
+          !host.matches(".select-menu, .chat-model-menu, .floating-tooltip")
+        )
+          continue;
+        if (host.closest('[inert], [aria-hidden="true"]')) continue;
+        if (
+          !host.isConnected ||
+          host.clientWidth < 12 ||
+          host.clientHeight < 12
+        )
+          continue;
+        const bounds = visibleBounds(host);
+        if (bounds.right - bounds.left < 12 || bounds.bottom - bounds.top < 12)
+          continue;
+        const style = getComputedStyle(host);
+        if (style.visibility !== "visible") continue;
+        const vertical =
+          /(auto|scroll)/.test(style.overflowY) &&
+          host.scrollHeight > host.clientHeight + 1;
+        const horizontal =
+          /(auto|scroll)/.test(style.overflowX) &&
+          host.scrollWidth > host.clientWidth + 1;
+        if (vertical) {
+          next.push({
+            id: `${id}-y`,
+            host,
+            axis: "vertical",
+            top: bounds.top + 3,
+            left: bounds.right - 11,
+            metrics: scrollbarMetrics(
+              bounds.bottom - bounds.top - (horizontal ? 14 : 6),
+              host.clientHeight,
+              host.scrollHeight,
+              host.scrollTop
+            ),
+            offset: host.scrollTop,
+          });
+        }
+        if (horizontal) {
+          next.push({
+            id: `${id}-x`,
+            host,
+            axis: "horizontal",
+            top: bounds.bottom - 11,
+            left: bounds.left + 3,
+            metrics: scrollbarMetrics(
+              bounds.right - bounds.left - (vertical ? 14 : 6),
+              host.clientWidth,
+              host.scrollWidth,
+              host.scrollLeft
+            ),
+            offset: host.scrollLeft,
+          });
+        }
+      }
+      // The tracks live above content so they can escape clipped panels. Suppress
+      // a background track while a floating control covers it; a menu's own
+      // track remains available. This also prevents clicks through a popup.
+      const unobscured = next.filter((track) => {
+        const right =
+          track.left +
+          (track.axis === "vertical" ? 9 : track.metrics.trackLength);
+        const bottom =
+          track.top +
+          (track.axis === "vertical" ? track.metrics.trackLength : 9);
+        return !floating.some(
+          ({ element, rect }) =>
+            !element.contains(track.host) &&
+            track.left < rect.right + 3 &&
+            right > rect.left - 3 &&
+            track.top < rect.bottom + 3 &&
+            bottom > rect.top - 3
+        );
+      });
+      setTracks((before) =>
+        sameTracks(before, unobscured) ? before : unobscured
+      );
+    }
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(update);
+    }
+    const geometry = () => schedule();
+    const resized = () => {
+      schedule();
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        pendingRoots.add(document.body);
+        schedule();
+      }, 120);
+    };
+    const mutations = new MutationObserver((records) => {
+      let changed = false;
+      for (const record of records) {
+        if (
+          record.target instanceof Element &&
+          record.target.closest(".captured-scrollbar-layer")
+        )
+          continue;
+        changed = true;
+        if (record.type === "attributes" && record.target instanceof Element)
+          pendingRoots.add(record.target);
+        for (const node of record.addedNodes) {
+          if (
+            node instanceof Element &&
+            !node.matches(".captured-scrollbar-layer")
+          )
+            pendingRoots.add(node);
+        }
+      }
+      if (changed) schedule();
+    });
+    mutations.observe(document.body, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "open"],
+    });
+    document.addEventListener("scroll", geometry, true);
+    document.addEventListener("load", geometry, true);
+    document.addEventListener("input", geometry, true);
+    window.addEventListener("resize", resized);
+    resize.observe(document.documentElement);
+    schedule();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      mutations.disconnect();
+      document.removeEventListener("scroll", geometry, true);
+      document.removeEventListener("load", geometry, true);
+      document.removeEventListener("input", geometry, true);
+      window.removeEventListener("resize", resized);
+      window.clearTimeout(resizeTimer);
+      for (const host of hosts.keys()) {
+        host.removeAttribute("data-captured-scroll");
+        if (generatedIds.has(host)) host.removeAttribute("id");
+      }
+      document.documentElement.classList.remove("scrollbar-dragging");
+    };
+  }, []);
+
+  const setOffset = (track: ScrollTrack, value: number) => {
+    if (track.axis === "vertical") track.host.scrollTop = value;
+    else track.host.scrollLeft = value;
+  };
+  const coordinate = (track: ScrollTrack, event: PointerEvent) =>
+    track.axis === "vertical" ? event.clientY : event.clientX;
+  const finish = () => {
+    drag.current = null;
+    setDraggedId(null);
+    document.documentElement.classList.remove("scrollbar-dragging");
+  };
+  const begin = (track: ScrollTrack, event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startPointer = coordinate(track, event);
+    let startOffset = track.offset;
+    if (!(event.target as HTMLElement).closest(".captured-scrollbar-thumb")) {
+      const pointerOnTrack =
+        startPointer - (track.axis === "vertical" ? track.top : track.left);
+      startOffset = draggedScrollOffset(
+        0,
+        pointerOnTrack - track.metrics.thumbLength / 2,
+        track.metrics
+      );
+      setOffset(track, startOffset);
+    }
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      id: track.id,
+      pointerId: event.pointerId,
+      startPointer,
+      startOffset,
+      metrics: track.metrics,
+    };
+    setDraggedId(track.id);
+    document.documentElement.classList.add("scrollbar-dragging");
+  };
+  const move = (track: ScrollTrack, event: PointerEvent<HTMLDivElement>) => {
+    const active = drag.current;
+    if (active?.id !== track.id || active.pointerId !== event.pointerId) return;
+    setOffset(
+      track,
+      draggedScrollOffset(
+        active.startOffset,
+        coordinate(track, event) - active.startPointer,
+        active.metrics
+      )
+    );
+  };
+  const key = (track: ScrollTrack, event: KeyboardEvent<HTMLDivElement>) => {
+    let value = track.offset;
+    const page =
+      track.axis === "vertical"
+        ? track.host.clientHeight
+        : track.host.clientWidth;
+    const negative = track.axis === "vertical" ? "ArrowUp" : "ArrowLeft";
+    const positive = track.axis === "vertical" ? "ArrowDown" : "ArrowRight";
+    if (event.key === negative) value -= 40;
+    else if (event.key === positive) value += 40;
+    else if (event.key === "PageUp") value -= page * 0.9;
+    else if (event.key === "PageDown" || event.key === " ")
+      value += page * (event.shiftKey ? -0.9 : 0.9);
+    else if (event.key === "Home") value = 0;
+    else if (event.key === "End") value = track.metrics.maxScroll;
+    else return;
+    event.preventDefault();
+    setOffset(track, value);
+  };
+
+  useEffect(() => {
+    if (draggedId && !tracks.some((track) => track.id === draggedId)) finish();
+  }, [tracks, draggedId]);
+
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="captured-scrollbar-layer">
+      {tracks.map((track) => (
+        <div
+          key={track.id}
+          className={`captured-scrollbar ${track.axis}${
+            draggedId === track.id ? " is-dragging" : ""
+          }`}
+          style={{
+            top: track.top,
+            left: track.left,
+            [track.axis === "vertical" ? "height" : "width"]:
+              track.metrics.trackLength,
+          }}
+          role="scrollbar"
+          aria-orientation={track.axis}
+          aria-controls={track.host.id}
+          aria-valuemin={0}
+          aria-valuemax={Math.round(track.metrics.maxScroll)}
+          aria-valuenow={Math.round(track.offset)}
+          aria-label={
+            track.axis === "vertical"
+              ? "Scroll vertically"
+              : "Scroll horizontally"
+          }
+          tabIndex={track.host.closest('[aria-modal="true"]') ? -1 : 0}
+          onPointerDown={(event) => begin(track, event)}
+          onPointerMove={(event) => move(track, event)}
+          onPointerUp={finish}
+          onPointerCancel={finish}
+          onLostPointerCapture={finish}
+          onKeyDown={(event) => key(track, event)}
+          onWheel={(event) => {
+            if (event.ctrlKey) return;
+            const unit =
+              event.deltaMode === 1
+                ? 16
+                : event.deltaMode === 2
+                ? track.host.clientHeight
+                : 1;
+            const horizontal = track.axis === "horizontal" || event.shiftKey;
+            track.host.scrollBy({
+              top: horizontal ? 0 : event.deltaY * unit,
+              left: (event.deltaX || (horizontal ? event.deltaY : 0)) * unit,
+              behavior: "instant",
+            });
+          }}
+        >
+          <div
+            className="captured-scrollbar-thumb"
+            style={{
+              [track.axis === "vertical" ? "height" : "width"]:
+                track.metrics.thumbLength,
+              transform: `${
+                track.axis === "vertical" ? "translateY" : "translateX"
+              }(${track.metrics.thumbOffset}px)`,
+            }}
+          />
+        </div>
+      ))}
+    </div>,
+    document.body
+  );
+}

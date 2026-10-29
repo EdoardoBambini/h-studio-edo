@@ -1,0 +1,195 @@
+:root {
+  --window-gutter: 0px;
+  --window-radius: 16px;
+}
+
+/* macOS and Windows draw the exterior shadow in the window manager. GTK's
+   undecorated window uses a transparent perimeter for the same visible result. */
+html[data-desktop-surface="linux"] {
+  --window-gutter: 12px;
+  background: transparent;
+}
+html[data-desktop-surface="linux"] body {
+  background: transparent;
+}
+html[data-desktop-surface] #root {
+  padding: var(--window-gutter);
+}
+html[data-desktop-surface] .app {
+  height: 100%;
+  border-radius: var(--window-radius);
+  isolation: isolate;
+}
+html[data-desktop-surface] .main {
+  height: 100%;
+}
+html[data-desktop-surface="linux"] .app {
+  box-shadow:
+    0 3px 11px #0008,
+    0 1px 3px #0005;
+}
+.desktop-surface-border {
+  position: fixed;
+  inset: var(--window-gutter);
+  z-index: 2000;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: var(--window-radius);
+  pointer-events: none;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 3%);
+  transition: border-color 160ms ease;
+}
+html[data-window-focused="false"] .desktop-surface-border {
+  border-color: rgb(255 255 255 / 7%);
+}
+html[data-window-expanded="true"] {
+  --window-gutter: 0px;
+  --window-radius: 0px;
+}
+html[data-window-expanded="true"] .app {
+  box-shadow: none;
+}
+html[data-window-expanded="true"] .desktop-surface-border {
+  border-color: transparent;
+  box-shadow: none;
+}
+.desktop-resize-edges {
+  position: fixed;
+  inset: 0;
+  z-index: 2100;
+  pointer-events: none;
+}
+.desktop-resize-edge {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+}
+.resize-north,
+.resize-south {
+  left: 20px;
+  right: 20px;
+  height: 12px;
+  cursor: ns-resize;
+}
+.resize-west,
+.resize-east {
+  top: 20px;
+  bottom: 20px;
+  width: 12px;
+  cursor: ew-resize;
+}
+.resize-north {
+  top: 0;
+}
+.resize-south {
+  bottom: 0;
+}
+.resize-west {
+  left: 0;
+}
+.resize-east {
+  right: 0;
+}
+.resize-northwest,
+.resize-northeast,
+.resize-southwest,
+.resize-southeast {
+  width: 20px;
+  height: 20px;
+}
+.resize-northwest {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+.resize-northeast {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+.resize-southwest {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+.resize-southeast {
+  bottom: 0;
+  right: 0;
+  cursor: nwse-resize;
+}
+
+[data-captured-scroll] {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none;
+}
+[data-captured-scroll]::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.captured-scrollbar-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1900;
+  pointer-events: none;
+}
+.captured-scrollbar {
+  position: absolute;
+  padding: 0;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  border-radius: 10px;
+  transition: background-color 140ms ease;
+  outline-offset: -1px;
+}
+.captured-scrollbar.vertical {
+  width: 9px;
+}
+.captured-scrollbar.horizontal {
+  height: 9px;
+}
+.captured-scrollbar-thumb {
+  position: absolute;
+  background: rgb(255 255 255 / 22%);
+  border-radius: 10px;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+  pointer-events: auto;
+  cursor: grab;
+}
+.captured-scrollbar.vertical .captured-scrollbar-thumb {
+  top: 0;
+  left: 2px;
+  width: 5px;
+}
+.captured-scrollbar.horizontal .captured-scrollbar-thumb {
+  top: 2px;
+  left: 0;
+  height: 5px;
+}
+.captured-scrollbar:hover,
+.captured-scrollbar:focus-visible,
+.captured-scrollbar.is-dragging {
+  background: rgb(255 255 255 / 3%);
+}
+.captured-scrollbar:hover .captured-scrollbar-thumb,
+.captured-scrollbar:focus-visible .captured-scrollbar-thumb {
+  background: rgb(255 255 255 / 36%);
+}
+.captured-scrollbar.is-dragging .captured-scrollbar-thumb {
+  background: rgb(255 255 255 / 48%);
+  box-shadow: 0 0 5px #0002;
+}
+html.scrollbar-dragging,
+html.scrollbar-dragging * {
+  user-select: none !important;
+  cursor: grabbing !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktop-surface-border,
+  .captured-scrollbar,
+  .captured-scrollbar-thumb {
+    transition: none;
+  }
+}

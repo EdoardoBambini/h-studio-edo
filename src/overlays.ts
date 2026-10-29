@@ -91,9 +91,12 @@ export function useOverlayPosition(
   preferred: OverlaySide = "top",
   align: "start" | "center" = "center",
   matchWidth = false,
+  contentKey?: string,
+  minAnchorWidth = false,
+  heightLimit?: number,
 ) {
   const [position, setPosition] = useState<
-    ReturnType<typeof overlayPosition> & { width?: number }
+    ReturnType<typeof overlayPosition> & { width?: number; minWidth?: number }
   >();
   useLayoutEffect(() => {
     if (!open) {
@@ -113,10 +116,16 @@ export function useOverlayPosition(
         width: visual?.width || document.documentElement.clientWidth,
         height: visual?.height || window.innerHeight,
       };
+      const minWidth = minAnchorWidth
+        ? Math.min(rect.width, Math.max(0, viewport.width - 24))
+        : undefined;
       const width = matchWidth
         ? Math.min(rect.width, viewport.width - 24)
         : Math.min(
-            floating.scrollWidth + floating.offsetWidth - floating.clientWidth,
+            Math.max(
+              floating.scrollWidth + floating.offsetWidth - floating.clientWidth,
+              minWidth ?? 0,
+            ),
             viewport.width - 24,
           );
       const next = overlayPosition(
@@ -127,7 +136,7 @@ export function useOverlayPosition(
             floating.scrollHeight +
               floating.offsetHeight -
               floating.clientHeight,
-            matchWidth ? 320 : viewport.height - 24,
+            heightLimit ?? (matchWidth ? 320 : viewport.height - 24),
           ),
         },
         viewport,
@@ -135,7 +144,7 @@ export function useOverlayPosition(
         align,
       );
       setPosition((current) => {
-        const value = { ...next, width: matchWidth ? width : undefined };
+        const value = { ...next, width: matchWidth ? width : undefined, minWidth };
         return JSON.stringify(current) === JSON.stringify(value)
           ? current
           : value;
@@ -161,6 +170,6 @@ export function useOverlayPosition(
       window.visualViewport?.removeEventListener("resize", schedule);
       window.visualViewport?.removeEventListener("scroll", schedule);
     };
-  }, [anchor, overlay, open, preferred, align, matchWidth]);
+  }, [anchor, overlay, open, preferred, align, matchWidth, contentKey, minAnchorWidth, heightLimit]);
   return position;
 }

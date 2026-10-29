@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
 import { useOverlayPosition } from "./overlays";
+import { scrollbarControlsTarget } from "./CapturedScrollbars";
 
 type Option = { value: string; label: string; disabled: boolean };
 function optionLabel(children: ReactNode): string {
@@ -31,6 +32,8 @@ export function Select({
   children,
   disabled = false,
   className = "",
+  menuClassName = "",
+  fitContent = false,
   "aria-label": label,
   "aria-describedby": describedBy,
   name,
@@ -41,6 +44,8 @@ export function Select({
   children: ReactNode;
   disabled?: boolean;
   className?: string;
+  menuClassName?: string;
+  fitContent?: boolean;
   "aria-label"?: string;
   "aria-describedby"?: string;
   name?: string;
@@ -81,7 +86,10 @@ export function Select({
     open,
     "bottom",
     "start",
-    true,
+    !fitContent,
+    undefined,
+    fitContent,
+    320,
   );
   const first = options.findIndex((option) => !option.disabled);
   const show = () => {
@@ -101,7 +109,11 @@ export function Select({
     if (!open) return;
     const outside = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (!trigger.current?.contains(target) && !list.current?.contains(target))
+      if (
+        !trigger.current?.contains(target) &&
+        !list.current?.contains(target) &&
+        !scrollbarControlsTarget(event.target, list.current)
+      )
         setOpen(false);
     };
     document.addEventListener("pointerdown", outside, true);
@@ -216,12 +228,14 @@ export function Select({
                     ?.textContent || undefined
                 : undefined)
             }
-            className="select-menu"
+            className={`select-menu ${fitContent ? "select-menu-fit-content" : ""} ${menuClassName}`}
             data-side={position?.side}
             style={{
               top: position?.top ?? 0,
               left: position?.left ?? 0,
-              width: position?.width,
+              width: fitContent ? "max-content" : position?.width,
+              minWidth: position?.minWidth,
+              maxWidth: fitContent ? "calc(100vw - 24px)" : undefined,
               maxHeight: Math.min(position?.maxHeight ?? 320, 320),
               visibility: position?.visible ? "visible" : "hidden",
             }}

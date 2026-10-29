@@ -13,7 +13,7 @@
 }
 .connection-copy-field > span {
   display: block;
-  color: var(--text-muted, #929292);
+  color: var(--muted);
   font-size: 11px;
   margin-bottom: 7px;
 }
@@ -35,9 +35,9 @@
 }
 .connection-copy-field.prominent {
   padding: 15px;
-  background: #181818;
-  border: 1px solid var(--border, #333);
-  border-radius: 9px;
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  border-radius: 13px;
   margin-bottom: 16px;
 }
 .connection-copy-field.prominent code {
@@ -48,13 +48,13 @@
   grid-template-columns: 1fr;
   gap: 14px;
   padding: 16px;
-  background: #191919;
-  border: 1px solid var(--border, #333);
-  border-radius: 8px;
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  border-radius: 12px;
   margin: 14px 0;
 }
 .connection-step-body {
-  color: var(--text-muted, #a1a1a1);
+  color: var(--muted);
   font-size: 12px;
   line-height: 1.8;
 }
@@ -64,7 +64,7 @@
 .connection-details {
   margin: 20px 0;
   padding-top: 15px;
-  border-top: 1px solid var(--border, #333);
+  border-top: 1px solid var(--line);
 }
 .connection-details > summary {
   cursor: pointer;
@@ -128,12 +128,13 @@
   gap: 7px;
   text-align: left;
   padding: 13px;
-  border: 1px solid var(--border, #333);
-  background: #1b1b1b;
+  border: 1px solid var(--line);
+  background: #ffffff03;
   color: var(--text, #e8e8e8);
-  border-radius: 8px;
+  border-radius: 12px;
   cursor: pointer;
   min-width: 0;
+  transition: border-color 150ms var(--ease-out), background 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
 }
 .connection-choice strong {
   font-size: 12px;
@@ -141,12 +142,17 @@
 }
 .connection-choice span {
   font-size: 11px;
-  color: var(--text-muted, #929292);
+  color: var(--muted);
   line-height: 1.5;
 }
+.connection-choice:hover {
+  border-color: #ffffff2c;
+  background: #ffffff06;
+}
 .connection-choice.selected {
-  border-color: var(--accent, #c8c8c8);
-  background: #292929;
+  border-color: #ffffff40;
+  background: #ffffff09;
+  box-shadow: inset 0 1px 0 #ffffff05;
 }
 .connection-choice:focus-visible {
   outline: 2px solid var(--accent, #c8c8c8);
@@ -176,7 +182,7 @@
 .connection-troubleshooting p {
   font-size: 12px;
   line-height: 1.7;
-  color: var(--text-muted, #929292);
+  color: var(--muted);
   margin: 0 0 15px;
 }
 .connection-troubleshooting p:last-child {
@@ -218,9 +224,9 @@
 .connection-health-result {
   margin-top: 12px;
   padding: 12px 14px;
-  border: 1px solid var(--line, #343434);
-  border-radius: 8px;
-  background: #1a1a1a;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-inset);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -233,7 +239,7 @@
 }
 .connection-health-header time {
   margin-left: auto;
-  color: var(--muted, #999999);
+  color: var(--muted);
   font-size: 10px;
 }
 .connection-health-result p {
@@ -242,7 +248,7 @@
   line-height: 1.65;
 }
 .connection-health-scope {
-  color: var(--muted, #999999);
+  color: var(--muted);
 }
 
 .connection-route-tabs {
@@ -254,9 +260,10 @@
   align-items: center;
   gap: 20px;
   padding: 16px;
-  border: 1px solid var(--line, #343434);
-  border-radius: 9px;
-  background: #1b1b1b;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #ffffff03;
+  margin-bottom: 16px;
 }
 .connection-access-control > div {
   flex: 1;
@@ -267,15 +274,15 @@
 }
 .connection-access-control p {
   margin: 6px 0 0;
-  color: var(--muted, #999);
+  color: var(--muted);
   font-size: 11px;
   line-height: 1.65;
 }
 .connection-address-card {
   padding: 16px;
-  border: 1px solid var(--line, #343434);
-  border-radius: 9px;
-  background: #191919;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface-inset);
   display: flex;
   flex-direction: column;
   gap: 15px;
@@ -317,11 +324,11 @@
   grid-column: 1 / -1;
 }
 .connection-key {
-  border: 1px solid var(--line, #343434);
-  border-radius: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
   padding: 14px;
   margin-top: 14px;
-  background: #191919;
+  background: var(--surface-inset);
 }
 .connection-copy-field .control-hint {
   flex: 0 0 auto;
@@ -346,8 +353,8 @@
 }
 .connection-credentials {
   padding: 16px;
-  border: 1px solid var(--line, #343434);
-  border-radius: 9px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
   margin-top: 16px;
 }
 .connection-credentials > h3 {
@@ -355,5 +362,5 @@
   font-size: 12px;
 }
 
-.connection-access-control { margin-bottom: 16px; }
+
 .connection-security-heading { margin: 22px 0 12px; font-size: 12px; }

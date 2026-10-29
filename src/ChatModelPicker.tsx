@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
 import { useOverlayPosition } from "./overlays";
+import { scrollbarControlsTarget } from "./CapturedScrollbars";
 
 export interface ChatModelOption {
   alias: string;
@@ -27,9 +28,22 @@ export function ChatModelPicker({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [reasoningAlias, setReasoningAlias] = useState<string | null>(null);
+  const previousModel = useRef<string | null>(null);
   const selected = options.find((option) => option.alias === value);
-  const position = useOverlayPosition(trigger, menu, open, "top", "start");
+  const reasoningModel = options.find(
+    (option) => option.alias === reasoningAlias && option.efforts.length > 0
+  );
+  const position = useOverlayPosition(
+    trigger,
+    menu,
+    open,
+    "top",
+    "start",
+    false,
+    reasoningModel?.alias || "models",
+    true
+  );
   const close = () => {
     setOpen(false);
     trigger.current?.focus();
@@ -38,6 +52,15 @@ export function ChatModelPicker({
     close();
     onSelect(alias, nextEffort);
   };
+  const showModel = (option: ChatModelOption) => {
+    if (!option.efforts.length) {
+      choose(option.alias, null);
+      return;
+    }
+    previousModel.current = option.alias;
+    setReasoningAlias(option.alias);
+  };
+  const showModels = () => setReasoningAlias(null);
   useEffect(() => {
     if (disabled) setOpen(false);
   }, [disabled]);
@@ -45,25 +68,64 @@ export function ChatModelPicker({
     if (!open) return;
     const outside = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (!trigger.current?.contains(target) && !menu.current?.contains(target))
+      if (
+        !trigger.current?.contains(target) &&
+        !menu.current?.contains(target) &&
+        !scrollbarControlsTarget(event.target, menu.current)
+      )
         setOpen(false);
     };
     document.addEventListener("pointerdown", outside, true);
-    const frame = requestAnimationFrame(() =>
-      menu.current
-        ?.querySelector<HTMLButtonElement>('[aria-checked="true"],button')
-        ?.focus()
-    );
     return () => {
       document.removeEventListener("pointerdown", outside, true);
-      cancelAnimationFrame(frame);
     };
   }, [open]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const focusMenu = () => {
+      if (menu.current) menu.current.scrollTop = 0;
+      const buttons = Array.from(
+        menu.current?.querySelectorAll<HTMLButtonElement>(
+          '[role="menuitem"],[role="menuitemradio"]'
+        ) || []
+      );
+      const previous = reasoningModel
+        ? undefined
+        : buttons.find(
+            (button) => button.dataset.modelAlias === previousModel.current
+          );
+      (
+        previous ||
+        buttons.find((button) => button.getAttribute("aria-checked") === "true") ||
+        buttons.find((button) => button.dataset.selected === "true") ||
+        buttons[0]
+      )?.focus();
+    };
+    focusMenu();
+    const frame = requestAnimationFrame(() => {
+      if (!menu.current?.contains(document.activeElement)) focusMenu();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, reasoningModel?.alias]);
   const keys = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      close();
+      if (reasoningModel) showModels();
+      else close();
+    }
+    if (event.key === "ArrowLeft" && reasoningModel) {
+      event.preventDefault();
+      showModels();
+    }
+    if (event.key === "ArrowRight" && !reasoningModel) {
+      const alias = (document.activeElement as HTMLButtonElement)?.dataset
+        .modelAlias;
+      const option = options.find((item) => item.alias === alias);
+      if (option?.efforts.length) {
+        event.preventDefault();
+        showModel(option);
+      }
     }
     if (event.key === "Tab") {
       setOpen(false);
@@ -101,7 +163,8 @@ export function ChatModelPicker({
         aria-controls={open ? id : undefined}
         disabled={disabled}
         onClick={() => {
-          setExpanded(null);
+          setReasoningAlias(null);
+          previousModel.current = null;
           setOpen((value) => !value);
         }}
         onKeyDown={(event) => {
@@ -110,6 +173,8 @@ export function ChatModelPicker({
             ["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)
           ) {
             event.preventDefault();
+            setReasoningAlias(null);
+            previousModel.current = null;
             setOpen(true);
           }
         }}
@@ -125,76 +190,71 @@ export function ChatModelPicker({
             id={id}
             className="chat-model-menu"
             role="menu"
-            aria-label="Models and reasoning"
+            aria-label={reasoningModel ? `Reasoning for ${reasoningModel.label}` : "Models"}
             onKeyDown={keys}
+            data-side={position?.side}
             style={{
               top: position?.top ?? 0,
               left: position?.left ?? 0,
               maxHeight: position?.maxHeight,
+              minWidth: position?.minWidth,
               visibility: position?.visible ? "visible" : "hidden",
             }}
           >
-            {options.map((option) => (
-              <div key={option.alias}>
-                <div className="chat-model-menu-row">
+            <div
+              key={reasoningModel?.alias || "models"}
+              className="chat-model-menu-content"
+            >
+              {reasoningModel ? (
+                <>
+                  <div className="chat-model-submenu-heading">
+                    <button
+                      type="button"
+                      aria-label="Back to models"
+                      onClick={showModels}
+                    >
+                      <Icon name="chevron" />
+                      <span>{reasoningModel.label}</span>
+                    </button>
+                  </div>
+                  {[null, ...reasoningModel.efforts].map((level) => (
+                    <button
+                      type="button"
+                      key={level || "default"}
+                      role="menuitemradio"
+                      aria-checked={reasoningModel.alias === value && effort === level}
+                      onClick={() => choose(reasoningModel.alias, level)}
+                    >
+                      <span>
+                        {level || "Model default"}
+                        {!level && reasoningModel.defaultEffort && (
+                          <small>{reasoningModel.defaultEffort}</small>
+                        )}
+                      </span>
+                      {reasoningModel.alias === value && effort === level && (
+                        <Icon name="check" />
+                      )}
+                    </button>
+                  ))}
+                </>
+              ) : (
+                options.map((option) => (
                   <button
-                    role="menuitemradio"
-                    aria-checked={option.alias === value}
-                    onClick={() =>
-                      choose(
-                        option.alias,
-                        option.alias === value ? effort : null
-                      )
-                    }
+                    type="button"
+                    key={option.alias}
+                    role={option.efforts.length ? "menuitem" : "menuitemradio"}
+                    aria-checked={option.efforts.length ? undefined : option.alias === value}
+                    aria-haspopup={option.efforts.length ? "menu" : undefined}
+                    data-model-alias={option.alias}
+                    data-selected={option.alias === value}
+                    onClick={() => showModel(option)}
                   >
                     <span>{option.label}</span>
                     {option.alias === value && <Icon name="check" />}
                   </button>
-                  {option.efforts.length > 0 && (
-                    <button
-                      className="chat-reasoning-toggle"
-                      aria-label={`Reasoning for ${option.label}`}
-                      aria-expanded={expanded === option.alias}
-                      onClick={() =>
-                        setExpanded(
-                          expanded === option.alias ? null : option.alias
-                        )
-                      }
-                    >
-                      <Icon name="chevron" />
-                    </button>
-                  )}
-                </div>
-                {expanded === option.alias && (
-                  <div
-                    className="chat-reasoning-options"
-                    role="group"
-                    aria-label={`Reasoning for ${option.label}`}
-                  >
-                    {[null, ...option.efforts].map((level) => (
-                      <button
-                        key={level || "default"}
-                        role="menuitemradio"
-                        aria-checked={
-                          option.alias === value && effort === level
-                        }
-                        onClick={() => choose(option.alias, level)}
-                      >
-                        <span>
-                          {level ||
-                            (option.defaultEffort
-                              ? `Default · ${option.defaultEffort}`
-                              : "Model default")}
-                        </span>
-                        {option.alias === value && effort === level && (
-                          <Icon name="check" />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
+                ))
+              )}
+            </div>
           </div>,
           document.body
         )}

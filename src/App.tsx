@@ -37,7 +37,7 @@ import { Discover } from "./Discover";
 import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerControls } from "./RunnerControls";
 import { Harness } from "./Harness";
-import { desktopPlatform, WindowControls } from "./DesktopChrome";
+import { DesktopSurface, desktopPlatform, WindowControls } from "./DesktopChrome";
 import { resolveModelContext, contextLabel, declaredModelContext } from "./lib/modelContext";
 import {
   bootStartupBlockedReason,
@@ -47,6 +47,7 @@ import {
 } from "./lib/runnerControls";
 import { serviceRemovalAllowsDesktopRunner } from "./lib/serviceRemoval";
 import "./styles.css";
+import "./runner-controls.css";
 type Page =
   | "overview"
   | "agent"
@@ -707,6 +708,7 @@ export default function App() {
   );
   return (
     <div className="app" data-platform={platform}>
+      <DesktopSurface native={native} platform={platform} />
       <aside className="app-rail" aria-label="Application navigation">
         <div className="rail-drag-region" data-tauri-drag-region />
         <nav className="rail-nav" aria-label="Main navigation">

@@ -1,5 +1,40 @@
 # Validation
 
+## Window surface, captured scrolling and coherent controls, 29 October 2026
+
+The app uses shared neutral surface, border, radius, shadow and motion tokens
+across cards, controls, menus, dialogs and chat. The header status tag is the
+runner action: hover/focus reveals Start/Stop, while transitions remain disabled.
+Approval has no tooltip and matches the model trigger. Model rows with declared
+reasoning support open a replacement reasoning menu with back/keyboard controls.
+Model, reasoning and approval menus size to content with the trigger as their
+minimum width, constrained to the viewport.
+
+DesktopSurface adds a focused/unfocused frame and removes its radius and border
+when maximized/fullscreen. macOS/Windows keep native shadows; the Linux frameless
+window uses a transparent 12px perimeter with a CSS exterior shadow and native
+resize regions. Linux outer minimum size preserves the previous interior size.
+Native configuration changes require restarting a recompiled desktop process.
+
+Captured scrollbars preserve real element scrolling, wheel, touch and keyboard
+behavior while holding pointer capture during thumb drags outside the viewport.
+Discovery is incremental and streaming text updates only remeasure known hosts.
+Background tracks are suppressed under dialogs and overlapping floating controls;
+menu-owned tracks remain part of their menu for outside-click handling.
+
+Verified: TypeScript, 85 frontend tests and production build; 117 macOS and
+112 isolated Linux Rust tests, all-target Clippy on both and Rustfmt. Browser
+checks cover outside-viewport drag/return/release, horizontal scrolling, streaming
+text and textarea updates, modal/menu layering, no-tooltip approval, nested model
+menus, full-access persistence, runner hover/click/transitions, maximize/restore,
+and all pages at a 980px Linux interior. Download radio selection preserves
+keyboard behavior and has forced-colors and reduced-motion fallbacks.
+
+Browser OS controls are explicitly mocked. Physical Windows window-manager
+appearance and pointer capture in the Linux compositor were not exercised.
+The normal Linux application, user settings, models, services and tunnels were
+not changed. No release was created.
+
 ## Explicit LAN, VPN and internet routes, 29 October 2026
 
 Connect now offers this computer, LAN, VPN, internet and SSH directly. LAN uses

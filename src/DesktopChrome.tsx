@@ -2,12 +2,107 @@ import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "./icons";
 import { Tooltip } from "./ui";
+import { createPortal } from "react-dom";
+import { CapturedScrollbars } from "./CapturedScrollbars";
+import "./window-surface.css";
 
 export function desktopPlatform(
-  userAgent: string
+  userAgent: string,
 ): "mac" | "windows" | "linux" {
   if (/Macintosh|Mac OS X/.test(userAgent)) return "mac";
   return /Windows/.test(userAgent) ? "windows" : "linux";
+}
+
+const RESIZE_EDGES = [
+  "North",
+  "NorthEast",
+  "East",
+  "SouthEast",
+  "South",
+  "SouthWest",
+  "West",
+  "NorthWest",
+] as const;
+
+/** Window chrome follows the actual desktop state, rather than viewport size. */
+export function DesktopSurface({
+  native,
+  platform,
+}: {
+  native: boolean;
+  platform: "mac" | "windows" | "linux";
+}) {
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.desktopSurface = native ? platform : "browser";
+    root.dataset.windowExpanded = "false";
+    root.dataset.windowFocused = "true";
+    if (!native)
+      return () => {
+        delete root.dataset.desktopSurface;
+        delete root.dataset.windowExpanded;
+        delete root.dataset.windowFocused;
+      };
+    let disposed = false;
+    const current = getCurrentWindow();
+    const refresh = async () => {
+      const values = await Promise.allSettled([
+        current.isMaximized(),
+        current.isFullscreen(),
+      ]);
+      if (disposed) return;
+      const value = values.some(
+        (result) => result.status === "fulfilled" && result.value,
+      );
+      root.dataset.windowExpanded = String(value);
+      setExpanded(value);
+    };
+    void refresh();
+    const resized = current.onResized(() => void refresh());
+    const focused = current.onFocusChanged(({ payload }) => {
+      root.dataset.windowFocused = String(payload);
+      // Some window managers emit a focus event after the fullscreen transition.
+      void refresh();
+    });
+    return () => {
+      disposed = true;
+      void resized.then((unlisten) => unlisten()).catch(() => {});
+      void focused.then((unlisten) => unlisten()).catch(() => {});
+      delete root.dataset.desktopSurface;
+      delete root.dataset.windowExpanded;
+      delete root.dataset.windowFocused;
+    };
+  }, [native, platform]);
+  return (
+    <>
+      <CapturedScrollbars />
+      {typeof document !== "undefined" &&
+        createPortal(
+          <>
+            <div className="desktop-surface-border" aria-hidden="true" />
+            {native && platform === "linux" && !expanded && (
+              <div className="desktop-resize-edges" aria-hidden="true">
+                {RESIZE_EDGES.map((edge) => (
+                  <div
+                    key={edge}
+                    className={`desktop-resize-edge resize-${edge.toLowerCase()}`}
+                    onPointerDown={(event) => {
+                      if (event.button !== 0) return;
+                      event.preventDefault();
+                      void getCurrentWindow()
+                        .startResizeDragging(edge)
+                        .catch(() => {});
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </>,
+          document.body,
+        )}
+    </>
+  );
 }
 
 /** macOS keeps its native traffic lights in the transparent titlebar overlay. */
