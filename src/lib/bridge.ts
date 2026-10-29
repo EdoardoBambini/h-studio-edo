@@ -99,6 +99,8 @@ export const DEFAULT_SETTINGS: Settings = {
   modelIdleTimeoutSeconds: 60,
   memoryReserveMib: 0,
   runnerMemoryLimitMib: 0,
+  vramReserveMib: 0,
+  runnerVramLimitMib: 0,
   gpuLayers: "all",
   device: "",
   amdVulkanWorkaround: false,

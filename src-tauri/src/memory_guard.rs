@@ -5,7 +5,10 @@
 //! incorrect across the three desktop platforms.
 
 use super::{push_log, LogEntry};
-use crate::settings::Settings;
+use crate::{
+    gpu_memory::{GpuMemorySnapshot, MemoryKind},
+    settings::Settings,
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     process::Child,
@@ -24,6 +27,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(super) struct MemoryPolicy {
     reserve: u64,
     limit: u64,
+    vram_reserve: u64,
+    vram_limit: u64,
 }
 
 impl MemoryPolicy {
@@ -45,7 +50,12 @@ impl MemoryPolicy {
         } else {
             maximum.min(u64::from(settings.runner_memory_limit_mib) * MIB)
         };
-        Ok(Self { reserve, limit })
+        Ok(Self {
+            reserve,
+            limit,
+            vram_reserve: u64::from(settings.vram_reserve_mib) * MIB,
+            vram_limit: u64::from(settings.runner_vram_limit_mib) * MIB,
+        })
     }
 
     pub(super) fn for_current_system(settings: &Settings) -> Result<Self, String> {
@@ -79,13 +89,46 @@ impl MemoryPolicy {
         }
         if sample.has_model {
             for gpu in &sample.gpus {
-                // This is emergency headroom, separate from llama.cpp's 1 GiB
-                // predictive fit target. Only devices opened by our tree count.
-                let reserve = (256 * MIB).min(gpu.total / 20);
-                if gpu.available < reserve {
+                // Unified devices share the physical pool already protected
+                // above. Never add their GPU allocations to system RAM again.
+                if gpu.memory_kind != MemoryKind::Dedicated {
+                    continue;
+                }
+                let Some(total) = gpu.total_bytes.filter(|total| *total > 0) else {
+                    continue;
+                };
+                let reserve = if self.vram_reserve == 0 {
+                    (1024 * MIB).min(total / 4)
+                } else {
+                    self.vram_reserve
+                };
+                if total.saturating_sub(reserve) < 256 * MIB {
                     return Some(format!(
-                        "Runner stopped to preserve GPU memory: {} has {} MiB VRAM available, below its {} MiB safety margin. Use a smaller model, reduce context, or reduce GPU layers.",
-                        gpu.name, gpu.available / MIB, reserve / MIB
+                        "Runner stopped by GPU memory protection: the {} MiB GPU memory reserve leaves less than 256 MiB available on {} ({} MiB total). Reduce the GPU memory reserve in Settings.",
+                        reserve / MIB, gpu.name, total / MIB
+                    ));
+                }
+                let maximum = total.saturating_sub(reserve);
+                let limit = if self.vram_limit == 0 {
+                    maximum
+                } else {
+                    maximum.min(self.vram_limit)
+                };
+                // Device counters include the desktop and other applications.
+                // Only adapters actually used by our tree are sampled here.
+                if gpu.used_bytes.is_some_and(|used| used > limit) {
+                    return Some(format!(
+                        "Runner stopped by GPU memory protection: {} uses {} MiB VRAM, above the {} MiB GPU memory limit. GPU usage includes other applications. Use a smaller model, reduce context or GPU layers, or adjust memory protection in Settings.",
+                        gpu.name, gpu.used_bytes.unwrap() / MIB, limit / MIB
+                    ));
+                }
+                if gpu
+                    .available_bytes
+                    .is_some_and(|available| available < reserve)
+                {
+                    return Some(format!(
+                        "Runner stopped to preserve GPU memory: {} has {} MiB VRAM available, below the {} MiB reserve. Use a smaller model, reduce context or GPU layers, or adjust memory protection in Settings.",
+                        gpu.name, gpu.available_bytes.unwrap() / MIB, reserve / MIB
                     ));
                 }
             }
@@ -99,13 +142,7 @@ struct MemorySample {
     available: u64,
     resident: u64,
     has_model: bool,
-    gpus: Vec<GpuMemory>,
-}
-
-struct GpuMemory {
-    name: String,
-    available: u64,
-    total: u64,
+    gpus: Vec<GpuMemorySnapshot>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +187,11 @@ fn process_snapshot(system: &System) -> HashMap<u32, ProcessMemory> {
     system
         .processes()
         .iter()
+        // sysinfo exposes Linux user threads in this map as well as processes.
+        // Every thread has the same mm/RSS as its owner; counting them would
+        // multiply a model's real memory by its thread count and even make an
+        // idle multithreaded router look like it has a model child.
+        .filter(|(_, process)| process.thread_kind().is_none())
         .map(|(pid, process)| {
             (
                 pid.as_u32(),
@@ -161,6 +203,56 @@ fn process_snapshot(system: &System) -> HashMap<u32, ProcessMemory> {
             )
         })
         .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn proportional_resident_memory(pid: u32) -> Option<u64> {
+    // PSS apportions shared resident pages between their actual processes,
+    // including gguf mmap pages. Reading only owned process rollups also avoids
+    // collecting paths or memory maps belonging to unrelated applications.
+    let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
+    parse_proportional_memory(&rollup)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proportional_memory(rollup: &str) -> Option<u64> {
+    let line = rollup.lines().find_map(|line| line.strip_prefix("Pss:"))?;
+    let mut columns = line.split_whitespace();
+    let kib: u64 = columns.next()?.parse().ok()?;
+    if columns.next()? != "kB" {
+        return None;
+    }
+    kib.checked_mul(1024)
+}
+
+#[cfg(target_os = "macos")]
+fn physical_footprint(pid: u32) -> Option<u64> {
+    // Activity Monitor's physical footprint includes memory charged to the
+    // process by Metal without counting all shared resident mappings in full.
+    // Same-user process usage is readable without an administrator prompt.
+    let mut usage: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::proc_pid_rusage(
+            i32::try_from(pid).ok()?,
+            libc::RUSAGE_INFO_V2,
+            &mut usage as *mut _ as *mut libc::rusage_info_t,
+        )
+    };
+    (result == 0).then_some(usage.ri_phys_footprint)
+}
+
+fn process_tree_memory(processes: &HashMap<u32, ProcessMemory>, tree: &HashSet<u32>) -> u64 {
+    tree.iter()
+        .filter_map(|pid| processes.get(pid).map(|p| (*pid, p)))
+        .fold(0u64, |sum, (_pid, process)| {
+            #[cfg(target_os = "linux")]
+            let resident = proportional_resident_memory(_pid).unwrap_or(process.resident);
+            #[cfg(target_os = "macos")]
+            let resident = physical_footprint(_pid).unwrap_or(process.resident);
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let resident = process.resident;
+            sum.saturating_add(resident)
+        })
 }
 
 pub(super) struct MemoryGuard {
@@ -199,8 +291,10 @@ impl MemoryGuard {
         let lifecycle = guard.lifecycle.clone();
         let owned_tree = guard.tree.clone();
         push_log(&logs, "info", format!(
-            "Memory protection: {} MiB system reserve, {} MiB runner RAM budget; sampled every 250 ms, not an OS allocation cap",
-            policy.reserve / MIB, policy.limit / MIB
+            "Memory protection: {} MiB system reserve, {} MiB runner RAM budget; dedicated GPU reserve/limit {}, {}; sampled every 250 ms, not an OS allocation cap",
+            policy.reserve / MIB, policy.limit / MIB,
+            if policy.vram_reserve == 0 { "Automatic".into() } else { format!("{} MiB", policy.vram_reserve / MIB) },
+            if policy.vram_limit == 0 { "Automatic".into() } else { format!("{} MiB", policy.vram_limit / MIB) }
         ));
         std::thread::Builder::new().name("runner-memory-guard".into()).spawn(move || {
             while active.load(Ordering::Acquire) {
@@ -223,13 +317,12 @@ impl MemoryGuard {
                 }
                 let processes = process_snapshot(&system);
                 let Some(tree) = tree_members(&processes, root, started) else { break };
-                let resident = tree.iter().filter_map(|pid| processes.get(pid))
-                    .fold(0u64, |sum, process| sum.saturating_add(process.resident));
+                let resident = process_tree_memory(&processes, &tree);
                 let sample = MemorySample {
                     available: available_memory(&system),
                     resident,
                     has_model: tree.len() > 1,
-                    gpus: gpu_memory_for_tree(&tree),
+                    gpus: crate::gpu_memory::sample_for_tree(&tree),
                 };
                 if let Some(message) = policy.violation(&sample) {
                     let Ok(_locked) = lifecycle.lock() else { break };
@@ -304,12 +397,12 @@ impl MemoryGuard {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn available_memory(system: &System) -> u64 {
+pub(crate) fn available_memory(system: &System) -> u64 {
     system.available_memory()
 }
 
 #[cfg(target_os = "macos")]
-fn available_memory(_system: &System) -> u64 {
+pub(crate) fn available_memory(_system: &System) -> u64 {
     // sysinfo 0.33 subtracts compressed pages from free+inactive again, which
     // can report zero available bytes on a usable Mac. Read the actual Mach
     // page counters, excluding the already-occupied compressor from this sum.
@@ -493,61 +586,6 @@ pub(super) fn stop_owned_tree(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn gpu_memory_for_tree(tree: &HashSet<u32>) -> Vec<GpuMemory> {
-    use std::{fs, path::Path};
-    // Attribute DRM devices using owned process FDs. Low memory on another
-    // adapter, or another app's descriptor, cannot stop an idle runner.
-    let mut devices = HashSet::new();
-    for pid in tree {
-        if let Ok(files) = fs::read_dir(format!("/proc/{pid}/fd")) {
-            for file in files.flatten().take(4096) {
-                if let Ok(target) = fs::read_link(file.path()) {
-                    if target.parent() == Some(Path::new("/dev/dri")) {
-                        if let Some(name) = target.file_name() {
-                            devices.insert(name.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut seen = HashSet::new();
-    let mut result = vec![];
-    for name in devices {
-        let device = Path::new("/sys/class/drm").join(&name).join("device");
-        let Ok(canonical) = device.canonicalize() else {
-            continue;
-        };
-        if !seen.insert(canonical) {
-            continue;
-        }
-        let read = |field| {
-            fs::read_to_string(device.join(field))
-                .ok()?
-                .trim()
-                .parse::<u64>()
-                .ok()
-        };
-        if let (Some(total), Some(used)) = (read("mem_info_vram_total"), read("mem_info_vram_used"))
-        {
-            if total > 0 {
-                result.push(GpuMemory {
-                    name: name.to_string_lossy().to_string(),
-                    available: total.saturating_sub(used),
-                    total,
-                });
-            }
-        }
-    }
-    result
-}
-
-#[cfg(not(target_os = "linux"))]
-fn gpu_memory_for_tree(_: &HashSet<u32>) -> Vec<GpuMemory> {
-    vec![]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,6 +615,8 @@ mod tests {
         let policy = MemoryPolicy {
             reserve: 2048 * MIB,
             limit: 12 * 1024 * MIB,
+            vram_reserve: 0,
+            vram_limit: 0,
         };
         let mut sample = MemorySample {
             available: 1024 * MIB,
@@ -595,15 +635,128 @@ mod tests {
         assert!(budget_message.contains("Use a smaller model, reduce context"));
         assert!(budget_message.contains("adjust memory protection in Settings"));
         sample.resident = 6 * 1024 * MIB;
-        sample.gpus = vec![GpuMemory {
+        sample.gpus = vec![GpuMemorySnapshot {
+            id: "card0".into(),
             name: "renderD128".into(),
-            available: 100 * MIB,
-            total: 8 * 1024 * MIB,
+            memory_kind: MemoryKind::Dedicated,
+            available_bytes: Some(100 * MIB),
+            used_bytes: Some(8 * 1024 * MIB - 100 * MIB),
+            total_bytes: Some(8 * 1024 * MIB),
+            utilization_percent: None,
+            temperature_celsius: None,
         }];
         let gpu_message = policy.violation(&sample).unwrap();
         assert!(gpu_message.contains("GPU memory"));
-        assert!(gpu_message.contains("reduce GPU layers"));
-        assert!(!gpu_message.contains("Settings"));
+        assert!(gpu_message.contains("GPU layers"));
+        assert!(gpu_message.contains("Settings"));
+    }
+
+    #[test]
+    fn gpu_reserves_and_limits_are_configurable_and_do_not_double_count_unified_memory() {
+        let settings = Settings {
+            vram_reserve_mib: 512,
+            runner_vram_limit_mib: 6 * 1024,
+            ..Settings::default()
+        };
+        let policy = MemoryPolicy::resolve(&settings, 32 * 1024 * MIB).unwrap();
+        let mut sample = MemorySample {
+            available: 16 * 1024 * MIB,
+            resident: 1024 * MIB,
+            has_model: true,
+            gpus: vec![GpuMemorySnapshot {
+                id: "gpu0".into(),
+                name: "Dedicated GPU".into(),
+                memory_kind: MemoryKind::Dedicated,
+                total_bytes: Some(8 * 1024 * MIB),
+                used_bytes: Some(5 * 1024 * MIB),
+                available_bytes: Some(3 * 1024 * MIB),
+                utilization_percent: None,
+                temperature_celsius: None,
+            }],
+        };
+        assert!(policy.violation(&sample).is_none());
+        sample.gpus[0].used_bytes = Some(7 * 1024 * MIB);
+        let message = policy.violation(&sample).unwrap();
+        assert!(message.contains("GPU memory limit"));
+        assert!(message.contains("includes other applications"));
+        sample.gpus[0].memory_kind = MemoryKind::Unified;
+        assert!(policy.violation(&sample).is_none());
+        sample.gpus[0].memory_kind = MemoryKind::Unknown;
+        assert!(policy.violation(&sample).is_none());
+        sample.gpus[0].memory_kind = MemoryKind::Dedicated;
+        sample.gpus[0].used_bytes = None;
+        sample.gpus[0].available_bytes = None;
+        assert!(
+            policy.violation(&sample).is_none(),
+            "Unknown telemetry is never invented"
+        );
+        sample.gpus[0].available_bytes = Some(256 * MIB);
+        assert!(policy.violation(&sample).unwrap().contains("reserve"));
+        let invalid_reserve = MemoryPolicy {
+            vram_reserve: 8 * 1024 * MIB,
+            ..policy
+        };
+        assert!(invalid_reserve
+            .violation(&sample)
+            .unwrap()
+            .contains("Reduce the GPU memory reserve"));
+    }
+
+    #[test]
+    fn proportional_memory_counts_only_the_pss_counter_once() {
+        let sample = "Rss: 1048576 kB\nPss: 524288 kB\nPss_Anon: 131072 kB\nPss_File: 393216 kB\n";
+        assert_eq!(parse_proportional_memory(sample), Some(512 * MIB));
+        assert_eq!(parse_proportional_memory("Rss: 100 kB\n"), None);
+        assert_eq!(parse_proportional_memory("Pss: 50 MB\n"), None);
+        assert_eq!(
+            parse_proportional_memory("Pss: 18446744073709551615 kB\n"),
+            None
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_can_read_its_actual_physical_footprint_without_privileges() {
+        assert!(physical_footprint(std::process::id()).is_some_and(|bytes| bytes > 0));
+        assert_eq!(physical_footprint(u32::MAX), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_thread_entries_do_not_multiply_memory_or_count_as_model_processes() {
+        use std::sync::mpsc;
+        let (send_tid, receive_tid) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            send_tid
+                .send(unsafe { libc::syscall(libc::SYS_gettid) as u32 })
+                .unwrap();
+            wait.recv().unwrap();
+        });
+        let tid = receive_tid.recv().unwrap();
+        let mut system = System::new();
+        refresh_processes(&mut system);
+        let process = system.process(Pid::from_u32(std::process::id())).unwrap();
+        let started = process.start_time();
+        assert!(
+            system
+                .process(Pid::from_u32(tid))
+                .unwrap()
+                .thread_kind()
+                .is_some(),
+            "Regression fixture requires sysinfo's Linux thread entries"
+        );
+        let snapshot = process_snapshot(&system);
+        assert!(snapshot.contains_key(&std::process::id()));
+        assert!(
+            !snapshot.contains_key(&tid),
+            "The worker shares its owner's memory and is not another process"
+        );
+        assert!(!tree_members(&snapshot, std::process::id(), started)
+            .unwrap()
+            .contains(&tid));
+        release.send(()).unwrap();
+        worker.join().unwrap();
     }
 
     #[test]
@@ -649,6 +802,8 @@ mod tests {
             MemoryPolicy {
                 reserve: 0,
                 limit: 0,
+                vram_reserve: 0,
+                vram_limit: 0,
             },
             logs.clone(),
         )
@@ -696,6 +851,8 @@ mod tests {
             MemoryPolicy {
                 reserve: 0,
                 limit: u64::MAX,
+                vram_reserve: 0,
+                vram_limit: 0,
             },
             logs.clone(),
         )

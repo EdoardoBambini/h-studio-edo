@@ -250,10 +250,16 @@ and automatic compaction. It never uses cumulative spend or draft-byte estimates
 as context occupancy. Missing/stale usage, model changes and compaction keep the
 ring neutral until a fresh report; rich usage details remain in Tools.
 
-The runner now has sampled memory protection; see [memory protection](PROFILES.md#memory-protection).
+The runner has independent sampled RAM/VRAM protection; see [memory protection](PROFILES.md#memory-protection).
 App context defaults to 32k and new profiles inherit it. The explicit Model limit
 policy remains available, and is not a guarantee that a model fits the host.
 
 Message creation timestamps are persisted separately from model-visible content.
 Date and time appear beside Copy on message hover/focus, using the user's locale.
 Old messages without a reliable timestamp do not receive a fabricated date.
+
+
+A protective memory stop emits an error toast while any page is open. Its
+persistent reason is shown only on Home, so the chat keeps its full conversation
+area. Dedicated VRAM and system RAM are protected separately; detected unified
+memory uses one physical pool without a second VRAM total.

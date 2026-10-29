@@ -213,7 +213,7 @@ See [connections](CONNECTIONS.md) and [secure access](REMOTE_ACCESS.md).
 
 Filesystem scans and process transitions run on blocking workers. Brief state locks and independent frontend busy states keep navigation and unrelated operations responsive. Changing a running router's catalog requires stopping it, because llama.cpp reads its profile INI at startup. The app preserves profile configuration when a model directory is temporarily unavailable.
 
-Per-profile INI sections use llama.cpp's native router options, including `ctx-size`, sampling, `model-draft`, `spec-type` and speculative draft settings. Baseline allocations use batch 512, micro-batch 256, f16 KV caches and native fit with a 1 GiB device margin. Fitting can adapt automatic GPU allocation; explicit context and layer counts stay fixed. Profiles can override flash attention and fit; DFlash defaults to flash attention enabled. These are operational defaults, not a guarantee that every model/context fits a device.
+Per-profile INI sections use llama.cpp's native router options, including `ctx-size`, sampling, `model-draft`, `spec-type` and speculative draft settings. Baseline allocations use batch 512, micro-batch 256, f16 KV caches and native fit with a 1 GiB device margin by default, or the configured VRAM reserve. Fitting can adapt automatic GPU allocation; explicit context and layer counts stay fixed. Profiles can override flash attention and fit; DFlash defaults to flash attention enabled. These are operational defaults, not a guarantee that every model/context fits a device.
 
 
 The Settings page keeps a separate draft. Its save bar remains visible while
@@ -243,3 +243,15 @@ and owned-tree guardian. A protective stop latches service retries off; snapshot
 mark `runner.safetyStopped` so controls can restart the engine and permit settings
 changes even while its service owner remains present. Unix groups are cleaned
 before reaping their root PID; Windows retains a kill-on-close Job Object.
+
+
+GPU telemetry exposes an explicit dedicated/unified/unknown topology and validated
+adapter-wide physical counters. Home uses one shared physical-memory pool for
+unified devices; discrete GPUs retain separate VRAM and host RAM bars. Windows
+D3D12 capability detection is distinct from PDH global usage measurement; DXGI
+process budgets never stand in for a model subprocess's or adapter's usage.
+Linux DRM descriptors and Windows process-counter identities restrict protective
+VRAM checks to adapters used by the owned tree. Process RAM accounting excludes
+Linux task/thread entries and uses PSS, or macOS physical footprint, before an
+RSS fallback. Protection notifications remain global toasts; the persistent
+reason is confined to Home.

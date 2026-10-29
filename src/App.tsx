@@ -45,6 +45,8 @@ import {
   runnerControlState,
 } from "./lib/runnerControls";
 import { serviceRemovalAllowsDesktopRunner } from "./lib/serviceRemoval";
+import { memoryPresentation } from "./lib/memory";
+import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 import "./styles.css";
 import "./runner-controls.css";
 
@@ -388,6 +390,7 @@ export default function App() {
     [];
   const activeModel = loaded[0];
   const gpu = snapshot?.system.gpu;
+  const memory = memoryPresentation(snapshot?.system);
   const profiles = settings.modelProfiles;
   const enabledProfiles = profiles.filter((p) => p.enabled);
   const processing =
@@ -470,7 +473,7 @@ export default function App() {
     if (!memorySettingsRequested || page !== "settings" || !settingsReady || settingsDirty)
       return;
     const frame = window.requestAnimationFrame(() => {
-      const control = document.getElementById("system-memory-reserve");
+      const control = document.getElementById("vram-memory-reserve") || document.getElementById("system-memory-reserve");
       if (!control) return;
       control.closest(".panel")?.scrollIntoView({
         block: "center",
@@ -802,7 +805,7 @@ export default function App() {
               {error}
             </Notice>
           )}
-          {memorySafetyReason && (
+          {page === "overview" && memorySafetyReason && (
             <Notice tone="warning" icon="shield">
               <div className="memory-safety-content">
                 <span>{memorySafetyReason}</span>
@@ -828,22 +831,22 @@ export default function App() {
                   foot="Average reported by llama.cpp"
                 />
                 <StatCard
-                  label="GPU memory"
+                  label={memory.label}
                   value={
-                    gpu?.memoryUsedBytes != null
-                      ? number(gpu.memoryUsedBytes / 1e9, 1)
+                    memory.used != null
+                      ? number(memory.used / 1e9, 1)
                       : "—"
                   }
                   unit={
-                    gpu?.memoryTotalBytes
-                      ? `/ ${number(gpu.memoryTotalBytes / 1e9)} GB`
+                    memory.total
+                      ? `/ ${number(memory.total / 1e9)} GB`
                       : "GB"
                   }
-                  icon="gpu"
-                  foot={gpu?.name || "GPU telemetry unavailable"}
+                  icon={memory.dedicated || memory.unified ? "gpu" : "cpu"}
+                  foot={memory.description}
                   progress={
-                    gpu?.memoryUsedBytes != null && gpu.memoryTotalBytes
-                      ? (100 * gpu.memoryUsedBytes) / gpu.memoryTotalBytes
+                    memory.used != null && memory.total
+                      ? (100 * memory.used) / memory.total
                       : null
                   }
                 />
@@ -999,13 +1002,18 @@ export default function App() {
                   >
                     <div className="panel-body">
                       <div className="utilization-section">
-                        <Meter
+                        {gpu && <Meter
                           label="GPU utilization"
                           value={gpu?.usagePercent}
                           right={percentage(gpu?.usagePercent)}
-                        />
+                        />}
+                        {memory.dedicated && <Meter
+                          label="GPU memory"
+                          value={memory.used != null && memory.total ? 100 * memory.used / memory.total : null}
+                          right={memory.used != null && memory.total ? `${bytes(memory.used)} / ${bytes(memory.total)}` : "—"}
+                        />}
                         <Meter
-                          label="System memory"
+                          label={memory.unified ? "Unified memory" : "System RAM"}
                           value={
                             snapshot?.system.memoryTotalBytes
                               ? (100 * snapshot.system.memoryUsedBytes) /
@@ -1881,27 +1889,7 @@ export default function App() {
                       />
                     </Setting>
                   </Panel>
-                  <Panel title="Memory protection" icon="shield" className="memory-protection-panel">
-                    <div className="panel-body">
-                      <div className="two-col-fields">
-                        <Field label="System RAM reserve" help="The runner stops if available RAM drops below this margin. Automatic chooses a margin for this computer.">
-                          <Select id="system-memory-reserve" value={settingsDraft.memoryReserveMib ?? 0} onChange={event => setSettingsDraft(value => ({...value, memoryReserveMib:Number(event.target.value)}))}>
-                            <option value={0}>Automatic</option>
-                            {![0,512,1024,2048,4096,8192,12288,16384].includes(settingsDraft.memoryReserveMib ?? 0) && <option value={settingsDraft.memoryReserveMib}>{settingsDraft.memoryReserveMib.toLocaleString()} MiB</option>}
-                            {[512,1024,2048,4096,8192,12288,16384].map(value => <option key={value} value={value}>{value < 1024 ? `${value} MiB` : `${value / 1024} GiB`}</option>)}
-                          </Select>
-                        </Field>
-                        <Field label="Runner RAM limit" help="Monitors the runner and its model processes together. Automatic uses total RAM minus the system reserve.">
-                          <Select id="runner-memory-limit" value={settingsDraft.runnerMemoryLimitMib ?? 0} onChange={event => setSettingsDraft(value => ({...value, runnerMemoryLimitMib:Number(event.target.value)}))}>
-                            <option value={0}>Automatic</option>
-                            {![0,4096,8192,12288,16384,24576,32768,49152,65536,98304,131072].includes(settingsDraft.runnerMemoryLimitMib ?? 0) && <option value={settingsDraft.runnerMemoryLimitMib}>{settingsDraft.runnerMemoryLimitMib.toLocaleString()} MiB</option>}
-                            {[4096,8192,12288,16384,24576,32768,49152,65536,98304,131072].map(value => <option key={value} value={value}>{value / 1024} GiB</option>)}
-                          </Select>
-                        </Field>
-                      </div>
-                      <p className="form-help memory-protection-note">Memory usage is checked regularly; brief spikes can exceed these values before the runner stops.</p>
-                    </div>
-                  </Panel>
+                  <MemoryProtectionSettings settings={settingsDraft} system={snapshot?.system} onChange={setSettingsDraft} />
                 </LockedSection>
                 <Panel title="Model downloads" icon="download">
                   <div className="panel-body">

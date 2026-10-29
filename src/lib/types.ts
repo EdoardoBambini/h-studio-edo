@@ -54,6 +54,8 @@ export interface Settings {
   modelIdleTimeoutSeconds: number;
   memoryReserveMib: number;
   runnerMemoryLimitMib: number;
+  vramReserveMib: number;
+  runnerVramLimitMib: number;
   gpuLayers: string;
   device: string;
   amdVulkanWorkaround: boolean;
@@ -178,7 +180,11 @@ export interface Slot {
   generatedTokens: number | null;
   tokensPerSecond: number | null;
 }
+export type MemoryKind = "dedicated" | "unified" | "unknown";
 export interface GpuStats {
+  id?: string;
+  memoryKind?: MemoryKind;
+  memoryAvailableBytes?: number | null;
   name: string;
   usagePercent: number | null;
   memoryUsedBytes: number | null;
@@ -250,6 +256,7 @@ export interface AppSnapshot {
     cpuPercent: number;
     memoryUsedBytes: number;
     memoryTotalBytes: number;
+    memoryTopology?: MemoryKind;
     gpu: GpuStats | null;
   };
   models: RunnerModel[];

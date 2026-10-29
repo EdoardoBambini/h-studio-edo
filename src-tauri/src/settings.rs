@@ -18,6 +18,10 @@ pub struct Settings {
     pub memory_reserve_mib: u32,
     /// Zero selects total physical RAM minus the OS reserve.
     pub runner_memory_limit_mib: u32,
+    /// Zero keeps automatic headroom on each dedicated GPU used by the runner.
+    pub vram_reserve_mib: u32,
+    /// Zero allows total dedicated VRAM minus the configured GPU reserve.
+    pub runner_vram_limit_mib: u32,
     pub gpu_layers: String,
     pub device: String,
     pub amd_vulkan_workaround: bool,
@@ -195,6 +199,8 @@ impl Default for Settings {
             model_idle_timeout_seconds: 60,
             memory_reserve_mib: 0,
             runner_memory_limit_mib: 0,
+            vram_reserve_mib: 0,
+            runner_vram_limit_mib: 0,
             gpu_layers: "all".into(),
             device: String::new(),
             amd_vulkan_workaround: false,
@@ -291,6 +297,16 @@ fn validate(settings: &Settings) -> Result<(), String> {
     {
         return Err(
             "Runner memory limit must be automatic (0) or between 256 and 1,048,576 MiB".into(),
+        );
+    }
+    if settings.vram_reserve_mib > 1_048_576 {
+        return Err("GPU memory reserve must be automatic (0) or at most 1,048,576 MiB".into());
+    }
+    if settings.runner_vram_limit_mib != 0
+        && !(256..=1_048_576).contains(&settings.runner_vram_limit_mib)
+    {
+        return Err(
+            "GPU memory limit must be automatic (0) or between 256 and 1,048,576 MiB".into(),
         );
     }
     if settings.model_idle_timeout_seconds > 86400 {
@@ -527,6 +543,8 @@ mod tests {
         assert_eq!(old.context_size, 8192);
         assert_eq!(old.memory_reserve_mib, 0);
         assert_eq!(old.runner_memory_limit_mib, 0);
+        assert_eq!(old.vram_reserve_mib, 0);
+        assert_eq!(old.runner_vram_limit_mib, 0);
         assert!(old.validate().is_ok());
         let mut settings = old;
         settings.memory_reserve_mib = u32::MAX;
@@ -539,6 +557,22 @@ mod tests {
         assert_eq!(saved["memoryReserveMib"], 2048);
         assert_eq!(saved["runnerMemoryLimitMib"], 8192);
         assert!(settings.validate().is_ok());
+        settings.vram_reserve_mib = u32::MAX;
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .contains("GPU memory reserve"));
+        settings.vram_reserve_mib = 1024;
+        settings.runner_vram_limit_mib = 128;
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .contains("GPU memory limit"));
+        settings.runner_vram_limit_mib = 6 * 1024;
+        assert!(settings.validate().is_ok());
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["vramReserveMib"], 1024);
+        assert_eq!(saved["runnerVramLimitMib"], 6 * 1024);
     }
 
     #[test]

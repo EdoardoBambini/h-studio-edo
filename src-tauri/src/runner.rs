@@ -1,6 +1,7 @@
 use crate::{library, settings::Settings};
 #[path = "memory_guard.rs"]
 mod memory_guard;
+pub(crate) use memory_guard::available_memory as system_available_memory;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,

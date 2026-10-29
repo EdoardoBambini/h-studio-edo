@@ -2562,6 +2562,18 @@ html:has(.settings-save-bar) {
 
 .memory-protection-panel { margin-top: 20px; }
 .memory-protection-note { margin-top: 16px; }
+.memory-protection-group + .memory-protection-group {
+  border-top: 1px solid var(--border);
+  margin-top: 20px;
+  padding-top: 20px;
+}
+.memory-protection-group h3 {
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0 0 16px;
+  color: var(--text);
+}
+.memory-topology-note { margin: 0 0 16px; }
 .memory-safety-content {
   display: flex;
   flex-wrap: wrap;

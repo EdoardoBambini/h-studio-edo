@@ -3,6 +3,7 @@ mod agent_commands;
 mod agent_providers;
 mod downloads;
 mod gguf;
+mod gpu_memory;
 mod library;
 mod monitor;
 pub mod remote;
@@ -590,10 +591,17 @@ impl CoreState {
         })
         .await
         .map_err(|e| e.to_string())??;
-        let gpu=system["gpus"].as_array().and_then(|a|a.iter().max_by_key(|g|g["memoryTotalBytes"].as_u64().unwrap_or(0))).map(|g|json!({"name":g["name"],"usagePercent":g["utilizationPercent"],"memoryUsedBytes":g["memoryUsedBytes"],"memoryTotalBytes":g["memoryTotalBytes"],"temperatureC":g["temperatureCelsius"],"powerWatts":null}));
+        let gpu = system["gpus"].as_array().and_then(|gpus| gpus.iter().max_by_key(|gpu| {
+            (gpu["memoryKind"] == "dedicated", gpu["memoryTotalBytes"].as_u64().unwrap_or(0))
+        })).map(|gpu| json!({
+            "id":gpu["id"], "name":gpu["name"], "memoryKind":gpu["memoryKind"],
+            "usagePercent":gpu["utilizationPercent"], "memoryUsedBytes":gpu["memoryUsedBytes"],
+            "memoryTotalBytes":gpu["memoryTotalBytes"], "memoryAvailableBytes":gpu["memoryAvailableBytes"],
+            "temperatureC":gpu["temperatureCelsius"], "powerWatts":null
+        }));
         let (downloads, library) = self.file_snapshot()?;
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
@@ -761,6 +769,8 @@ fn runtime_settings_changed(old: &settings::Settings, new: &settings::Settings) 
     old.model_idle_timeout_seconds != new.model_idle_timeout_seconds
         || old.memory_reserve_mib != new.memory_reserve_mib
         || old.runner_memory_limit_mib != new.runner_memory_limit_mib
+        || old.vram_reserve_mib != new.vram_reserve_mib
+        || old.runner_vram_limit_mib != new.runner_vram_limit_mib
         || old.api_port != new.api_port
         || old.runner_path != new.runner_path
         || old.context_size != new.context_size
@@ -1645,12 +1655,13 @@ mod core_tests {
                 .unwrap();
             assert!(state.is_runner_running());
             let previous = state.settings_snapshot().unwrap();
-            for reserve in [true, false] {
+            for setting in ["ram-reserve", "ram-limit", "vram-reserve", "vram-limit"] {
                 let mut changed = previous.clone();
-                if reserve {
-                    changed.memory_reserve_mib = 4096;
-                } else {
-                    changed.runner_memory_limit_mib = 8192;
+                match setting {
+                    "ram-reserve" => changed.memory_reserve_mib = 4096,
+                    "ram-limit" => changed.runner_memory_limit_mib = 8192,
+                    "vram-reserve" => changed.vram_reserve_mib = 2048,
+                    _ => changed.runner_vram_limit_mib = 8192,
                 }
                 let error = state.persist_settings(changed).unwrap_err();
                 assert!(error.contains("Stop the runner"));

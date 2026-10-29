@@ -510,7 +510,12 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     // Native fit leaves a GPU margin where allocation parameters are automatic;
     // explicit context/layer choices remain explicit. The runner's independent
     // memory guard also applies when a profile disables fit.
-    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = on\nfit-target = 1024\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\nskip-chat-parsing = false\n",settings.context_size,settings.gpu_layers);
+    let fit_headroom = if settings.vram_reserve_mib == 0 {
+        1024
+    } else {
+        settings.vram_reserve_mib
+    };
+    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = on\nfit-target = {}\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\nskip-chat-parsing = false\n",settings.context_size,settings.gpu_layers,fit_headroom);
     let timeout = if settings.model_idle_timeout_seconds == 0 {
         -1
     } else {
@@ -961,6 +966,11 @@ mod tests {
         let ini = generate_preset(&settings).unwrap();
         assert!(ini.contains("batch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = on\nfit-target = 1024\nflash-attn = auto"));
         assert!(ini.contains("sleep-idle-seconds = 60"));
+        let mut more_gpu_headroom = settings.clone();
+        more_gpu_headroom.vram_reserve_mib = 2048;
+        assert!(generate_preset(&more_gpu_headroom)
+            .unwrap()
+            .contains("fit-target = 2048\n"));
         let mut never_sleep = settings.clone();
         never_sleep.model_idle_timeout_seconds = 0;
         assert!(generate_preset(&never_sleep)

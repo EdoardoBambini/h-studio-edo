@@ -168,8 +168,7 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             // starting or being recovered after an unexpected failure.
             // Keep Stop available until the owned tree is confirmed stopped,
             // including retries after a failed protective termination.
-            snapshot["runner"]["active"] =
-                json!(snapshot["runner"]["safetyStopped"] != true);
+            snapshot["runner"]["active"] = json!(snapshot["runner"]["safetyStopped"] != true);
             Ok(snapshot)
         }
         "get_runner_status" => {

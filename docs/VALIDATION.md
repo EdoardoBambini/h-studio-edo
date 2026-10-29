@@ -730,3 +730,63 @@ Model deletion regressions cover stale fingerprints, rollback on settings-save f
   separate cache checkout; user source, installed services and settings were
   unchanged. Context, timestamps, memory settings and safety notices were also
   visually inspected at 980/1440 px.
+
+## Separate VRAM/RAM safeguards and Linux thread regression, 29 October 2026
+
+- Diagnosed the reported 140,930 MiB false RAM stop: sysinfo 0.33 inserts Linux
+  userland task/thread entries with the owner's parent and the same memory map.
+  Summing those entries multiplied process RSS by its thread count. Independent
+  read-only tests confirmed this overcount in the desktop app. A disposable Python
+  process with a 16 MiB buffer and eight workers had 28,228 KiB real RSS versus
+  253,836 KiB when its nine task entries were summed. No model was loaded for
+  either diagnostic.
+- Process tracking now excludes thread entries before child discovery, fixing
+  both RAM usage and the mistaken classification of idle router threads as model
+  children. Linux owned-process PSS avoids double-counting shared resident pages;
+  macOS reads physical footprint through proc_pid_rusage without elevation.
+  Missing readings fall back to per-process RSS. Tests exercise a real Linux
+  thread, PSS parsing, same-user macOS footprint, ownership and the existing
+  protective stop/orphan cleanup paths.
+- RAM reserve and runner RAM limit remain independent protections. Dedicated
+  VRAM now has configurable reserve and adapter-wide usage limit, including other
+  applications on adapters used by the runner. Automatic reserve is 1 GiB capped
+  at a quarter for small devices; the limit is capacity minus reserve. An invalid
+  reserve shows a clear configuration reason. Explicit reserve updates native
+  fit-target; explicit context/layer allocations remain unchanged.
+- A shared telemetry module classifies dedicated, unified or unknown memory.
+  Apple's Metal hasUnifiedMemory identifies the actual shared capability; the
+  native Metal probe reported unified memory. AMD's Linux Fusion capability
+  distinguishes APUs from dedicated cards. The Vulkan probe reported dedicated
+  capacity and current use. Global
+  counters are validated; repeated DRM descriptors cannot multiply usage.
+- Windows uses D3D12 UMA capability, DXGI physical dedicated capacity and global
+  WDDM performance counters. PID identities associate owned processes with
+  adapters; per-process counters are not summed into global usage. DXGI process
+  budgets and Metal recommended working-set budgets are not represented as
+  physical VRAM totals. Windows module cross-compilation and Clippy pass, but
+  native Windows hardware execution remains untested. Unsupported Linux drivers
+  stay unknown rather than guessing topology or capacity.
+- Home and Settings use detected topology, independently of the OS string. Home
+  shows a single shared-memory capacity for UMA, separate GPU/system bars for
+  dedicated memory, and no fabricated VRAM for unknown/CPU-only configurations.
+  Settings show the applicable RAM/VRAM controls, with GPU-wide usage explained.
+  The persistent stop reason appears only on Home. Error toasts continue on all
+  pages, with the existing latch-based deduplication.
+- Browser checks at 980/1440 px verify dedicated and unified memory values/bars,
+  saving all four RAM/VRAM settings without installation/admin calls, Home-only
+  persistent notice, toast visibility in Agent, settings shortcut focus, no
+  horizontal overflow and no browser errors. Screenshots were visually inspected.
+- Final frontend checks: 123 tests pass, TypeScript and production build pass.
+  Native macOS: 164 pass / 8 ignored; Linux: 162 pass / 9 ignored; all-target
+  Clippy with warnings denied passes on both. The first maximally parallel Mac
+  run hit the existing three-second slow-shutdown fixture timing limit; its
+  isolated rerun and a complete four-thread run passed. Linux checks ran only in
+  an isolated cache checkout. No normal Linux source, settings, services, actual
+  inference models or memory-stress loads were changed/started.
+
+Primary references: [sysinfo Linux task enumeration](https://github.com/GuillaumeGomez/sysinfo/blob/v0.33.1/src/unix/linux/process.rs),
+[Linux PSS accounting](https://docs.kernel.org/filesystems/proc.html),
+[AMD physical VRAM counters](https://docs.kernel.org/gpu/amdgpu/driver-misc.html#gpu-memory-usage-information),
+[Metal unified-memory capability](https://developer.apple.com/documentation/metal/mtldevice/hasunifiedmemory),
+[Windows UMA capability](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_architecture),
+[Windows global versus per-process GPU memory](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).

@@ -70,24 +70,51 @@ Inference defaults includes **Unload idle models**, set to one minute by default
 
 ## Memory protection
 
-Settings → Memory protection controls the system RAM margin and runner RAM limit.
-Automatic protection leaves roughly 10% of RAM, with a minimum 2 GiB on ordinary
-desktops and a maximum quarter of total RAM on small machines. The automatic
-runner budget is total physical RAM minus that margin. An explicit limit cannot
-raise the budget above the remaining physical RAM.
+Settings → Memory protection keeps separate safeguards for dedicated video memory
+and system RAM. A detected unified-memory device uses the physical RAM pool once;
+the app does not display or count a second VRAM capacity for the same memory.
+The Home cards and resource bars follow the detected device topology.
 
-The runner monitors its own model process tree every 250 ms. Crossing the RAM
-budget or exhausting the system margin stops that owned tree and shows the
-reason. The service does not immediately restart it; change the allocation or
-model, then use Start runner. No administrator access is needed for this guard.
-An error notification appears once per stop, and a persistent notice on every
-page shows the reason and a Memory settings shortcut. Settings remain editable;
-the shortcut preserves any existing unsaved draft.
-It is sampled protection and can temporarily overshoot, not a hard operating-system
-allocation cap or physical reservation. Other applications remain unrestricted.
+For a dedicated GPU, **VRAM reserve** is the free video-memory margin. Automatic
+leaves 1 GiB, capped at a quarter of capacity on small GPUs. **GPU memory limit**
+is an adapter-wide usage ceiling, including other applications on the adapter
+used by the runner. Automatic is physical VRAM capacity minus the reserve;
+explicit ceilings cannot exceed that amount. Other, unused adapters cannot
+trigger a stop. Missing or invalid driver counters remain unavailable.
 
-Native fit is enabled with a 1 GiB device margin where automatic allocation
-parameters permit it. Explicit profile overrides are preserved. On Linux, devices
-opened by the runner also get emergency VRAM monitoring when DRM exposes their
-memory counters. Dedicated GPU telemetry is not invented on macOS or Windows;
-macOS unified memory remains covered by the RAM guard.
+**System RAM reserve** applies independently, including during GPU inference.
+Automatic leaves 10% of physical RAM, with a minimum 2 GiB capped at a quarter
+on small systems. **Runner RAM limit** covers the owned router/model processes;
+Automatic is physical RAM minus that reserve. On unified-memory devices these
+controls are labelled as shared memory. They do not add GPU allocations again.
+
+Each process is counted once: Linux thread entries are excluded before tracking
+children, and PSS from owned `/proc/PID/smaps_rollup` apportions shared pages.
+macOS uses the process's physical footprint, including memory charged through
+Metal. RSS is a fallback; Windows uses per-process working sets. The system's
+available-memory safeguard is measured independently of these process totals.
+
+The guard checks every 250 ms. A threshold crossing stops the owned runner/model
+tree and latches automatic retries off. An error toast appears once per stop;
+a persistent reason and Memory settings shortcut appear **only on Home**.
+Settings remain editable, preserve unsaved drafts and need no administrator
+access for these thresholds. Change the allocation/model/threshold, then use
+Start runner. This is sampled protection: brief overshoots remain possible,
+and it is not an OS allocation cap or a physical memory reservation.
+
+Native fit uses the chosen VRAM reserve as its device margin, or 1024 MiB when
+Automatic is selected, where automatic allocation parameters permit fitting.
+Explicit context and layer counts stay fixed. A model can still fail to load
+when its explicit allocation cannot fit.
+
+Telemetry uses Metal `hasUnifiedMemory` on macOS, AMD's kernel Fusion capability
+and global VRAM counters on Linux, and D3D12 UMA capability plus global WDDM
+adapter counters on Windows. Per-process DXGI budgets and Metal's recommended
+working-set size are not presented as physical VRAM usage/capacity. Unsupported
+Linux GPU drivers and unavailable counters remain unknown; Windows hardware
+execution is still unverified in this change.
+
+This separation is consistent with other runners' treatment of dedicated and
+shared memory; see [Ollama's scheduling implementation](https://github.com/ollama/ollama/blob/main/server/sched.go)
+and [llama.cpp fitting](https://github.com/ggml-org/llama.cpp/blob/master/common/fit.h).
+The app's stop thresholds are its own configurable policy.
