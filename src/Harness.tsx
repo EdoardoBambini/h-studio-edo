@@ -125,7 +125,6 @@ export function Harness({
   const textRef = useRef(text);
   textRef.current = text;
   const [workingLabel, setWorkingLabel] = useState("Working");
-  const [turnNotice, setTurnNotice] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
   const [project, setProject] = useState("");
@@ -166,8 +165,9 @@ export function Harness({
       session.config.shell,
       session.config.internet,
     ].every((value) => value === true);
+  const inferenceReady = running && !runnerBusy && !runnerOperation && !runner?.safetyStopped && ["ready", "running"].includes(runner?.state || "");
   const canInfer =
-    nativeToolsReady && (usesExternal ? !!externalModel : running && !!profile);
+    nativeToolsReady && (usesExternal ? !!externalModel : inferenceReady && !!profile);
   const refreshModels = useCallback(async () => {
     if (native) setExternalModels(await api.agentExternalModels());
   }, [native]);
@@ -213,8 +213,10 @@ export function Harness({
     []
   );
   const report = useCallback((error: unknown) => {
-    setError(errorText(error));
-  }, []);
+    const text = errorText(error);
+    setError(text);
+    onNotify(text, true);
+  }, [onNotify]);
   useEffect(
     () => () => {
       if (draftSession.current)
@@ -239,7 +241,6 @@ export function Harness({
     setEstimate(null);
     setSkills([]);
     setError(null);
-    setTurnNotice(null);
     autoScroll.current = true;
     if (selected && native) void refreshSession(selected).catch(report);
   }, [selected, native, refreshSession, report]);
@@ -298,7 +299,7 @@ export function Harness({
         );
       } else if (event.kind === "notice") {
         if (event.text && !event.text.startsWith("Context limit is unknown."))
-          setTurnNotice(event.text);
+          onNotify(event.text, true);
       } else if (event.kind === "approval") {
         setApproval(event.approval || null);
         setWorkingLabel("Waiting for approval");
@@ -326,7 +327,7 @@ export function Harness({
           );
         }
         if (event.kind === "error" && event.text !== "Cancelled") {
-          setError(event.text || "Agent request failed.");
+          report(event.text || "Agent request failed.");
           queueRefresh(event.sessionId, true);
         }
       }
@@ -342,7 +343,7 @@ export function Harness({
       clearTimeout(timer);
       clearTimeout(streamTimer);
     };
-  }, [native, refreshList, refreshSession, report]);
+  }, [native, refreshList, refreshSession, report, onNotify]);
   useEffect(() => {
     const scroller = transcript.current;
     if (!scroller) return;
@@ -483,7 +484,6 @@ export function Harness({
     if (!session || !text.trim() || isWorking || busy || !canInfer) return;
     const submitted = text;
     const id = session.id;
-    setTurnNotice(null);
     autoScroll.current = true;
     void operation(async () => {
       await api.agentSend(id, submitted);
@@ -521,24 +521,6 @@ export function Harness({
 
   return (
     <div className="agent-page">
-      {session && !nativeToolsReady && (
-        <Notice tone="warning">
-          This desktop process uses an older tool configuration. Rebuild and
-          restart Llama Deck to enable file, terminal and internet tools.
-        </Notice>
-      )}
-      {error && (
-        <Notice tone="warning">
-          {error}
-          <button
-            className="agent-dismiss"
-            aria-label="Dismiss error"
-            onClick={() => setError(null)}
-          >
-            <Icon name="close" />
-          </button>
-        </Notice>
-      )}
       {
         <div className={`agent-workspace ${sidebarOpen ? "with-sidebar" : ""}`}>
           {sidebarOpen && (
@@ -714,24 +696,10 @@ export function Harness({
                             </section>
                           )}
                         </ChatTranscript>
-                        {turnNotice && (
-                          <Notice tone="warning">{turnNotice}</Notice>
-                        )}
-                        {session.lastError &&
-                          session.lastError !== "Cancelled" && (
-                            <Notice tone="warning">{session.lastError}</Notice>
-                          )}
                       </div>
                     </div>
                     <div className="agent-composer-wrap">
                       <div className="agent-composer">
-                        {!modelAvailable &&
-                          (session.externalModelId || session.profileAlias) && (
-                            <Notice tone="warning">
-                              This model is unavailable. Choose another model
-                              below.
-                            </Notice>
-                          )}
                         <div className="agent-composer-model-row">
                           <Button
                             small
@@ -924,8 +892,10 @@ export function Harness({
                                 busy || !text.trim() || !native || !canInfer
                               }
                               disabledReason={
-                                !usesExternal && !running
-                                  ? "Start the runner or select an external model"
+                                !usesExternal && !inferenceReady
+                                  ? runnerBusy || runnerOperation === "starting" || runner?.state === "starting"
+                                    ? "Wait for the runner to finish starting."
+                                    : "Start the runner or select an external model"
                                   : !nativeToolsReady
                                   ? "Rebuild and restart the desktop app."
                                   : !modelAvailable

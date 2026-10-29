@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 export type IconName =
+  | "eye"
   | "home"
   | "panelLeft"
   | "maximize"
@@ -47,6 +48,7 @@ export type IconName =
   | "trash"
   | "edit";
 const paths: Record<IconName, React.ReactNode> = {
+  eye: <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
   home: <><path d="m3 10 9-7 9 7v10H3V10Z" /><path d="M9 20v-7h6v7" /></>,
   panelLeft: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></>,
   maximize: <rect x="5" y="5" width="14" height="14" rx="1.5" />,

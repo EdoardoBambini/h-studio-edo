@@ -81,6 +81,10 @@ export default function App() {
   const native = isNative();
   const platform = desktopPlatform(typeof navigator === "undefined" ? "" : navigator.userAgent);
   const contentRef = useRef<HTMLDivElement>(null);
+  const [powerModal, setPowerModal] = useState(false);
+  const [powerBusy, setPowerBusy] = useState(false);
+  const [powerError, setPowerError] = useState<string | null>(null);
+  const [powerEnabled, setPowerEnabled] = useState<boolean | null>(null);
   const [agentSidebarOpen, setAgentSidebarOpen] = useState(true);
   const [serverAddresses, setServerAddresses] = useState<string[]>([]);
   const [serverUsername, setServerUsername] = useState<string | undefined>();
@@ -1018,12 +1022,22 @@ export default function App() {
                             {number(gpu.temperatureC)} °C
                           </strong>
                         </div>}
-                        {gpu?.powerWatts != null && <div>
-                          <span>{gpu.memoryKind === "unified" ? "SoC power" : "Power draw"}</span>
-                          <strong>
-                            {number(gpu.powerWatts, 1)} W
+                        <div>
+                          <span>Power draw</span>
+                          <strong className="power-metric-value">
+                            {gpu?.powerWatts != null
+                              ? `${number(gpu.powerWatts, 1)} W`
+                              : (powerEnabled ?? (gpu?.powerAccess === "enabled")) || gpu?.powerAccess !== "required"
+                                ? "—"
+                                : null}
+                            {(gpu?.powerAccess === "required" || (powerEnabled ?? (gpu?.powerAccess === "enabled"))) && (
+                              <Button small icon="eye"
+                                ariaLabel={(powerEnabled ?? (gpu?.powerAccess === "enabled")) ? "Manage power readings" : "Unlock power readings"}
+                                title={(powerEnabled ?? (gpu?.powerAccess === "enabled")) ? "Manage power readings" : "Unlock power readings"}
+                                onClick={() => { setPowerError(null); setPowerModal(true); }} />
+                            )}
                           </strong>
-                        </div>}
+                        </div>
                         <div>
                           <span>API latency</span>
                           <strong>
@@ -1994,6 +2008,16 @@ export default function App() {
           </Modal>
         </div>
       )}
+      {powerModal && <Modal className="permission-dialog power-access-dialog" title="Power readings" description="macOS requires administrator permission to read GPU power usage." onClose={() => { if (!powerBusy) setPowerModal(false); }} footer={<Button variant="primary" busy={powerBusy} onClick={async () => {
+        setPowerBusy(true); setPowerError(null);
+        try { const enabled = !(powerEnabled ?? (gpu?.powerAccess === "enabled")); await api.setPowerAccess(enabled); setPowerEnabled(enabled); setPowerModal(false); }
+        catch (e) { setPowerError(message(e)); }
+        finally { setPowerBusy(false); }
+      }}>{(powerEnabled ?? (gpu?.powerAccess === "enabled")) ? "Remove access" : "Unlock power readings"}</Button>}>
+        <p>A small system sampler reads GPU power every 10 seconds, including after restarting your Mac. Permission is requested once. Your password is handled by macOS and is never saved by Llama Deck.</p>
+        <p>You can remove the sampler here. Power readings are estimates and depend on hardware support.</p>
+        {powerError && <Notice tone="danger">{powerError}</Notice>}
+      </Modal>}
       {pendingNavigation && (
         <Modal
           title="Save your settings?"

@@ -6,6 +6,7 @@ mod gguf;
 mod gpu_memory;
 mod library;
 mod monitor;
+mod power_access;
 pub mod remote;
 mod runner;
 mod scroll_pointer;
@@ -597,7 +598,7 @@ impl CoreState {
             "id":gpu["id"], "name":gpu["name"], "memoryKind":gpu["memoryKind"],
             "usagePercent":gpu["utilizationPercent"], "memoryUsedBytes":gpu["memoryUsedBytes"],
             "memoryTotalBytes":gpu["memoryTotalBytes"], "memoryAvailableBytes":gpu["memoryAvailableBytes"],
-            "temperatureC":gpu["temperatureCelsius"], "powerWatts":gpu["powerWatts"]
+            "temperatureC":gpu["temperatureCelsius"], "powerWatts":gpu["powerWatts"], "powerAccess":if cfg!(target_os = "macos") {if power_access::enabled() {"enabled"} else {"required"}} else {"unavailable"}
         }));
         let (downloads, library) = self.file_snapshot()?;
         Ok(
@@ -1494,6 +1495,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            power_access::set_power_access,
             get_settings,
             save_settings,
             get_snapshot,

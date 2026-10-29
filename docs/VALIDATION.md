@@ -828,3 +828,23 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   one disabled Add project tooltip and no enabled Delete chat tooltip. No
   horizontal overflow or browser errors; the chat screenshot was inspected.
 - No native runtime or service changes.
+
+## Optional power access and chat readiness, 30 October 2026
+
+- Build, 130 frontend tests, 165 native macOS tests (8 ignored), and native
+  Clippy pass. GPU power parsing checks explicit units, zero, nonfinite/negative
+  rejection and separation from CPU readings. Readings older than 30 seconds
+  are ignored; the sampler atomically replaces a bounded snapshot.
+- Browser checks at 980/1440 px cover unavailable values, the authorization
+  dialog, cancellation/retry, readings after enabling, removal, and top-right
+  toast placement. The settled dialog screenshot was visually inspected.
+- Browser chat checks cover disabled Send/Enter during startup and shutdown,
+  enabling only on readiness, and toast-only runtime errors. Existing external
+  provider chat regressions also pass at 980/1440 px and with no local profiles.
+- The privileged launchd installation/removal was not executed on the host;
+  UI flows used a simulated native authorization result. This change does not
+  install the helper until the user explicitly unlocks readings in the app.
+  Linux/Windows continue using their existing unprivileged sensor providers;
+  unsupported readings remain a dash rather than implying elevation helps.
+- Sampling uses macOS powermetrics' GPU power estimate. See the system
+  powermetrics manual/help and [Fleet's root-required SoC power sampler](https://fleetdm.com/tables/macos_soc_power).

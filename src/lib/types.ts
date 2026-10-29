@@ -191,6 +191,7 @@ export interface GpuStats {
   memoryTotalBytes: number | null;
   temperatureC: number | null;
   powerWatts: number | null;
+  powerAccess?: "required" | "enabled" | "unavailable";
 }
 export interface DownloadJob {
   id: string;

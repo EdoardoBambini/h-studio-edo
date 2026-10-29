@@ -269,3 +269,16 @@ Reasoning disclosures show a one-line content preview when collapsed and Reasoni
 when expanded. The active work heading and its chevron share a moving shine; both
 animations respect reduced motion. Empty tooltip content produces no tooltip or
 focus wrapper; disabled controls use a single explanation.
+
+Power draw remains visible when unavailable. On macOS, the eye control opens an
+explicit authorization dialog for the optional root-owned launchd sampler. It
+uses fixed powermetrics GPU sampling arguments, no password storage or sudoers
+changes, and persists across restarts. The same dialog removes its daemon and
+files without affecting inference services, models or user data. Unavailable or
+stale readings stay unknown. The value is GPU power, not whole-computer power.
+
+Internal chat sends require a ready inference API, not merely an active process;
+starting/stopping operations keep Send and Enter gated. External providers do
+not depend on the local runner. Chat runtime notices/errors use toasts at the
+upper right rather than static conversation banners; modal form errors remain
+inside their dialogs.

@@ -1469,7 +1469,7 @@ select {
 }
 .toast-stack {
   position: fixed;
-  bottom: calc(24px + var(--window-gutter, 0px));
+  top: calc(var(--titlebar-height, 52px) + 16px + var(--window-gutter, 0px));
   right: calc(26px + var(--window-gutter, 0px));
   z-index: 100;
   display: flex;
@@ -1807,7 +1807,7 @@ select {
   }
   .toast-stack {
     right: 15px;
-    bottom: 15px;
+    top: calc(var(--titlebar-height, 52px) + 12px + var(--window-gutter, 0px));
     left: 75px;
     max-width: none;
   }
@@ -2164,9 +2164,6 @@ input[type="number"]::-webkit-outer-spin-button {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-}
-.app:has(.settings-save-bar) .toast-stack {
-  bottom: 100px;
 }
 .content:has(.settings-layout) {
   padding-bottom: 104px;
@@ -2587,3 +2584,21 @@ html:has(.settings-save-bar) {
 .memory-safety-content > .button {
   flex: 0 0 auto;
 }
+
+.power-metric-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+}
+.metric-grid .power-metric-value .tooltip-trigger {
+  display: inline-flex;
+  margin: 0;
+  font-size: inherit;
+}
+.power-metric-value .button {
+  min-height: 24px;
+  padding: 3px 5px;
+}
+.power-access-dialog .modal-body p { margin: 0; }
+.power-access-dialog .modal-body p + p { margin-top: 12px; }

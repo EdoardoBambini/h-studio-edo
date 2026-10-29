@@ -23,6 +23,7 @@ async function call<T>(
   return invoke<T>(command, args);
 }
 export const api = {
+  setPowerAccess: (enabled: boolean) => call<void>("set_power_access", {enabled}),
   agentSessions: () => call<AgentSession[]>("agent_sessions"),
   agentSession: (id: string) => call<AgentSession>("agent_session", {id}),
   agentCreate: (projectDirectory: string, profileAlias: string, externalModelId: string | null = null) => call<AgentSession>("agent_create", {projectDirectory, profileAlias, externalModelId}),

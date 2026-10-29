@@ -398,7 +398,11 @@ mod platform {
     }
     pub fn sample() -> Vec<GpuMemorySnapshot> {
         static GPUS: OnceLock<Vec<GpuMemorySnapshot>> = OnceLock::new();
-        GPUS.get_or_init(inventory).clone()
+        let mut gpus = GPUS.get_or_init(inventory).clone();
+        if let Some(gpu) = gpus.first_mut() {
+            gpu.power_watts = crate::power_access::watts();
+        }
+        gpus
     }
     pub fn sample_for_tree(_: &HashSet<u32>) -> Vec<GpuMemorySnapshot> {
         vec![]
