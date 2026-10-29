@@ -69,6 +69,10 @@ export interface RemoteAccessStatus {
   certificateFingerprint: string | null;
   caCertificate: string | null;
   configured: boolean;
+  /** Names/IPs verified against the identity currently served, not a file preview. */
+  coveredAddresses?: string[];
+  bindAddress?: string | null;
+  port?: number | null;
 }
 export interface LanAccessStatus {
   running: boolean;
@@ -76,6 +80,7 @@ export interface LanAccessStatus {
   url: string | null;
   configured: boolean;
   addresses: string[];
+  preferredAddress?: string | null;
 }
 export type LanStatus = LanAccessStatus;
 export interface RemoteHealthCheck {

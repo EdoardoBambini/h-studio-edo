@@ -244,3 +244,113 @@
 .connection-health-scope {
   color: var(--muted, #999999);
 }
+
+.connection-route-tabs {
+  flex-wrap: wrap;
+  margin: 20px 0 16px;
+}
+.connection-access-control {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 16px;
+  border: 1px solid var(--line, #343434);
+  border-radius: 9px;
+  background: #1b1b1b;
+}
+.connection-access-control > div {
+  flex: 1;
+  min-width: 0;
+}
+.connection-access-control strong {
+  font-size: 12px;
+}
+.connection-access-control p {
+  margin: 6px 0 0;
+  color: var(--muted, #999);
+  font-size: 11px;
+  line-height: 1.65;
+}
+.connection-address-card {
+  padding: 16px;
+  border: 1px solid var(--line, #343434);
+  border-radius: 9px;
+  background: #191919;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+.connection-address-card > .form-help {
+  margin: 0;
+}
+.connection-address-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.connection-address-heading strong {
+  font-size: 12px;
+  flex: 1;
+}
+.connection-address-card .connection-details {
+  margin: 0;
+}
+.connection-address-card .connection-copy-field code {
+  font-size: 14px;
+}
+.connection-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.connection-form-grid > .form-field,
+.connection-advanced-form .form-field {
+  min-width: 0;
+  margin-bottom: 0;
+}
+.connection-form-grid .form-help {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.connection-full-width {
+  grid-column: 1 / -1;
+}
+.connection-key {
+  border: 1px solid var(--line, #343434);
+  border-radius: 8px;
+  padding: 14px;
+  margin-top: 14px;
+  background: #191919;
+}
+.connection-copy-field .control-hint {
+  flex: 0 0 auto;
+}
+.connection-copy-field button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.connection-advanced-form {
+  gap: 20px;
+}
+.connection-advanced-form .connection-details {
+  margin: 0;
+}
+.connection-advanced-form .form-help {
+  margin-bottom: 0;
+}
+@media (max-width: 1000px) {
+  .connection-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.connection-credentials {
+  padding: 16px;
+  border: 1px solid var(--line, #343434);
+  border-radius: 9px;
+  margin-top: 16px;
+}
+.connection-credentials > h3 {
+  margin-bottom: 7px;
+  font-size: 12px;
+}

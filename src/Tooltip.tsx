@@ -8,18 +8,20 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { useOverlayPosition } from "./overlays";
+import { useOverlayPosition, type OverlaySide } from "./overlays";
 
 export function Tooltip({
   content,
   children,
   focusable = false,
   className = "",
+  side = "top",
 }: {
   content: string;
   children: ReactNode;
   focusable?: boolean;
   className?: string;
+  side?: OverlaySide;
 }) {
   const id = useId();
   const anchor = useRef<HTMLSpanElement>(null);
@@ -27,7 +29,7 @@ export function Tooltip({
   const delay = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const focused = useRef(false);
-  const position = useOverlayPosition(anchor, floating, open);
+  const position = useOverlayPosition(anchor, floating, open, side);
   const cancelDelay = () => {
     clearTimeout(delay.current);
   };
@@ -101,6 +103,9 @@ export function Tooltip({
               top: position?.top ?? 0,
               left: position?.left ?? 0,
               maxHeight: position?.maxHeight,
+              maxWidth: position?.maxWidth === undefined
+                ? undefined
+                : `min(320px, ${position.maxWidth}px)`,
               visibility: position?.visible ? "visible" : "hidden",
             }}
             onPointerEnter={() => {

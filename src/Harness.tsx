@@ -33,7 +33,6 @@ import {
   Field,
   Modal,
   Notice,
-  PageHeading,
   Select,
   Switch,
   Tooltip,
@@ -89,7 +88,9 @@ export function Harness({
   onStartRunner,
   onOpenLibrary,
   onNotify,
+  sidebarOpen = true,
 }: {
+  sidebarOpen?: boolean;
   native: boolean;
   settings: Settings;
   library: ScannedModel[];
@@ -100,6 +101,14 @@ export function Harness({
   onNotify: (text: string, error?: boolean) => void;
 }) {
   const profiles = settings.modelProfiles.filter((profile) => profile.enabled);
+  const profileLabel = (item: Settings["modelProfiles"][number]) => {
+    const label = item.name || item.apiAlias;
+    const duplicate = profiles.some(
+      (other) =>
+        other.id !== item.id && (other.name || other.apiAlias) === label
+    );
+    return duplicate ? `${label} · ${item.apiAlias}` : label;
+  };
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef(selected);
@@ -119,9 +128,9 @@ export function Harness({
   textRef.current = text;
   const [workingLabel, setWorkingLabel] = useState("Working");
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [projectOpen, setProjectOpen] = useState(false);
   const [project, setProject] = useState("");
-  const [newAlias, setNewAlias] = useState("");
+  const [fullAccessConfirm, setFullAccessConfirm] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [searchUrl, setSearchUrl] = useState("");
   const transcript = useRef<HTMLDivElement>(null);
@@ -130,6 +139,7 @@ export function Harness({
   sessionRef.current = session;
   const refreshEpoch = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
+  const messageInput = useRef<HTMLTextAreaElement>(null);
   const attachmentCount = useRef(0);
   const isWorking = agentIsWorking(session?.status);
   const profile = profiles.find(
@@ -236,7 +246,11 @@ export function Harness({
       }, 70);
     };
     void listen<AgentEvent>("agent-event", ({ payload: event }) => {
-      if (selectedRef.current !== event.sessionId) return;
+      if (selectedRef.current !== event.sessionId) {
+        if (event.kind === "status" || event.kind === "error")
+          void refreshList().catch(report);
+        return;
+      }
       if (event.kind === "delta" || event.kind === "reasoning") {
         if (!streamTimer)
           streamTimer = setTimeout(() => {
@@ -291,6 +305,28 @@ export function Harness({
     };
   }, [native, refreshList, refreshSession, report]);
   useEffect(() => {
+    const scroller = transcript.current;
+    if (!scroller) return;
+    // Keep the newest message in view as the window/sidebar changes width.
+    // A reader who has scrolled up retains control of the transcript.
+    const observer = new ResizeObserver(() => {
+      if (autoScroll.current) scroller.scrollTop = scroller.scrollHeight;
+    });
+    observer.observe(scroller);
+    if (scroller.firstElementChild)
+      observer.observe(scroller.firstElementChild);
+    return () => observer.disconnect();
+  }, [session?.id]);
+  useEffect(() => {
+    if (session?.id) messageInput.current?.focus();
+  }, [session?.id]);
+  useEffect(() => {
+    const input = messageInput.current;
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = `${Math.min(180, input.scrollHeight)}px`;
+  }, [text, session?.id]);
+  useEffect(() => {
     if (autoScroll.current)
       transcript.current?.scrollTo({
         top: transcript.current.scrollHeight,
@@ -315,26 +351,48 @@ export function Harness({
   const create = () =>
     void operation(async () => {
       const created = await api.agentCreate(
-        project,
-        newAlias || profiles[0]?.apiAlias || ""
+        "",
+        session?.profileAlias && profile
+          ? session.profileAlias
+          : profiles[0]?.apiAlias || ""
       );
       setSessions((current) => [created, ...current]);
       setSelected(created.id);
-      setCreating(false);
-      setProject("");
+      setToolsOpen(false);
     });
   const configure = (
     patch: Partial<AgentConfig>,
-    alias = session?.profileAlias
+    alias = session?.profileAlias,
+    projectDirectory?: string
   ) => {
     if (!session || !alias || isWorking) return;
     const id = session.id;
     void operation(async () => {
-      const saved = await api.agentConfigure(id, alias, {
-        ...session.config,
-        ...patch,
-      });
+      const saved = await api.agentConfigure(
+        id,
+        alias,
+        {
+          ...session.config,
+          ...patch,
+        },
+        projectDirectory
+      );
       if (selectedRef.current === id) setSession(saved);
+      await refreshSession(id);
+    });
+  };
+  const applyProject = () => {
+    if (!session || isWorking) return;
+    const id = session.id;
+    void operation(async () => {
+      const saved = await api.agentConfigure(
+        id,
+        session.profileAlias,
+        session.config,
+        project
+      );
+      if (selectedRef.current === id) setSession(saved);
+      setProjectOpen(false);
       await refreshSession(id);
     });
   };
@@ -380,26 +438,6 @@ export function Harness({
 
   return (
     <div className="agent-page">
-      <PageHeading
-        title="Agent"
-        description="Conversations, project tools and skills using your API profiles."
-      >
-        <Button
-          icon="plus"
-          disabled={!native || !profiles.length || busy}
-          disabledReason={
-            !native
-              ? "Open the desktop app to use the agent."
-              : "Expose an API profile in Model library first."
-          }
-          onClick={() => {
-            setNewAlias(profiles[0]?.apiAlias || "");
-            setCreating(true);
-          }}
-        >
-          New session
-        </Button>
-      </PageHeading>
       {error && (
         <Notice tone="warning">
           {error}
@@ -426,122 +464,80 @@ export function Harness({
         </Empty>
       )}
       {profiles.length > 0 && (
-        <div className="agent-workspace">
-          <aside className="agent-sessions" aria-label="Agent sessions">
-            <div className="agent-sessions-heading">
-              <span>Sessions</span>
-              <Badge>{sessions.length}</Badge>
-            </div>
-            {!loaded ? (
-              <p className="agent-small">Loading sessions…</p>
-            ) : sessions.length ? (
-              sessions.map((item) => (
-                <button
-                  key={item.id}
-                  className={`agent-session-item ${
-                    selected === item.id ? "selected" : ""
-                  }`}
-                  onClick={() => setSelected(item.id)}
-                >
-                  <span>
-                    <i
-                      className={`dot ${
-                        agentIsWorking(item.status) ? "" : "gray"
-                      }`}
-                    />
-                    {item.title}
-                  </span>
-                  <small>{sessionLabel(item)}</small>
-                </button>
-              ))
-            ) : (
-              <p className="agent-small">
-                Your conversations will appear here.
-              </p>
-            )}
-          </aside>
+        <div className={`agent-workspace ${sidebarOpen ? "with-sidebar" : ""}`}>
+          {sidebarOpen && (
+            <aside
+              className="agent-sessions"
+              id="agent-session-sidebar"
+              aria-label="Chats"
+            >
+              <Button
+                icon="plus"
+                disabled={!native || !profiles.length || busy}
+                disabledReason={
+                  !native
+                    ? "Open the desktop app to chat."
+                    : "Expose an API profile first."
+                }
+                onClick={create}
+              >
+                New chat
+              </Button>
+              <div className="agent-sessions-heading">Recent chats</div>
+              {!loaded ? (
+                <p className="agent-small">Loading sessions…</p>
+              ) : sessions.length ? (
+                sessions.map((item) => (
+                  <button
+                    key={item.id}
+                    className={`agent-session-item ${
+                      selected === item.id ? "selected" : ""
+                    }`}
+                    onClick={() => setSelected(item.id)}
+                  >
+                    <span>
+                      <i
+                        className={`dot ${
+                          agentIsWorking(item.status) ? "" : "gray"
+                        }`}
+                      />
+                      {item.title}
+                    </span>
+                    <small>{sessionLabel(item)}</small>
+                  </button>
+                ))
+              ) : (
+                <p className="agent-small">
+                  Your conversations will appear here.
+                </p>
+              )}
+            </aside>
+          )}
           <section className="agent-main" aria-label="Agent conversation">
             {!session ? (
               <Empty
                 icon="message"
-                title={selected ? "Opening session…" : "Start a conversation"}
+                title={
+                  selected ? "Opening chat…" : "What would you like to work on?"
+                }
                 action={
                   !selected ? (
                     <Button
                       icon="plus"
                       disabled={!native || !profiles.length}
-                      onClick={() => {
-                        setNewAlias(profiles[0]?.apiAlias || "");
-                        setCreating(true);
-                      }}
+                      onClick={create}
                     >
-                      New session
+                      New chat
                     </Button>
                   ) : undefined
                 }
               >
-                Choose a model profile and an optional project folder. Tools can
-                be changed for each session.
+                Choose a model, attach a project and adjust tools from the
+                composer.
               </Empty>
             ) : (
               <>
-                <div className="agent-toolbar">
-                  <div className="agent-model-picker">
-                    <Select
-                      aria-label="Session model profile"
-                      value={session.profileAlias}
-                      disabled={busy || isWorking}
-                      onChange={(event) =>
-                        configure({ reasoningEffort: null }, event.target.value)
-                      }
-                    >
-                      {!profile && (
-                        <option value={session.profileAlias}>
-                          {session.profileAlias} · unavailable
-                        </option>
-                      )}
-                      {profiles.map((item) => (
-                        <option value={item.apiAlias} key={item.id}>
-                          {item.name || item.apiAlias}
-                        </option>
-                      ))}
-                    </Select>
-                    <Tooltip
-                      content={
-                        session.projectDirectory ||
-                        "No project folder selected. Create a new session to work with a project."
-                      }
-                    >
-                      <span className="agent-project">
-                        <Icon name="folder" />
-                        {sessionLabel(session)}
-                      </span>
-                    </Tooltip>
-                  </div>
-                  <div className="inline-actions">
-                    <Button
-                      small
-                      icon="settings"
-                      onClick={() => setToolsOpen((value) => !value)}
-                    >
-                      {toolsOpen ? "Close tools" : "Tools"}
-                      <span className="agent-cost">
-                        ≈{number(estimate?.totalOverheadTokens)} tok
-                      </span>
-                    </Button>
-                    <Button
-                      small
-                      icon="trash"
-                      ariaLabel="Delete session"
-                      disabled={busy || isWorking}
-                      disabledReason="Stop the current turn before deleting this session."
-                      onClick={() => setDeleteConfirm(true)}
-                    />
-                  </div>
-                </div>
-                <div
-                  className={`agent-content ${toolsOpen ? "with-tools" : ""}`}
-                >
+                <div className="agent-content">
                   <div className="agent-chat-column">
                     <div
                       className="agent-transcript"
@@ -558,148 +554,237 @@ export function Harness({
                       role="log"
                       aria-live="off"
                     >
-                      {!session.messages.length && (
-                        <div className="agent-welcome">
-                          <div className="agent-welcome-icon">
-                            <Icon name="message" />
+                      <div className="agent-transcript-content">
+                        {!session.messages.length && (
+                          <div className="agent-welcome">
+                            <h2>What would you like to work on?</h2>
+                            <p>
+                              {session.projectDirectory
+                                ? "The selected project stays on this computer. Enable tools to let the agent work with it."
+                                : "Choose a model below. Add a project when you need to work with files."}
+                            </p>
+                            <div className="agent-suggestions">
+                              {[
+                                "Explain how this project works",
+                                "Review the latest changes",
+                                "Help me investigate a bug",
+                              ].map((prompt) => (
+                                <button
+                                  key={prompt}
+                                  onClick={() => setText(prompt)}
+                                >
+                                  {prompt}
+                                  <Icon name="arrowRight" />
+                                </button>
+                              ))}
+                            </div>
                           </div>
-                          <h2>What would you like to work on?</h2>
-                          <p>
-                            {session.projectDirectory
-                              ? "The selected project stays on this computer. Enable tools to let the agent work with it."
-                              : "Chat directly, or start a project session to work with files."}
-                          </p>
-                          <div className="agent-suggestions">
-                            {[
-                              "Explain how this project works",
-                              "Review the latest changes",
-                              "Help me investigate a bug",
-                            ].map((prompt) => (
-                              <button
-                                key={prompt}
-                                onClick={() => setText(prompt)}
-                              >
-                                {prompt}
-                                <Icon name="arrowRight" />
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      {session.contextSummary && (
-                        <details className="agent-compaction">
-                          <summary>
-                            <Icon name="layers" />
-                            Earlier context compacted
-                          </summary>
-                          <pre>{session.contextSummary}</pre>
-                        </details>
-                      )}
-                      {session.messages.map((item, index) => (
-                        <Message
-                          key={item.id}
-                          message={item}
-                          streaming={
-                            isWorking &&
-                            index === session.messages.length - 1 &&
-                            item.role === "assistant"
-                          }
-                          onCopy={(value) => {
-                            void navigator.clipboard
-                              .writeText(value)
-                              .catch((error) =>
-                                onNotify(errorText(error), true)
-                              );
-                          }}
-                        />
-                      ))}
-                      {isWorking && !approval && (
-                        <div className="agent-working">
-                          <i className="agent-pulse" />
-                          {workingLabel}…
-                        </div>
-                      )}
-                      {approval && (
-                        <section
-                          className="agent-approval"
-                          aria-label="Tool approval required"
-                        >
-                          <div className="agent-approval-heading">
-                            <Icon name="shield" />
-                            <strong>{humanTool(approval.toolName)}</strong>
-                            <Badge tone="warning">Approval required</Badge>
-                          </div>
-                          <p>{approval.explanation}</p>
-                          <ApprovalContent approval={approval} />
-                          <div className="agent-approval-actions">
-                            <Button
-                              disabled={busy}
-                              onClick={() =>
-                                void operation(async () => {
-                                  await api.agentApprove(
-                                    session.id,
-                                    approval.id,
-                                    false
-                                  );
-                                  setApproval(null);
-                                  await refreshSession(session.id, false);
-                                })
-                              }
-                            >
-                              Deny
-                            </Button>
-                            <Button
-                              variant="primary"
-                              disabled={busy}
-                              onClick={() =>
-                                void operation(async () => {
-                                  await api.agentApprove(
-                                    session.id,
-                                    approval.id,
-                                    true
-                                  );
-                                  setApproval(null);
-                                  await refreshSession(session.id, false);
-                                })
-                              }
-                            >
-                              Allow once
-                            </Button>
-                          </div>
-                        </section>
-                      )}
-                      {session.lastError &&
-                        session.lastError !== "Cancelled" && (
-                          <Notice tone="warning">{session.lastError}</Notice>
                         )}
+                        {session.contextSummary && (
+                          <details className="agent-compaction">
+                            <summary>
+                              <Icon name="layers" />
+                              Earlier context compacted
+                            </summary>
+                            <pre>{session.contextSummary}</pre>
+                          </details>
+                        )}
+                        {session.messages.map((item, index) => (
+                          <Message
+                            key={item.id}
+                            message={item}
+                            streaming={
+                              isWorking &&
+                              index === session.messages.length - 1 &&
+                              item.role === "assistant"
+                            }
+                            onCopy={(value) => {
+                              void navigator.clipboard
+                                .writeText(value)
+                                .catch((error) =>
+                                  onNotify(errorText(error), true)
+                                );
+                            }}
+                          />
+                        ))}
+                        {isWorking && !approval && (
+                          <div className="agent-working">
+                            <i className="agent-pulse" />
+                            {workingLabel}…
+                          </div>
+                        )}
+                        {approval && (
+                          <section
+                            className="agent-approval"
+                            aria-label="Tool approval required"
+                          >
+                            <div className="agent-approval-heading">
+                              <Icon name="shield" />
+                              <strong>{humanTool(approval.toolName)}</strong>
+                              <Badge tone="warning">Approval required</Badge>
+                            </div>
+                            <p>{approval.explanation}</p>
+                            <ApprovalContent approval={approval} />
+                            <div className="agent-approval-actions">
+                              <Button
+                                disabled={busy}
+                                onClick={() =>
+                                  void operation(async () => {
+                                    await api.agentApprove(
+                                      session.id,
+                                      approval.id,
+                                      false
+                                    );
+                                    setApproval(null);
+                                    await refreshSession(session.id, false);
+                                  })
+                                }
+                              >
+                                Deny
+                              </Button>
+                              <Button
+                                variant="primary"
+                                disabled={busy}
+                                onClick={() =>
+                                  void operation(async () => {
+                                    await api.agentApprove(
+                                      session.id,
+                                      approval.id,
+                                      true
+                                    );
+                                    setApproval(null);
+                                    await refreshSession(session.id, false);
+                                  })
+                                }
+                              >
+                                Allow once
+                              </Button>
+                            </div>
+                          </section>
+                        )}
+                        {session.lastError &&
+                          session.lastError !== "Cancelled" && (
+                            <Notice tone="warning">{session.lastError}</Notice>
+                          )}
+                      </div>
                     </div>
                     <div className="agent-composer-wrap">
-                      {!running && (
-                        <div className="agent-runner-prompt">
-                          <span>
-                            <i className="dot gray" />
-                            Runner stopped
-                          </span>
-                          <Button
-                            small
-                            variant="primary"
-                            icon="play"
-                            busy={runnerBusy}
-                            disabled={!native}
-                            onClick={onStartRunner}
-                          >
-                            Start runner
-                          </Button>
-                        </div>
-                      )}
-                      {!profile && (
-                        <Notice tone="warning">
-                          This profile is no longer exposed. Choose an available
-                          profile above.
-                        </Notice>
-                      )}
                       <div className="agent-composer">
+                        {!running && (
+                          <div className="agent-runner-prompt">
+                            <span>
+                              <i className="dot gray" />
+                              Runner stopped
+                            </span>
+                            <Button
+                              small
+                              variant="primary"
+                              icon="play"
+                              busy={runnerBusy}
+                              disabled={!native}
+                              onClick={onStartRunner}
+                            >
+                              Start runner
+                            </Button>
+                          </div>
+                        )}
+                        {!profile && (
+                          <Notice tone="warning">
+                            This profile is no longer exposed. Choose an
+                            available profile below.
+                          </Notice>
+                        )}
+                        <div className="agent-composer-model-row">
+                          <Tooltip
+                            content={
+                              isWorking
+                                ? "Stop this turn before changing model."
+                                : "Change model without starting a new chat."
+                            }
+                          >
+                            <span className="agent-model-select">
+                              <Select
+                                aria-label="Chat model"
+                                value={session.profileAlias}
+                                disabled={busy || isWorking}
+                                onChange={(event) =>
+                                  configure(
+                                    { reasoningEffort: null },
+                                    event.target.value
+                                  )
+                                }
+                              >
+                                {!profile && (
+                                  <option value={session.profileAlias}>
+                                    {session.profileAlias} · unavailable
+                                  </option>
+                                )}
+                                {profiles.map((item) => (
+                                  <option value={item.apiAlias} key={item.id}>
+                                    {profileLabel(item)}
+                                  </option>
+                                ))}
+                              </Select>
+                            </span>
+                          </Tooltip>
+                          <Tooltip
+                            content={
+                              isWorking
+                                ? "Stop this turn before changing permissions."
+                                : session.config.permissionMode === "fullAccess"
+                                ? "Enabled tools run without asking for approval."
+                                : "Review edits, commands and internet requests before they run."
+                            }
+                          >
+                            <span className="agent-permission-select">
+                              <Select
+                                aria-label="Tool permissions"
+                                value={session.config.permissionMode || "ask"}
+                                disabled={busy || isWorking}
+                                onChange={(event) =>
+                                  event.target.value === "fullAccess"
+                                    ? setFullAccessConfirm(true)
+                                    : configure({ permissionMode: "ask" })
+                                }
+                              >
+                                <option value="ask">Ask for approval</option>
+                                <option value="fullAccess">Full access</option>
+                              </Select>
+                            </span>
+                          </Tooltip>
+                          {effortLevels.length > 0 && (
+                            <Tooltip
+                              content={
+                                isWorking
+                                  ? "Stop this turn before changing reasoning."
+                                  : "Reasoning levels declared by the selected model."
+                              }
+                            >
+                              <span className="agent-reasoning-select">
+                                <Select
+                                  aria-label="Reasoning effort"
+                                  value={session.config.reasoningEffort || ""}
+                                  disabled={busy || isWorking}
+                                  onChange={(event) =>
+                                    configure({
+                                      reasoningEffort:
+                                        event.target.value || null,
+                                    })
+                                  }
+                                >
+                                  <option value="">Model reasoning</option>
+                                  {effortLevels.map((effort) => (
+                                    <option key={effort} value={effort}>
+                                      {effort}
+                                    </option>
+                                  ))}
+                                </Select>
+                              </span>
+                            </Tooltip>
+                          )}
+                        </div>
                         <textarea
+                          ref={messageInput}
                           aria-label="Message the agent"
                           placeholder={
                             session.projectDirectory
@@ -708,7 +793,7 @@ export function Harness({
                           }
                           value={text}
                           disabled={!native}
-                          rows={3}
+                          rows={1}
                           onChange={(event) => setText(event.target.value)}
                           onKeyDown={(event) => {
                             if (
@@ -722,7 +807,7 @@ export function Harness({
                           }}
                         />
                         <div className="agent-composer-controls">
-                          <div className="inline-actions">
+                          <div className="agent-composer-actions">
                             <input
                               type="file"
                               ref={fileInput}
@@ -741,14 +826,58 @@ export function Harness({
                               disabled={busy || isWorking || !native}
                               onClick={() => fileInput.current?.click()}
                             />
-                            <span className="agent-composer-hint">
-                              Enter to send · Shift + Enter for a new line
-                            </span>
+                            <Tooltip
+                              content={
+                                session.projectDirectory ||
+                                "Add a project to this chat. Existing messages stay here."
+                              }
+                            >
+                              <span>
+                                <Button
+                                  small
+                                  icon="folder"
+                                  disabled={busy || isWorking || !native}
+                                  disabledReason="Stop this turn before changing project."
+                                  onClick={() => {
+                                    setProject(session.projectDirectory);
+                                    setProjectOpen(true);
+                                  }}
+                                >
+                                  <span className="agent-project-label">
+                                    {session.projectDirectory
+                                      ? sessionLabel(session)
+                                      : "Add project"}
+                                  </span>
+                                </Button>
+                              </span>
+                            </Tooltip>
+                            <Button
+                              small
+                              icon="settings"
+                              title="Tools, skills and token estimates"
+                              onClick={() => setToolsOpen(true)}
+                            >
+                              Tools
+                              <span className="agent-enabled-count">
+                                {FEATURES.filter(
+                                  (feature) =>
+                                    session.config[feature.key] &&
+                                    (![
+                                      "projectFiles",
+                                      "editFiles",
+                                      "shell",
+                                    ].includes(feature.key) ||
+                                      session.projectDirectory)
+                                ).length || ""}
+                              </span>
+                            </Button>
                           </div>
                           {isWorking ? (
                             <Button
                               small
                               icon="stop"
+                              ariaLabel="Stop response"
+                              title="Stop response"
                               disabled={busy}
                               onClick={() =>
                                 void operation(async () => {
@@ -757,9 +886,7 @@ export function Harness({
                                   setWorkingLabel("Stopping");
                                 })
                               }
-                            >
-                              Stop
-                            </Button>
+                            />
                           ) : (
                             <Button
                               small
@@ -782,274 +909,291 @@ export function Harness({
                               }
                               busy={busy}
                               onClick={send}
-                            >
-                              Send
-                            </Button>
+                            />
                           )}
                         </div>
-                      </div>
-                      <div className="agent-usage">
-                        <Tooltip
-                          content={
-                            estimate?.method ||
-                            "Token estimates are available after the session opens."
-                          }
-                        >
+                        <div className="agent-usage">
+                          <Tooltip
+                            content={
+                              estimate?.method ||
+                              "Token estimates are available after the session opens."
+                            }
+                          >
+                            <span>
+                              Added instructions ≈
+                              {number(estimate?.totalOverheadTokens)} tokens
+                            </span>
+                          </Tooltip>
                           <span>
-                            Added instructions ≈
-                            {number(estimate?.totalOverheadTokens)} tokens
+                            {session.usage.requests
+                              ? `${number(
+                                  session.usage.lastPromptTokens
+                                )} input · ${number(
+                                  session.usage.completionTokens
+                                )} output total`
+                              : "No requests yet"}
                           </span>
-                        </Tooltip>
-                        <span>
-                          {session.usage.requests
-                            ? `${number(
-                                session.usage.lastPromptTokens
-                              )} input · ${number(
-                                session.usage.completionTokens
-                              )} output total`
-                            : "No requests yet"}
-                        </span>
-                        <Tooltip content={contextLabel(context)}>
-                          <span>
-                            {context
-                              ? `${number(context)} context`
-                              : "Context determined by model"}
-                          </span>
-                        </Tooltip>
+                          <Tooltip content={contextLabel(context)}>
+                            <span>
+                              {context
+                                ? `${number(context)} context`
+                                : "Context determined by model"}
+                            </span>
+                          </Tooltip>
+                        </div>
                       </div>
                     </div>
                   </div>
                   {toolsOpen && (
-                    <aside
-                      className="agent-tools"
-                      aria-label="Agent capabilities and token costs"
+                    <Modal
+                      title="Tools & instructions"
+                      description="Enable only what this chat needs. Token estimates cover instructions added to each request."
+                      onClose={() => setToolsOpen(false)}
+                      footer={
+                        <Button
+                          icon="trash"
+                          variant="danger"
+                          disabled={busy || isWorking}
+                          disabledReason="Stop the current turn before deleting this chat."
+                          onClick={() => {
+                            setToolsOpen(false);
+                            setDeleteConfirm(true);
+                          }}
+                        >
+                          Delete chat
+                        </Button>
+                      }
                     >
-                      <div className="agent-tools-title">
-                        <h3>Tools & instructions</h3>
-                        <Badge>
-                          ≈{number(estimate?.totalOverheadTokens)} tok
-                        </Badge>
-                      </div>
-                      <p className="agent-small">
-                        Estimates describe instructions added to every request.
-                        Tool results and skills loaded later add their own
-                        tokens.
-                      </p>
-                      {FEATURES.map((feature) => {
-                        const needsProject =
-                          ["projectFiles", "editFiles", "shell"].includes(
-                            feature.key
-                          ) && !session.projectDirectory;
-                        return (
-                          <div className="agent-feature" key={feature.key}>
-                            <div>
-                              <div className="agent-feature-name">
-                                <Icon name={feature.icon} />
-                                <strong>{feature.label}</strong>
-                                <span>
-                                  ≈
-                                  {number(
-                                    estimate?.featureTokens?.[feature.key]
-                                  )}{" "}
-                                  tok
-                                </span>
-                              </div>
-                              <p>{feature.detail}</p>
-                            </div>
-                            <Switch
-                              label={feature.label}
-                              checked={
-                                session.config[feature.key] && !needsProject
-                              }
-                              disabled={busy || isWorking || needsProject}
-                              disabledReason={
-                                needsProject
-                                  ? "Create a session with a project folder first."
-                                  : "Stop this turn before changing its tools."
-                              }
-                              onChange={() =>
-                                configure({
-                                  [feature.key]: !session.config[feature.key],
-                                })
-                              }
-                            />
-                          </div>
-                        );
-                      })}
-                      <div className="agent-token-breakdown">
-                        <div>
-                          <span>Core instructions</span>
-                          <strong>≈{number(estimate?.coreTokens)}</strong>
-                        </div>
-                        <div>
-                          <span>Tool definitions</span>
-                          <strong>≈{number(estimate?.toolTokens)}</strong>
-                        </div>
-                        <div>
-                          <span>Skill index</span>
-                          <strong>≈{number(estimate?.skillIndexTokens)}</strong>
-                        </div>
-                        <div>
-                          <span>Conversation before next message</span>
+                      <div className="agent-tools">
+                        <div className="agent-tools-cost">
+                          <span>Added instructions</span>
                           <strong>
-                            ≈{number(estimate?.conversationTokens)}
+                            ≈{number(estimate?.totalOverheadTokens)} tokens
                           </strong>
                         </div>
-                      </div>
-                      {effortLevels.length > 0 && (
-                        <Field
-                          label="Reasoning"
-                          help="Levels declared in this model’s template."
-                        >
-                          <Select
-                            aria-label="Reasoning effort"
-                            value={session.config.reasoningEffort || ""}
-                            disabled={busy || isWorking}
-                            onChange={(event) =>
-                              configure({
-                                reasoningEffort: event.target.value || null,
-                              })
-                            }
-                          >
-                            <option value="">Model / profile default</option>
-                            {effortLevels.map((effort) => (
-                              <option key={effort} value={effort}>
-                                {effort}
-                              </option>
-                            ))}
-                          </Select>
-                        </Field>
-                      )}
-                      {session.config.internet && (
-                        <details className="agent-tool-settings">
-                          <summary>Web search provider</summary>
-                          <p className="agent-small">
-                            Searches use Exa without an API key, subject to its
-                            public limits. Each query is sent to the provider
-                            only after your approval. You can use a SearXNG
-                            server with JSON search enabled instead.
-                          </p>
-                          <Field
-                            label="SearXNG HTTPS address (optional)"
-                            help="Leave empty to use Exa."
-                          >
-                            <input
-                              className="text-input"
-                              type="url"
-                              placeholder="https://search.example.net"
-                              value={searchUrl}
-                              disabled={isWorking || busy}
-                              onChange={(event) =>
-                                setSearchUrl(event.target.value)
-                              }
-                            />
-                          </Field>
-                          <Button
-                            small
-                            disabled={
-                              busy ||
-                              isWorking ||
-                              searchUrl === session.config.searxngUrl
-                            }
-                            onClick={() => configure({ searxngUrl: searchUrl })}
-                          >
-                            Apply search provider
-                          </Button>
-                        </details>
-                      )}
-                      {session.config.skills && (
-                        <div className="agent-skills">
-                          <div className="agent-tools-title">
-                            <h3>Available skills</h3>
-                            <Button
-                              small
-                              icon="plus"
-                              ariaLabel="Add skills folder"
-                              disabled={busy || isWorking}
-                              onClick={() =>
-                                void operation(async () => {
-                                  const path = await api.chooseAgentDirectory();
-                                  if (path) {
-                                    const config = {
-                                      ...session.config,
-                                      skillDirectories: [
-                                        ...new Set([
-                                          ...session.config.skillDirectories,
-                                          path,
-                                        ]),
-                                      ],
-                                    };
-                                    await api.agentConfigure(
-                                      session.id,
-                                      session.profileAlias,
-                                      config
-                                    );
-                                    await refreshSession(session.id);
-                                  }
-                                })
-                              }
-                            />
-                          </div>
-                          {skills.map((skill) => (
-                            <div className="agent-skill" key={skill.id}>
-                              <strong>
-                                {skill.name}
-                                <span>
-                                  ≈{number(skill.estimatedLoadTokens)} when
-                                  loaded
-                                </span>
-                              </strong>
-                              <p>{skill.description}</p>
-                              <small>{skill.source}</small>
-                            </div>
-                          ))}
-                          <p className="agent-small">
-                            Agent Skills format: a folder containing SKILL.md.
-                            Project .agents/skills folders are discovered
-                            automatically. Review external skills before
-                            enabling them.
-                          </p>
-                          {session.config.skillDirectories.map((path) => (
-                            <div className="agent-skill-path" key={path}>
-                              <span>{path}</span>
-                              <Button
-                                small
-                                icon="close"
-                                ariaLabel={`Remove skills folder ${path}`}
-                                disabled={busy || isWorking}
-                                onClick={() =>
+                        <p className="agent-small">
+                          Tool results and skills loaded later add their own
+                          tokens.{" "}
+                          {session.config.permissionMode === "fullAccess"
+                            ? "Full access is enabled: active tools run without asking."
+                            : "Edits, commands and internet requests ask for approval."}
+                        </p>
+                        {FEATURES.map((feature) => {
+                          const needsProject =
+                            ["projectFiles", "editFiles", "shell"].includes(
+                              feature.key
+                            ) && !session.projectDirectory;
+                          return (
+                            <div className="agent-feature" key={feature.key}>
+                              <div>
+                                <div className="agent-feature-name">
+                                  <Icon name={feature.icon} />
+                                  <strong>{feature.label}</strong>
+                                  <span>
+                                    ≈
+                                    {number(
+                                      estimate?.featureTokens?.[feature.key]
+                                    )}{" "}
+                                    tok
+                                  </span>
+                                </div>
+                                <p>
+                                  {feature.key === "editFiles" &&
+                                  session.config.permissionMode === "fullAccess"
+                                    ? "Write and edit files inside the selected project without asking."
+                                    : feature.key === "shell" &&
+                                      session.config.permissionMode ===
+                                        "fullAccess"
+                                    ? "Run commands without asking, with your account’s permissions and outside a sandbox."
+                                    : feature.key === "internet" &&
+                                      session.config.permissionMode ===
+                                        "fullAccess"
+                                    ? "Send search queries and read public HTTPS pages without asking."
+                                    : feature.detail}
+                                </p>
+                              </div>
+                              <Switch
+                                label={feature.label}
+                                checked={
+                                  session.config[feature.key] && !needsProject
+                                }
+                                disabled={busy || isWorking || needsProject}
+                                disabledReason={
+                                  needsProject
+                                    ? "Add a project from the composer first."
+                                    : "Stop this turn before changing its tools."
+                                }
+                                onChange={() =>
                                   configure({
-                                    skillDirectories:
-                                      session.config.skillDirectories.filter(
-                                        (item) => item !== path
-                                      ),
+                                    [feature.key]: !session.config[feature.key],
                                   })
                                 }
                               />
                             </div>
-                          ))}
+                          );
+                        })}
+                        <div className="agent-token-breakdown">
+                          <div>
+                            <span>Core instructions</span>
+                            <strong>≈{number(estimate?.coreTokens)}</strong>
+                          </div>
+                          <div>
+                            <span>Tool definitions</span>
+                            <strong>≈{number(estimate?.toolTokens)}</strong>
+                          </div>
+                          <div>
+                            <span>Skill index</span>
+                            <strong>
+                              ≈{number(estimate?.skillIndexTokens)}
+                            </strong>
+                          </div>
+                          <div>
+                            <span>Conversation before next message</span>
+                            <strong>
+                              ≈{number(estimate?.conversationTokens)}
+                            </strong>
+                          </div>
                         </div>
-                      )}
-                      <Field
-                        label="Tool steps per turn"
-                        help="Prevents a turn from continuing indefinitely. You can send a follow-up when the limit is reached."
-                      >
-                        <Select
-                          aria-label="Tool step limit"
-                          value={session.config.maxSteps}
-                          disabled={busy || isWorking}
-                          onChange={(event) =>
-                            configure({ maxSteps: Number(event.target.value) })
-                          }
+                        {session.config.internet && (
+                          <details className="agent-tool-settings">
+                            <summary>Web search provider</summary>
+                            <p className="agent-small">
+                              Searches use Exa without an API key, subject to
+                              its public limits. Each query is sent to the
+                              provider
+                              {session.config.permissionMode === "fullAccess"
+                                ? "when a tool runs."
+                                : "only after your approval."}{" "}
+                              You can use a SearXNG server with JSON search
+                              enabled instead.
+                            </p>
+                            <Field
+                              label="SearXNG HTTPS address (optional)"
+                              help="Leave empty to use Exa."
+                            >
+                              <input
+                                className="text-input"
+                                type="url"
+                                placeholder="https://search.example.net"
+                                value={searchUrl}
+                                disabled={isWorking || busy}
+                                onChange={(event) =>
+                                  setSearchUrl(event.target.value)
+                                }
+                              />
+                            </Field>
+                            <Button
+                              small
+                              disabled={
+                                busy ||
+                                isWorking ||
+                                searchUrl === session.config.searxngUrl
+                              }
+                              onClick={() =>
+                                configure({ searxngUrl: searchUrl })
+                              }
+                            >
+                              Apply search provider
+                            </Button>
+                          </details>
+                        )}
+                        {session.config.skills && (
+                          <div className="agent-skills">
+                            <div className="agent-tools-title">
+                              <h3>Available skills</h3>
+                              <Button
+                                small
+                                icon="plus"
+                                ariaLabel="Add skills folder"
+                                disabled={busy || isWorking}
+                                onClick={() =>
+                                  void operation(async () => {
+                                    const path =
+                                      await api.chooseAgentDirectory();
+                                    if (path) {
+                                      const config = {
+                                        ...session.config,
+                                        skillDirectories: [
+                                          ...new Set([
+                                            ...session.config.skillDirectories,
+                                            path,
+                                          ]),
+                                        ],
+                                      };
+                                      await api.agentConfigure(
+                                        session.id,
+                                        session.profileAlias,
+                                        config
+                                      );
+                                      await refreshSession(session.id);
+                                    }
+                                  })
+                                }
+                              />
+                            </div>
+                            {skills.map((skill) => (
+                              <div className="agent-skill" key={skill.id}>
+                                <strong>
+                                  {skill.name}
+                                  <span>
+                                    ≈{number(skill.estimatedLoadTokens)} when
+                                    loaded
+                                  </span>
+                                </strong>
+                                <p>{skill.description}</p>
+                                <small>{skill.source}</small>
+                              </div>
+                            ))}
+                            <p className="agent-small">
+                              Agent Skills format: a folder containing SKILL.md.
+                              Project .agents/skills folders are discovered
+                              automatically. Review external skills before
+                              enabling them.
+                            </p>
+                            {session.config.skillDirectories.map((path) => (
+                              <div className="agent-skill-path" key={path}>
+                                <span>{path}</span>
+                                <Button
+                                  small
+                                  icon="close"
+                                  ariaLabel={`Remove skills folder ${path}`}
+                                  disabled={busy || isWorking}
+                                  onClick={() =>
+                                    configure({
+                                      skillDirectories:
+                                        session.config.skillDirectories.filter(
+                                          (item) => item !== path
+                                        ),
+                                    })
+                                  }
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <Field
+                          label="Tool steps per turn"
+                          help="Prevents a turn from continuing indefinitely. You can send a follow-up when the limit is reached."
                         >
-                          {[8, 16, 24, 32, 64].map((limit) => (
-                            <option key={limit} value={limit}>
-                              {limit} steps
-                            </option>
-                          ))}
-                        </Select>
-                      </Field>
-                    </aside>
+                          <Select
+                            aria-label="Tool step limit"
+                            value={session.config.maxSteps}
+                            disabled={busy || isWorking}
+                            onChange={(event) =>
+                              configure({
+                                maxSteps: Number(event.target.value),
+                              })
+                            }
+                          >
+                            {[8, 16, 24, 32, 64].map((limit) => (
+                              <option key={limit} value={limit}>
+                                {limit} steps
+                              </option>
+                            ))}
+                          </Select>
+                        </Field>
+                      </div>
+                    </Modal>
                   )}
                 </div>
               </>
@@ -1057,82 +1201,107 @@ export function Harness({
           </section>
         </div>
       )}
-      {creating && (
+      {projectOpen && session && (
         <Modal
-          title="New session"
-          description="The agent uses a profile from this runner. Choose a project only when it needs to work with local files."
+          title={session.projectDirectory ? "Change project" : "Add a project"}
+          description="The conversation stays in this chat. Future file tools use the selected folder; previous messages remain in the history."
           onClose={() => {
-            if (!busy) setCreating(false);
+            if (!busy) setProjectOpen(false);
           }}
           footer={
             <>
-              <Button disabled={busy} onClick={() => setCreating(false)}>
+              <Button disabled={busy} onClick={() => setProjectOpen(false)}>
                 Cancel
               </Button>
               <Button
                 variant="primary"
                 busy={busy}
-                disabled={!newAlias && !profiles.length}
-                onClick={create}
+                disabled={project === session.projectDirectory || isWorking}
+                onClick={applyProject}
               >
-                Create session
+                {project ? "Use project" : "Remove project"}
               </Button>
             </>
           }
         >
-          <div className="stack">
-            <Field label="Model profile">
-              <Select
-                aria-label="New session model profile"
-                value={newAlias || profiles[0]?.apiAlias || ""}
-                onChange={(event) => setNewAlias(event.target.value)}
+          <Field label="Project folder">
+            <div className="form-row">
+              <input
+                className="text-input"
+                value={project}
+                placeholder="No project · chat only"
+                readOnly
+              />
+              <Button
+                icon="folder"
+                disabled={busy}
+                onClick={() =>
+                  void operation(async () => {
+                    const path = await api.chooseAgentDirectory();
+                    if (path) setProject(path);
+                  })
+                }
               >
-                {profiles.map((item) => (
-                  <option value={item.apiAlias} key={item.id}>
-                    {item.name || item.apiAlias}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Project folder (optional)">
-              <div className="form-row">
-                <input
-                  className="text-input"
-                  value={project}
-                  placeholder="No project · chat only"
-                  readOnly
-                />
+                Browse
+              </Button>
+              {project && (
                 <Button
-                  icon="folder"
+                  icon="close"
+                  ariaLabel="Remove project folder"
                   disabled={busy}
-                  onClick={() =>
-                    void operation(async () => {
-                      const path = await api.chooseAgentDirectory();
-                      if (path) setProject(path);
-                    })
-                  }
-                >
-                  Browse
-                </Button>
-                {project && (
-                  <Button
-                    icon="close"
-                    ariaLabel="Clear project folder"
-                    onClick={() => setProject("")}
-                  />
-                )}
-              </div>
-            </Field>
-            <p className="form-help">
-              New sessions can read the selected folder. Editing, terminal,
-              internet and skills start off; enable them from Tools.
-            </p>
-          </div>
+                  onClick={() => setProject("")}
+                />
+              )}
+            </div>
+          </Field>
+          <p className="form-help">
+            Adding a folder does not enable extra tools. Adjust read, edit and
+            terminal access from Tools.
+          </p>
+        </Modal>
+      )}
+      {fullAccessConfirm && session && (
+        <Modal
+          title="Enable full access for this chat?"
+          description="Enabled tools will run without approval. You can return to Ask for approval from the composer."
+          onClose={() => {
+            if (!busy) setFullAccessConfirm(false);
+          }}
+          footer={
+            <>
+              <Button
+                disabled={busy}
+                onClick={() => setFullAccessConfirm(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                busy={busy}
+                disabled={isWorking}
+                onClick={() => {
+                  setFullAccessConfirm(false);
+                  configure({ permissionMode: "fullAccess" });
+                }}
+              >
+                Enable full access
+              </Button>
+            </>
+          }
+        >
+          <p>
+            File tools stay within the selected project. Terminal commands run
+            with your account’s permissions, outside a sandbox. Internet tools
+            can send queries and access public pages.
+          </p>
+          <p className="form-help">
+            This changes approval behavior only. Tools that are off stay off.
+          </p>
         </Modal>
       )}
       {deleteConfirm && session && (
         <Modal
-          title="Delete this session?"
+          title="Delete this chat?"
           description="This removes the conversation history from Llama Deck. Project files and models are kept."
           onClose={() => setDeleteConfirm(false)}
           footer={
@@ -1150,7 +1319,7 @@ export function Harness({
                   })
                 }
               >
-                Delete session
+                Delete chat
               </Button>
             </>
           }
@@ -1218,17 +1387,6 @@ function Message({
     );
   return (
     <article className={`agent-message ${message.role}`}>
-      <div className="agent-message-heading">
-        <strong>{message.role === "user" ? "You" : "Assistant"}</strong>
-        {!streaming && message.content && (
-          <Button
-            small
-            icon="copy"
-            ariaLabel="Copy message"
-            onClick={() => onCopy(message.content)}
-          />
-        )}
-      </div>
       {message.reasoning && (
         <details
           className="agent-reasoning"
@@ -1249,6 +1407,19 @@ function Message({
           </details>
         </div>
       ))}
+      {!streaming && message.content && (
+        <div className="agent-message-actions">
+          <Button
+            small
+            icon="copy"
+            ariaLabel={
+              message.role === "user" ? "Copy your message" : "Copy response"
+            }
+            title="Copy message"
+            onClick={() => onCopy(message.content)}
+          />
+        </div>
+      )}
     </article>
   );
 }

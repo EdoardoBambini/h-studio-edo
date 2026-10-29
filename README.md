@@ -19,9 +19,10 @@ manual model-loading action in the interface.
   memory planning with separate weight, KV-cache and working-buffer estimates.
 - Resumable, revision-pinned downloads with size, free-space and SHA-256 checks.
 - Runner state, machine telemetry, inference activity, token rates and logs.
-- An integrated streaming agent with project tools, approved commands and edits,
-  lazy skills, public web access and visible prompt-overhead estimates.
-- Field-by-field connection steps and multi-profile exports for coding clients.
+- A chat workspace with a compact composer, per-chat permission modes, model and
+  project changes, lazy skills, public web tools and prompt-overhead estimates.
+- Centralized connection setup with detected LAN addresses, credentials, TLS trust,
+  complete SSH commands and multi-profile client exports.
 - Secure off-device inference over authenticated HTTPS, with managed or custom certificates.
 - Local endpoint health checks for listener, authentication, TLS and upstream readiness.
 - Desktop login startup and optional native startup before login on all three platforms.

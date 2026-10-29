@@ -34,6 +34,12 @@ pub struct RemoteStatus {
     pub certificate_fingerprint: Option<String>,
     pub ca_certificate: Option<String>,
     pub configured: bool,
+    #[serde(default)]
+    pub covered_addresses: Vec<String>,
+    #[serde(default)]
+    pub bind_address: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +49,8 @@ pub struct LanStatus {
     pub url: Option<String>,
     pub configured: bool,
     pub addresses: Vec<String>,
+    #[serde(default)]
+    pub preferred_address: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +82,10 @@ struct Running {
     // Public trust captured from the exact PEM snapshot loaded by this listener.
     // Custom chains remain runtime-only: they are not the managed/exportable CA.
     probe_trust: Vec<reqwest::Certificate>,
+    covered_addresses: Vec<String>,
+    url: Option<String>,
+    bind_address: String,
+    port: u16,
 }
 static GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
 static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -149,7 +161,7 @@ fn secret(data: &Path, replace: bool) -> Result<String, String> {
     Ok(value)
 }
 
-fn pem_fingerprint(pem: &str) -> Option<String> {
+fn leaf_der(pem: &str) -> Option<Vec<u8>> {
     let encoded = pem
         .lines()
         .skip_while(|line| *line != "-----BEGIN CERTIFICATE-----")
@@ -157,9 +169,13 @@ fn pem_fingerprint(pem: &str) -> Option<String> {
         .take_while(|line| *line != "-----END CERTIFICATE-----")
         .filter(|line| !line.starts_with("---"))
         .collect::<String>();
-    let der = base64::engine::general_purpose::STANDARD
+    base64::engine::general_purpose::STANDARD
         .decode(encoded)
-        .ok()?;
+        .ok()
+}
+
+fn pem_fingerprint(pem: &str) -> Option<String> {
+    let der = leaf_der(pem)?;
     Some(
         Sha256::digest(der)
             .iter()
@@ -172,6 +188,8 @@ fn pem_fingerprint(pem: &str) -> Option<String> {
 #[derive(Serialize, Deserialize)]
 struct Identity {
     host: String,
+    #[serde(default)]
+    hosts: Vec<String>,
     expires_at: i64,
 }
 struct Certificates {
@@ -180,7 +198,29 @@ struct Certificates {
     ca: Option<String>,
 }
 
+#[cfg(test)]
 fn certificates(data: &Path, settings: &RemoteAccessSettings) -> Result<Certificates, String> {
+    certificates_with_addresses(data, settings, &network_addresses())
+}
+
+fn certificate_names(settings: &RemoteAccessSettings, addresses: &[String]) -> Vec<String> {
+    let mut names = vec![
+        settings.advertised_host.clone(),
+        "localhost".into(),
+        "127.0.0.1".into(),
+    ];
+    names.extend(addresses.iter().cloned());
+    names.retain(|name| !name.is_empty());
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn certificates_with_addresses(
+    data: &Path,
+    settings: &RemoteAccessSettings,
+    addresses: &[String],
+) -> Result<Certificates, String> {
     let _guard = CREDENTIALS
         .lock()
         .map_err(|_| "Credential storage unavailable")?;
@@ -238,12 +278,15 @@ fn certificates(data: &Path, settings: &RemoteAccessSettings) -> Result<Certific
     let certificate = directory.join("server.pem");
     let private_key = directory.join("server-key.pem");
     let identity_path = directory.join("identity.json");
+    let names = certificate_names(settings, addresses);
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let reusable = fs::read(&identity_path)
         .ok()
         .and_then(|v| serde_json::from_slice::<Identity>(&v).ok())
         .is_some_and(|identity| {
-            identity.host == settings.advertised_host && identity.expires_at > now + 86400 * 30
+            identity.host == settings.advertised_host
+                && identity.hosts == names
+                && identity.expires_at > now + 86400 * 30
         })
         && certificate.exists()
         && private_key.exists();
@@ -252,12 +295,7 @@ fn certificates(data: &Path, settings: &RemoteAccessSettings) -> Result<Certific
             KeyPair::from_pem(&fs::read_to_string(ca_key_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
         let issuer = Issuer::from_ca_cert_pem(&ca, ca_key).map_err(|e| e.to_string())?;
-        let mut parameters = CertificateParams::new(vec![
-            settings.advertised_host.clone(),
-            "localhost".into(),
-            "127.0.0.1".into(),
-        ])
-        .map_err(|e| e.to_string())?;
+        let mut parameters = CertificateParams::new(names.clone()).map_err(|e| e.to_string())?;
         parameters
             .distinguished_name
             .push(DnType::CommonName, "Llama Deck inference API");
@@ -276,6 +314,7 @@ fn certificates(data: &Path, settings: &RemoteAccessSettings) -> Result<Certific
             &identity_path,
             &serde_json::to_vec(&Identity {
                 host: settings.advertised_host.clone(),
+                hosts: names,
                 expires_at,
             })
             .map_err(|e| e.to_string())?,
@@ -311,6 +350,9 @@ pub async fn status(state: &CoreState) -> RemoteStatus {
                 certificate_fingerprint: None,
                 ca_certificate: None,
                 configured: false,
+                covered_addresses: vec![],
+                bind_address: None,
+                port: None,
             }
         }
     };
@@ -319,15 +361,35 @@ pub async fn status(state: &CoreState) -> RemoteStatus {
         .await
         .as_ref()
         .filter(|r| !r.task.is_finished())
-        .map(|r| (r.certificate_fingerprint.clone(), r.ca_certificate.clone()));
-    if let Some((certificate_fingerprint, ca_certificate)) = active {
+        .map(|r| {
+            (
+                r.certificate_fingerprint.clone(),
+                r.ca_certificate.clone(),
+                r.covered_addresses.clone(),
+                r.url.clone(),
+                r.bind_address.clone(),
+                r.port,
+            )
+        });
+    if let Some((
+        certificate_fingerprint,
+        ca_certificate,
+        covered_addresses,
+        active_url,
+        bind_address,
+        port,
+    )) = active
+    {
         return RemoteStatus {
             running: true,
             error: LAST_ERROR.lock().ok().and_then(|v| v.clone()),
-            url: url(&settings.remote_access),
+            url: active_url,
             certificate_fingerprint,
             ca_certificate,
             configured: settings.remote_access.enabled,
+            covered_addresses,
+            bind_address: Some(bind_address),
+            port: Some(port),
         };
     }
     let directory = remote_dir(&state.data_dir);
@@ -356,6 +418,9 @@ pub async fn status(state: &CoreState) -> RemoteStatus {
         certificate_fingerprint: certificate.as_deref().and_then(pem_fingerprint),
         ca_certificate: ca,
         configured: settings.remote_access.enabled,
+        covered_addresses: vec![],
+        bind_address: None,
+        port: None,
     }
 }
 
@@ -376,7 +441,7 @@ fn network_addresses() -> Vec<String> {
         .values()
         .flat_map(|network| network.ip_networks())
         .map(|network| network.addr)
-        .filter(|address| !address.is_loopback() && private_peer(*address))
+        .filter(|address| !address.is_loopback() && discovered_address(*address))
         .filter(|address| matches!(address, IpAddr::V4(_)))
         .map(|address| address.to_string())
         .collect();
@@ -384,12 +449,60 @@ fn network_addresses() -> Vec<String> {
     addresses.dedup();
     addresses
 }
+fn discovered_address(address: IpAddr) -> bool {
+    private_peer(address)
+        || matches!(address, IpAddr::V4(ip) if ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+}
+
+fn route_address() -> Option<IpAddr> {
+    // UDP connect asks the OS to select a local route and address. No datagram,
+    // DNS query or application data is sent to this numeric route target.
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("1.1.1.1:53").ok()?;
+    socket.local_addr().ok().map(|address| address.ip())
+}
+
+fn preferred_network_address(addresses: &[String], route: Option<IpAddr>) -> Option<String> {
+    let mut candidates = addresses
+        .iter()
+        .filter_map(|value| {
+            let address = value.parse::<std::net::Ipv4Addr>().ok()?;
+            (!address.is_loopback() && discovered_address(IpAddr::V4(address))).then_some(address)
+        })
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates.dedup();
+    // A full-tunnel VPN can own the default route. Prefer a discovered RFC1918
+    // LAN address to a 100.64/10 overlay address when both are available.
+    let lan = candidates
+        .iter()
+        .copied()
+        .filter(std::net::Ipv4Addr::is_private)
+        .collect::<Vec<_>>();
+    let route = route.and_then(|value| {
+        if let IpAddr::V4(address) = value {
+            Some(address)
+        } else {
+            None
+        }
+    });
+    route
+        .filter(|address| lan.contains(address))
+        .or_else(|| lan.first().copied())
+        .or_else(|| route.filter(|address| candidates.contains(address)))
+        .or_else(|| candidates.first().copied())
+        .map(|address| address.to_string())
+}
 /// Compatibility status for older clients. Plain HTTP is never served off-device.
 /// Retain address discovery so a client can offer a reachable HTTPS hostname.
 pub async fn lan_status(_state: &CoreState) -> LanStatus {
-    let addresses = tokio::task::spawn_blocking(network_addresses)
-        .await
-        .unwrap_or_default();
+    let (addresses, preferred_address) = tokio::task::spawn_blocking(|| {
+        let addresses = network_addresses();
+        let preferred = preferred_network_address(&addresses, route_address());
+        (addresses, preferred)
+    })
+    .await
+    .unwrap_or_default();
     LanStatus {
         running: false,
         error: Some(
@@ -399,6 +512,7 @@ pub async fn lan_status(_state: &CoreState) -> LanStatus {
         url: None,
         configured: false,
         addresses,
+        preferred_address,
     }
 }
 pub async fn sync(state: &CoreState) -> Result<RemoteStatus, String> {
@@ -414,6 +528,17 @@ fn certificate_matches(der: &[u8], host: &str) -> bool {
         return false;
     };
     rustls::client::verify_server_name(&parsed, &name).is_ok()
+}
+
+fn covered_addresses(pem: &[u8], candidates: &[String]) -> Vec<String> {
+    let Some(der) = std::str::from_utf8(pem).ok().and_then(leaf_der) else {
+        return vec![];
+    };
+    candidates
+        .iter()
+        .filter(|host| certificate_matches(&der, host))
+        .cloned()
+        .collect()
 }
 
 pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthCheck, String> {
@@ -451,8 +576,10 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
         .unwrap_or_default();
     let (running, bind, port, advertised_host) = (
         status.running,
-        settings.remote_access.bind_address,
-        settings.remote_access.port,
+        status
+            .bind_address
+            .unwrap_or(settings.remote_access.bind_address),
+        status.port.unwrap_or(settings.remote_access.port),
         settings.remote_access.advertised_host,
     );
     if !running {
@@ -574,9 +701,21 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
 async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
     let settings = state.settings_snapshot()?;
     let endpoint = state.endpoint().ok();
-    let signature =
-        serde_json::to_string(&(&settings.remote_access, settings.api_port, &state.data_dir))
-            .map_err(|e| e.to_string())?;
+    let addresses = tokio::task::spawn_blocking(network_addresses)
+        .await
+        .unwrap_or_default();
+    let managed_addresses = if settings.remote_access.certificate_path.is_empty() {
+        addresses.clone()
+    } else {
+        vec![]
+    };
+    let signature = serde_json::to_string(&(
+        &settings.remote_access,
+        settings.api_port,
+        &state.data_dir,
+        managed_addresses,
+    ))
+    .map_err(|e| e.to_string())?;
     let mut current = gateway().lock().await;
     let desired = settings.remote_access.enabled && endpoint.is_some();
     if current
@@ -604,9 +743,10 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
     }
     let data = state.data_dir.clone();
     let configuration = settings.remote_access.clone();
+    let candidates = certificate_names(&configuration, &addresses);
     let prepared = tokio::task::spawn_blocking(move || {
         let key = secret(&data, false)?;
-        let identity = certificates(&data, &configuration)?;
+        let identity = certificates_with_addresses(&data, &configuration, &addresses)?;
         // Read once, then use the same bytes for TLS and its local trust probe.
         // A file replacement while serving must not change the checked identity.
         let certificate_pem = fs::read(&identity.certificate)
@@ -616,6 +756,7 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
         let fingerprint = std::str::from_utf8(&certificate_pem)
             .ok()
             .and_then(pem_fingerprint);
+        let covered = covered_addresses(&certificate_pem, &candidates);
         let trust_pem = identity
             .ca
             .as_ref()
@@ -630,18 +771,19 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
             private_key_pem,
             fingerprint,
             probe_trust,
+            covered,
         ))
     })
     .await
     .map_err(|e| e.to_string())?;
-    let (key, identity, certificate_pem, private_key_pem, fingerprint, probe_trust) = match prepared
-    {
-        Ok(value) => value,
-        Err(error) => {
-            error_message(Some(error.clone()));
-            return Err(error);
-        }
-    };
+    let (key, identity, certificate_pem, private_key_pem, fingerprint, probe_trust, covered) =
+        match prepared {
+            Ok(value) => value,
+            Err(error) => {
+                error_message(Some(error.clone()));
+                return Err(error);
+            }
+        };
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem(certificate_pem, private_key_pem)
         .await
@@ -700,6 +842,10 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
         certificate_fingerprint: fingerprint,
         ca_certificate: identity.ca,
         probe_trust,
+        covered_addresses: covered,
+        url: url(&settings.remote_access),
+        bind_address: settings.remote_access.bind_address.clone(),
+        port: settings.remote_access.port,
     });
     error_message(None);
     drop(current);
@@ -891,6 +1037,88 @@ mod tests {
     }
 
     #[test]
+    fn preferred_network_address_uses_the_route_but_keeps_lan_ahead_of_overlay_vpn() {
+        let addresses = vec![
+            "100.64.12.5".into(),
+            "192.168.1.42".into(),
+            "10.0.0.9".into(),
+        ];
+        assert_eq!(
+            preferred_network_address(&addresses, Some("192.168.1.42".parse().unwrap())).as_deref(),
+            Some("192.168.1.42")
+        );
+        assert_eq!(
+            preferred_network_address(&addresses, Some("100.64.12.5".parse().unwrap())).as_deref(),
+            Some("10.0.0.9")
+        );
+        assert_eq!(
+            preferred_network_address(&addresses, None).as_deref(),
+            Some("10.0.0.9")
+        );
+        assert_eq!(
+            preferred_network_address(&addresses, Some("192.168.50.1".parse().unwrap())).as_deref(),
+            Some("10.0.0.9"),
+            "An unlisted route source is never advertised"
+        );
+        assert_eq!(
+            preferred_network_address(
+                &["100.64.12.5".into()],
+                Some("100.64.12.5".parse().unwrap())
+            )
+            .as_deref(),
+            Some("100.64.12.5")
+        );
+        assert_eq!(
+            preferred_network_address(&[], Some("192.168.1.42".parse().unwrap())),
+            None
+        );
+        assert_eq!(
+            preferred_network_address(&["8.8.8.8".into(), "127.0.0.1".into(), "bad".into()], None),
+            None
+        );
+    }
+
+    #[test]
+    fn managed_leaf_covers_discovered_network_names_and_renews_without_replacing_ca() {
+        let directory =
+            std::env::temp_dir().join(format!("ld-network-cert-{}", uuid::Uuid::new_v4()));
+        let configuration = RemoteAccessSettings {
+            advertised_host: "models.example.invalid".into(),
+            ..Default::default()
+        };
+        let first_addresses = vec!["192.168.1.42".into(), "100.64.12.5".into()];
+        let first =
+            certificates_with_addresses(&directory, &configuration, &first_addresses).unwrap();
+        let ca = first.ca.clone().unwrap();
+        let pem = fs::read(&first.certificate).unwrap();
+        let candidates = certificate_names(&configuration, &first_addresses);
+        assert_eq!(covered_addresses(&pem, &candidates), candidates);
+        assert!(!certificate_matches(
+            &leaf_der(std::str::from_utf8(&pem).unwrap()).unwrap(),
+            "192.168.1.18"
+        ));
+        let reused =
+            certificates_with_addresses(&directory, &configuration, &first_addresses).unwrap();
+        assert_eq!(pem, fs::read(&reused.certificate).unwrap());
+        let next_addresses = vec!["192.168.1.18".into(), "100.64.12.5".into()];
+        let next =
+            certificates_with_addresses(&directory, &configuration, &next_addresses).unwrap();
+        assert_eq!(next.ca.as_deref(), Some(ca.as_str()));
+        let next_pem = fs::read(&next.certificate).unwrap();
+        assert_ne!(pem, next_pem);
+        let next_der = leaf_der(std::str::from_utf8(&next_pem).unwrap()).unwrap();
+        assert!(certificate_matches(&next_der, "192.168.1.18"));
+        assert!(!certificate_matches(&next_der, "192.168.1.42"));
+        assert!(discovered_address("100.64.12.5".parse().unwrap()));
+        assert!(
+            !private_peer("100.64.12.5".parse().unwrap()),
+            "Discovery must not relax plaintext/private peer policy"
+        );
+        assert!(!discovered_address("8.8.8.8".parse().unwrap()));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn local_ca_survives_host_changes_and_keys_are_not_in_status() {
         let directory =
             std::env::temp_dir().join(format!("llama-deck-remote-{}", uuid::Uuid::new_v4()));
@@ -1044,6 +1272,12 @@ mod tests {
             }
             let live = sync(&state).await.unwrap();
             assert!(live.running && live.ca_certificate.is_none());
+            assert_eq!(
+                live.covered_addresses,
+                vec!["models.custom.invalid".to_owned()]
+            );
+            assert_eq!(live.bind_address.as_deref(), Some("127.0.0.1"));
+            assert_eq!(live.port, Some(port));
             let initial = check(&state, "https").await.unwrap();
             if expired || include_issuer == Some(false) {
                 assert!(
@@ -1099,10 +1333,21 @@ mod tests {
                 live.certificate_fingerprint
             );
             assert!(current.ca_certificate.is_none());
+            assert_eq!(current.covered_addresses, live.covered_addresses);
+            assert_eq!(current.url, live.url);
             assert!(!serde_json::to_string(&current)
                 .unwrap()
                 .contains("PRIVATE KEY"));
             state.settings.lock().unwrap().remote_access.advertised_host = "wrong.invalid".into();
+            assert_eq!(
+                status(&state).await.url,
+                live.url,
+                "Status must retain the loaded listener URL until restart"
+            );
+            assert_eq!(
+                status(&state).await.covered_addresses,
+                live.covered_addresses
+            );
             let wrong = check(&state, "https").await.unwrap();
             assert_eq!(wrong.advertised_host_matches, Some(false));
             assert!(!wrong.authentication_valid && wrong.error.is_some());
@@ -1196,6 +1441,10 @@ mod tests {
             )
             .unwrap(),
             ca_certificate: identity.ca,
+            covered_addresses: vec!["localhost".into(), "127.0.0.1".into()],
+            url: Some(format!("https://localhost:{}/v1", address.port())),
+            bind_address: address.ip().to_string(),
+            port: address.port(),
         });
         let ca = fs::read(remote_dir(&directory).join("ca.pem")).unwrap();
         let client = reqwest::Client::builder()

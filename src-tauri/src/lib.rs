@@ -1484,6 +1484,7 @@ pub fn run() {
             system_service_status,
             uninstall_runner_service,
             install_system_service,
+            agent_commands::get_connection_identity,
             agent_commands::agent_sessions,
             agent_commands::agent_session,
             agent_commands::agent_create,

@@ -1,5 +1,9 @@
 import type { CSSProperties } from "react";
 export type IconName =
+  | "home"
+  | "panelLeft"
+  | "maximize"
+  | "restore"
   | "layers"
   | "grid"
   | "folder"
@@ -41,6 +45,10 @@ export type IconName =
   | "upload"
   | "trash";
 const paths: Record<IconName, React.ReactNode> = {
+  home: <><path d="m3 10 9-7 9 7v10H3V10Z" /><path d="M9 20v-7h6v7" /></>,
+  panelLeft: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></>,
+  maximize: <rect x="5" y="5" width="14" height="14" rx="1.5" />,
+  restore: <><path d="M8 8V4h12v12h-4" /><rect x="4" y="8" width="12" height="12" rx="1" /></>,
   trash: (
     <>
       <path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7M14 10v7" />

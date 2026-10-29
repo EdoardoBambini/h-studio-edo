@@ -11,15 +11,15 @@ There is no plaintext LAN inference option. Old configurations are migrated with
 
 ## Set up HTTPS
 
-1. Open **Settings → Secure access from another computer** on the runner computer and turn on **Allow secure connections**.
-2. In **Address clients will use**, enter the exact hostname or IP the client will use, without a scheme, port or path. For LAN use, reserve the computer's DHCP address or use a working stable hostname. For VPN use, enter its VPN hostname/address.
-3. Keep the default HTTPS port `8443` unless it is occupied. The bind address is an advanced setting; `0.0.0.0` listens on IPv4 interfaces. To limit exposure to a VPN, select that interface's address instead.
-4. Leave certificate paths empty for a managed certificate authority and server certificate. A custom PEM certificate chain and matching private key are an advanced alternative. Use a certificate covering the client hostname.
-5. Save, then start the runner. The HTTPS listener starts with the runner. Use **Check connection** to verify its local operation.
-6. In **Settings → API credentials and TLS trust**, copy the API key and export the **public CA certificate**. Transfer them privately to the intended client. The public CA is for trust; the API key is a secret. Never transfer server or CA private keys.
-7. On the client, complete the certificate instructions shown in **Connections**, then copy its client-specific fields or generated configuration. Select an exposed API profile and send a short message.
+1. Open **Connect → Another computer → Same LAN**. The app chooses the runner's detected address using the operating system's default route. It shows the actual LAN IP separately from configured DNS/public addresses. Other interface candidates are available under a disclosure if needed.
+2. Turn on **Allow secure connections**. This saves immediately, choosing the detected LAN address if no advertised name exists. Start the runner. The default HTTPS listener uses port `8443` on IPv4 interfaces.
+3. Managed certificates cover the configured hostname, detected private IPv4 addresses and supported VPN interface addresses (`100.64.0.0/10`). The page offers a LAN URL only when the actual running certificate covers the selected IP and the listener binds its interface. A custom certificate is never assumed to cover an IP.
+4. Export the **public CA certificate** and use **Copy API key** directly in Connect. Transfer them privately to the intended client. The public CA establishes trust; the API key is a secret. Never transfer server or CA private keys.
+5. On the client, complete the certificate instructions shown in Connect, then copy the client-specific fields or generated configuration. Select an exposed API profile and send a short message.
 
-Changing the advertised hostname issues a new server certificate under the same managed CA, so clients can keep the same trusted CA. Managed server certificates last a year and renew at gateway startup when fewer than 30 days remain; restart a continuously running listener periodically. The managed CA lasts ten years. Custom certificate renewal belongs to the user. Replacing custom files at the same paths requires a runner restart. Status shows the identity currently being served.
+**Advanced connection options** in Connect contain DNS/public hostname, HTTPS bind address and port, custom PEM paths, and the local API port. Ordinary LAN setup does not require editing them. The local API port can change only while the runner is stopped. Settings does not duplicate these controls. Cancelling the advanced dialog with edits offers save, discard or return to editing.
+
+Changing the managed certificate's host/address set issues a new server certificate under the same CA, so clients keep the same trusted CA. A new interface discovered after the listener starts requires restarting the runner to capture its certificate coverage. Managed server certificates last a year and renew at gateway startup when fewer than 30 days remain; restart a continuously running listener periodically. The managed CA lasts ten years. Custom certificate renewal belongs to the user. Replacing custom files at the same paths requires a runner restart. Status reports the identity and bind address currently being served, not replacements pending on disk.
 
 For a custom certificate issued by a private CA, include the public issuer
 certificates in the configured PEM chain so the server can validate its own
@@ -38,13 +38,21 @@ A custom publicly trusted certificate generally requires no additional import. B
 
 The recommended route is a private VPN on both computers. [Tailscale's install guide](https://tailscale.com/kb/1017/install) provides a guided option. [WireGuard](https://www.wireguard.com/quickstart/) and [Headscale](https://headscale.net/stable/) support user-managed infrastructure. The app does not require or install a paid relay, configure a VPN, or alter the router. Review the chosen VPN's account and access policies separately.
 
-Use the runner's VPN name/address as the HTTPS client hostname and permit its selected HTTPS port in the host firewall. Keep HTTPS and API-key authentication enabled over the VPN. Encryption in a VPN does not make a remote HTTP URL an accepted Llama Deck endpoint.
+Choose **Away · private VPN** and enter the runner's VPN name/address; detected supported VPN addresses are prefilled when available. For a VPN DNS name, add it under **Advanced connection options → DNS or public address** so the certificate covers it. Permit the HTTPS port in the host firewall. Keep HTTPS and API-key authentication enabled over the VPN. Encryption in a VPN does not make a remote HTTP URL an accepted Llama Deck endpoint.
 
 Direct internet HTTPS is an advanced alternative. It needs a reachable public address or DDNS hostname, TCP forwarding of the chosen HTTPS port to the runner, and a matching host-firewall rule. Do not forward the private engine port (`8082` by default), expose administrative endpoints, or use a DMZ. With upstream NAT or carrier-grade NAT, configuring your own router alone may not create inbound reachability; use a VPN instead. Router menus vary by firmware, so use the router vendor's current port-forwarding documentation.
 
 ## SSH alternative
 
-Choose **SSH tunnel** in Connections, enter the destination normally used by SSH, and run the generated command on the client. The command explicitly binds `127.0.0.1:18082`, fails if forwarding cannot be established, and enables liveness checks. Verify the server's host-key fingerprint before a first connection. Leave the terminal running and point the harness to `http://127.0.0.1:18082/v1`; the network segment is encrypted and authenticated by SSH. Stop with Ctrl+C.
+Choose **SSH tunnel** in Connect. The runner's detected LAN IP and signed-in desktop username are filled in when available. Edit them if SSH uses a different account/address. Copy the complete command, for example:
+
+```sh
+ssh -N -L 127.0.0.1:18082:127.0.0.1:8082 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- 'alice@server.local'
+```
+
+This is a full client-terminal command, not a forwarding tuple. The example account/IP above are illustrative; the app uses the actual detected values. Expand **Ports and optional key file** for a non-default SSH port, a private-key path on the client or a different client tunnel port. The harness URL updates to use that same tunnel port. Key contents and passwords are never stored in these fields; only non-secret connection preferences are retained locally.
+
+The command binds the client listener to loopback, fails if forwarding cannot be established, and enables liveness checks. Verify the server's host-key fingerprint before the first connection. Leave the terminal running and point the harness to the displayed client URL (`http://127.0.0.1:18082/v1` by default). Stop with Ctrl+C. The [OpenSSH manual](https://man.openbsd.org/ssh) documents forwarding and authentication options.
 
 SSH must already be enabled and reachable, usually over a private VPN outside the LAN. Llama Deck does not create, update or silently launch a tunnel. The HTTPS listener is unnecessary for this route.
 
@@ -54,12 +62,12 @@ The app's local check proves that the listener is running, its actual certificat
 
 Run the generated request from the real client's machine to check its network path and trust. The expected results are:
 
-| Result | Check |
-| --- | --- |
-| Timeout / cannot connect | Runner state, exact address, VPN, host firewall and, for advanced public use, public routing. |
-| Certificate error | Correct public CA imported in the actual client runtime, exact hostname covered by certificate, client restarted after trust changes. |
-| HTTP 401 | Current API key present in the correct client's credential store or environment. Rotation invalidates the old key. |
-| Empty or missing model picker | API profiles enabled, full provider configuration registered, client catalog refreshed, conversation's profile selected. |
+| Result                        | Check                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Timeout / cannot connect      | Runner state, exact address, VPN, host firewall and, for advanced public use, public routing.                                         |
+| Certificate error             | Correct public CA imported in the actual client runtime, exact hostname covered by certificate, client restarted after trust changes. |
+| HTTP 401                      | Current API key present in the correct client's credential store or environment. Rotation invalidates the old key.                    |
+| Empty or missing model picker | API profiles enabled, full provider configuration registered, client catalog refreshed, conversation's profile selected.              |
 
 OpenCode's `/connect` stores credentials; it does not itself register a custom provider's model catalog. The app exports a configuration using saved credentials as the primary route and an environment-variable alternative. See [client setup](CONNECTIONS.md).
 

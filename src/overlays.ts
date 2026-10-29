@@ -2,15 +2,59 @@ import { useLayoutEffect, useState, type RefObject } from "react";
 
 type Rect = { top: number; bottom: number; left: number; width: number };
 type Viewport = { top: number; left: number; width: number; height: number };
+export type OverlaySide = "top" | "bottom" | "left" | "right";
 export function overlayPosition(
   anchor: Rect,
   size: { width: number; height: number },
   viewport: Viewport,
-  preferred: "top" | "bottom" = "top",
+  preferred: OverlaySide = "top",
   align: "start" | "center" = "center",
 ) {
   const edge = 12;
   const gap = 8;
+  const viewportRight = viewport.left + viewport.width;
+  const viewportBottom = viewport.top + viewport.height;
+  const visible =
+    anchor.bottom > viewport.top &&
+    anchor.top < viewportBottom &&
+    anchor.left + anchor.width > viewport.left &&
+    anchor.left < viewportRight;
+  if (preferred === "left" || preferred === "right") {
+    const leftSpace = Math.max(0, anchor.left - viewport.left - edge - gap);
+    const rightSpace = Math.max(
+      0,
+      viewportRight - anchor.left - anchor.width - edge - gap,
+    );
+    const preferredSpace = preferred === "left" ? leftSpace : rightSpace;
+    const side = size.width <= preferredSpace
+      ? preferred
+      : leftSpace > rightSpace ? "left" : "right";
+    const maxWidth = Math.min(
+      Math.max(0, viewport.width - edge * 2),
+      side === "left" ? leftSpace : rightSpace,
+    );
+    const maxHeight = Math.max(0, viewport.height - edge * 2);
+    const width = Math.min(size.width, maxWidth);
+    const height = Math.min(size.height, maxHeight);
+    const idealTop = align === "start"
+      ? anchor.top
+      : anchor.top + (anchor.bottom - anchor.top - height) / 2;
+    return {
+      top: Math.min(
+        Math.max(viewport.top + edge, idealTop),
+        Math.max(viewport.top + edge, viewportBottom - edge - height),
+      ),
+      left: Math.min(
+        Math.max(viewport.left + edge,
+          side === "left" ? anchor.left - gap - width : anchor.left + anchor.width + gap),
+        Math.max(viewport.left + edge, viewportRight - edge - width),
+      ),
+      maxHeight,
+      maxWidth,
+      side,
+      visible,
+    };
+  }
   const topSpace = Math.max(0, anchor.top - viewport.top - edge - gap);
   const bottomSpace = Math.max(
     0,
@@ -35,17 +79,16 @@ export function overlayPosition(
       viewport.left + viewport.width - width - edge,
     ),
     maxHeight,
+    maxWidth: undefined,
     side,
-    visible:
-      anchor.bottom > viewport.top &&
-      anchor.top < viewport.top + viewport.height,
+    visible,
   };
 }
 export function useOverlayPosition(
   anchor: RefObject<HTMLElement | null>,
   overlay: RefObject<HTMLElement | null>,
   open: boolean,
-  preferred: "top" | "bottom" = "top",
+  preferred: OverlaySide = "top",
   align: "start" | "center" = "center",
   matchWidth = false,
 ) {

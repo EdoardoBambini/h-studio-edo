@@ -2,8 +2,8 @@
 
 The Agent page uses the app's local runner and enabled API profiles. It does not
 require Node, an external agent installation, a hosted model account or another
-inference provider. Start the runner, create a session, choose an exposed profile
-and optionally select a project folder. The first request loads the model through
+inference provider. Start the runner, open a chat, choose an exposed profile
+and optionally add a project from the composer. The first request loads the model through
 the same router used by external clients.
 
 ## Sessions and tools
@@ -14,14 +14,21 @@ saved under the app's data folder in `agent/sessions`. Closing the window to the
 tray keeps a turn running. Quitting cancels active work; opening after a crash
 marks interrupted turns and never automatically replays commands.
 
+The composer contains model, project, permissions, tools and attachments. User
+messages appear on the right; assistant responses use the conversation column.
+The topbar toggles the conversation sidebar. A model can be changed or a project
+added, replaced or removed in the same idle chat without clearing its transcript
+or unsent text. Changing a project updates subsequent file-tool scope; earlier
+messages remain history, not permission to access the previous project.
+
 Each session can enable:
 
 - **Read project:** list, search and read bounded text from the selected folder.
-- **Edit files:** write or replace exact text, with approval of each change.
-- **Terminal:** execute an explicitly approved command with a bounded timeout and
+- **Edit files:** write or replace exact text with overwrite protection.
+- **Terminal:** execute a command with a bounded timeout and
   captured output. Cancellation also terminates command descendants.
 - **Internet:** search the web, fetch public HTTPS pages and search Wikipedia.
-  Each outbound URL or query is shown for approval. General search uses Exa's
+  General search uses Exa's
   anonymous hosted MCP endpoint, or an optional user-supplied SearXNG HTTPS server
   with JSON search enabled.
 - **Skills:** advertise a small index and load a relevant skill's body only when
@@ -30,9 +37,16 @@ Each session can enable:
 Editing, terminal, internet and skills start off. Project file tools are scoped
 to the selected directory, reject traversal and symlinks, and exclude common
 credential files and generated folders. The terminal is **not a security
-sandbox**: approved commands run as the signed-in user and can access that user's
-files and network. Enabling a toggle does not approve a future command or write.
-Review the exact approval payload. Denial becomes a tool result; it is not a
+sandbox**: commands run as the signed-in user and can access that user's
+files and network.
+
+New chats and older saved chats without a permission mode default to **Ask for approval**: writes, edits, commands
+and outbound internet requests wait for approval of their exact payload. Choose
+**Full access** in the composer and confirm once to run enabled tools without
+these prompts in that chat. Tools that are off remain off; paths, time/output
+limits, overwrite checks and cancellation still apply. This does not elevate the
+app's OS privileges or install a service. Changing mode requires an idle turn.
+Review the exact payload in Ask mode. Denial becomes a tool result; it is not a
 success. A tool-step limit stops unbounded agent loops.
 
 Native tool calling depends on the model's chat template. A known template
@@ -80,7 +94,8 @@ no fabricated automatic budget.
 Web search works without an account or API key using the
 [official Exa MCP service](https://exa.ai/mcp). Anonymous requests have public
 rate limits; the app reports quota and provider failures instead of fabricating
-results. The query is sent to Exa only after approval. This uses a hosted search
+results. Ask mode requires approval of the query; Full access authorizes enabled
+internet tools for that chat. This uses a hosted search
 provider, while inference stays on your runner. It receives the shown query and
 your public IP, not the full conversation. Review queries for private information;
 the app does not automatically attach project files. Search highlights

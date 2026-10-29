@@ -1,5 +1,45 @@
 # Validation
 
+## Chat workspace, desktop frame and centralized Connect, 29 October 2026
+
+The desktop uses an icon rail and a continuous custom topbar. macOS retains
+native traffic lights in an overlay; Linux and Windows use explicit window
+controls. Chat has right-aligned user bubbles, unboxed assistant responses and
+one composer. Model, project and permission changes preserve the same transcript.
+Ask mode remains the default; explicit Full access skips prompts only for enabled
+tools while retaining scope, overwrite, time/output and cancellation checks.
+
+Connect owns network setup, keys, certificate trust, health and advanced ports.
+LAN addresses and desktop usernames are detected, managed certificates cover
+discovered private/VPN IPv4 addresses, and SSH instructions are complete commands.
+Advanced connection changes validate before a single settings transaction.
+
+Verified:
+
+- 78 frontend tests, TypeScript check and production build.
+- 116 macOS Rust tests, all-target Clippy with warnings denied and Rustfmt.
+- All five real runtime checks: CPU inference, router/headless profile switching,
+  HTTPS/authentication, idle release and an agent turn with the updated prompt.
+- 111 Linux Rust tests, all-target Clippy and the actual CPU agent turn in isolated
+  staging. Runtime and model hashes were reverified. The initial build refused
+  to copy a busy runtime resource, so test-only `TAURI_CONFIG` disabled resource
+  copying into the active cache; no user process was stopped or reconfigured.
+- Actual App browser fixtures at 1440×900 and 980×680 with long history, sidebar
+  toggles, preserved drafts/history across model/project changes, permission
+  confirmation, bounded modals and viewport-aware rail tooltips. Manual reading
+  position survives resizing; bottom-anchored chats stay at the latest message.
+- Connect browser fixtures at 900–1440px, plus actual App integration: detected
+  LAN HTTPS despite a configured public hostname, immediate enable/disable,
+  complete SSH commands with synchronized ports, invalid-field rejection and
+  exactly one combined advanced save. Settings contains no connection duplicates.
+- Windows-style window actions and maximize/restore updates through explicit
+  mocked native APIs. These browser checks do not exercise a physical OS window
+  manager, native traffic-light positioning or client/network reachability.
+
+The normal Linux checkout, settings, services and tunnels were not changed.
+Native Windows execution remains unverified in this iteration: the preceding
+source CI jobs did not start. Earlier service lifecycle results remain historical.
+
 ## Secure connections and integrated agent, 29 October 2026
 
 This iteration removes the plaintext LAN inference listener, uses each model's

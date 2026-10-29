@@ -52,4 +52,69 @@ describe("floating overlay placement", () => {
     expect(result.left).toBe(32);
     expect(result.visible).toBe(false);
   });
+  it("places a rail tooltip to the right and centers it vertically", () => {
+    const result = overlayPosition(
+      { top: 240, bottom: 280, left: 16, width: 40 },
+      { width: 140, height: 60 }, viewport, "right",
+    );
+    expect(result.side).toBe("right");
+    expect(result.left).toBe(64);
+    expect(result.top).toBe(230);
+    expect(result.visible).toBe(true);
+  });
+  it("flips a right tooltip left near the right edge and vice versa", () => {
+    const right = overlayPosition(
+      { top: 240, bottom: 280, left: 445, width: 40 },
+      { width: 140, height: 60 }, viewport, "right",
+    );
+    expect(right.side).toBe("left");
+    expect(right.left).toBe(297);
+    const left = overlayPosition(
+      { top: 240, bottom: 280, left: 16, width: 40 },
+      { width: 140, height: 60 }, viewport, "left",
+    );
+    expect(left.side).toBe("right");
+    expect(left.left).toBe(64);
+  });
+  it("keeps horizontal tooltips inside top and bottom viewport gutters", () => {
+    for (const top of [0, 570]) {
+      const result = overlayPosition(
+        { top, bottom: top + 30, left: 16, width: 40 },
+        { width: 140, height: 100 }, viewport, "right",
+      );
+      expect(result.top).toBeGreaterThanOrEqual(12);
+      expect(result.top + 100).toBeLessThanOrEqual(588);
+      expect(result.side).toBe("right");
+    }
+  });
+  it("bounds horizontal tooltip dimensions when neither side fits", () => {
+    const result = overlayPosition(
+      { top: 280, bottom: 320, left: 230, width: 40 },
+      { width: 400, height: 1000 }, viewport, "right",
+    );
+    expect(result.maxWidth).toBe(210);
+    expect(result.maxHeight).toBe(576);
+    expect(result.top).toBe(12);
+    expect(result.left + result.maxWidth!).toBeLessThanOrEqual(488);
+  });
+  it("accounts for shifted visual viewports on either horizontal side", () => {
+    const result = overlayPosition(
+      { top: 10, bottom: 40, left: 450, width: 40 },
+      { width: 140, height: 100 }, { ...viewport, left: 20, top: 10 }, "right",
+    );
+    expect(result.side).toBe("left");
+    expect(result.top).toBe(22);
+    expect(result.left).toBe(302);
+  });
+  it("hides horizontally offscreen anchors too, on every preferred side", () => {
+    for (const preferred of ["top", "bottom", "left", "right"] as const) {
+      for (const left of [-100, 550]) {
+        const result = overlayPosition(
+          { top: 250, bottom: 280, left, width: 40 },
+          { width: 140, height: 60 }, viewport, preferred,
+        );
+        expect(result.visible).toBe(false);
+      }
+    }
+  });
 });

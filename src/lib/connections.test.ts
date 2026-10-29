@@ -4,6 +4,10 @@ import {
   connectionHealthPassed,
   secureRemoteEndpoint,
   sshTunnelCommand,
+  connectionAddresses,
+  isVpnAddress,
+  listenerCoversAddress,
+  networkEndpoint,
 } from "./connections";
 import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
 const profile = (
@@ -155,6 +159,56 @@ describe("multi-model harness exports", () => {
       "http://127.0.0.1:18082/v1"
     );
   });
+  it("keeps an edited client tunnel port consistent with every harness export", () => {
+    const command = sshTunnelCommand(8082, "alice@192.168.1.42", {
+      localPort: 19000,
+      sshPort: 2222,
+      identityFile: "~/keys/my key",
+      shell: "posix",
+    });
+    expect(command).toContain("ssh -N -L 127.0.0.1:19000:127.0.0.1:8082");
+    expect(command).toContain("-p 2222");
+    expect(command).toContain("-i \"$HOME\"'/keys/my key'");
+    expect(command).toContain("'alice@192.168.1.42'");
+    const config = connectionConfig(
+      8082,
+      [profile("coder")],
+      32768,
+      "ssh",
+      null,
+      null,
+      [],
+      19000
+    );
+    expect(config.api).toBe("http://127.0.0.1:19000/v1");
+    expect(config.opencode).toContain(config.api);
+    expect(config.pi).toContain(config.api);
+    expect(config.curlFor("coder")).toContain(config.api);
+    for (const invalid of [0, -1, 65536, NaN, 1.5]) {
+      expect(() =>
+        sshTunnelCommand(8082, "alice@192.168.1.42", { localPort: invalid })
+      ).toThrow("Ports");
+      expect(() =>
+        sshTunnelCommand(8082, "alice@192.168.1.42", { sshPort: invalid })
+      ).toThrow("Ports");
+      expect(() =>
+        connectionConfig(8082, [], 32768, "ssh", null, null, [], invalid)
+      ).toThrow("Ports");
+    }
+  });
+  it("quotes client key paths for PowerShell and rejects multiline injection", () => {
+    expect(
+      sshTunnelCommand(8082, "alice@192.168.1.42", {
+        identityFile: "C:\\Users\\Alice O'Neil\\key",
+        shell: "powershell",
+      })
+    ).toContain("-i 'C:\\Users\\Alice O''Neil\\key'");
+    expect(() =>
+      sshTunnelCommand(8082, "alice@192.168.1.42", {
+        identityFile: "key\ncommand",
+      })
+    ).toThrow("key file");
+  });
   it("escapes shell JSON while preserving exact aliases and rejects duplicate aliases", () => {
     const x = connectionConfig(8082, [profile("publisher's-model")], 32768);
     expect(x.curlFor("publisher's-model")).toContain("publisher'\\''s-model");
@@ -176,6 +230,53 @@ describe("multi-model harness exports", () => {
     expect(models[0].reasoning).toBe(true);
     expect(models[1]).not.toHaveProperty("reasoning");
     expect(models[2].reasoning).toBe(false);
+  });
+});
+
+describe("actual network addresses and served TLS coverage", () => {
+  it("discovers LAN candidates separately from a configured public hostname and VPN IP", () => {
+    expect(
+      connectionAddresses([
+        "models.example.net",
+        "203.0.113.4",
+        "127.0.0.1",
+        "192.168.1.42",
+        "100.80.2.3",
+        "172.17.0.1",
+        "192.168.1.42",
+        "192.168.999.2",
+      ])
+    ).toEqual(["192.168.1.42", "172.17.0.1", "100.80.2.3"]);
+    expect(isVpnAddress("100.80.2.3")).toBe(true);
+    expect(isVpnAddress("100.128.0.1")).toBe(false);
+    expect(networkEndpoint("192.168.1.42", 8443)).toBe(
+      "https://192.168.1.42:8443/v1"
+    );
+    expect(networkEndpoint("fd00::1", 8443)).toBe("https://[fd00::1]:8443/v1");
+    for (const host of ["user@host", "host/path", "https://host", "host:8443"])
+      expect(() => networkEndpoint(host, 8443)).toThrow();
+  });
+  it("offers an IP endpoint only when its actual certificate and listener bind cover it", () => {
+    const ip = "192.168.1.42";
+    expect(
+      listenerCoversAddress(ip, [ip, "models.example.net"], "0.0.0.0")
+    ).toBe(true);
+    expect(listenerCoversAddress(ip, [ip], ip)).toBe(true);
+    expect(listenerCoversAddress(ip, ["models.example.net"], "0.0.0.0")).toBe(
+      false
+    );
+    expect(listenerCoversAddress(ip, [ip], "127.0.0.1")).toBe(false);
+    expect(listenerCoversAddress(ip, [ip], "192.168.1.18")).toBe(false);
+    expect(listenerCoversAddress(ip, [ip], "::")).toBe(false);
+    expect(listenerCoversAddress("fd00::1", ["fd00::1"], "0.0.0.0")).toBe(
+      false
+    );
+    expect(listenerCoversAddress("fd00::1", ["fd00::1"], "::")).toBe(true);
+    expect(listenerCoversAddress(ip, undefined, "0.0.0.0")).toBe(false);
+    expect(listenerCoversAddress(ip, [ip], undefined)).toBe(false);
+    expect(
+      listenerCoversAddress("models.example.net", ["models.example.net"], ip)
+    ).toBe(true);
   });
 });
 

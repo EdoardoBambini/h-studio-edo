@@ -49,9 +49,11 @@ pub async fn agent_configure(
     id: String,
     profile_alias: String,
     config: AgentConfig,
+    project_directory: Option<String>,
 ) -> Result<AgentSession, String> {
-    task(&manager, move |manager| {
-        manager.configure(&id, profile_alias, config)
+    task(&manager, move |manager| match project_directory {
+        Some(project) => manager.configure_project(&id, profile_alias, config, Some(project)),
+        None => manager.configure(&id, profile_alias, config),
     })
     .await
 }
@@ -181,6 +183,85 @@ pub async fn choose_agent_directory(app: tauri::AppHandle) -> Result<Option<Stri
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[derive(serde::Serialize)]
+pub struct ConnectionIdentity {
+    username: Option<String>,
+}
+
+/// Identity belongs to the signed-in GUI user, never a runner service account.
+#[tauri::command]
+pub async fn get_connection_identity() -> Result<ConnectionIdentity, String> {
+    tauri::async_runtime::spawn_blocking(|| ConnectionIdentity {
+        username: desktop_username().filter(|name| valid_username(name)),
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+fn valid_username(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+}
+
+#[cfg(unix)]
+fn desktop_username() -> Option<String> {
+    let mut size = 4096usize;
+    loop {
+        let mut buffer = vec![0u8; size];
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result = std::ptr::null_mut();
+        let status = unsafe {
+            libc::getpwuid_r(
+                libc::geteuid(),
+                &mut entry,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if status == libc::ERANGE && size < 1024 * 1024 {
+            size *= 2;
+            continue;
+        }
+        if status != 0 || result.is_null() || entry.pw_name.is_null() {
+            return None;
+        }
+        return unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }
+            .to_str()
+            .ok()
+            .map(str::to_owned);
+    }
+}
+#[cfg(windows)]
+fn desktop_username() -> Option<String> {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetUserNameW(buffer: *mut u16, size: *mut u32) -> i32;
+    }
+    let mut buffer = vec![0u16; 257];
+    let mut size = buffer.len() as u32;
+    if unsafe { GetUserNameW(buffer.as_mut_ptr(), &mut size) } == 0 {
+        return None;
+    }
+    let used = usize::try_from(size).ok()?.checked_sub(1)?;
+    String::from_utf16(buffer.get(..used)?).ok()
+}
+#[cfg(not(any(unix, windows)))]
+fn desktop_username() -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    #[test]
+    fn desktop_identity_is_read_without_a_service_or_environment_guess() {
+        let username = desktop_username().expect("The OS should resolve its signed-in test user");
+        assert!(valid_username(&username));
+        assert!(!valid_username(""));
+        assert!(!valid_username("alice\ncommand"));
+        assert!(!valid_username(&"a".repeat(257)));
+    }
 }
 
 #[tauri::command]

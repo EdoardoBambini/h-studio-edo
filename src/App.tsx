@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { version } from "../package.json";
-import appIcon from "../assets/icon.svg";
 import { api, DEFAULT_SETTINGS, isNative } from "./lib/bridge";
 import type {
   AppSnapshot,
@@ -39,6 +37,7 @@ import { Discover } from "./Discover";
 import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerControls } from "./RunnerControls";
 import { Harness } from "./Harness";
+import { desktopPlatform, WindowControls } from "./DesktopChrome";
 import { resolveModelContext, contextLabel, declaredModelContext } from "./lib/modelContext";
 import {
   bootStartupBlockedReason,
@@ -47,7 +46,6 @@ import {
   runnerControlState,
 } from "./lib/runnerControls";
 import { serviceRemovalAllowsDesktopRunner } from "./lib/serviceRemoval";
-import { connectionHealthChecks, connectionHealthPassed } from "./lib/connections";
 import "./styles.css";
 type Page =
   | "overview"
@@ -59,12 +57,12 @@ type Page =
   | "settings";
 type Toast = { id: number; text: string; error: boolean };
 const NAV: { id: Page; label: string; icon: IconName }[] = [
+  { id: "overview", label: "Home", icon: "home" },
   { id: "agent", label: "Agent", icon: "message" },
-  { id: "overview", label: "Overview", icon: "grid" },
-  { id: "library", label: "Model library", icon: "folder" },
+  { id: "library", label: "Models", icon: "layers" },
   { id: "discover", label: "Discover", icon: "compass" },
   { id: "sessions", label: "Activity", icon: "activity" },
-  { id: "connections", label: "Connections", icon: "plug" },
+  { id: "connections", label: "Connect", icon: "plug" },
 ];
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function normalizedSettings(value: Settings): Settings {
@@ -78,6 +76,12 @@ function normalizedSettings(value: Settings): Settings {
 }
 export default function App() {
   const native = isNative();
+  const platform = desktopPlatform(typeof navigator === "undefined" ? "" : navigator.userAgent);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [agentSidebarOpen, setAgentSidebarOpen] = useState(true);
+  const [serverAddresses, setServerAddresses] = useState<string[]>([]);
+  const [serverUsername, setServerUsername] = useState<string | undefined>();
+  const [preferredAddress, setPreferredAddress] = useState<string | undefined>();
   const [page, setPage] = useState<Page>("overview");
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -130,7 +134,6 @@ export default function App() {
   const [confirmServiceRemoval, setConfirmServiceRemoval] = useState(false);
   const [serviceRemoving, setServiceRemoving] = useState(false);
   const [serviceRemovalError, setServiceRemovalError] = useState<string | null>(null);
-  const [remoteKey, setRemoteKey] = useState<string | null>(null);
   const notify = useCallback((text: string, error = false) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t.slice(-3), { id, text, error }]);
@@ -158,6 +161,15 @@ export default function App() {
     const request = ++serviceStatusRequest.current;
     setServiceStatusChecking(true);
     await Promise.allSettled([
+      api.getLanAccess().then(value => {
+        if (request === serviceStatusRequest.current) {
+          setServerAddresses(value.addresses || []);
+          setPreferredAddress(value.preferredAddress || undefined);
+        }
+      }),
+      api.getConnectionIdentity().then(value => {
+        if (request === serviceStatusRequest.current) setServerUsername(value.username || undefined);
+      }),
       api.getRemoteAccess().then((value) => {
         if (request === serviceStatusRequest.current) setRemoteStatus(value);
       }),
@@ -246,7 +258,6 @@ export default function App() {
       setConfirmModelDelete(false);
       setEditingProfile(null);
       setCreatingProfile(false);
-      setRemoteKey(null);
       healthEpoch.current++;
       automaticHealthSignatures.current = {};
       setAccessHealth({});
@@ -284,7 +295,6 @@ export default function App() {
   }, [native, refresh, refreshServices]);
   useEffect(() => {
     if (page === "settings" || page === "connections") void refreshServices();
-    if (page !== "settings") setRemoteKey(null);
   }, [page, refreshServices]);
   const action = async (
     key: string,
@@ -409,7 +419,7 @@ export default function App() {
     setPage(next);
     pendingNavigationRef.current = null;
     setPendingNavigation(null);
-    window.scrollTo(0, 0);
+    contentRef.current?.scrollTo(0, 0);
   };
   const navigate = (next: Page) => {
     if (next === page) return;
@@ -614,12 +624,12 @@ export default function App() {
       automaticHealthSignatures.current = {};
       return;
     }
-    if (!native || page !== "settings" || busy.runner) return;
+    if (!native || page !== "connections" || busy.runner) return;
     const endpoints = [
       {
         transport: "https" as const,
         enabled:
-          settings.remoteAccess.enabled && settingsDraft.remoteAccess.enabled,
+          settings.remoteAccess.enabled,
         live: remoteStatus?.running,
         config: settings.remoteAccess,
       },
@@ -643,19 +653,28 @@ export default function App() {
     page,
     running,
     settings.remoteAccess,
-    settingsDraft.remoteAccess.enabled,
     remoteStatus?.running,
     busy.healthHttps,
     busy.runner,
   ]);
-  const updateRemote = <K extends keyof Settings["remoteAccess"]>(
-    key: K,
-    value: Settings["remoteAccess"][K],
-  ) =>
-    setSettingsDraft((s) => ({
-      ...s,
-      remoteAccess: { ...s.remoteAccess, [key]: value },
-    }));
+  const saveConnections = async (patch: Partial<Pick<Settings, "remoteAccess" | "apiPort">>) => {
+    if (!native) throw new Error("Open the desktop app to change connection settings.");
+    if (!settingsReady || pending.current.has("settings") || pending.current.has("service") || pending.current.has("runner"))
+      throw new Error("Wait for the current runner or settings operation to finish.");
+    pending.current.add("settings");
+    setBusy(value => ({ ...value, settings: true }));
+    try {
+      await persist({ ...structuredClone(settingsRef.current), ...patch }, true);
+      ++healthEpoch.current;
+      automaticHealthSignatures.current = {};
+      setAccessHealth({});
+      await refreshServices();
+      void refresh();
+    } finally {
+      pending.current.delete("settings");
+      setBusy(value => ({ ...value, settings: false }));
+    }
+  };
   const profileForActive = profiles.find((p) => p.apiAlias === activeModel?.id);
   const context =
     declaredModelContext(activeModel?.contextSize) ??
@@ -665,110 +684,61 @@ export default function App() {
     (m.name + " " + m.path).toLowerCase().includes(filter.toLowerCase()),
   );
   return (
-    <div className="app">
-      <aside className="sidebar">
-        <a
-          href="#"
-          className="brand"
-          aria-label="Llama Deck overview"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate("overview");
-          }}
-        >
-          <img className="brand-image" src={appIcon} alt="" />
-          <span>Llama Deck</span>
-        </a>
-        <div className="workspace">
-          <div className="workspace-avatar">
-            <Icon name="harddrive" />
-          </div>
-          <div className="workspace-copy">
-            <div className="workspace-name">This computer</div>
-            <div className="workspace-meta">
-              {snapshot?.system.hostname || "Local runtime"}
-            </div>
-          </div>
-        </div>
-        <div className="nav-label">Navigation</div>
-        <nav className="nav-list" aria-label="Main navigation">
+    <div className="app" data-platform={platform}>
+      <aside className="app-rail" aria-label="Application navigation">
+        <div className="rail-drag-region" data-tauri-drag-region />
+        <nav className="rail-nav" aria-label="Main navigation">
           {NAV.map((item) => (
-            <button
-              key={item.id}
-              className={`nav-item ${page === item.id ? "active" : ""}`}
-              onClick={() => navigate(item.id)}
-              aria-label={item.label}
-              aria-current={page === item.id ? "page" : undefined}
-            >
-              <Icon name={item.icon} />
-              <span>{item.label}</span>
-              {item.id === "library" && library.length > 0 && (
-                <b className="nav-count">{library.length}</b>
-              )}
-              {item.id === "sessions" && processing.length > 0 && (
-                <b className="nav-count">{processing.length}</b>
-              )}
-            </button>
+            <Tooltip content={item.label} side="right" key={item.id}>
+              <button
+                className={`rail-button ${page === item.id ? "active" : ""}`}
+                onClick={() => navigate(item.id)}
+                aria-label={item.label}
+                aria-current={page === item.id ? "page" : undefined}
+              >
+                <Icon name={item.icon} />
+                {item.id === "sessions" && processing.length > 0 && <span className="rail-activity-dot" />}
+              </button>
+            </Tooltip>
           ))}
         </nav>
-        <div className="sidebar-bottom">
-          <button
-            className={`nav-item ${page === "settings" ? "active" : ""}`}
-            onClick={() => navigate("settings")}
-            aria-label="Settings"
-          >
-            <Icon name="settings" />
-            <span>Settings</span>
-          </button>
-          <div className="version-line">
-            <span>Llama Deck</span>
-            <span>v{version}</span>
-          </div>
+        <div className="rail-bottom">
+          <Tooltip content="Settings" side="right">
+            <button className={`rail-button ${page === "settings" ? "active" : ""}`}
+              onClick={() => navigate("settings")} aria-label="Settings"
+              aria-current={page === "settings" ? "page" : undefined}>
+              <Icon name="settings" />
+            </button>
+          </Tooltip>
         </div>
       </aside>
       <main className="main">
-        <div className="topbar">
-          <div className="breadcrumb">
-            <span>This computer</span>
-            <Icon name="chevron" style={{ width: 11, height: 11 }} />
-            <strong>
-              {page === "settings"
-                ? "Settings"
-                : NAV.find((n) => n.id === page)?.label}
-            </strong>
+        <header className="topbar" data-tauri-drag-region>
+          <div className="section-controls" data-tauri-drag-region>
+            {page === "agent" && (
+              <Tooltip content={agentSidebarOpen ? "Hide conversations" : "Show conversations"}>
+                <button className="icon-button section-sidebar-toggle"
+                  aria-label={agentSidebarOpen ? "Hide conversations" : "Show conversations"}
+                  aria-expanded={agentSidebarOpen} aria-controls="agent-session-sidebar"
+                  onClick={() => setAgentSidebarOpen(value => !value)}>
+                  <Icon name="panelLeft" />
+                </button>
+              </Tooltip>
+            )}
           </div>
-          <div className="topbar-right">
-            <RunnerControls
-              runner={runner}
-              service={serviceStatus}
-              native={native}
-              busy={!!busy.runner}
-              operation={runnerOperation}
-              blockedReason={
-                busy.service
-                  ? "The boot startup setting is changing."
-                  : busy.settings
-                    ? "Wait for the settings operation to finish."
-                    : !settingsReady
-                      ? "Settings are loading."
-                      : undefined
-              }
-              onToggle={runnerAction}
-              onRefresh={() => {
-                void refresh();
-                void refreshServices();
-              }}
-            />
-            <button
-              className="icon-button"
-              onClick={() => navigate("settings")}
-              aria-label="Open settings"
-            >
-              <Icon name="settings" />
-            </button>
-          </div>
-        </div>
-        <div className="content">
+          <div className="titlebar-drag-space" data-tauri-drag-region />
+          <RunnerControls
+            runner={runner} service={serviceStatus} native={native}
+            busy={!!busy.runner} operation={runnerOperation}
+            blockedReason={busy.service ? "The boot startup setting is changing."
+              : busy.settings ? "Wait for the settings operation to finish."
+              : !settingsReady ? "Settings are loading." : undefined}
+            onToggle={runnerAction}
+            onRefresh={() => { void refresh(); void refreshServices(); }}
+          />
+          <WindowControls native={native} platform={platform} onError={text => notify(text, true)} />
+        </header>
+        <div ref={contentRef} className={`content ${page === "agent" ? "content-agent" : ""}`}>
           {!native && (
             <Notice>
               Browser preview. Runtime controls, local files and telemetry
@@ -783,7 +753,7 @@ export default function App() {
           {page === "overview" && (
             <>
               <PageHeading
-                title="Overview"
+                title="Home"
                 description="Runner status, model activity and system utilization."
               />
               <div className="grid stats">
@@ -1434,7 +1404,7 @@ export default function App() {
             />
           )}
           {page === "agent" && (
-            <Harness native={native} settings={settings} library={library} running={running}
+            <Harness sidebarOpen={agentSidebarOpen} native={native} settings={settings} library={library} running={running}
               onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Runner started.")}
               runnerBusy={!!busy.runner || transitioning} onOpenLibrary={() => navigate("library")} onNotify={notify} />
           )}
@@ -1453,15 +1423,28 @@ export default function App() {
               settings={settings}
               remoteStatus={remoteStatus}
               hostname={snapshot?.system.hostname}
+              serverAddresses={serverAddresses}
+              serverUsername={serverUsername}
+              preferredAddress={preferredAddress}
+              native={native}
+              runnerRunning={running || transitioning}
+              busySaving={!!busy.settings || !!busy.service || !!busy.runner || transitioning || !settingsReady}
+              onSaveRemote={remoteAccess => saveConnections({ remoteAccess })}
+              onSaveLocalPort={apiPort => saveConnections({ apiPort })}
+              onSaveConnection={saveConnections}
+              onRevealKey={() => api.revealRemoteKey()}
+              onRotateKey={async () => {
+                const key = await api.rotateRemoteKey();
+                ++healthEpoch.current;
+                setAccessHealth({});
+                void refreshServices();
+                return key;
+              }}
               onCopy={(text) => void copy(text)}
               health={accessHealth.https}
               onCheckAccess={() => checkAccess("https")}
               checkingAccess={!!busy.healthHttps}
               onExportCa={() => void action("export-ca", async () => { await api.exportRemoteCa(); })}
-              onOpenSettings={() => {
-                navigate("settings");
-                window.setTimeout(() => document.getElementById("remote-access")?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
-              }}
               onOpenLibrary={() => navigate("library")}
             />
           )}
@@ -1469,7 +1452,7 @@ export default function App() {
             <>
               <PageHeading
                 title="Settings"
-                description="Desktop behavior, inference defaults and network access."
+                description="Desktop startup, inference defaults and downloads."
               />
               {settingsDirty && (
                 <div className="settings-save-bar" role="status">
@@ -1724,25 +1707,6 @@ export default function App() {
                     <div className="panel-body">
                       <div className="two-col-fields">
                         <Field
-                          label="Local API port"
-                          help="Loopback administrative and inference endpoint."
-                        >
-                          <input
-                            id="local-api-port"
-                            className="text-input"
-                            type="number"
-                            min={1024}
-                            max={65535}
-                            value={settingsDraft.apiPort}
-                            onChange={(e) =>
-                              setSettingsDraft((s) => ({
-                                ...s,
-                                apiPort: Number(e.target.value),
-                              }))
-                            }
-                          />
-                        </Field>
-                        <Field
                           label="Default context"
                           help="Model maximum uses each model’s declared context. Larger contexts require more memory and may not fit this computer. Profiles can set a smaller allocation."
                         >
@@ -1892,344 +1856,6 @@ export default function App() {
                     </Field>
                   </div>
                 </Panel>
-                <div id="remote-access">
-                  <LockedSection
-                    locked={transitioning || !!busy.service}
-                    title="Runner state is changing"
-                    reason="Wait for the runner or boot startup update to finish before changing network access."
-                  >
-                    <Panel
-                      title="Secure access from another computer"
-                      icon="globe"
-                      action={
-                        <Badge
-                          tone={remoteStatus?.running ? "success" : "neutral"}
-                        >
-                          {remoteStatus?.running ? "Running" : "Stopped"}
-                        </Badge>
-                      }
-                    >
-                      <Setting
-                        title="Allow secure connections"
-                        description="Use HTTPS and an API key on your home network or over a private VPN. Local connections on this computer always remain available."
-                      >
-                        <Switch
-                          label="Allow secure connections"
-                          checked={settingsDraft.remoteAccess.enabled}
-                          onChange={() =>
-                            updateRemote(
-                              "enabled",
-                              !settingsDraft.remoteAccess.enabled,
-                            )
-                          }
-                          disabled={!native || !!busy.settings}
-                          disabledReason={
-                            !native ? nativeReason : "Settings are being saved."
-                          }
-                        />
-                      </Setting>
-                      <LockedSection
-                        locked={!settingsDraft.remoteAccess.enabled}
-                        title="HTTPS access is off"
-                        reason="Allow secure connections to configure HTTPS access."
-                      >
-                        <div className="panel-body network-settings-body">
-                          <div className="two-col-fields">
-                            <Field
-                              label="Address clients will use"
-                              help="The server’s LAN IP, private VPN address or DNS name. It must match the address entered in the client."
-                            >
-                              <input
-                                id="advertised-hostname"
-                                className="text-input"
-                                value={
-                                  settingsDraft.remoteAccess.advertisedHost
-                                }
-                                placeholder="192.168.1.42 or host.example.net"
-                                onChange={(e) =>
-                                  updateRemote("advertisedHost", e.target.value)
-                                }
-                              />
-                            </Field>
-                            <Field label="HTTPS port">
-                              <input
-                                id="https-port"
-                                className="text-input"
-                                type="number"
-                                min={1024}
-                                max={65535}
-                                value={settingsDraft.remoteAccess.port}
-                                onChange={(e) =>
-                                  updateRemote("port", Number(e.target.value))
-                                }
-                              />
-                            </Field>
-                            <Field
-                              label="Bind address"
-                              help="0.0.0.0 listens on every IPv4 interface."
-                            >
-                              <input
-                                id="bind-address"
-                                className="text-input"
-                                value={settingsDraft.remoteAccess.bindAddress}
-                                onChange={(e) =>
-                                  updateRemote("bindAddress", e.target.value)
-                                }
-                              />
-                            </Field>
-                          </div>
-                          <details className="advanced-settings">
-                            <summary>Custom TLS certificate</summary>
-                            <div
-                              className="two-col-fields"
-                              style={{ marginTop: 16 }}
-                            >
-                              <Field
-                                label="Certificate path"
-                                help="Leave empty for managed certificates. A private CA needs its public issuer in the PEM chain for server checks."
-                              >
-                                <input
-                                  id="certificate-path"
-                                  className="text-input"
-                                  value={
-                                    settingsDraft.remoteAccess.certificatePath
-                                  }
-                                  onChange={(e) =>
-                                    updateRemote(
-                                      "certificatePath",
-                                      e.target.value,
-                                    )
-                                  }
-                                />
-                              </Field>
-                              <Field
-                                label="Private key path"
-                                help="PEM file stored on this computer."
-                              >
-                                <input
-                                  id="private-key-path"
-                                  className="text-input"
-                                  value={
-                                    settingsDraft.remoteAccess.privateKeyPath
-                                  }
-                                  onChange={(e) =>
-                                    updateRemote(
-                                      "privateKeyPath",
-                                      e.target.value,
-                                    )
-                                  }
-                                />
-                              </Field>
-                            </div>
-                          </details>
-                          <p className="form-help">
-                            Use Connections for the client setup guide and certificate trust steps.
-                            For access away from home, a private VPN avoids opening a public router port.
-                            HTTPS remains required over the VPN.
-                          </p>
-                          {settings.remoteAccess.enabled &&
-                            !remoteStatus?.running &&
-                            !running && (
-                              <Notice>
-                                HTTPS activates when the runner starts. Start
-                                the runner to generate the managed certificate
-                                and activate the saved endpoint.
-                                <div style={{ marginTop: 10 }}>
-                                  <Button
-                                    icon="play"
-                                    busy={!!busy.runner}
-                                    disabled={
-                                      !native ||
-                                      transitioning ||
-                                      !!busy.settings ||
-                                      !!busy.service
-                                    }
-                                    disabledReason={
-                                      !native
-                                        ? nativeReason
-                                        : "Wait for the current configuration operation to finish."
-                                    }
-                                    onClick={() =>
-                                      void action(
-                                        "runner",
-                                        async () => {
-                                          await api.startRunner();
-                                          void refreshServices();
-                                        },
-                                        "Runner started.",
-                                      )
-                                    }
-                                  >
-                                    Start runner
-                                  </Button>
-                                </div>
-                              </Notice>
-                            )}
-                          {remoteStatus?.error && (
-                            <Notice tone="warning">{remoteStatus.error}</Notice>
-                          )}
-                        </div>
-                      </LockedSection>
-                    </Panel>
-                  </LockedSection>
-                </div>
-                {settingsDraft.remoteAccess.enabled &&
-                  settings.remoteAccess.enabled &&
-                  running && (
-                    <AccessHealthPanel
-                      transport="https"
-                      health={accessHealth.https}
-                      endpoint={remoteStatus?.url}
-                      busy={!!busy.healthHttps}
-                      disabled={
-                        JSON.stringify(settingsDraft.remoteAccess) !==
-                        JSON.stringify(settings.remoteAccess)
-                      }
-                      onCheck={() => checkAccess("https")}
-                    />
-                  )}
-                <LockedSection
-                  locked={
-                    !settingsDraft.remoteAccess.enabled || !remoteStatus?.configured
-                  }
-                  title="Remote credentials are unavailable"
-                  reason="Allow secure connections, save your settings and start the runner to generate credentials."
-                  action={
-                    <Button
-                      onClick={() =>
-                        document
-                          .getElementById("remote-access")
-                          ?.scrollIntoView({
-                            behavior: "smooth",
-                            block: "center",
-                          })
-                      }
-                    >
-                      Open remote access settings
-                    </Button>
-                  }
-                >
-                  <Panel title="API credentials and TLS trust" icon="shield">
-                    <div className="panel-body">
-                      <p className="section-caption">
-                        Reveal or copy the API key explicitly. Rotating it
-                        invalidates the previous key immediately.
-                      </p>
-                      <div
-                        className="inline-actions"
-                        style={{ flexWrap: "wrap" }}
-                      >
-                        <Button
-                          disabled={
-                            !native ||
-                            !remoteStatus?.configured
-                          }
-                          disabledReason={
-                            !native
-                              ? nativeReason
-                              : "Save the remote access settings first."
-                          }
-                          busy={!!busy.key}
-                          onClick={() =>
-                            void action("key", async () =>
-                              setRemoteKey(await api.revealRemoteKey()),
-                            )
-                          }
-                        >
-                          {remoteKey ? "Reveal again" : "Reveal API key"}
-                        </Button>
-                        <Button
-                          icon="copy"
-                          disabled={
-                            !native ||
-                            !remoteStatus?.configured
-                          }
-                          disabledReason={
-                            !native
-                              ? nativeReason
-                              : "Save the remote access settings first."
-                          }
-                          busy={!!busy.keycopy}
-                          onClick={() =>
-                            void action("keycopy", async () =>
-                              copy(await api.revealRemoteKey()),
-                            )
-                          }
-                        >
-                          Copy API key
-                        </Button>
-                        <Button
-                          variant="danger"
-                          disabled={
-                            !native ||
-                            !remoteStatus?.configured
-                          }
-                          disabledReason={
-                            !native
-                              ? nativeReason
-                              : "Save the remote access settings first."
-                          }
-                          busy={!!busy.rotatekey}
-                          onClick={() =>
-                            void action(
-                              "rotatekey",
-                              async () => {
-                                setRemoteKey(await api.rotateRemoteKey());
-                                void refreshServices();
-                              },
-                              "API key rotated. Update connected clients.",
-                            )
-                          }
-                        >
-                          Rotate API key
-                        </Button>
-                        {remoteKey && (
-                          <Button onClick={() => setRemoteKey(null)}>
-                            Hide key
-                          </Button>
-                        )}
-                      </div>
-                      {remoteKey && (
-                        <input
-                          className="text-input revealed-key"
-                          aria-label="Revealed API key"
-                          readOnly
-                          value={remoteKey}
-                        />
-                      )}
-                      <LockedSection
-                        locked={!settingsDraft.remoteAccess.enabled}
-                        title="TLS trust is used by HTTPS"
-                        reason="Enable HTTPS access to manage its certificate."
-                      >
-                        <div className="trust-details">
-                          <Field label="Certificate fingerprint">
-                            <div className="field-static">
-                              {remoteStatus?.certificateFingerprint ||
-                                "Not generated"}
-                            </div>
-                          </Field>
-                          <Button icon="download" disabled={!remoteStatus?.caCertificate} disabledReason="Start secure access to generate the certificate." onClick={() => void action("export-ca", async () => { await api.exportRemoteCa(); })}>Save CA certificate</Button>
-                          <Button
-                            icon="copy"
-                            disabled={!remoteStatus?.caCertificate}
-                            disabledReason="A managed CA certificate has not been generated."
-                            onClick={() =>
-                              void copy(remoteStatus!.caCertificate!)
-                            }
-                          >
-                            Copy CA certificate
-                          </Button>
-                        </div>
-                      </LockedSection>
-                      <p className="form-help">
-                        Trust the exported CA on each client, or use a publicly
-                        trusted custom certificate. Compare the fingerprint over
-                        a trusted channel.
-                      </p>
-                    </div>
-                  </Panel>
-                </LockedSection>
                 {native && serviceStatus?.installed && (
                   <Panel title="Danger zone" icon="alert" className="danger-zone">
                     <Setting
@@ -2533,87 +2159,6 @@ export default function App() {
         </Modal>
       )}
     </div>
-  );
-}
-function AccessHealthPanel({
-  transport,
-  health,
-  endpoint,
-  busy,
-  disabled,
-  onCheck,
-}: {
-  transport: "https";
-  health?: RemoteHealthCheck;
-  endpoint?: string | null;
-  busy: boolean;
-  disabled: boolean;
-  onCheck: () => void;
-}) {
-  const checks = connectionHealthChecks(health);
-  const healthy = connectionHealthPassed(health);
-  return (
-    <Panel
-      title="HTTPS connection health"
-      icon="activity"
-      action={
-        <Button
-          small
-          icon="refresh"
-          busy={busy}
-          disabled={disabled}
-          disabledReason="Save this endpoint’s changed settings before checking it."
-          onClick={onCheck}
-        >
-          {health ? "Recheck" : "Check now"}
-        </Button>
-      }
-    >
-      <div className="panel-body access-health-body">
-        <div className="access-health-summary">
-          <span className={`dot ${health ? (healthy ? "" : "red") : "gray"}`} />
-          <strong>
-            {health
-              ? healthy
-                ? "Server checks passed"
-                : "Connection needs attention"
-              : "Not checked yet"}
-          </strong>
-          {endpoint && <code>{endpoint}</code>}
-        </div>
-        <dl className="access-health-checks">
-          {checks.map(([label, value]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd
-                className={
-                  value === true
-                    ? "success"
-                    : value === false
-                      ? "warning"
-                      : "muted"
-                }
-              >
-                {!health
-                  ? "Not checked"
-                  : value == null
-                    ? "Unknown"
-                    : value
-                      ? "Passed"
-                      : "Failed"}
-              </dd>
-            </div>
-          ))}
-        </dl>
-        {health?.error && <Notice tone="warning">{health.error}</Notice>}
-        <p className="form-help">
-          Tests run on this computer. Reachability from other devices or the
-          internet is not tested.
-          {health &&
-            ` Last checked ${new Date(health.checkedAt).toLocaleTimeString()}.`}
-        </p>
-      </div>
-    </Panel>
   );
 }
 function Meter({

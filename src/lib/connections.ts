@@ -1,6 +1,87 @@
 import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
 import { resolveModelContext } from "./modelContext";
 export type ConnectionMode = "local" | "ssh" | "direct";
+export type NetworkRoute = "lan" | "vpn" | "public";
+/** Interface addresses are candidates, not a promise of reachability from a client. */
+export function isVpnAddress(address: string): boolean {
+  const parts = address.split(".").map(Number);
+  return (
+    parts.length === 4 &&
+    parts.every((part) => Number.isInteger(part) && part >= 0 && part <= 255) &&
+    parts[0] === 100 &&
+    parts[1] >= 64 &&
+    parts[1] <= 127
+  );
+}
+export function connectionAddresses(addresses: string[]): string[] {
+  return [
+    ...new Set(
+      addresses.filter((address) => {
+        const parts = address.split(".");
+        return (
+          parts.length === 4 &&
+          parts.every(
+            (part) => /^\d{1,3}$/.test(part) && Number(part) <= 255
+          ) &&
+          (address.startsWith("10.") ||
+            address.startsWith("192.168.") ||
+            (parts[0] === "172" &&
+              Number(parts[1]) >= 16 &&
+              Number(parts[1]) <= 31) ||
+            address.startsWith("169.254.") ||
+            isVpnAddress(address))
+        );
+      })
+    ),
+  ].sort((a, b) => {
+    const priority = (value: string) =>
+      value.startsWith("192.168.")
+        ? 0
+        : value.startsWith("10.")
+        ? 1
+        : isVpnAddress(value)
+        ? 3
+        : value.startsWith("169.254.")
+        ? 4
+        : 2;
+    return (
+      priority(a) - priority(b) ||
+      a.localeCompare(b, undefined, { numeric: true })
+    );
+  });
+}
+export function networkEndpoint(host: string, port: number): string {
+  const parsed = new URL(
+    `https://${
+      host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
+    }:${validPort(port)}/v1`
+  );
+  if (parsed.hostname !== host && parsed.hostname !== `[${host}]`) {
+    // URL parsing normalizes DNS case; never accept paths, credentials or ports in a host field.
+    if (parsed.hostname.toLowerCase() !== host.toLowerCase())
+      throw new Error("Enter a hostname or IP without a scheme, port or path.");
+  }
+  return secureRemoteEndpoint(parsed.href);
+}
+export function listenerCoversAddress(
+  host: string,
+  covered: string[] | undefined,
+  bind: string | undefined
+): boolean {
+  const matched = covered?.some(
+    (address) => address.toLowerCase() === host.toLowerCase()
+  );
+  const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":");
+  const ipv6 = host.includes(":");
+  return (
+    !!matched &&
+    !!bind &&
+    ((bind === "0.0.0.0" && !ipv6) ||
+      (bind === "::" && (ipv6 || !isIp)) ||
+      bind === host ||
+      (!isIp && bind !== "127.0.0.1" && bind !== "::1"))
+  );
+}
 export function connectionHealthChecks(
   health?: RemoteHealthCheck
 ): [string, boolean | null][] {
@@ -53,7 +134,21 @@ export function secureRemoteEndpoint(value: string): string {
   }
   return parsed.origin + "/v1";
 }
-export function sshTunnelCommand(port: number, destination: string) {
+function validPort(port: number): number {
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error("Ports must be whole numbers between 1 and 65535.");
+  return port;
+}
+export function sshTunnelCommand(
+  port: number,
+  destination: string,
+  options: {
+    localPort?: number;
+    sshPort?: number;
+    identityFile?: string;
+    shell?: "posix" | "powershell";
+  } = {}
+) {
   // Quote an argument, never interpolate shell syntax or permit SSH options as a destination.
   if (
     !destination ||
@@ -61,9 +156,28 @@ export function sshTunnelCommand(port: number, destination: string) {
     /[\r\n\0]/.test(destination)
   )
     throw new Error("Enter an SSH destination such as user@server.local.");
-  return `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:18082:127.0.0.1:${port} -- ${quoteShell(
+  const quote = options.shell === "powershell" ? quotePowerShell : quoteShell;
+  const identity = options.identityFile?.trim();
+  if (identity && /[\r\n\0]/.test(identity))
+    throw new Error("Enter a valid key file path on the client.");
+  const identityArgument = identity?.startsWith("~/")
+    ? options.shell === "powershell"
+      ? `("$HOME" + ${quote(identity.slice(1))})`
+      : `"$HOME"${quote(identity.slice(1))}`
+    : identity
+    ? quote(identity)
+    : "";
+  const sshPort = validPort(options.sshPort ?? 22);
+  return `ssh -N -L 127.0.0.1:${validPort(
+    options.localPort ?? 18082
+  )}:127.0.0.1:${validPort(port)}${sshPort !== 22 ? ` -p ${sshPort}` : ""}${
+    identityArgument ? ` -i ${identityArgument}` : ""
+  } -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- ${quote(
     destination
   )}`;
+}
+function quotePowerShell(value: string) {
+  return "'" + value.replaceAll("'", "''") + "'";
 }
 function quoteShell(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
@@ -108,7 +222,8 @@ export function connectionConfig(
   mode: ConnectionMode = "local",
   remoteUrl?: string | null,
   _legacyLanUrl?: string | null,
-  library: ScannedModel[] = []
+  library: ScannedModel[] = [],
+  tunnelPort = 18082
 ) {
   const enabled = profiles.filter((p) => p.enabled);
   const ids = enabled.map((p) => p.apiAlias);
@@ -119,7 +234,7 @@ export function connectionConfig(
   const api =
     mode === "direct"
       ? secureRemoteEndpoint(remoteUrl || "https://server.example:8443")
-      : `http://127.0.0.1:${mode === "ssh" ? 18082 : port}/v1`;
+      : `http://127.0.0.1:${validPort(mode === "ssh" ? tunnelPort : port)}/v1`;
   const authenticated = mode === "direct";
   const ocModels = Object.fromEntries(
     enabled.map((p) => {
