@@ -25,19 +25,48 @@ function model(contextLength: number | null): ScannedModel {
   };
 }
 describe("new API profile allocation", () => {
-  it.each([0, null])("shows explicit and inherited model maximum when app default is maximum (profile %s)", (contextSize) => {
+  it.each([0, null])(
+    "shows explicit and inherited model limit when app default uses the model limit (profile %s)",
+    (contextSize) => {
+      const source = model(131072);
+      const html = renderToStaticMarkup(
+        createElement(ProfileEditor, {
+          profile: { ...newProfile(source), contextSize },
+          settings: { ...DEFAULT_SETTINGS, contextSize: 0 },
+          library: [source],
+          busy: false,
+          onSave: () => {},
+          onClose: () => {},
+        })
+      );
+      const control = html.match(
+        /<button[^>]*id="context-window"[^>]*>(.*?)<\/button>/s
+      )?.[1];
+      expect(control).toContain(
+        `<span>${
+          contextSize === null ? "App default · " : ""
+        }Model limit · ${(131072).toLocaleString()} tokens</span>`
+      );
+      expect(control).not.toContain("Choose an option");
+    }
+  );
+  it("defaults to 32k in the app while new model profiles inherit that setting", () => {
     const source = model(131072);
-    const html = renderToStaticMarkup(createElement(ProfileEditor, {
-      profile: { ...newProfile(source), contextSize },
-      settings: { ...DEFAULT_SETTINGS, contextSize: 0 },
-      library: [source],
-      busy: false,
-      onSave: () => {},
-      onClose: () => {},
-    }));
-    const control = html.match(/<button[^>]*id="context-window"[^>]*>(.*?)<\/button>/s)?.[1];
-    expect(control).toContain(`<span>${contextSize === null ? "App default · " : ""}Model maximum · ${(131072).toLocaleString()} tokens</span>`);
-    expect(control).not.toContain("Choose an option");
+    expect(DEFAULT_SETTINGS.contextSize).toBe(32768);
+    const html = renderToStaticMarkup(
+      createElement(ProfileEditor, {
+        profile: newProfile(source),
+        settings: DEFAULT_SETTINGS,
+        library: [source],
+        busy: false,
+        onSave: () => {},
+        onClose: () => {},
+      })
+    );
+    expect(html).toContain(
+      `<span>App default · ${(32768).toLocaleString()} tokens</span>`
+    );
+    expect(html).not.toContain("Model maximum");
   });
   it("inherits the model-derived policy rather than baking a global token cap", () => {
     expect(newProfile(model(4096)).contextSize).toBeNull();
@@ -74,7 +103,7 @@ describe("sampling model-default mode", () => {
     const profile = newProfile(model(32768));
     expect(usesModelSamplingDefaults(profile)).toBe(true);
     expect(usesModelSamplingDefaults({ ...profile, temperature: 0 })).toBe(
-      false,
+      false
     );
   });
   it("initializes custom fields from known GGUF values without inventing missing defaults", () => {

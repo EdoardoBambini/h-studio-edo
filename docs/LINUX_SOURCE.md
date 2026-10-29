@@ -106,3 +106,23 @@ are saved separately and are not undone by cancelling an unrelated draft.
 Before testing Llama Deck, stop any other inference runner that competes for its
 API ports or GPU memory. Keep existing weights and configuration until the new
 setup has been validated; model folders can be scanned in place.
+
+
+## GTK tray warning on Wayland
+
+`gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed` was
+reproduced independently of Llama Deck with GTK 3.24.41 and Ayatana AppIndicator
+0.5.93 on Ubuntu/Wayland. When StatusNotifierWatcher is absent or starts late,
+Ayatana falls back to deprecated GtkStatusIcon. GTK's image-update function asks
+for the scale factor before checking its null image widget.
+
+This affects the legacy tray path and can affect tray scale/visibility; it is not
+an inference/model error. An AppIndicator-only program works with the GNOME
+watcher present, and reproduces the warning on a private D-Bus bus without it.
+GDB confirms the GTK → Ayatana call stack; no app or service configuration was
+changed. The warning is also present in Ubuntu update-notifier logs.
+
+Do not suppress all GTK warnings or force X11 globally to hide it. A complete fix
+belongs in the toolkit/fallback tray backend; the app retains its working tray.
+Primary source: [GTK null-check order](https://github.com/GNOME/gtk/blob/3.24.41/gtk/deprecated/gtkstatusicon.c#L1334-L1343)
+and [Ayatana fallback](https://github.com/AyatanaIndicators/libayatana-appindicator/blob/0.5.93/src/app-indicator.c#L1371-L1459).

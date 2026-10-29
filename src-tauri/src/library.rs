@@ -469,7 +469,16 @@ pub fn profile_context_size(
 ) -> Option<u32> {
     let configured = profile.context_size.unwrap_or(default_context);
     if configured != 0 {
-        return Some(configured);
+        // App defaults fit the selected model; an explicit profile override is
+        // preserved for users deliberately configuring extended context.
+        return Some(if profile.context_size.is_none() {
+            model_context
+                .filter(|value| *value > 0)
+                .map(|maximum| u64::from(configured).min(maximum) as u32)
+                .unwrap_or(configured)
+        } else {
+            configured
+        });
     }
     model_context
         .filter(|value| *value > 0 && *value <= i32::MAX as u64)
@@ -479,12 +488,12 @@ pub fn profile_context_size(
 pub fn read_profile_context_size(profile: &ModelProfile, default_context: u32) -> Option<u32> {
     // Explicit overrides need no disk access. GGUF reads are bounded to metadata,
     // and failure remains unknown until the native engine reports its allocation.
-    if profile.context_size.unwrap_or(default_context) != 0 {
+    if profile.context_size.is_some_and(|context| context != 0) {
         return profile_context_size(profile, default_context, None);
     }
     let maximum = gguf::read(Path::new(&profile.model_path))
-        .ok()?
-        .context_length;
+        .ok()
+        .and_then(|header| header.context_length);
     profile_context_size(profile, default_context, maximum)
 }
 
@@ -498,8 +507,10 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     if profiles.is_empty() {
         return Err("Expose at least one model profile before starting the API runner".into());
     }
-    // Preserve validated GPU allocation; profiles may explicitly override fit and flash.
-    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = off\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\nskip-chat-parsing = false\n",settings.context_size,settings.gpu_layers);
+    // Native fit leaves a GPU margin where allocation parameters are automatic;
+    // explicit context/layer choices remain explicit. The runner's independent
+    // memory guard also applies when a profile disables fit.
+    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = on\nfit-target = 1024\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\nskip-chat-parsing = false\n",settings.context_size,settings.gpu_layers);
     let timeout = if settings.model_idle_timeout_seconds == 0 {
         -1
     } else {
@@ -788,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn model_maximum_context_is_resolved_per_profile_and_custom_values_survive() {
+    fn inherited_context_is_clamped_and_explicit_model_limit_resolves_per_profile() {
         use crate::settings::ModelProfile;
         let root = std::env::temp_dir().join(format!(
             "llama-deck-context-profiles-{}",
@@ -845,8 +856,21 @@ mod tests {
             .split("[large]")
             .nth(1)
             .unwrap()
-            .contains("ctx-size = 262144\n"));
+            .contains("ctx-size = 32768\n"));
         assert!(preset
+            .split("[unknown]")
+            .nth(1)
+            .unwrap()
+            .contains("ctx-size = 32768\n"));
+        let mut model_limit = settings.clone();
+        model_limit.context_size = 0;
+        let unlimited = generate_preset(&model_limit).unwrap();
+        assert!(unlimited
+            .split("[large]")
+            .nth(1)
+            .unwrap()
+            .contains("ctx-size = 262144\n"));
+        assert!(unlimited
             .split("[unknown]")
             .nth(1)
             .unwrap()
@@ -860,7 +884,7 @@ mod tests {
             .split("[small]")
             .nth(1)
             .unwrap()
-            .contains("ctx-size = 16384\n"));
+            .contains("ctx-size = 4096\n"));
         assert!(preset
             .split("[large]")
             .nth(1)
@@ -878,6 +902,11 @@ mod tests {
         assert_eq!(
             profile_context_size(&custom.model_profiles[2], 16384, Some(u64::MAX)),
             None
+        );
+        custom.model_profiles[0].context_size = Some(16384);
+        assert_eq!(
+            read_profile_context_size(&custom.model_profiles[0], 32768),
+            Some(16384)
         );
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -930,7 +959,7 @@ mod tests {
             ..Settings::default()
         };
         let ini = generate_preset(&settings).unwrap();
-        assert!(ini.contains("batch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = off\nflash-attn = auto"));
+        assert!(ini.contains("batch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = on\nfit-target = 1024\nflash-attn = auto"));
         assert!(ini.contains("sleep-idle-seconds = 60"));
         let mut never_sleep = settings.clone();
         never_sleep.model_idle_timeout_seconds = 0;

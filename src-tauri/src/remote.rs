@@ -1155,7 +1155,8 @@ mod tests {
             settings.lan_access.bind_address = "127.0.0.1".into();
             settings.lan_access.port = port;
         }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "--exact",
                 "remote::tests::owned_probe_child_keeps_lifetime_for_tls_check",
@@ -1164,9 +1165,13 @@ mod tests {
             .env("LLAMA_DECK_REMOTE_PROBE_CHILD", "owned-tls-probe")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command.spawn().unwrap();
         {
             let mut runner = state.runner.lock().unwrap();
             runner.child = Some(child);

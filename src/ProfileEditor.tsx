@@ -53,7 +53,7 @@ export function samplingProfileForSave(
 }
 export function newProfile(
   model: ScannedModel,
-  _appContext = 0,
+  _appContext = 32768,
 ): ModelProfile {
   return {
     id: crypto.randomUUID(),
@@ -114,15 +114,12 @@ export function ProfileEditor({
   const contextChoices = [
     ...new Set([
       ...CONTEXT_PRESETS,
-      ...(modelMaximum && modelMaximum >= 512 && modelMaximum <= 2097152
-        ? [modelMaximum]
-        : []),
       ...(draft.contextSize ? [draft.contextSize] : []),
     ]),
   ]
     .filter(
       (value) =>
-        value === draft.contextSize || !modelMaximum || value <= modelMaximum,
+        value === draft.contextSize || !modelMaximum || value < modelMaximum,
     )
     .sort((a, b) => a - b);
 
@@ -294,13 +291,13 @@ export function ProfileEditor({
               }
             >
               <option value="">
-                App default · {settings.contextSize === 0 ? "Model maximum · " : ""}{inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
+                App default · {settings.contextSize === 0 ? "Model limit · " : ""}{inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
               </option>
-              <option value="0">Model maximum · {modelMaximum === null ? "determined when loaded" : contextLabel(modelMaximum)}</option>
+              <option value="0">Model limit · {modelMaximum === null ? "determined when loaded" : contextLabel(modelMaximum)}</option>
               {contextChoices.map((value) => (
                 <option key={value} value={value}>
                   {value.toLocaleString()} tokens
-                  {value === modelMaximum ? " · model limit" : ""}
+                  {value === modelMaximum ? " · fixed" : ""}
                 </option>
               ))}
             </Select>
@@ -314,7 +311,8 @@ export function ProfileEditor({
               </Notice>
             )}
           <p className="profile-context-note">
-            The default uses the model's full declared context. Larger contexts
+            App default follows Settings, capped at this model's limit. Model limit uses
+            the GGUF's full declared context. Larger contexts
             reserve more memory; they do not improve short answers and may not
             fit your hardware. Choose a smaller allocation if loading fails.
           </p>
@@ -551,7 +549,7 @@ export function ProfileEditor({
             </Field>
             <Field
               label="Memory fitting"
-              help="Off preserves the requested allocation. On allows the runtime to fit available memory."
+              help="Adapts automatic GPU allocation to leave memory headroom. Explicit context and layer counts stay fixed."
             >
               <Select
                 id="memory-fitting"

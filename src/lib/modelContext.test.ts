@@ -30,6 +30,22 @@ describe("model-derived context policy", () => {
       resolveModelContext({ contextSize: 32768 }, 0, { contextLength: 4096 })
     ).toBe(32768);
   });
+  it("caps inherited app defaults at a smaller model limit while preserving deliberate profile overrides", () => {
+    expect(
+      resolveModelContext({ contextSize: null }, 32768, { contextLength: 8192 })
+    ).toBe(8192);
+    expect(
+      resolveModelContext({ contextSize: null }, 32768, { contextLength: null })
+    ).toBe(32768);
+    expect(
+      resolveModelContext({ contextSize: 32768 }, 32768, {
+        contextLength: 8192,
+      })
+    ).toBe(32768);
+    expect(
+      resolveModelContext({ contextSize: 0 }, 32768, { contextLength: 8192 })
+    ).toBe(8192);
+  });
   it("does not advertise zero or fabricate an absent or malformed model limit", () => {
     expect(resolveModelContext({ contextSize: null }, 0)).toBeNull();
     for (const invalid of [

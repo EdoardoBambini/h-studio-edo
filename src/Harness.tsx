@@ -323,7 +323,7 @@ export function Harness({
             ["finished", "cancelled"].includes(event.text || "");
           queueRefresh(
             event.sessionId,
-            finished || event.kind === "compaction"
+            finished || ["compaction", "usage", "tool_result"].includes(event.kind)
           );
         }
         if (event.kind === "error" && event.text !== "Cancelled") {
@@ -908,9 +908,7 @@ export function Harness({
                           </div>
                           <ContextUsage
                             context={context}
-                            estimate={estimate}
                             usage={session.usage}
-                            draft={text}
                           />
                           {isWorking ? (
                             <Button

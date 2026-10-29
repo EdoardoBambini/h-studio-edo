@@ -213,7 +213,7 @@ See [connections](CONNECTIONS.md) and [secure access](REMOTE_ACCESS.md).
 
 Filesystem scans and process transitions run on blocking workers. Brief state locks and independent frontend busy states keep navigation and unrelated operations responsive. Changing a running router's catalog requires stopping it, because llama.cpp reads its profile INI at startup. The app preserves profile configuration when a model directory is temporarily unavailable.
 
-Per-profile INI sections use llama.cpp's native router options, including `ctx-size`, sampling, `model-draft`, `spec-type` and speculative draft settings. Baseline allocations use batch 512, micro-batch 256, f16 KV caches and fit disabled, so automatic memory fitting does not silently shrink the configured context. Profiles can override flash attention and fit; DFlash defaults to flash attention enabled. These are operational defaults, not a guarantee that every model/context fits a device.
+Per-profile INI sections use llama.cpp's native router options, including `ctx-size`, sampling, `model-draft`, `spec-type` and speculative draft settings. Baseline allocations use batch 512, micro-batch 256, f16 KV caches and native fit with a 1 GiB device margin. Fitting can adapt automatic GPU allocation; explicit context and layer counts stay fixed. Profiles can override flash attention and fit; DFlash defaults to flash attention enabled. These are operational defaults, not a guarantee that every model/context fits a device.
 
 
 The Settings page keeps a separate draft. Its save bar remains visible while
@@ -226,11 +226,20 @@ pretending unsaved changes have already reached the listener.
 Sampling defaults are read from GGUF `general.sampling.*` metadata when available.
 Unknown values are not described as model recommendations. Null profile fields
 leave native model/runtime inheritance intact; a client request overrides profile
-fallbacks. The default context policy is model maximum (`contextSize: 0`), resolved
-independently from each GGUF header and emitted in its router preset section.
-Explicit saved allocations remain unchanged. Unknown model maxima are delegated
-to native `ctx-size = 0` resolution and stay unknown in harness exports.
+fallbacks. The app's default context is 32,768; new profiles inherit it and are
+capped at a smaller declared model limit. `contextSize: 0` remains the explicit
+Model limit policy, resolved per GGUF and emitted per router preset. Explicit
+saved allocations remain unchanged. Unknown model limits are delegated to native
+`ctx-size = 0` resolution and stay unknown in harness exports.
 Sampling, output budgets, reasoning effort and speculative draft counts are not
 maximized: increasing them is not a general quality or performance improvement.
 The maximum context can require substantially more memory than a short allocation.
 See [profile semantics](PROFILES.md).
+
+
+Runner memory protection is independent of transport/client and process ownership.
+A normal desktop runner and a before-login runner use the same sampled RAM policy
+and owned-tree guardian. A protective stop latches service retries off; snapshots
+mark `runner.safetyStopped` so controls can restart the engine and permit settings
+changes even while its service owner remains present. Unix groups are cleaned
+before reaping their root PID; Windows retains a kill-on-close Job Object.

@@ -243,8 +243,17 @@ loaded models show their profile name; loading/unloading phases show their names
 sleeping/unloaded models leave the control at Runner online. Matching router stop
 logs supplement the pinned catalog, which has no unloading state of its own.
 
-There is no enforced RAM/VRAM ceiling or operating-system memory reservation.
-The default runtime preset disables automatic fit; an explicit profile may
-change fit. A model's maximum context is its declared capability, not a guarantee
-that its KV cache, model/draft weights and runtime buffers fit the host. Device
-fit, where enabled, is an allocation aid rather than a hard system memory limit.
+The context ring follows OpenCode's latest-request convention: reported input
+plus completion tokens divided by the model/profile capacity, with cache and
+reasoning subsets counted once. Its tooltip shows only percentage, tokens/capacity
+and automatic compaction. It never uses cumulative spend or draft-byte estimates
+as context occupancy. Missing/stale usage, model changes and compaction keep the
+ring neutral until a fresh report; rich usage details remain in Tools.
+
+The runner now has sampled memory protection; see [memory protection](PROFILES.md#memory-protection).
+App context defaults to 32k and new profiles inherit it. The explicit Model limit
+policy remains available, and is not a guarantee that a model fits the host.
+
+Message creation timestamps are persisted separately from model-visible content.
+Date and time appear beside Copy on message hover/focus, using the user's locale.
+Old messages without a reliable timestamp do not receive a fabricated date.

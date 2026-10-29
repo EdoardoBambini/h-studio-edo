@@ -104,12 +104,28 @@ pub async fn agent_delete_external_model(
 }
 #[tauri::command]
 pub async fn agent_estimate(
+    state: State<'_, CoreState>,
     manager: State<'_, Arc<AgentManager>>,
     id: String,
 ) -> Result<AgentEstimate, String> {
-    // Passive UI counts must not contact model endpoints: tokenization wakes a
-    // sleeping child in this runtime even when router autoload is false.
-    task(&manager, move |manager| manager.estimate(&id)).await
+    // Settings/header reads only: model endpoints can wake sleeping children.
+    let settings = state.settings_snapshot()?;
+    task(&manager, move |manager| {
+        let session = manager.get(&id)?;
+        let context = if let Some(external) = session.external_model_id.as_deref() {
+            manager.providers.get(external)?.context_tokens
+        } else {
+            settings
+                .effective_profiles()
+                .iter()
+                .find(|profile| profile.enabled && profile.api_alias == session.profile_alias)
+                .and_then(|profile| {
+                    library::read_profile_context_size(profile, settings.context_size)
+                })
+        };
+        Ok(manager.estimate(&id)?.with_context(context))
+    })
+    .await
 }
 
 #[tauri::command]

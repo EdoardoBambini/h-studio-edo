@@ -2559,3 +2559,19 @@ html:has(.settings-save-bar) {
 }
 
 .agent-loading { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: 12px; }
+
+.memory-protection-panel { margin-top: 20px; }
+.memory-protection-note { margin-top: 16px; }
+.memory-safety-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.memory-safety-content > span {
+  flex: 1 1 360px;
+  overflow-wrap: anywhere;
+}
+.memory-safety-content > .button {
+  flex: 0 0 auto;
+}

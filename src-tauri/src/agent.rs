@@ -108,6 +108,8 @@ pub struct AgentMessage {
     pub role: String,
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_started_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_duration_ms: Option<u64>,
@@ -128,6 +130,10 @@ impl AgentMessage {
             id: Uuid::new_v4().to_string(),
             role: role.into(),
             content,
+            created_at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|elapsed| elapsed.as_millis().try_into().ok()),
             turn_started_at_ms: None,
             turn_duration_ms: None,
             turn_status: None,
@@ -139,10 +145,7 @@ impl AgentMessage {
     }
     fn start_turn(content: String) -> Self {
         let mut user = Self::text("user", content);
-        user.turn_started_at_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|elapsed| elapsed.as_millis().try_into().ok());
+        user.turn_started_at_ms = user.created_at_ms;
         user.turn_status = Some("running".into());
         user
     }
@@ -174,6 +177,7 @@ pub struct AgentUsage {
     pub reported_requests: u32,
     pub unreported_requests: u32,
     pub last_usage_reported: bool,
+    pub context_usage_current: bool,
     pub last_completion_tokens: u64,
     /// A subset of completion_tokens, never added again to the total.
     pub reasoning_tokens: u64,
@@ -242,6 +246,9 @@ pub struct AgentEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentEstimate {
+    pub context_tokens: Option<u32>,
+    pub output_reserve_tokens: Option<u32>,
+    pub input_budget_tokens: Option<u32>,
     pub core_tokens: u64,
     pub tool_tokens: u64,
     pub skill_index_tokens: u64,
@@ -253,6 +260,20 @@ pub struct AgentEstimate {
     pub method: String,
     pub tools: Vec<String>,
     pub feature_tokens: BTreeMap<String, u64>,
+}
+/// Shared by inference, compaction and the passive context indicator.
+fn context_budget(context: u32) -> (u32, u32) {
+    let output = (context / 4).clamp(256, 8192);
+    (output, context.saturating_sub(output + 128))
+}
+impl AgentEstimate {
+    pub fn with_context(mut self, context: Option<u32>) -> Self {
+        let context = context.filter(|value| *value > 0);
+        self.context_tokens = context;
+        self.output_reserve_tokens = context.map(|value| context_budget(value).0);
+        self.input_budget_tokens = context.map(|value| context_budget(value).1);
+        self
+    }
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -492,6 +513,9 @@ impl AgentManager {
             .map(canonical_project)
             .transpose()?;
         self.update(id, |s| {
+            if s.profile_alias != profile_alias || s.external_model_id != external_model_id {
+                s.usage.context_usage_current = false;
+            }
             s.config = config;
             s.profile_alias = profile_alias;
             s.external_model_id = external_model_id;
@@ -594,6 +618,9 @@ impl AgentManager {
         ) + token_estimate(&session.context_summary);
         let total_overhead_tokens = core_tokens + tool_tokens + skill_index_tokens;
         Ok(AgentEstimate {
+            context_tokens: None,
+            output_reserve_tokens: None,
+            input_budget_tokens: None,
             core_tokens,
             tool_tokens,
             skill_index_tokens,
@@ -995,6 +1022,7 @@ fn update_request_usage(usage: &mut AgentUsage, response: &ResponseAccumulator, 
     usage.last_prompt_tokens = response.prompt_tokens;
     usage.last_completion_tokens = response.completion_tokens;
     usage.last_usage_reported = completed && response.usage_reported();
+    usage.context_usage_current = usage.last_usage_reported;
     usage.last_request_completed = completed;
     if usage.last_usage_reported {
         usage.reported_requests = usage.reported_requests.saturating_add(1);
@@ -1161,7 +1189,7 @@ impl AgentManager {
         let max_tokens = if target.context_tokens == 0 {
             4096
         } else {
-            (target.context_tokens / 4).clamp(256, 8192)
+            context_budget(target.context_tokens).0
         };
         let mut request = json!({"model":target.profile_alias,"messages":self.request_messages(session),"stream":true,"stream_options":{"include_usage":true},"max_tokens":max_tokens});
         let tools = tool_schemas(&session.config, !session.project_directory.is_empty());
@@ -1456,8 +1484,7 @@ impl AgentManager {
             return Ok(session);
         }
         let tools = tool_schemas(&session.config, !session.project_directory.is_empty());
-        let output_reserve = (context / 4).clamp(256, 8192) as u64;
-        let budget = (context as u64).saturating_sub(output_reserve + 128);
+        let budget = u64::from(context_budget(context).1);
         loop {
             let bytes =
                 json!({"messages":self.request_messages(&session),"tools":tools}).to_string();
@@ -1480,8 +1507,7 @@ impl AgentManager {
             return self.prepare_context(id, target.context_tokens, app, run);
         }
         let mut session = self.get(id)?;
-        let output_reserve = (target.context_tokens / 4).clamp(256, 8192) as u64;
-        let budget = (target.context_tokens as u64).saturating_sub(output_reserve + 128);
+        let budget = u64::from(context_budget(target.context_tokens).1);
         loop {
             cancelled(cancel)?;
             let request = self.inference_request(&session, target);
@@ -1536,6 +1562,7 @@ impl AgentManager {
             .join("\n");
         let session = self.update(&session.id, |s| {
             s.context_start = next_turn;
+            s.usage.context_usage_current = false;
             s.context_summary = truncate(&extracted, 4096);
         })?;
         emit(app,&session.id,run,"compaction",Some("Older complete turns were replaced in the next request by a short extract. The full transcript remains saved.".into()),None);
@@ -4430,6 +4457,31 @@ mod tests {
         );
     }
     #[test]
+    fn message_timestamps_persist_without_entering_model_requests() {
+        let message = AgentMessage::text("assistant", "The result".into());
+        let timestamp = message.created_at_ms.expect("new messages are dated");
+        assert!(timestamp > 0);
+        let persisted = serde_json::to_value(&message).unwrap();
+        assert_eq!(persisted["createdAtMs"], timestamp);
+        let restored: AgentMessage = serde_json::from_value(persisted).unwrap();
+        assert_eq!(restored.created_at_ms, Some(timestamp));
+        assert_eq!(
+            restored.wire(),
+            json!({"role":"assistant","content":"The result"})
+        );
+        let legacy: AgentMessage = serde_json::from_value(json!({
+            "id":"old", "role":"user", "content":"An older message"
+        }))
+        .unwrap();
+        assert_eq!(legacy.created_at_ms, None);
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("createdAtMs")
+            .is_none());
+        let user = AgentMessage::start_turn("New request".into());
+        assert_eq!(user.created_at_ms, user.turn_started_at_ms);
+    }
+    #[test]
     fn turn_timing_and_outcomes_persist_without_entering_model_requests() {
         let data = Temp::new();
         let manager = AgentManager::new(&data.0).unwrap();
@@ -4471,6 +4523,57 @@ mod tests {
         let last = restored.messages.last().unwrap();
         assert_eq!(last.turn_status.as_deref(), Some("interrupted"));
         assert_eq!(last.turn_duration_ms, None);
+    }
+
+    #[test]
+    fn switching_models_invalidates_context_without_changing_usage_provenance() {
+        let data = Temp::new();
+        let manager = AgentManager::new(&data.0).unwrap();
+        let chat = manager.create(String::new(), "first".into()).unwrap();
+        manager
+            .update(&chat.id, |session| {
+                session.usage.prompt_tokens = 20270;
+                session.usage.last_prompt_tokens = 5159;
+                session.usage.last_usage_reported = true;
+                session.usage.context_usage_current = true;
+                session.usage.reported_requests = 4;
+                session.usage.requests = 4;
+            })
+            .unwrap();
+        let unchanged = manager
+            .configure(&chat.id, "first".into(), chat.config.clone())
+            .unwrap();
+        assert!(unchanged.usage.context_usage_current);
+        let changed = manager
+            .configure(&chat.id, "second".into(), chat.config)
+            .unwrap();
+        assert!(!changed.usage.context_usage_current);
+        assert!(changed.usage.last_usage_reported);
+        assert_eq!(changed.usage.prompt_tokens, 20270);
+        assert_eq!(changed.usage.last_prompt_tokens, 5159);
+        assert_eq!(changed.usage.reported_requests, 4);
+    }
+
+    #[test]
+    fn passive_context_budget_matches_the_inference_reply_reserve() {
+        let data = Temp::new();
+        let manager = AgentManager::new(&data.0).unwrap();
+        let chat = manager.create(String::new(), "test".into()).unwrap();
+        let estimate = manager.estimate(&chat.id).unwrap().with_context(Some(8192));
+        assert_eq!(estimate.context_tokens, Some(8192));
+        assert_eq!(estimate.output_reserve_tokens, Some(2048));
+        assert_eq!(estimate.input_budget_tokens, Some(6016));
+        assert!(5159 < estimate.input_budget_tokens.unwrap());
+        assert!(7937 > estimate.input_budget_tokens.unwrap());
+        let request = manager.inference_request(
+            &chat,
+            &AgentTarget::internal("http://127.0.0.1:8082".into(), "test".into(), 8192),
+        );
+        assert_eq!(request["max_tokens"], 2048);
+        let unknown = manager.estimate(&chat.id).unwrap().with_context(None);
+        assert_eq!(unknown.context_tokens, None);
+        assert_eq!(unknown.input_budget_tokens, None);
+        assert_eq!(context_budget(32768), (8192, 24448));
     }
 
     #[test]

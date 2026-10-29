@@ -185,8 +185,11 @@
 }
 .agent-message-actions {
   display: flex;
+  align-items: center;
+  gap: 6px;
   padding-top: 8px;
   min-height: 24px;
+  color: #888;
   opacity: 0;
   transition: opacity 0.12s;
 }
@@ -195,13 +198,20 @@
   min-height: 22px;
   background: transparent;
   border-color: transparent;
-  color: #888;
+  color: inherit;
+}
+.agent-message-time {
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .agent-message.user .agent-message-actions {
   position: absolute;
   right: 2px;
   top: 100%;
   padding-top: 4px;
+  width: max-content;
 }
 .agent-message:hover .agent-message-actions,
 .agent-message:focus-within .agent-message-actions {

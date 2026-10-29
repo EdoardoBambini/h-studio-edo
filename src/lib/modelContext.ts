@@ -20,18 +20,24 @@ export function resolveContextSize(
   return declaredModelContext(configured === 0 ? modelContext : configured);
 }
 
-/** Zero is the app's “Model maximum” policy; null profile fields inherit it. */
+/** Zero uses the declared model limit; null profile fields inherit the app. */
 export function resolveModelContext(
   profile: Pick<ModelProfile, "contextSize">,
   defaultContext: number,
   model?: Pick<ScannedModel, "contextLength">
 ): number | null {
   const configured = profile.contextSize ?? defaultContext;
-  return resolveContextSize(configured, model?.contextLength);
+  const resolved = resolveContextSize(configured, model?.contextLength);
+  const modelLimit = declaredModelContext(model?.contextLength);
+  // The shared app default must also fit models with a smaller declared
+  // window. Explicit profile allocations remain deliberate overrides.
+  return profile.contextSize == null && resolved !== null && modelLimit !== null
+    ? Math.min(resolved, modelLimit)
+    : resolved;
 }
 
 export function contextLabel(tokens: number | null): string {
   return tokens === null
-    ? "Model maximum · determined when loaded"
+    ? "Model limit · determined when loaded"
     : `${tokens.toLocaleString()} tokens`;
 }

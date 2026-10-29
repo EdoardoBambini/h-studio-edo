@@ -111,6 +111,8 @@ export default function App() {
   const healthEpoch = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const safetyStopNotified = useRef(false);
+  const [memorySettingsRequested, setMemorySettingsRequested] = useState(false);
   const [library, setLibrary] = useState<ScannedModel[]>([]);
   const [filter, setFilter] = useState("");
   const [detail, setDetail] = useState<ScannedModel | null>(null);
@@ -361,6 +363,15 @@ export default function App() {
     }
   };
   const runner = snapshot?.runner;
+  const memorySafetyReason = runner?.safetyStopped
+    ? runner.error || "The runner stopped to protect memory. Use a smaller model, reduce context, or adjust memory protection in Settings."
+    : null;
+  useEffect(() => {
+    const stopped = !!runner?.safetyStopped;
+    if (stopped && !safetyStopNotified.current && memorySafetyReason)
+      notify(memorySafetyReason, true);
+    safetyStopNotified.current = stopped;
+  }, [runner?.safetyStopped, memorySafetyReason, notify]);
   const { running, runnerReady, transitioning } = runnerControlState(
     runner,
     serviceStatus,
@@ -455,6 +466,21 @@ export default function App() {
     }
     showPage(next);
   };
+  useEffect(() => {
+    if (!memorySettingsRequested || page !== "settings" || !settingsReady || settingsDirty)
+      return;
+    const frame = window.requestAnimationFrame(() => {
+      const control = document.getElementById("system-memory-reserve");
+      if (!control) return;
+      control.closest(".panel")?.scrollIntoView({
+        block: "center",
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+      });
+      control.focus({ preventScroll: true });
+      setMemorySettingsRequested(false);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [memorySettingsRequested, page, settingsReady, settingsDirty]);
   const saveSettings = async (destination?: Page) => {
     if (pending.current.has("settings")) return;
     if (pending.current.has("service")) {
@@ -776,6 +802,17 @@ export default function App() {
               {error}
             </Notice>
           )}
+          {memorySafetyReason && (
+            <Notice tone="warning" icon="shield">
+              <div className="memory-safety-content">
+                <span>{memorySafetyReason}</span>
+                <Button small icon="settings" onClick={() => {
+                  setMemorySettingsRequested(true);
+                  navigate("settings");
+                }}>Memory settings</Button>
+              </div>
+            </Notice>
+          )}
           {page === "overview" && (
             <>
               <PageHeading
@@ -850,7 +887,7 @@ export default function App() {
                     }
                   >
                     <div className="panel-body">
-                      {runner?.error && (
+                      {runner?.error && !runner.safetyStopped && (
                         <Notice tone="warning">{runner.error}</Notice>
                       )}
                       <div className="runner-summary">
@@ -880,7 +917,7 @@ export default function App() {
                           <dd>
                             {activeModel
                               ? context === null ? "Not reported" : contextLabel(context)
-                              : settings.contextSize === 0 ? "Model maximum" : contextLabel(declaredModelContext(settings.contextSize))}
+                              : settings.contextSize === 0 ? "Model limit" : contextLabel(declaredModelContext(settings.contextSize))}
                           </dd>
                         </div>
                         <div>
@@ -1737,7 +1774,7 @@ export default function App() {
                       <div className="two-col-fields">
                         <Field
                           label="Default context"
-                          help="Model maximum uses each model’s declared context. Larger contexts require more memory and may not fit this computer. Profiles can set a smaller allocation."
+                          help="Profiles set to App default inherit this value, capped at each model’s limit. Model limit uses its full declared context. Larger contexts require more memory."
                         >
                           <Select
                             id="default-context"
@@ -1749,7 +1786,7 @@ export default function App() {
                               }))
                             }
                           >
-                            <option value={0}>Model maximum</option>
+                            <option value={0}>Model limit</option>
                             {declaredModelContext(settingsDraft.contextSize) !== null &&
                               !CONTEXT_PRESETS.includes(settingsDraft.contextSize) && (
                                 <option value={settingsDraft.contextSize}>
@@ -1843,6 +1880,27 @@ export default function App() {
                         }
                       />
                     </Setting>
+                  </Panel>
+                  <Panel title="Memory protection" icon="shield" className="memory-protection-panel">
+                    <div className="panel-body">
+                      <div className="two-col-fields">
+                        <Field label="System RAM reserve" help="The runner stops if available RAM drops below this margin. Automatic chooses a margin for this computer.">
+                          <Select id="system-memory-reserve" value={settingsDraft.memoryReserveMib ?? 0} onChange={event => setSettingsDraft(value => ({...value, memoryReserveMib:Number(event.target.value)}))}>
+                            <option value={0}>Automatic</option>
+                            {![0,512,1024,2048,4096,8192,12288,16384].includes(settingsDraft.memoryReserveMib ?? 0) && <option value={settingsDraft.memoryReserveMib}>{settingsDraft.memoryReserveMib.toLocaleString()} MiB</option>}
+                            {[512,1024,2048,4096,8192,12288,16384].map(value => <option key={value} value={value}>{value < 1024 ? `${value} MiB` : `${value / 1024} GiB`}</option>)}
+                          </Select>
+                        </Field>
+                        <Field label="Runner RAM limit" help="Monitors the runner and its model processes together. Automatic uses total RAM minus the system reserve.">
+                          <Select id="runner-memory-limit" value={settingsDraft.runnerMemoryLimitMib ?? 0} onChange={event => setSettingsDraft(value => ({...value, runnerMemoryLimitMib:Number(event.target.value)}))}>
+                            <option value={0}>Automatic</option>
+                            {![0,4096,8192,12288,16384,24576,32768,49152,65536,98304,131072].includes(settingsDraft.runnerMemoryLimitMib ?? 0) && <option value={settingsDraft.runnerMemoryLimitMib}>{settingsDraft.runnerMemoryLimitMib.toLocaleString()} MiB</option>}
+                            {[4096,8192,12288,16384,24576,32768,49152,65536,98304,131072].map(value => <option key={value} value={value}>{value / 1024} GiB</option>)}
+                          </Select>
+                        </Field>
+                      </div>
+                      <p className="form-help memory-protection-note">Memory usage is checked regularly; brief spikes can exceed these values before the runner stops.</p>
+                    </div>
                   </Panel>
                 </LockedSection>
                 <Panel title="Model downloads" icon="download">

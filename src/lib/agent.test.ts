@@ -5,7 +5,7 @@ import {
   contextOccupancy,
   verifyPermissionChange,
   type AgentSession,
-  type AgentEstimate,
+  type AgentUsage,
   approvalPreview,
   safeExternalUrl,
   sessionLabel,
@@ -111,29 +111,36 @@ describe("chat state acknowledgement and context", () => {
     saved.config.permissionMode = "fullAccess";
     expect(() => verifyPermissionChange(saved, "fullAccess")).not.toThrow();
   });
-  it("estimates current context from instructions, conversation and UTF-8 draft", () => {
-    const estimate = {
-      totalOverheadTokens: 100,
-      conversationTokens: 200,
-    } as AgentEstimate;
-    expect(contextOccupancy(1000, estimate, "你好")).toEqual({
-      tokens: 302,
-      fraction: 0.302,
+  it("uses actual last-request totals without double-counting cache or reasoning", () => {
+    const usage = {
+      requests: 4,
+      lastUsageReported: true,
+      lastPromptTokens: 250,
+      lastCompletionTokens: 50,
+      promptTokens: 10000,
+      completionTokens: 2000,
+      cachedPromptTokens: 8000,
+      reasoningTokens: 1000,
+    } as AgentUsage;
+    expect(contextOccupancy(1000, usage)).toEqual({
+      tokens: 300,
+      fraction: 0.3,
     });
-    expect(contextOccupancy(null, estimate, "")).toEqual({
+    expect(contextOccupancy(null, usage)).toEqual({
       tokens: 300,
       fraction: null,
     });
     expect(
-      contextOccupancy(
-        1000,
-        { ...estimate, requestTokens: 275, exact: true },
-        "你好"
-      )
-    ).toEqual({ tokens: 277, fraction: 0.277 });
-    expect(contextOccupancy(1000, null, "draft")).toEqual({
-      tokens: null,
-      fraction: null,
-    });
+      contextOccupancy(1000, { ...usage, lastUsageReported: false })
+    ).toEqual({ tokens: null, fraction: null });
+    expect(
+      contextOccupancy(1000, { ...usage, contextUsageCurrent: false })
+    ).toEqual({ tokens: null, fraction: null });
+    expect(contextOccupancy(1000, { ...usage, lastPromptTokens: NaN })).toEqual(
+      { tokens: null, fraction: null }
+    );
+    expect(
+      contextOccupancy(1000, { ...usage, lastCompletionTokens: -1 })
+    ).toEqual({ tokens: null, fraction: null });
   });
 });

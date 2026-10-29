@@ -314,6 +314,11 @@ function Message({
   message: AgentMessage;
   onCopy: (text: string) => void;
 }) {
+  const sentAt =
+    message.createdAtMs ??
+    (message.role === "user" ? message.turnStartedAtMs : undefined);
+  const date = sentAt != null ? new Date(sentAt) : null;
+  const validDate = date && Number.isFinite(date.getTime()) ? date : null;
   return (
     <article
       className={`agent-message ${message.role}`}
@@ -333,6 +338,21 @@ function Message({
             title="Copy message"
             onClick={() => onCopy(message.content)}
           />
+          {validDate && (
+            <time
+              className="agent-message-time"
+              dateTime={validDate.toISOString()}
+              title={validDate.toLocaleString(undefined, {
+                dateStyle: "full",
+                timeStyle: "long",
+              })}
+            >
+              {validDate.toLocaleString(undefined, {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })}
+            </time>
+          )}
         </div>
       )}
     </article>

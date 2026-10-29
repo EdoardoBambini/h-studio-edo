@@ -663,3 +663,70 @@ Model deletion regressions cover stale fingerprints, rollback on settings-save f
   Production build, 108 frontend tests, 150 native tests (8 ignored) and Clippy pass.
 - Source audit confirms no enforced memory ceiling/reservation; no stress test or
   changes to user memory/context settings were performed.
+
+## Linux tray GTK diagnostic, 29 October 2026
+
+- The Linux tray diagnostic reproduced the intermittent
+  `gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed`
+  message independently of the app.
+- Two minimal C probes reproduced the warning without Llama Deck, WebKit or an
+  inference process. A plain `GtkStatusIcon` reproduces it. An AppIndicator probe
+  runs normally with the desktop's StatusNotifierWatcher available; the same
+  probe on a private `dbus-run-session` bus without that watcher reproduces it.
+  GDB with `G_DEBUG=fatal-criticals` applied only to the disposable child traced
+  the warning through GTK and libayatana-appindicator. No user application,
+  service, setting or display backend was changed.
+- [GTK's legacy status icon implementation](https://github.com/GNOME/gtk/blob/3.24.41/gtk/deprecated/gtkstatusicon.c#L1334-L1343)
+  reads the widget's scale factor before checking for a null widget.
+  [Ayatana's fallback](https://github.com/AyatanaIndicators/libayatana-appindicator/blob/0.5.93/src/app-indicator.c#L1371-L1479)
+  creates that legacy icon when the notification watcher is unavailable or slow.
+  This concerns tray scale/visibility on Wayland; it does not indicate an
+  inference failure. Application-level warning suppression and speculative
+  display-backend changes were deliberately avoided.
+- Probe sources and GDB logs remain outside the repository.
+
+## Context usage, defaults, timestamps and memory protection, 29 October 2026
+
+- The ring uses the latest completed, reported request's input plus completion,
+  divided by its selected context allocation. Cached input and reasoning are
+  subsets and are not added twice. Cumulative session spend and approximate
+  draft counts no longer drive the arc. Missing/stale usage remains neutral;
+  model changes and compaction invalidate old occupancy without changing its
+  historical accounting provenance. The tooltip contains percentage, tokens /
+  capacity and automatic-compaction status only.
+- Inference and compaction share the same reply reserve and input budget. The
+  existing exact-token compaction test verifies complete old turns are compacted
+  before a request exceeds that budget, with the full saved transcript retained.
+  Passive estimates read settings/GGUF headers without contacting model endpoints.
+- New settings default to 32,768 context tokens and new profiles inherit App
+  default, capped at a smaller declared model limit. Model limit remains the
+  explicit zero-value policy on both selectors. Existing explicit allocations
+  are preserved; duplicate numeric model-limit choices were removed.
+- New messages persist creation timestamps, excluded from inference requests.
+  Hover/focus displays localized date/time beside Copy. Legacy messages remain
+  undated unless a real user-turn timestamp exists.
+- Memory protection samples the owned router/model tree every 250 ms against
+  configurable RAM headroom and a runner budget. Tests use isolated sleeping
+  process groups with test-only thresholds, not memory exhaustion. They verify
+  termination, latched recovery, unrelated-process exclusion and cleanup of
+  model descendants before reaping a router. Service retries stay off after a
+  safety stop. A failed termination keeps controls active until stop is confirmed.
+  Windows owns its descendants through a kill-on-close Job Object; this change
+  was reviewed at API/source level but not executed natively on Windows.
+- The stop reason recommends a smaller model, reduced context or changing RAM
+  protection in Settings. A single notification and persistent global notice
+  expose the reason and settings action. Browser checks at 980/1440 px verify
+  notification deduplication across polling, restart/new-stop behavior, enabled
+  memory settings, unsaved-draft navigation protection, reduced-motion focus,
+  Agent transcript scrolling and an unobstructed composer.
+- macOS available-memory sampling uses Mach free/inactive counters to avoid the
+  bundled sysinfo version's false zero on compressed-memory hosts. Linux DRM
+  emergency VRAM checks apply only to devices opened by the owned tree and with
+  available counters. Protection remains sampled, can overshoot briefly and is
+  not an OS allocation cap or physical memory reservation.
+- Final checks: 115 frontend tests, TypeScript and production build pass;
+  macOS 159 native tests pass (8 explicitly ignored), Linux 155 pass (9 ignored).
+  Clippy with warnings denied passes on both hosts. Linux verification ran in a
+  separate cache checkout; user source, installed services and settings were
+  unchanged. Context, timestamps, memory settings and safety notices were also
+  visually inspected at 980/1440 px.

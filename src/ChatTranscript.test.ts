@@ -78,4 +78,53 @@ describe("compact work transcript", () => {
       /<\/div><\/div><\/div><\/div><section data-approval="visible">Allow once<\/section>/
     );
   });
+  it("places actual sent dates beside the user and response copy controls", () => {
+    const chat = session("idle");
+    const userDate = new Date("2026-10-29T17:38:03.000Z");
+    const replyDate = new Date("2026-10-29T17:38:15.000Z");
+    chat.messages[0].createdAtMs = userDate.getTime();
+    chat.messages[3].createdAtMs = replyDate.getTime();
+    const html = renderToStaticMarkup(
+      createElement(ChatTranscript, {
+        session: chat,
+        workingLabel: "Working",
+        onCopy: () => {},
+      })
+    );
+    expect((html.match(/class="agent-message-time"/g) || []).length).toBe(2);
+    for (const date of [userDate, replyDate]) {
+      expect(html).toContain(`dateTime="${date.toISOString()}"`);
+      expect(html).toContain(
+        date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+      );
+    }
+    expect(html).toMatch(
+      /aria-label="Copy your message"[^]*?<time class="agent-message-time"/
+    );
+    expect(html).toMatch(
+      /aria-label="Copy response"[^]*?<time class="agent-message-time"/
+    );
+  });
+  it("uses a recorded user turn time for older chats without inventing reply dates", () => {
+    const chat = session("idle");
+    const html = renderToStaticMarkup(
+      createElement(ChatTranscript, {
+        session: chat,
+        workingLabel: "Working",
+        onCopy: () => {},
+      })
+    );
+    expect((html.match(/class="agent-message-time"/g) || []).length).toBe(1);
+    expect(html).toContain('dateTime="1970-01-01T00:00:00.001Z"');
+    delete chat.messages[0].turnStartedAtMs;
+    chat.messages[3].createdAtMs = Number.MAX_VALUE;
+    const undated = renderToStaticMarkup(
+      createElement(ChatTranscript, {
+        session: chat,
+        workingLabel: "Working",
+        onCopy: () => {},
+      })
+    );
+    expect(undated).not.toContain("agent-message-time");
+  });
 });

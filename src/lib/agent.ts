@@ -19,6 +19,7 @@ export interface AgentToolCall {
   arguments: string;
 }
 export interface AgentMessage {
+  createdAtMs?: number;
   turnStartedAtMs?: number;
   turnDurationMs?: number;
   turnStatus?: string;
@@ -38,6 +39,7 @@ export interface AgentUsage {
   reportedRequests?: number;
   unreportedRequests?: number;
   lastUsageReported?: boolean;
+  contextUsageCurrent?: boolean;
   lastCompletionTokens?: number;
   reasoningTokens?: number;
   cachedPromptTokens?: number;
@@ -73,6 +75,9 @@ export interface AgentEvent {
   approval?: AgentApproval;
 }
 export interface AgentEstimate {
+  contextTokens?: number | null;
+  outputReserveTokens?: number | null;
+  inputBudgetTokens?: number | null;
   coreTokens: number;
   toolTokens: number;
   skillIndexTokens: number;
@@ -103,15 +108,20 @@ export const agentIsWorking = (status?: string) =>
   status === "approval" ||
   status === "awaiting_approval";
 
-export function contextOccupancy(
-  context: number | null,
-  estimate: AgentEstimate | null,
-  draft: string
-) {
-  const tokens = estimate
-    ? (estimate.requestTokens ??
-        estimate.totalOverheadTokens + estimate.conversationTokens) +
-      Math.ceil(new TextEncoder().encode(draft).length / 3)
+export function contextOccupancy(context: number | null, usage: AgentUsage) {
+  // Like OpenCode, context fill comes from the latest reported request, not
+  // cumulative session spend. OpenAI-compatible input/output totals already
+  // include cached input and reasoning respectively; do not add them again.
+  const hasReportedContext =
+    usage.requests > 0 &&
+    usage.lastUsageReported === true &&
+    usage.contextUsageCurrent !== false &&
+    Number.isSafeInteger(usage.lastPromptTokens) &&
+    usage.lastPromptTokens >= 0 &&
+    Number.isSafeInteger(usage.lastCompletionTokens) &&
+    (usage.lastCompletionTokens ?? -1) >= 0;
+  const tokens = hasReportedContext
+    ? usage.lastPromptTokens + (usage.lastCompletionTokens as number)
     : null;
   return {
     tokens,

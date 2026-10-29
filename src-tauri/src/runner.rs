@@ -1,4 +1,6 @@
 use crate::{library, settings::Settings};
+#[path = "memory_guard.rs"]
+mod memory_guard;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -54,6 +56,7 @@ pub struct Runner {
     pub logs: Arc<Mutex<VecDeque<LogEntry>>>,
     pub last_error: Option<String>,
     pub endpoint: Option<String>,
+    memory_guard: Option<memory_guard::MemoryGuard>,
 }
 impl Default for Runner {
     fn default() -> Self {
@@ -63,6 +66,7 @@ impl Default for Runner {
             logs: Arc::new(Mutex::new(VecDeque::new())),
             last_error: None,
             endpoint: None,
+            memory_guard: None,
         }
     }
 }
@@ -71,20 +75,58 @@ impl Runner {
         push_log(&self.logs, level, message);
     }
     pub fn running(&mut self) -> bool {
+        let lifecycle = self
+            .memory_guard
+            .as_ref()
+            .map(|guard| guard.lifecycle.clone());
+        let _lifecycle = lifecycle.as_ref().and_then(|lock| lock.lock().ok());
+        let memory_failure = self.memory_guard.as_ref().and_then(|guard| guard.failure());
+        if let Some(error) = &memory_failure {
+            self.last_error = Some(error.clone());
+        }
+        if self.child.is_some() {
+            if let Some(guard) = &self.memory_guard {
+                match guard.cleanup_before_reap() {
+                    Ok(false) => return true,
+                    Ok(true) => {}
+                    Err(error) => {
+                        self.last_error = Some(error);
+                        return true;
+                    }
+                }
+            }
+        }
         if let Some(c) = self.child.as_mut() {
             match c.try_wait() {
                 Ok(None) => return true,
                 Ok(Some(status)) => {
-                    self.last_error = Some(format!("Runner exited with {status}"));
+                    #[cfg(windows)]
+                    if let Some(guard) = &self.memory_guard {
+                        if let Err(error) = guard.stop_tree() {
+                            self.last_error = Some(error);
+                            return true;
+                        }
+                    }
+                    if memory_failure.is_none() {
+                        self.last_error = Some(format!("Runner exited with {status}"));
+                    }
                     self.push("error", format!("Runner exited with {status}"));
                 }
                 Err(e) => self.last_error = Some(e.to_string()),
             }
         }
         self.child = None;
+        if let Some(guard) = &self.memory_guard {
+            guard.cancel();
+        }
         self.started = None;
         self.endpoint = None;
         false
+    }
+    pub fn memory_safety_blocked(&self) -> bool {
+        self.memory_guard
+            .as_ref()
+            .is_some_and(|guard| guard.failure().is_some())
     }
     pub fn start(
         &mut self,
@@ -98,6 +140,7 @@ impl Runner {
         // The app never adopts another process that happens to use the API port.
         let listener=TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port)).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?;
         let binary = resolve_binary(settings, resources)?;
+        let memory_policy = memory_guard::MemoryPolicy::for_current_system(settings)?;
         let ini = library::generate_preset(settings)?;
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
         let preset = data_dir.join("models.ini");
@@ -184,6 +227,17 @@ impl Runner {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Cannot launch bundled llama.cpp: {e}"))?;
+        let guard = match memory_guard::MemoryGuard::start(&child, memory_policy, self.logs.clone())
+        {
+            Ok(guard) => guard,
+            Err(error) => {
+                let _ = memory_guard::stop_owned_tree(child.id());
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        self.memory_guard = Some(guard);
         let out = child.stdout.take();
         let err = child.stderr.take();
         if let Some(stream) = out {
@@ -222,48 +276,81 @@ impl Runner {
         Ok(())
     }
     pub fn stop(&mut self) -> Result<(), String> {
+        let lifecycle = self
+            .memory_guard
+            .as_ref()
+            .map(|guard| guard.lifecycle.clone());
+        let _lifecycle = lifecycle.as_ref().and_then(|lock| lock.lock().ok());
         #[cfg(windows)]
         use std::os::windows::process::CommandExt;
         let mut child = match self.child.take() {
             Some(c) => c,
-            None => return Ok(()),
+            None => {
+                self.memory_guard.take();
+                return Ok(());
+            }
         };
-        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGTERM);
-            }
-            #[cfg(windows)]
-            {
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &child.id().to_string(), "/T"])
-                    .creation_flags(0x08000000)
-                    .status();
-            }
-            let start = Instant::now();
-            loop {
-                if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                    break;
+        let memory_guard = self.memory_guard.take();
+        // Signal before reaping; even an already-exited Unix root retains its
+        // PID/group identity until the child is reaped below.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGTERM);
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &child.id().to_string(), "/T"])
+                .creation_flags(0x08000000)
+                .status();
+        }
+        let start = Instant::now();
+        loop {
+            let ready = match &memory_guard {
+                Some(guard) => guard.cleanup_before_reap(),
+                None => Ok(true),
+            };
+            let ready = match ready {
+                Ok(ready) => ready,
+                Err(error) => {
+                    self.child = Some(child);
+                    self.memory_guard = memory_guard;
+                    return Err(error);
                 }
-                if start.elapsed() > Duration::from_secs(5) {
-                    #[cfg(unix)]
-                    unsafe {
-                        libc::kill(-(child.id() as i32), libc::SIGKILL);
+            };
+            if ready {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.child = Some(child);
+                        self.memory_guard = memory_guard;
+                        return Err(error.to_string());
                     }
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        let _ = Command::new("taskkill")
-                            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                            .creation_flags(0x08000000)
-                            .status();
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
                 }
-                std::thread::sleep(Duration::from_millis(50));
             }
+            if start.elapsed() > Duration::from_secs(5) {
+                let killed = match &memory_guard {
+                    Some(guard) => guard.stop_tree(),
+                    None => memory_guard::stop_owned_tree(child.id()),
+                };
+                if let Err(error) = killed {
+                    self.child = Some(child);
+                    self.memory_guard = memory_guard;
+                    return Err(error);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        #[cfg(windows)]
+        if let Some(guard) = &memory_guard {
+            guard.stop_tree()?;
+        }
+        if let Some(guard) = &memory_guard {
+            guard.cancel();
         }
         self.started = None;
         self.endpoint = None;

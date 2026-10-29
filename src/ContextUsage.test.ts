@@ -2,72 +2,79 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ContextUsage } from "./ContextUsage";
-import type { AgentEstimate, AgentUsage } from "./lib/agent";
+import type { AgentUsage } from "./lib/agent";
 
-const estimate = {
-  requestTokens: 2048,
-  totalOverheadTokens: 1024,
-  conversationTokens: 1024,
-  exact: true,
-} as AgentEstimate;
 const usage: AgentUsage = {
-  requests: 2,
-  promptTokens: 2000,
-  completionTokens: 100,
-  lastPromptTokens: 1200,
+  requests: 4,
+  promptTokens: 20270,
+  completionTokens: 3117,
+  lastPromptTokens: 1600,
+  lastCompletionTokens: 448,
   lastUsageReported: true,
-  reportedRequests: 2,
+  reportedRequests: 4,
   unreportedRequests: 0,
-  reasoningTokens: 30,
-  cachedPromptTokens: 500,
+  reasoningTokens: 300,
+  cachedPromptTokens: 15348,
   lastRequestCompleted: true,
 };
 const render = (
-  changes: Partial<{
-    estimate: AgentEstimate;
-    usage: AgentUsage;
-    draft: string;
-    context: number | null;
-  }> = {}
+  changes: Partial<{ usage: AgentUsage; context: number | null }> = {}
 ) =>
   renderToStaticMarkup(
-    createElement(ContextUsage, {
-      context: 8192,
-      estimate,
-      usage,
-      draft: "",
-      ...changes,
-    })
+    createElement(ContextUsage, { context: 8192, usage, ...changes })
   );
-describe("chat context and reported usage", () => {
-  it("shows exact tokenizer counts and keeps reasoning/cache inside their reported totals", () => {
+
+describe("reported context usage", () => {
+  it("fills the ring from the last input plus output and keeps the tooltip concise", () => {
     const html = render();
-    expect(html).toContain("Next request: 2,048 (25%)");
-    expect(html).toContain("Reported input in this chat: 2,000 tokens");
-    expect(html).toContain("Reported output in this chat: 100 tokens");
-    expect(html).toContain("Reasoning: 30 tokens (included in output)");
-    expect(html).toContain("Cached input: 500 tokens (included in input)");
-    expect(html).not.toContain("Totals may be incomplete");
+    expect(html).toContain(
+      "Context used 25%\n2,048 / 8,192 tokens\nCompacts automatically"
+    );
+    expect(html).toContain('stroke-dasharray="100 100"');
+    expect(html).toContain('stroke-dashoffset="75"');
+    expect(html).toContain('aria-valuenow="2048"');
+    expect(html).not.toContain("20,270");
+    expect(html).not.toContain("15,348");
+    expect(html).not.toContain("reserve");
+    expect(html).not.toContain("estimate");
   });
-  it("marks the next request as estimated as soon as an un-tokenized draft is added", () => {
-    const html = render({ draft: "你好" });
-    expect(html).toContain("Estimated next request: ≈2,050");
-    expect(html).not.toContain("Next request: 2,050");
+  it("does not substitute unknown provider usage or a new chat with fabricated progress", () => {
+    for (const changes of [
+      { lastUsageReported: false },
+      { contextUsageCurrent: false },
+      { requests: 0 },
+      { lastCompletionTokens: undefined },
+    ]) {
+      const html = render({ usage: { ...usage, ...changes } });
+      expect(html).toContain("Context usage unavailable");
+      expect(html).toContain("Capacity: 8,192 tokens");
+      expect(html).toContain('stroke-opacity="0"');
+      expect(html).not.toContain("aria-valuenow=");
+    }
   });
-  it("does not turn missing or interrupted provider usage into an exact zero", () => {
+  it("keeps unknown context limits neutral", () => {
+    const html = render({ context: null });
+    expect(html).toContain("2,048 tokens · limit unavailable");
+    expect(html).not.toContain("aria-valuemax=");
+    expect(html).not.toContain("Compacts automatically");
+    expect(html).toContain('stroke-opacity="0"');
+  });
+  it("uses the latest request rather than accumulating previous inputs and cache hits", () => {
     const html = render({
-      usage: {
-        ...usage,
-        lastUsageReported: false,
-        unreportedRequests: 1,
-        lastRequestCompleted: false,
-      },
-      context: null,
+      usage: { ...usage, lastPromptTokens: 5159, lastCompletionTokens: 312 },
     });
-    expect(html).toContain("Last input: not reported by the provider");
-    expect(html).toContain("Totals may be incomplete");
-    expect(html).toContain("last request ended before completion");
-    expect(html).toContain("Context limit unavailable");
-    expect(html).not.toContain('aria-valuemax="0"');
+    expect(html).toContain(
+      "Context used 67%\n5,471 / 8,192 tokens\nCompacts automatically"
+    );
+    expect(html).toContain('stroke-dashoffset="33.21533203125"');
+    expect(html).not.toContain("97%");
+  });
+  it("keeps the arc inside its track if a provider reports usage beyond the configured limit", () => {
+    const html = render({
+      usage: { ...usage, lastPromptTokens: 10000, lastCompletionTokens: 0 },
+    });
+    expect(html).toContain("Context used 122%");
+    expect(html).toContain('stroke-dashoffset="0"');
+    expect(html).toContain('aria-valuenow="8192"');
   });
 });

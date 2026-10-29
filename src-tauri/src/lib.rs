@@ -96,6 +96,12 @@ impl CoreState {
             gui_service_uncertain: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
+    pub(crate) fn memory_safety_blocked(&self) -> bool {
+        self.runner
+            .lock()
+            .map(|runner| runner.memory_safety_blocked())
+            .unwrap_or(true)
+    }
     pub fn settings_snapshot(&self) -> Result<settings::Settings, String> {
         Ok(self
             .settings
@@ -427,11 +433,12 @@ impl CoreState {
     }
     pub async fn snapshot(&self) -> Result<Value, String> {
         let settings = self.settings_snapshot()?;
-        let (running, pid, endpoint, error, logs) = {
+        let (running, safety_stopped, pid, endpoint, error, logs) = {
             let mut r = self.runner.lock().map_err(|_| "Runner state unavailable")?;
             let running = r.running();
             (
                 running,
+                !running && r.memory_safety_blocked(),
                 r.child.as_ref().map(|c| c.id()),
                 r.endpoint.clone(),
                 r.last_error.clone(),
@@ -586,7 +593,7 @@ impl CoreState {
         let gpu=system["gpus"].as_array().and_then(|a|a.iter().max_by_key(|g|g["memoryTotalBytes"].as_u64().unwrap_or(0))).map(|g|json!({"name":g["name"],"usagePercent":g["utilizationPercent"],"memoryUsedBytes":g["memoryUsedBytes"],"memoryTotalBytes":g["memoryTotalBytes"],"temperatureC":g["temperatureCelsius"],"powerWatts":null}));
         let (downloads, library) = self.file_snapshot()?;
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
@@ -752,6 +759,8 @@ fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
 
 fn runtime_settings_changed(old: &settings::Settings, new: &settings::Settings) -> bool {
     old.model_idle_timeout_seconds != new.model_idle_timeout_seconds
+        || old.memory_reserve_mib != new.memory_reserve_mib
+        || old.runner_memory_limit_mib != new.runner_memory_limit_mib
         || old.api_port != new.api_port
         || old.runner_path != new.runner_path
         || old.context_size != new.context_size
@@ -1635,6 +1644,18 @@ mod core_tests {
                 .await
                 .unwrap();
             assert!(state.is_runner_running());
+            let previous = state.settings_snapshot().unwrap();
+            for reserve in [true, false] {
+                let mut changed = previous.clone();
+                if reserve {
+                    changed.memory_reserve_mib = 4096;
+                } else {
+                    changed.runner_memory_limit_mib = 8192;
+                }
+                let error = state.persist_settings(changed).unwrap_err();
+                assert!(error.contains("Stop the runner"));
+                assert_eq!(state.settings_snapshot().unwrap(), previous);
+            }
             for enabled in [true, false] {
                 let error = service::install(state.clone(), enabled).await.unwrap_err();
                 assert!(error.contains("Stop the runner"), "{error}");

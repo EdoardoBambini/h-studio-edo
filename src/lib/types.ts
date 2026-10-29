@@ -52,6 +52,8 @@ export interface Settings {
   closeToTray: boolean;
   contextSize: number;
   modelIdleTimeoutSeconds: number;
+  memoryReserveMib: number;
+  runnerMemoryLimitMib: number;
   gpuLayers: string;
   device: string;
   amdVulkanWorkaround: boolean;
@@ -233,6 +235,7 @@ export interface AppSnapshot {
   runner: {
     state: string;
     active?: boolean;
+    safetyStopped?: boolean;
     endpoint: string;
     version: string | null;
     pid: number | null;

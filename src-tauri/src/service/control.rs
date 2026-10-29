@@ -99,6 +99,13 @@ impl ControlState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("The headless service is shutting down".into());
         }
+        // Safety stops latch off automatic restarts. Restarting immediately
+        // would load the same oversized model after an external harness retries.
+        // Only an explicit Start runner request may clear this condition.
+        if requested.is_none() && self.core.memory_safety_blocked() {
+            self.desired.store(false, Ordering::Release);
+            return Ok(());
+        }
         if let Some(desired) = requested {
             self.desired.store(desired, Ordering::Release);
         }
@@ -159,15 +166,19 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             let mut snapshot = state.snapshot().await?;
             // An owned service remains stoppable while its engine is
             // starting or being recovered after an unexpected failure.
-            snapshot["runner"]["active"] = json!(true);
+            // Keep Stop available until the owned tree is confirmed stopped,
+            // including retries after a failed protective termination.
+            snapshot["runner"]["active"] =
+                json!(snapshot["runner"]["safetyStopped"] != true);
             Ok(snapshot)
         }
         "get_runner_status" => {
             let mut status = state.runner_status().await;
+            let safety_stopped = !status.active && state.memory_safety_blocked();
             if status.phase == crate::tray::Phase::Stopped {
                 status.phase = crate::tray::Phase::Starting;
             }
-            status.active = true;
+            status.active = !safety_stopped;
             serde_json::to_value(status).map_err(|error| error.to_string())
         }
         "scan_models" => {

@@ -14,6 +14,10 @@ pub struct Settings {
     pub start_minimized: bool,
     pub context_size: u32,
     pub model_idle_timeout_seconds: u32,
+    /// Zero selects the automatic OS headroom policy, not disabled protection.
+    pub memory_reserve_mib: u32,
+    /// Zero selects total physical RAM minus the OS reserve.
+    pub runner_memory_limit_mib: u32,
     pub gpu_layers: String,
     pub device: String,
     pub amd_vulkan_workaround: bool,
@@ -186,9 +190,11 @@ impl Default for Settings {
             runner_autostart: false,
             app_autostart: false,
             start_minimized: false,
-            // llama.cpp resolves zero from the model's declared training context.
-            context_size: 0,
+            // Profiles inherit this allocation unless explicitly overridden.
+            context_size: 32768,
             model_idle_timeout_seconds: 60,
+            memory_reserve_mib: 0,
+            runner_memory_limit_mib: 0,
             gpu_layers: "all".into(),
             device: String::new(),
             amd_vulkan_workaround: false,
@@ -277,6 +283,16 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     result
 }
 fn validate(settings: &Settings) -> Result<(), String> {
+    if settings.memory_reserve_mib > 1_048_576 {
+        return Err("System memory reserve must be automatic (0) or at most 1,048,576 MiB".into());
+    }
+    if settings.runner_memory_limit_mib != 0
+        && !(256..=1_048_576).contains(&settings.runner_memory_limit_mib)
+    {
+        return Err(
+            "Runner memory limit must be automatic (0) or between 256 and 1,048,576 MiB".into(),
+        );
+    }
     if settings.model_idle_timeout_seconds > 86400 {
         return Err("Model idle timeout must be between 0 (disabled) and 86400 seconds".into());
     }
@@ -483,8 +499,8 @@ fn validate_model_path(path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
-    fn model_maximum_is_default_and_explicit_contexts_survive_reload() {
-        assert_eq!(Settings::default().context_size, 0);
+    fn app_context_defaults_to_32k_and_explicit_model_limit_survives_reload() {
+        assert_eq!(Settings::default().context_size, 32768);
         let root =
             std::env::temp_dir().join(format!("llama-deck-context-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -502,6 +518,27 @@ mod tests {
         save(&config, &settings).unwrap();
         assert_eq!(load(&config).unwrap().context_size, 0);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn memory_safety_is_automatic_for_older_settings_and_validated_on_save() {
+        let old: Settings =
+            serde_json::from_value(serde_json::json!({"contextSize": 8192})).unwrap();
+        assert_eq!(old.context_size, 8192);
+        assert_eq!(old.memory_reserve_mib, 0);
+        assert_eq!(old.runner_memory_limit_mib, 0);
+        assert!(old.validate().is_ok());
+        let mut settings = old;
+        settings.memory_reserve_mib = u32::MAX;
+        assert!(settings.validate().unwrap_err().contains("reserve"));
+        settings.memory_reserve_mib = 2048;
+        settings.runner_memory_limit_mib = 128;
+        assert!(settings.validate().unwrap_err().contains("limit"));
+        settings.runner_memory_limit_mib = 8192;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["memoryReserveMib"], 2048);
+        assert_eq!(saved["runnerMemoryLimitMib"], 8192);
+        assert!(settings.validate().is_ok());
     }
 
     #[test]

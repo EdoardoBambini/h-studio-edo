@@ -14,17 +14,15 @@ chat model in a coding client.
 
 ## Context allocation
 
-The default is **Model maximum**. Each profile independently uses the context
-declared in its GGUF header; a 4,096-token model and a 262,144-token model do not
-share an arbitrary global cap. New profiles inherit this policy. Settings stores
-the policy as `contextSize: 0`, matching llama.cpp's native `--ctx-size 0`
-semantics. Profile `null` means inherit the app policy; a profile can also choose
-**Model maximum** explicitly while the app uses a smaller global allocation.
+The app default is **32,768 tokens**. New profiles use **App default**, capped at
+that model's declared limit when it is smaller. A profile's `null` context means
+inherit the app setting; a positive profile value is an explicit allocation.
 
-Previously saved positive app and profile allocations remain explicit choices.
-An existing 32,768-token setting is not silently replaced because it may have
-been deliberately chosen for memory constraints. Choose **Model maximum** in
-Settings to opt existing inherited profiles into the new policy.
+**Model limit** uses the full context declared by that model. In Settings it is
+stored as `contextSize: 0` and resolves separately for every model; the same
+option is available in profiles. The selector has one Model limit option, not a
+second fixed-number duplicate. Saved explicit allocations, including an explicit
+Model limit policy, remain unchanged.
 
 The editor and model-file memory estimates use the same resolved context.
 Harness exports advertise that profile allocation, not a fabricated number.
@@ -68,3 +66,28 @@ upstream URL are recorded in `runtime.lock.json`.
 ## Idle unloading
 
 Inference defaults includes **Unload idle models**, set to one minute by default; Never disables it. The timeout starts only when inference work is idle: prompt processing, reasoning and generation keep the model active, including non-streaming requests. Unloading releases model weights and KV cache while the runner remains available; the next inference request reloads the model. Dashboard polling does not keep an idle model loaded.
+
+
+## Memory protection
+
+Settings → Memory protection controls the system RAM margin and runner RAM limit.
+Automatic protection leaves roughly 10% of RAM, with a minimum 2 GiB on ordinary
+desktops and a maximum quarter of total RAM on small machines. The automatic
+runner budget is total physical RAM minus that margin. An explicit limit cannot
+raise the budget above the remaining physical RAM.
+
+The runner monitors its own model process tree every 250 ms. Crossing the RAM
+budget or exhausting the system margin stops that owned tree and shows the
+reason. The service does not immediately restart it; change the allocation or
+model, then use Start runner. No administrator access is needed for this guard.
+An error notification appears once per stop, and a persistent notice on every
+page shows the reason and a Memory settings shortcut. Settings remain editable;
+the shortcut preserves any existing unsaved draft.
+It is sampled protection and can temporarily overshoot, not a hard operating-system
+allocation cap or physical reservation. Other applications remain unrestricted.
+
+Native fit is enabled with a 1 GiB device margin where automatic allocation
+parameters permit it. Explicit profile overrides are preserved. On Linux, devices
+opened by the runner also get emergency VRAM monitoring when DRM exposes their
+memory counters. Dedicated GPU telemetry is not invented on macOS or Windows;
+macOS unified memory remains covered by the RAM guard.
