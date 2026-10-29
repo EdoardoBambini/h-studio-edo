@@ -113,6 +113,7 @@ h3 {
   --sidebar-width: 64px;
   --content-inset: 32px;
   --titlebar-height: 52px;
+  --titlebar-controls-inset: 12px;
   height: 100vh;
   height: 100dvh;
   min-height: 0;
@@ -213,7 +214,7 @@ body,
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  padding: 0 14px 0 12px;
+  padding: 0 14px 0 var(--titlebar-controls-inset);
   gap: 12px;
   background: var(--sidebar);
   user-select: none;
@@ -224,6 +225,14 @@ body,
   gap: 2px;
   min-width: 32px;
   height: 100%;
+}
+.app[data-platform="mac"] .section-controls {
+  /* Native traffic lights end at x=76; leave 16px before navigation.
+     Reserve space inside the left grid cell so the runner stays centered. */
+  padding-left: max(
+    0px,
+    calc(92px - var(--sidebar-width) - var(--titlebar-controls-inset))
+  );
 }
 .section-sidebar-toggle {
   width: 32px;
@@ -1670,6 +1679,7 @@ select {
   .app {
     --sidebar-width: 56px;
     --content-inset: 15px;
+    --titlebar-controls-inset: 9px;
   }
   .app-rail {
     padding-left: 6px;
@@ -1677,7 +1687,7 @@ select {
   }
   .topbar {
     gap: 6px;
-    padding-left: 9px;
+    padding-left: var(--titlebar-controls-inset);
     padding-right: 9px;
   }
   .titlebar-drag-space {
