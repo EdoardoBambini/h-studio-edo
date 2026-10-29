@@ -12,7 +12,7 @@ pub fn sample(system: &mut System) -> Value {
         "id":gpu.id,"name":gpu.name,"memoryKind":gpu.memory_kind,
         "memoryTotalBytes":gpu.total_bytes,"memoryUsedBytes":gpu.used_bytes,
         "memoryAvailableBytes":gpu.available_bytes,"utilizationPercent":gpu.utilization_percent,
-        "temperatureCelsius":gpu.temperature_celsius
+        "temperatureCelsius":gpu.temperature_celsius,"powerWatts":gpu.power_watts
     })).collect();
     let primary = gpus.iter().max_by_key(|v| {
         (

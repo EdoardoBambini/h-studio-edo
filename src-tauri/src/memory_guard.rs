@@ -644,6 +644,7 @@ mod tests {
             total_bytes: Some(8 * 1024 * MIB),
             utilization_percent: None,
             temperature_celsius: None,
+            power_watts: None,
         }];
         let gpu_message = policy.violation(&sample).unwrap();
         assert!(gpu_message.contains("GPU memory"));
@@ -672,6 +673,7 @@ mod tests {
                 available_bytes: Some(3 * 1024 * MIB),
                 utilization_percent: None,
                 temperature_celsius: None,
+                power_watts: None,
             }],
         };
         assert!(policy.violation(&sample).is_none());

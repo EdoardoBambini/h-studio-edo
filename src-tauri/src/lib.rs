@@ -597,7 +597,7 @@ impl CoreState {
             "id":gpu["id"], "name":gpu["name"], "memoryKind":gpu["memoryKind"],
             "usagePercent":gpu["utilizationPercent"], "memoryUsedBytes":gpu["memoryUsedBytes"],
             "memoryTotalBytes":gpu["memoryTotalBytes"], "memoryAvailableBytes":gpu["memoryAvailableBytes"],
-            "temperatureC":gpu["temperatureCelsius"], "powerWatts":null
+            "temperatureC":gpu["temperatureCelsius"], "powerWatts":gpu["powerWatts"]
         }));
         let (downloads, library) = self.file_snapshot()?;
         Ok(

@@ -790,3 +790,31 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
 [Metal unified-memory capability](https://developer.apple.com/documentation/metal/mtldevice/hasunifiedmemory),
 [Windows UMA capability](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_architecture),
 [Windows global versus per-process GPU memory](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
+
+## Available GPU sensors and Home metric placement, 29 October 2026
+
+- Power draw was always unavailable because the core snapshot hardcoded
+  `powerWatts: null`; the sampler had no power field. Linux now reads the selected
+  GPU's actual hwmon average power, falling back to instantaneous power, and
+  propagates watts through the shared sample, monitor and public snapshot.
+  The test covers microwatt conversion, precedence/fallback, genuine zero,
+  missing/invalid sensors and rejection of a configured cap as consumption.
+- Read-only Linux checks distinguished measured average power from the power
+  cap. An isolated native sampler reported utilization, temperature and power.
+  No model, stress load, service or user configuration was started/changed.
+- macOS powermetrics explicitly rejected a non-elevated GPU-power request. The
+  app does not install a privileged telemetry helper or use private APIs. The
+  existing macOS/Windows providers leave unsupported sensors unknown, and Home
+  omits those fields rather than displaying unavailable placeholders.
+- GPU/CPU utilization appear only in the upper cards. GPU VRAM and RAM appear
+  only under System resources; detected shared memory uses one Unified memory
+  bar. The upper grid reflows to three cards when GPU utilization is unavailable.
+  GPU utilization and sensor zeroes remain legitimate displayed readings.
+- Browser checks at 980/1440 px verify values and placement without duplicates,
+  dedicated and unified memory layouts, optional sensor visibility, genuine
+  zero values, no horizontal overflow and no browser errors. Screenshots of the
+  measured-sensor and unavailable-Mac-sensor states were visually inspected.
+- Production build and 123 frontend tests pass. Native macOS: 164 pass / 8 ignored;
+  isolated Linux: 163 pass / 9 ignored; all-target Clippy passes on both. The shared
+  GPU module and its Windows constructors cross-compile successfully; Windows
+  sensor hardware was not tested.

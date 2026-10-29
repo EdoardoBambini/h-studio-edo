@@ -28,7 +28,6 @@ import {
   Switch,
   bytes,
   number,
-  percentage,
   relativeTime,
 } from "./ui";
 import { Connections } from "./Connections";
@@ -830,26 +829,14 @@ export default function App() {
                   icon="bolt"
                   foot="Average reported by llama.cpp"
                 />
-                <StatCard
-                  label={memory.label}
-                  value={
-                    memory.used != null
-                      ? number(memory.used / 1e9, 1)
-                      : "—"
-                  }
-                  unit={
-                    memory.total
-                      ? `/ ${number(memory.total / 1e9)} GB`
-                      : "GB"
-                  }
-                  icon={memory.dedicated || memory.unified ? "gpu" : "cpu"}
-                  foot={memory.description}
-                  progress={
-                    memory.used != null && memory.total
-                      ? (100 * memory.used) / memory.total
-                      : null
-                  }
-                />
+                {gpu?.usagePercent != null && <StatCard
+                  label="GPU utilization"
+                  value={number(gpu.usagePercent, 1)}
+                  unit="%"
+                  icon="gpu"
+                  foot={gpu.name}
+                  progress={gpu.usagePercent}
+                />}
                 <StatCard
                   label="CPU utilization"
                   value={snapshot ? number(snapshot.system.cpuPercent, 1) : "—"}
@@ -1002,18 +989,13 @@ export default function App() {
                   >
                     <div className="panel-body">
                       <div className="utilization-section">
-                        {gpu && <Meter
-                          label="GPU utilization"
-                          value={gpu?.usagePercent}
-                          right={percentage(gpu?.usagePercent)}
-                        />}
                         {memory.dedicated && <Meter
-                          label="GPU memory"
+                          label="GPU VRAM"
                           value={memory.used != null && memory.total ? 100 * memory.used / memory.total : null}
                           right={memory.used != null && memory.total ? `${bytes(memory.used)} / ${bytes(memory.total)}` : "—"}
                         />}
                         <Meter
-                          label={memory.unified ? "Unified memory" : "System RAM"}
+                          label={memory.unified ? "Unified memory" : "RAM"}
                           value={
                             snapshot?.system.memoryTotalBytes
                               ? (100 * snapshot.system.memoryUsedBytes) /
@@ -1030,22 +1012,18 @@ export default function App() {
                         />
                       </div>
                       <div className="metric-grid">
-                        <div>
+                        {gpu?.temperatureC != null && <div>
                           <span>GPU temperature</span>
                           <strong>
-                            {gpu?.temperatureC != null
-                              ? `${number(gpu.temperatureC)} °C`
-                              : "—"}
+                            {number(gpu.temperatureC)} °C
                           </strong>
-                        </div>
-                        <div>
-                          <span>Power draw</span>
+                        </div>}
+                        {gpu?.powerWatts != null && <div>
+                          <span>{gpu.memoryKind === "unified" ? "SoC power" : "Power draw"}</span>
                           <strong>
-                            {gpu?.powerWatts != null
-                              ? `${number(gpu.powerWatts)} W`
-                              : "—"}
+                            {number(gpu.powerWatts, 1)} W
                           </strong>
-                        </div>
+                        </div>}
                         <div>
                           <span>API latency</span>
                           <strong>

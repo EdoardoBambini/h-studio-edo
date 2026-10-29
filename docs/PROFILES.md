@@ -118,3 +118,19 @@ This separation is consistent with other runners' treatment of dedicated and
 shared memory; see [Ollama's scheduling implementation](https://github.com/ollama/ollama/blob/main/server/sched.go)
 and [llama.cpp fitting](https://github.com/ggml-org/llama.cpp/blob/master/common/fit.h).
 The app's stop thresholds are its own configurable policy.
+
+## Home telemetry
+
+The upper cards contain GPU/CPU utilization, generation rate and active slots.
+System resources contains GPU VRAM and RAM, or a single unified-memory bar.
+Unsupported GPU utilization/temperature/power fields are omitted rather than
+shown as empty placeholders; known zero readings remain visible.
+
+Linux reads device power from hwmon `power1_average`, with `power1_input` as a
+fallback, converting microwatts to watts. Configured caps and rated maximums
+are not consumption readings. AMD APU readings include CPU power and are labelled
+SoC power. These driver measurements need no new administrator permissions.
+The current macOS/Windows providers do not supply power/temperature readings;
+missing fields stay absent. macOS powermetrics requires elevated access, and
+no privileged helper or private sensor API is added solely for Home telemetry.
+See [AMD sensor definitions](https://kernel.org/doc/html/latest/gpu/amdgpu/thermal.html#hwmon-interfaces).

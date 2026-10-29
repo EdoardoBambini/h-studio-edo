@@ -21,6 +21,7 @@ pub struct GpuMemorySnapshot {
     pub available_bytes: Option<u64>,
     pub utilization_percent: Option<f64>,
     pub temperature_celsius: Option<f64>,
+    pub power_watts: Option<f64>,
 }
 
 pub fn topology(gpus: &[GpuMemorySnapshot]) -> MemoryKind {
@@ -108,13 +109,7 @@ mod platform {
                 .filter(|v| !v.trim().is_empty())
                 .map(|v| v.trim().into())
                 .unwrap_or(card);
-            let temperature = fs::read_dir(device.join("hwmon"))
-                .ok()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .find_map(|e| read_num(&e.path().join("temp1_input")))
-                .map(|n| n as f64 / 1000.0);
+            let (temperature, power) = hwmon_sensors(&device);
             result.push(GpuMemorySnapshot {
                 id: device.to_string_lossy().into_owned(),
                 name,
@@ -126,10 +121,36 @@ mod platform {
                     .filter(|v| *v <= 100)
                     .map(|v| v as f64),
                 temperature_celsius: temperature,
+                power_watts: power,
             });
         }
         result.sort_by(|a, b| a.id.cmp(&b.id));
         result
+    }
+
+    fn hwmon_sensors(device: &Path) -> (Option<f64>, Option<f64>) {
+        let mut temperature = None;
+        let mut power = None;
+        for entry in fs::read_dir(device.join("hwmon"))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let sensor = entry.path();
+            temperature = temperature.or_else(|| {
+                read_num(&sensor.join("temp1_input")).map(|value| value as f64 / 1000.0)
+            });
+            // Linux hwmon reports actual power in microwatts. Prefer the
+            // averaged reading, then instantaneous; never use a configured cap
+            // or the device's rated maximum as if it were power consumption.
+            power = power.or_else(|| {
+                read_num(&sensor.join("power1_average"))
+                    .or_else(|| read_num(&sensor.join("power1_input")))
+                    .map(|value| value as f64 / 1_000_000.0)
+            });
+        }
+        (temperature, power)
     }
 
     fn memory_kind(device: &Path) -> MemoryKind {
@@ -255,6 +276,25 @@ mod platform {
     mod tests {
         use super::*;
         #[test]
+        fn hwmon_reads_actual_watts_with_instantaneous_fallback_and_no_cap_substitution() {
+            let base = std::env::temp_dir().join(format!("deck-power-{}", uuid::Uuid::new_v4()));
+            let sensor = base.join("hwmon/hwmon0");
+            fs::create_dir_all(&sensor).unwrap();
+            fs::write(sensor.join("power1_cap"), "303000000\n").unwrap();
+            assert_eq!(hwmon_sensors(&base), (None, None));
+            fs::write(sensor.join("temp1_input"), "32000\n").unwrap();
+            fs::write(sensor.join("power1_input"), "26750000\n").unwrap();
+            assert_eq!(hwmon_sensors(&base), (Some(32.0), Some(26.75)));
+            fs::write(sensor.join("power1_average"), "25000000\n").unwrap();
+            assert_eq!(hwmon_sensors(&base), (Some(32.0), Some(25.0)));
+            fs::write(sensor.join("power1_average"), "0\n").unwrap();
+            assert_eq!(hwmon_sensors(&base).1, Some(0.0));
+            fs::write(sensor.join("power1_average"), "unavailable\n").unwrap();
+            assert_eq!(hwmon_sensors(&base).1, Some(26.75));
+            fs::remove_dir_all(&base).unwrap();
+            assert_eq!(hwmon_sensors(&base), (None, None));
+        }
+        #[test]
         fn amd_uapi_prefix_has_stable_offsets() {
             assert_eq!(std::mem::size_of::<AmdInfo>(), 32);
             assert_eq!(std::mem::offset_of!(AmdDevicePrefix, ids_flags), 136);
@@ -347,6 +387,7 @@ mod platform {
                     available_bytes: None,
                     utilization_percent: None,
                     temperature_celsius: None,
+                    power_watts: None,
                 });
             }
             let release: unsafe extern "C" fn(*mut c_void, *mut c_void) =
@@ -392,6 +433,7 @@ mod tests {
             available_bytes: None,
             utilization_percent: None,
             temperature_celsius: None,
+            power_watts: None,
         }
     }
     #[test]

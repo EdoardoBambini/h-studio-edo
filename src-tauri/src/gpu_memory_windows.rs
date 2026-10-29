@@ -81,6 +81,7 @@ fn inventory() -> Vec<Adapter> {
                     available_bytes: None,
                     utilization_percent: None,
                     temperature_celsius: None,
+                    power_watts: None,
                 },
             });
         }
