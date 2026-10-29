@@ -1,4 +1,8 @@
-import type { AppSnapshot, SystemServiceStatus } from "./lib/types";
+import type {
+  AppSnapshot,
+  SystemServiceStatus,
+  RunnerModel,
+} from "./lib/types";
 import { runnerControlState } from "./lib/runnerControls";
 import { useId } from "react";
 import { ControlHint } from "./ui";
@@ -7,6 +11,7 @@ import { ControlHint } from "./ui";
 export function RunnerControls({
   runner,
   service,
+  models = [],
   native,
   busy = false,
   operation,
@@ -15,6 +20,7 @@ export function RunnerControls({
 }: {
   runner: AppSnapshot["runner"] | null | undefined;
   service: Pick<SystemServiceStatus, "active"> | null | undefined;
+  models?: RunnerModel[];
   native: boolean;
   busy?: boolean;
   operation?: "starting" | "stopping" | null;
@@ -32,6 +38,19 @@ export function RunnerControls({
     : state === "stopping" ||
       (busy && running && !["starting", "loading"].includes(state));
   const changing = busy || transitioning;
+  const modelTransition =
+    models.find((model) => model.state === "unloading") ||
+    models.find((model) => model.state === "loading");
+  const loaded = models.find((model) =>
+    ["loaded", "running"].includes(model.state)
+  );
+  const modelStatus = modelTransition
+    ? `${modelTransition.state === "unloading" ? "Unloading" : "Loading"} ${
+        modelTransition.name || modelTransition.id
+      }`
+    : loaded
+    ? `${loaded.name || loaded.id} loaded`
+    : "Runner online";
   const status = !native
     ? "Browser preview"
     : changing
@@ -41,7 +60,7 @@ export function RunnerControls({
       ? "Loading"
       : "Starting"
     : runnerReady
-    ? "Runner online"
+    ? modelStatus
     : state === "error"
     ? "Error"
     : running
@@ -64,14 +83,14 @@ export function RunnerControls({
       type="button"
       className={`runner-status-button ${
         runnerReady && !changing ? "is-online" : ""
-      } ${changing ? "is-transitioning" : ""} ${
+      } ${changing || modelTransition ? "is-transitioning" : ""} ${
         state === "error" ? "is-error" : ""
       }`}
       onClick={onToggle}
       disabled={!!reason}
       aria-label={action}
       aria-describedby={statusId}
-      aria-busy={changing}
+      aria-busy={changing || !!modelTransition}
     >
       <span
         aria-hidden="true"

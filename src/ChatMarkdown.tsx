@@ -7,6 +7,7 @@ import {
 } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import rehypeHighlight from "rehype-highlight";
 import { safeExternalUrl } from "./lib/agent";
 import { Button } from "./ui";
 import "./chat-markdown.css";
@@ -35,6 +36,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     <div className="agent-markdown chat-markdown">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        rehypePlugins={[[rehypeHighlight, { detect: false }]]}
         urlTransform={(value) => safeExternalUrl(value) || ""}
         components={{
           a: ({ children, href }) => {

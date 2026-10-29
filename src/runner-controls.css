@@ -114,3 +114,6 @@
     animation: none;
   }
 }
+.runner-controls .runner-status-button { max-width: min(360px, 44vw); }
+.runner-tag-text { overflow: hidden; }
+.runner-tag-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

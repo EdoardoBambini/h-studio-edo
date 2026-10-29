@@ -104,22 +104,14 @@ pub async fn agent_delete_external_model(
 }
 #[tauri::command]
 pub async fn agent_estimate(
-    state: State<'_, CoreState>,
     manager: State<'_, Arc<AgentManager>>,
     id: String,
 ) -> Result<AgentEstimate, String> {
-    let session = manager.get(&id)?;
-    let target = if session.external_model_id.is_none() && !session.profile_alias.is_empty() {
-        Some(AgentTarget::internal(
-            format!("http://127.0.0.1:{}", state.settings_snapshot()?.api_port),
-            session.profile_alias,
-            0,
-        ))
-    } else {
-        None
-    };
-    manager.estimate_for_target(&id, target.as_ref()).await
+    // Passive UI counts must not contact model endpoints: tokenization wakes a
+    // sleeping child in this runtime even when router autoload is false.
+    task(&manager, move |manager| manager.estimate(&id)).await
 }
+
 #[tauri::command]
 pub async fn agent_skills(
     manager: State<'_, Arc<AgentManager>>,

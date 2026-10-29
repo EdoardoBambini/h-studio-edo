@@ -56,6 +56,38 @@ describe("runner header", () => {
     expect(controls("stopped")).not.toContain("is-online");
   });
 
+  it("reports model lifecycle without disabling stop or treating sleeping as loaded", () => {
+    for (const [state, label] of [
+      ["loaded", "Qwen Coder loaded"],
+      ["loading", "Loading Qwen Coder"],
+      ["unloading", "Unloading Qwen Coder"],
+      ["sleeping", "Runner online"],
+      ["unloaded", "Runner online"],
+    ]) {
+      const html = renderToStaticMarkup(
+        createElement(RunnerControls, {
+          runner: runner("ready", true),
+          service: null,
+          native: true,
+          models: [
+            {
+              id: "coder",
+              name: "Qwen Coder",
+              state,
+              path: null,
+              contextSize: null,
+              sizeBytes: null,
+            },
+          ],
+          onToggle: () => {},
+        })
+      );
+      expect(html).toContain(label);
+      expect(html).toContain('aria-label="Stop runner"');
+      expect(html).not.toContain('disabled=""');
+    }
+  });
+
   it("shows unavailable transition actions instead of another start", () => {
     for (const [state, active, label] of [
       ["starting", false, "Starting"],

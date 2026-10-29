@@ -47,7 +47,7 @@ describe("integrated agent controls", () => {
       })
     );
     expect(html).toContain("&lt;img");
-    expect(html).toContain("&lt;script&gt;");
+    expect(html.replace(/<[^>]*>/g, "")).toContain("&lt;script&gt;");
     expect(html).not.toContain("<script>");
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain("Copy");

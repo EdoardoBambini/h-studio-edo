@@ -754,7 +754,7 @@ export default function App() {
             )}
           </div>
           <RunnerControls
-            runner={runner} service={serviceStatus} native={native}
+            runner={runner} service={serviceStatus} models={snapshot?.models} native={native}
             busy={!!busy.runner} operation={runnerOperation}
             blockedReason={busy.service ? "The boot startup setting is changing."
               : busy.settings ? "Wait for the settings operation to finish."

@@ -602,13 +602,14 @@ impl AgentManager {
             template_tokens: 0,
             request_tokens: total_overhead_tokens + conversation_tokens,
             exact: false,
-            method: "Approximate: actual UTF-8 request content and tool-schema bytes / 3, rounded up. Includes current project, instructions, skills, retained tool results, reasoning sent to the model and conversation extract. Chat-template overhead is unknown until this model is loaded; reported request usage is shown separately.".into(),
+            method: "Approximate: actual UTF-8 request content and tool-schema bytes / 3, rounded up. Includes current project, instructions, skills, retained tool results, reasoning sent to the model and conversation extract. Background counts do not contact the model. Exact request budgeting runs on Send; reported request usage is shown separately.".into(),
             tools: tools.iter().filter_map(|v| v["function"]["name"].as_str().map(str::to_owned)).collect(),
             feature_tokens,
         })
     }
-    /// Count through the same pinned runtime tokenizer/template as inference,
-    /// but never load or switch models merely because the UI requested a count.
+    /// Explicit tokenizer diagnostic used by runtime integration tests only.
+    /// Production passive estimates cannot call a model endpoint.
+    #[cfg(test)]
     pub async fn estimate_for_target(
         &self,
         id: &str,
@@ -1486,7 +1487,7 @@ impl AgentManager {
             let request = self.inference_request(&session, target);
             // This is an explicit user Send, so loading the selected internal
             // model is appropriate. It generates no completion and spends no
-            // output tokens. Background UI counts always use autoload=false.
+            // output tokens. Background UI counts never contact model endpoints.
             let count = tokio::select! {
                 _=cancel.changed()=>return Err("Cancelled".into()),
                 count=tokio::time::timeout(Duration::from_secs(180),native_input_tokens(client,target,&request,true))=>count.ok().flatten(),

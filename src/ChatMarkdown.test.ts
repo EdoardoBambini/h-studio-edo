@@ -41,9 +41,11 @@ describe("chat Markdown", () => {
         "```html\n<script>unsafe()</script>\n**literal**" + ending
       );
       expect(html).toContain('class="agent-code"');
-      expect(html).toContain('class="language-html"');
+      expect(html).toContain("language-html");
       expect(html).toContain('aria-label="Copy code"');
-      expect(html).toContain("&lt;script&gt;unsafe()&lt;/script&gt;");
+      expect(html.replace(/<[^>]*>/g, "")).toContain(
+        "&lt;script&gt;unsafe()&lt;/script&gt;"
+      );
       expect(html).toContain("**literal**");
       expect(html).not.toContain("<script>");
       expect(html).not.toContain("<strong>");
@@ -75,5 +77,19 @@ describe("chat Markdown", () => {
     expect(html).toContain('href="https://example.com/image.png"');
     expect(html).toContain("Image: Diagram");
     expect(html).not.toContain('href="data:');
+  });
+});
+
+describe("syntax colors", () => {
+  it("highlights fenced code without changing copy text or parsing HTML", () => {
+    const html = renderToStaticMarkup(
+      createElement(ChatMarkdown, {
+        text: "```typescript\nconst count: number = 42;\n```",
+        onCopy: () => {},
+      })
+    );
+    expect(html).toContain("hljs-keyword");
+    expect(html).toContain("hljs-number");
+    expect(html).toContain("language-typescript");
   });
 });

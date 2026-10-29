@@ -639,3 +639,27 @@ Model deletion regressions cover stale fingerprints, rollback on settings-save f
   and native Clippy pass. Tests cover grouping, final-message detection, partial
   errors/cancellation, permanently visible approvals, duration persistence and
   exclusion of timing fields from inference requests.
+
+
+## Passive selection, model status and syntax, 29 October 2026
+
+- Production `agent_estimate` is now a filesystem/session-only estimate, with no
+  runtime URL or model request. The diagnostic exact-count function is test-only.
+  This removes the passive sleeping-model wake path caused by the pinned runtime's
+  `create_response()` token-count handler. Explicit Send retains exact token/context
+  budgeting and normal inference autoload; idle/sleep preset values are unchanged.
+- Runner status uses catalog loading/loaded/sleeping states and exact matching
+  router stop events for unloading; old events cannot override a newer spawn.
+  Long names truncate within the header control, and Stop remains usable during
+  model loading/unloading.
+- Reasoning summaries contain their text on one ellipsized line. Expanding a
+  work log places its content below the existing divider, above the final answer,
+  with no second divider. Syntax colors use rehype-highlight's common language
+  grammars and a GitHub-dark palette; unrecognized/unlabelled code remains plain.
+  HTML stays escaped and copied code retains its original text.
+- Browser checks at 980/1440 px pass for lifecycle labels, long model names,
+  reasoning truncation, one-divider layout, TypeScript/Python colors and exact
+  clipboard text. Work-flow and existing chat/provider regression checks pass.
+  Production build, 108 frontend tests, 150 native tests (8 ignored) and Clippy pass.
+- Source audit confirms no enforced memory ceiling/reservation; no stress test or
+  changes to user memory/context settings were performed.

@@ -18,6 +18,36 @@ pub struct LogEntry {
     pub level: String,
     pub message: String,
 }
+/// The pinned router reports loading/loaded/sleeping, but not its stop phase.
+/// Only a matching lifecycle event for this instance can refine loaded to unloading.
+pub fn catalog_model_state(state: &str, id: &str, logs: &[LogEntry]) -> String {
+    if !matches!(state, "loaded" | "loading") {
+        return state.to_owned();
+    }
+    for entry in logs.iter().rev() {
+        let message = entry.message.as_str();
+        let Some(name) = message
+            .split_once("name=")
+            .and_then(|(_, value)| value.split_whitespace().next())
+        else {
+            continue;
+        };
+        if name != id {
+            continue;
+        }
+        if message.contains("spawning server instance") || message.contains("exited with status") {
+            break;
+        }
+        if message.contains("stopping model instance")
+            || message.contains("unloading model")
+            || message.contains("removing LRU")
+            || message.contains("evicting idle LRU")
+        {
+            return "unloading".into();
+        }
+    }
+    state.to_owned()
+}
 pub struct Runner {
     pub child: Option<Child>,
     pub started: Option<Instant>,
@@ -324,5 +354,56 @@ mod tests {
         assert!(!runner.running());
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    fn event(message: &str) -> LogEntry {
+        LogEntry {
+            timestamp: String::new(),
+            level: "info".into(),
+            message: message.into(),
+        }
+    }
+    #[test]
+    fn only_current_matching_router_stop_events_report_unloading() {
+        let stop = event("stopping model instance name=coder");
+        assert_eq!(
+            catalog_model_state("loaded", "coder", std::slice::from_ref(&stop)),
+            "unloading"
+        );
+        assert_eq!(
+            catalog_model_state("sleeping", "coder", std::slice::from_ref(&stop)),
+            "sleeping"
+        );
+        assert_eq!(
+            catalog_model_state("loaded", "other", std::slice::from_ref(&stop)),
+            "loaded"
+        );
+        assert_eq!(
+            catalog_model_state("loaded", "coder2", std::slice::from_ref(&stop)),
+            "loaded"
+        );
+        assert_eq!(
+            catalog_model_state(
+                "loaded",
+                "coder",
+                &[
+                    stop,
+                    event("spawning server instance with name=coder on port 9090")
+                ]
+            ),
+            "loaded"
+        );
+        assert_eq!(
+            catalog_model_state(
+                "loading",
+                "coder",
+                &[event("waiting until model name=coder is fully loaded...")]
+            ),
+            "loading"
+        );
     }
 }

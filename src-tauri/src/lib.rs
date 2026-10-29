@@ -483,7 +483,11 @@ impl CoreState {
                             if let Some(data) = m["data"].as_array() {
                                 for m in data {
                                     let id = m["id"].as_str().unwrap_or("unknown");
-                                    let state = m["status"]["value"].as_str().unwrap_or("unknown");
+                                    let state = runner::catalog_model_state(
+                                        m["status"]["value"].as_str().unwrap_or("unknown"),
+                                        id,
+                                        &logs,
+                                    );
                                     let profiles = settings.effective_profiles();
                                     let profile = profiles.iter().find(|p| p.api_alias == id);
                                     models.push(json!({"id":id,"name":profile.map(|p|p.name.as_str()).filter(|n|!n.is_empty()).unwrap_or(id),"path":m["path"],"state":state,"contextSize":m["meta"]["n_ctx"].as_u64().filter(|value| *value > 0).or_else(|| { let path = profile.map(|p| p.model_path.as_str())?; let context = self.library.lock().ok()?.iter().find(|model| model.path == path).and_then(|model| model.context_length); profile.and_then(|p| library::profile_context_size(p, settings.context_size, context)).map(u64::from) }),"sizeBytes":m["meta"]["size"]}));

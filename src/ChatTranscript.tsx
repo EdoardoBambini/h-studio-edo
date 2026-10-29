@@ -150,7 +150,11 @@ function Turn({
                   {message.reasoning && (
                     <Disclosure
                       className="agent-reasoning agent-work-detail"
-                      summary="Reasoning"
+                      summary={
+                        <span className="agent-reasoning-summary">
+                          {reasoningSummary(message.reasoning)}
+                        </span>
+                      }
                     >
                       <ChatMarkdown text={message.reasoning} onCopy={onCopy} />
                     </Disclosure>
@@ -283,6 +287,17 @@ function ToolStep({
         )}
       </div>
     </Disclosure>
+  );
+}
+function reasoningSummary(text: string): string {
+  return (
+    text
+      .replace(/```[^\n]*\n?/g, " ")
+      .replace(/!?(?:\[([^\]]+)\])\([^)]*\)/g, "$1")
+      .replace(/^[\s#>*_`~-]+/, "")
+      .replace(/[*_`]/g, "")
+      .replace(/\s+/g, " ")
+      .trim() || "…"
   );
 }
 function pretty(value: string): string {

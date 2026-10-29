@@ -132,3 +132,33 @@
     transition: none;
   }
 }
+
+/* Syntax colors follow the familiar GitHub dark palette; surfaces stay neutral. */
+.chat-markdown .hljs { color: #c9d1d9; }
+.chat-markdown .hljs-comment,
+.chat-markdown .hljs-quote { color: #8b949e; }
+.chat-markdown .hljs-keyword,
+.chat-markdown .hljs-selector-tag,
+.chat-markdown .hljs-literal { color: #ff7b72; }
+.chat-markdown .hljs-string,
+.chat-markdown .hljs-regexp,
+.chat-markdown .hljs-meta .hljs-string { color: #a5d6ff; }
+.chat-markdown .hljs-number,
+.chat-markdown .hljs-built_in,
+.chat-markdown .hljs-type,
+.chat-markdown .hljs-attr,
+.chat-markdown .hljs-attribute { color: #79c0ff; }
+.chat-markdown .hljs-title,
+.chat-markdown .hljs-section { color: #d2a8ff; }
+.chat-markdown .hljs-name,
+.chat-markdown .hljs-tag { color: #7ee787; }
+.chat-markdown .hljs-variable,
+.chat-markdown .hljs-template-variable,
+.chat-markdown .hljs-selector-class { color: #ffa657; }
+.chat-markdown .hljs-meta,
+.chat-markdown .hljs-symbol,
+.chat-markdown .hljs-bullet { color: #f2cc60; }
+.chat-markdown .hljs-addition { color: #aff5b4; background: #033a164d; }
+.chat-markdown .hljs-deletion { color: #ffdcd7; background: #67060c4d; }
+.chat-markdown .hljs-emphasis { font-style: italic; }
+.chat-markdown .hljs-strong { font-weight: 600; }

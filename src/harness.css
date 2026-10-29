@@ -1081,3 +1081,11 @@
 .agent-turn .agent-reasoning { margin: 0; }
 .agent-turn-work[data-expanded="true"] > .disclosure-trigger { border-bottom: 1px solid var(--line); }
 .agent-work-detail > .disclosure-trigger > .disclosure-label { flex: 0 1 auto; }
+
+.agent-reasoning-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-turn .agent-reasoning > .disclosure-trigger > .disclosure-label { flex: 0 1 auto; min-width: 0; }
+/* The same divider anchors the work log and final answer in both states. */
+.agent-turn-work > .disclosure-trigger { border-bottom: 1px solid var(--line); border-radius: 0; }
+.agent-turn-final.has-work { border-top: 0; }
+.agent-turn-work > .disclosure-region > .disclosure-clip > .disclosure-content { padding: 12px 0 0; }
+.agent-turn-final.has-work { padding-top: 14px; }

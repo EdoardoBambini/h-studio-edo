@@ -152,13 +152,13 @@ skill manuals are not injected at session creation. Completed-turn reasoning rem
 visible in history but is omitted from subsequent user turns; reasoning needed
 by an unfinished tool loop is retained.
 
-The Tools panel counts the added core instructions, tool definitions and skill
-index, including the incremental cost of Skills and the cost of loading each
-skill. For a loaded internal model, the app asks the pinned runtime's input-token
-endpoint to apply the actual tokenizer and chat template. This does not load or
-switch models or generate a completion. Component counts are marginal
-differences against an empty user turn, including template framing; they are
-not standalone tokenizations that must be additive.
+The Tools panel estimates the added core instructions, tool definitions and skill
+index, including the incremental cost of Skills and loading each skill. Opening a
+chat, changing its model and viewing estimates never contact a model endpoint.
+The pinned runtime wakes sleeping models even for input-token requests with
+`autoload=false`, so background estimates stay approximate. An explicit Send
+uses the native tokenizer and chat template for exact request/context budgeting;
+reported provider usage remains the source of actual consumed tokens.
 
 If exact counting is unavailable, including external connections, the interface
 labels an estimate based on actual UTF-8 request bytes divided by three and
@@ -232,3 +232,19 @@ time includes tool execution and approval waits. These fields never enter model
 requests or token counts. Old transcripts without timing data remain readable;
 the app does not invent their duration. A crashed turn is marked interrupted,
 without assuming when it stopped or replaying its tools.
+
+
+## Model activation and memory
+
+Selecting a model or opening a chat only changes desktop session state. Actual
+loading/switching is initiated by Send. The idle timeout, sleep policy and
+one-model limit remain unchanged. Runtime model states feed the status control:
+loaded models show their profile name; loading/unloading phases show their names;
+sleeping/unloaded models leave the control at Runner online. Matching router stop
+logs supplement the pinned catalog, which has no unloading state of its own.
+
+There is no enforced RAM/VRAM ceiling or operating-system memory reservation.
+The default runtime preset disables automatic fit; an explicit profile may
+change fit. A model's maximum context is its declared capability, not a guarantee
+that its KV cache, model/draft weights and runtime buffers fit the host. Device
+fit, where enabled, is an allocation aid rather than a hard system memory limit.
