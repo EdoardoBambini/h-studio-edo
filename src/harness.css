@@ -148,16 +148,19 @@
   width: 100%;
   padding: 24px;
   text-align: center;
+  color: var(--muted);
+  opacity: .2;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
 }
 .agent-welcome > svg {
   width: 180px;
   height: 180px;
-  color: var(--muted);
-  opacity: .2;
-  pointer-events: none;
+  color: inherit;
 }
 .agent-welcome p {
-  color: var(--muted);
+  color: inherit;
   margin: 0;
   font-size: 12px;
   line-height: 1.7;
@@ -996,3 +999,17 @@
 .agent-model-connection strong { display: block; font-size: 12px; font-weight: 500; }
 .agent-model-connection small { display: block; color: var(--muted); font-size: 11px; margin-top: 5px; overflow-wrap: anywhere; }
 .agent-model-connection > .button { flex: 0 0 auto; }
+
+.chat-permission-menu .select-option > span {
+  white-space: normal;
+  overflow: visible;
+  max-width: 320px;
+}
+.chat-permission-menu .select-option-description {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.chat-permission-menu .select-option > svg { align-self: flex-start; margin-top: 3px; }

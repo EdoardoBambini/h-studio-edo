@@ -13,15 +13,20 @@ import { Icon } from "./icons";
 import { useOverlayPosition } from "./overlays";
 import { scrollbarControlsTarget } from "./CapturedScrollbars";
 
-type Option = { value: string; label: string; disabled: boolean };
+type Option = {
+  value: string;
+  label: string;
+  disabled: boolean;
+  description?: string;
+};
 function optionLabel(children: ReactNode): string {
   return Children.toArray(children)
     .map((child) =>
       typeof child === "string" || typeof child === "number"
         ? String(child)
         : isValidElement<{ children?: ReactNode }>(child)
-          ? optionLabel(child.props.children)
-          : "",
+        ? optionLabel(child.props.children)
+        : ""
     )
     .join("");
 }
@@ -34,6 +39,7 @@ export function Select({
   className = "",
   menuClassName = "",
   fitContent = false,
+  optionDescriptions,
   "aria-label": label,
   "aria-describedby": describedBy,
   name,
@@ -46,6 +52,7 @@ export function Select({
   className?: string;
   menuClassName?: string;
   fitContent?: boolean;
+  optionDescriptions?: Record<string, string>;
   "aria-label"?: string;
   "aria-describedby"?: string;
   name?: string;
@@ -71,14 +78,15 @@ export function Select({
         value: String(props.value ?? text),
         label: text,
         disabled: !!props.disabled,
+        description: optionDescriptions?.[String(props.value ?? text)],
       };
     });
   const selected = options.findIndex(
-    (option) => option.value === String(value),
+    (option) => option.value === String(value)
   );
   const last = options.reduce(
     (found, option, index) => (option.disabled ? found : index),
-    -1,
+    -1
   );
   const position = useOverlayPosition(
     trigger,
@@ -89,7 +97,7 @@ export function Select({
     !fitContent,
     undefined,
     fitContent,
-    320,
+    320
   );
   const first = options.findIndex((option) => !option.disabled);
   const show = () => {
@@ -181,8 +189,7 @@ export function Select({
       const query = search.current.text.toLocaleLowerCase();
       const match = options.findIndex(
         (option) =>
-          !option.disabled &&
-          option.label.toLocaleLowerCase().startsWith(query),
+          !option.disabled && option.label.toLocaleLowerCase().startsWith(query)
       );
       if (match >= 0) {
         if (!open) setOpen(true);
@@ -228,7 +235,9 @@ export function Select({
                     ?.textContent || undefined
                 : undefined)
             }
-            className={`select-menu ${fitContent ? "select-menu-fit-content" : ""} ${menuClassName}`}
+            className={`select-menu ${
+              fitContent ? "select-menu-fit-content" : ""
+            } ${menuClassName}`}
             data-side={position?.side}
             style={{
               top: position?.top ?? 0,
@@ -247,19 +256,28 @@ export function Select({
                 role="option"
                 aria-selected={option.value === String(value)}
                 aria-disabled={option.disabled || undefined}
-                className={`select-option ${active === index ? "active" : ""} ${option.value === String(value) ? "selected" : ""}`}
+                className={`select-option ${active === index ? "active" : ""} ${
+                  option.value === String(value) ? "selected" : ""
+                }`}
                 onPointerMove={() => {
                   if (!option.disabled) setActive(index);
                 }}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(index)}
               >
-                <span>{option.label}</span>
+                <span>
+                  {option.label}
+                  {option.description && (
+                    <small className="select-option-description">
+                      {option.description}
+                    </small>
+                  )}
+                </span>
                 {option.value === String(value) && <Icon name="check" />}
               </div>
             ))}
           </div>,
-          document.body,
+          document.body
         )}
     </>
   );

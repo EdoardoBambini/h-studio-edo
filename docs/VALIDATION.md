@@ -604,3 +604,20 @@ Model deletion regressions cover stale fingerprints, rollback on settings-save f
 - TypeScript, production build, 98 frontend tests and native Clippy pass. Native
   prompt tests cover default visibility, persistence, legacy migration, zero core
   prompt cost, omitted system role, and preservation of tools/skills/context.
+
+## Permission descriptions and reasoning reset, 29 October 2026
+
+- Permission options have concise descriptions inside the menu, while the
+  selected button retains its compact label. Browser checks verify both exact
+  descriptions and viewport fit at 980/1440 px.
+- The empty-chat caption and logo share one opacity/color layer, ignore pointer
+  input and cannot be selected as text.
+- Reasoning badges and saved chat configuration accept only levels declared by
+  the selected model. Switching to a model without a reasoning selector clears
+  the stored override and hides the badge. Previously selection already cleared
+  the override, but a model/profile default could still be displayed without a
+  declared selectable level. Existing native send validation also rejects
+  unsupported overrides before inference.
+- Production build, 100 frontend tests, empty-state/prompt/picker checks and the
+  existing chat integration suite pass at 980/1440 px. The latter covers external
+  models, stopped-runner chat, per-chat selections, Markdown and deletion.

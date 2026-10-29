@@ -1,3 +1,4 @@
+import { supportedReasoningEffort } from "./lib/modelReasoning";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./lib/bridge";
@@ -421,6 +422,14 @@ export function Harness({
   ) => {
     if (!session || isWorking) return Promise.resolve(false);
     const id = session.id;
+    const levels = externalModelId
+      ? externalModels.find((item) => item.id === externalModelId)
+          ?.reasoningEffortLevels
+      : library.find(
+          (item) =>
+            item.path ===
+            profiles.find((profile) => profile.apiAlias === alias)?.modelPath
+        )?.capabilities?.reasoningEffortLevels;
     return operation(async () => {
       const saved = await api.agentConfigure(
         id,
@@ -428,6 +437,12 @@ export function Harness({
         {
           ...session.config,
           ...patch,
+          reasoningEffort: supportedReasoningEffort(
+            levels,
+            patch.reasoningEffort === undefined
+              ? session.config.reasoningEffort
+              : patch.reasoningEffort
+          ),
         },
         projectDirectory,
         externalModelId
@@ -883,6 +898,11 @@ export function Harness({
                                 className="chat-permission-trigger"
                                 menuClassName="chat-permission-menu"
                                 fitContent
+                                optionDescriptions={{
+                                  ask: "Always ask to edit external files and use the internet",
+                                  fullAccess:
+                                    "Unrestricted access to the internet and any file on your computer",
+                                }}
                                 value={session.config.permissionMode || "ask"}
                                 disabled={busy || isWorking}
                                 onChange={(event) =>

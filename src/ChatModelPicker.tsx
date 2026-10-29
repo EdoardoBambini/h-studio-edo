@@ -1,3 +1,4 @@
+import { supportedReasoningEffort } from "./lib/modelReasoning";
 import {
   useEffect,
   useId,
@@ -41,6 +42,9 @@ export function ChatModelPicker({
   const [reasoningAlias, setReasoningAlias] = useState<string | null>(null);
   const previousModel = useRef<string | null>(null);
   const selected = options.find((option) => option.alias === value);
+  const selectedEffort =
+    supportedReasoningEffort(selected?.efforts, effort) ||
+    supportedReasoningEffort(selected?.efforts, selected?.defaultEffort);
   const reasoningModel = options.find(
     (option) => option.alias === reasoningAlias && option.efforts.length > 0
   );
@@ -60,7 +64,13 @@ export function ChatModelPicker({
   };
   const choose = (alias: string, nextEffort: string | null) => {
     close();
-    onSelect(alias, nextEffort);
+    onSelect(
+      alias,
+      supportedReasoningEffort(
+        options.find((option) => option.alias === alias)?.efforts,
+        nextEffort
+      )
+    );
   };
   const showModel = (option: ChatModelOption) => {
     if (!option.efforts.length) {
@@ -192,9 +202,7 @@ export function ChatModelPicker({
         }}
       >
         <span>{selected?.label || value || "Select model"}</span>
-        {(effort || selected?.defaultEffort) && (
-          <small>{effort || selected?.defaultEffort}</small>
-        )}
+        {selectedEffort && <small>{selectedEffort}</small>}
         <Icon name="chevronDown" />
       </button>
       {open &&
