@@ -47,6 +47,7 @@ import {
   runnerControlState,
 } from "./lib/runnerControls";
 import { serviceRemovalAllowsDesktopRunner } from "./lib/serviceRemoval";
+import { connectionHealthChecks, connectionHealthPassed } from "./lib/connections";
 import "./styles.css";
 type Page =
   | "overview"
@@ -880,7 +881,11 @@ export default function App() {
                               ? "Allocated context"
                               : "Default context"}
                           </dt>
-                          <dd>{number(context)} tokens</dd>
+                          <dd>
+                            {activeModel
+                              ? context === null ? "Not reported" : contextLabel(context)
+                              : settings.contextSize === 0 ? "Model maximum" : contextLabel(declaredModelContext(settings.contextSize))}
+                          </dd>
                         </div>
                         <div>
                           <dt>Local API</dt>
@@ -1449,10 +1454,14 @@ export default function App() {
               remoteStatus={remoteStatus}
               hostname={snapshot?.system.hostname}
               onCopy={(text) => void copy(text)}
+              health={accessHealth.https}
               onCheckAccess={() => checkAccess("https")}
               checkingAccess={!!busy.healthHttps}
               onExportCa={() => void action("export-ca", async () => { await api.exportRemoteCa(); })}
-              onOpenSettings={() => navigate("settings")}
+              onOpenSettings={() => {
+                navigate("settings");
+                window.setTimeout(() => document.getElementById("remote-access")?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
+              }}
               onOpenLibrary={() => navigate("library")}
             />
           )}
@@ -1748,6 +1757,12 @@ export default function App() {
                             }
                           >
                             <option value={0}>Model maximum</option>
+                            {declaredModelContext(settingsDraft.contextSize) !== null &&
+                              !CONTEXT_PRESETS.includes(settingsDraft.contextSize) && (
+                                <option value={settingsDraft.contextSize}>
+                                  {settingsDraft.contextSize.toLocaleString()} tokens
+                                </option>
+                              )}
                             {CONTEXT_PRESETS.map((n) => (
                               <option key={n} value={n}>
                                 {n.toLocaleString()} tokens
@@ -1971,7 +1986,7 @@ export default function App() {
                             >
                               <Field
                                 label="Certificate path"
-                                help="Empty generates a managed CA and server certificate."
+                                help="Leave empty for managed certificates. A private CA needs its public issuer in the PEM chain for server checks."
                               >
                                 <input
                                   id="certificate-path"
@@ -2535,18 +2550,8 @@ function AccessHealthPanel({
   disabled: boolean;
   onCheck: () => void;
 }) {
-  const checks: [string, boolean | null | undefined][] = [
-    ["Listener", health?.listenerReady],
-    ["API key authentication", health?.authenticationValid],
-    ["Inference API", health?.upstreamReady],
-  ];
-  if (transport === "https")
-    checks.push(
-      ["TLS certificate", health?.tlsTrusted],
-      ["Advertised hostname", health?.advertisedHostMatches],
-    );
-  const healthy =
-    !!health && !health.error && checks.every(([, value]) => value !== false);
+  const checks = connectionHealthChecks(health);
+  const healthy = connectionHealthPassed(health);
   return (
     <Panel
       title="HTTPS connection health"
@@ -2570,7 +2575,7 @@ function AccessHealthPanel({
           <strong>
             {health
               ? healthy
-                ? "Local checks passed"
+                ? "Server checks passed"
                 : "Connection needs attention"
               : "Not checked yet"}
           </strong>
@@ -2592,7 +2597,7 @@ function AccessHealthPanel({
                 {!health
                   ? "Not checked"
                   : value == null
-                    ? "Not applicable"
+                    ? "Unknown"
                     : value
                       ? "Passed"
                       : "Failed"}

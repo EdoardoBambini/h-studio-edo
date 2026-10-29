@@ -3,7 +3,7 @@ import type { ModelProfile, ScannedModel } from "./types";
 // llama.cpp's context argument is a signed 32-bit token count. A missing or
 // malformed header must stay unknown, rather than becoming a fabricated limit.
 export function declaredModelContext(
-  value: number | null | undefined,
+  value: number | null | undefined
 ): number | null {
   return typeof value === "number" &&
     Number.isSafeInteger(value) &&
@@ -15,7 +15,7 @@ export function declaredModelContext(
 
 export function resolveContextSize(
   configured: number,
-  modelContext?: number | null,
+  modelContext?: number | null
 ): number | null {
   return declaredModelContext(configured === 0 ? modelContext : configured);
 }
@@ -24,7 +24,7 @@ export function resolveContextSize(
 export function resolveModelContext(
   profile: Pick<ModelProfile, "contextSize">,
   defaultContext: number,
-  model?: Pick<ScannedModel, "contextLength">,
+  model?: Pick<ScannedModel, "contextLength">
 ): number | null {
   const configured = profile.contextSize ?? defaultContext;
   return resolveContextSize(configured, model?.contextLength);

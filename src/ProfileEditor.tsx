@@ -294,11 +294,9 @@ export function ProfileEditor({
               }
             >
               <option value="">
-                {settings.contextSize === 0 ? "Model maximum" : "App default"} · {inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
+                App default · {settings.contextSize === 0 ? "Model maximum · " : ""}{inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
               </option>
-              {settings.contextSize !== 0 && (
-                <option value="0">Model maximum · {contextLabel(modelMaximum)}</option>
-              )}
+              <option value="0">Model maximum · {modelMaximum === null ? "determined when loaded" : contextLabel(modelMaximum)}</option>
               {contextChoices.map((value) => (
                 <option key={value} value={value}>
                   {value.toLocaleString()} tokens

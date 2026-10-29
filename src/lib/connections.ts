@@ -1,6 +1,27 @@
-import type { ModelProfile, ScannedModel } from "./types";
+import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
 import { resolveModelContext } from "./modelContext";
 export type ConnectionMode = "local" | "ssh" | "direct";
+export function connectionHealthChecks(
+  health?: RemoteHealthCheck
+): [string, boolean | null][] {
+  return [
+    ["Listener", health?.listenerReady ?? null],
+    ["TLS certificate", health?.tlsTrusted ?? null],
+    ["Client address in certificate", health?.advertisedHostMatches ?? null],
+    ["API key", health?.authenticationValid ?? null],
+    ["Inference API", health?.upstreamReady ?? null],
+  ];
+}
+export function connectionHealthPassed(
+  health: RemoteHealthCheck | null | undefined
+): boolean {
+  return (
+    !!health &&
+    health.transport === "https" &&
+    !health.error &&
+    connectionHealthChecks(health).every(([, value]) => value === true)
+  );
+}
 export function outputBudget(context: number) {
   return Math.min(8192, Math.max(256, context - 1024));
 }
@@ -240,7 +261,7 @@ export function connectionConfig(
           ]
         : []),
       ...(authenticated && useManagedCa
-        ? ["  --cacert 'llama-deck-ca.pem'"]
+        ? ["  --cacert 'llama-deck-ca.crt'"]
         : []),
       shell === "powershell"
         ? "  --data-binary '@-'"

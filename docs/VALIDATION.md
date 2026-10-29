@@ -9,13 +9,18 @@ allocations are preserved.
 
 Verified locally on Apple Silicon:
 
-- 63 frontend tests, TypeScript checks and production frontend build.
-- 99 Rust library tests; opt-in network/runtime tests are separate. Clippy on all
+- 66 frontend tests, TypeScript checks and production frontend build.
+- 106 Rust library tests; opt-in network/runtime tests are separate. Clippy on all
   targets with warnings denied and formatting checks passed.
 - Actual bundled-runtime CPU inference for router/headless control, HTTPS
   trust/authentication/streaming, idle model release and the integrated agent.
-- Real public HTTPS page fetch and live Wikipedia API search using the agent
-  network client, including its normal DNS validation and TLS verification.
+- Real public HTTPS page fetch and anonymous Exa general web search using the
+  agent network client, including normal DNS validation and TLS verification.
+  Protocol fixtures cover MCP JSON/SSE framing, ephemeral session headers,
+  query-only payloads, bounded highlights and explicit quota failures.
+- Actual TLS checks with self-signed and private-CA custom identities, active
+  identity capture across file replacements, expired/missing-issuer rejection,
+  advertised hostname validation and ordinary clients requiring their own trust.
 - Mock HTTP streaming through the complete agent tool loop, approval before a
   write, matching tool results in the next request, and cancellation before any
   approved effect. Tests cover project/skill path guards, public-address checks,
@@ -30,9 +35,19 @@ Verified locally on Apple Silicon:
   no credentials or insecure remote URL.
 
 The browser/IPC fixtures do not claim native OS shell or permission dialogs were
-exercised there. Native cross-platform source CI must pass separately before
-claiming Windows/Linux validation for the new agent. No workstation services,
-user models, tunnels or existing client configurations were changed by these tests.
+exercised there. The native source CI run
+did not start and provides no new Windows/Linux test evidence.
+A Windows API type-check covers the new command Job Object calls; it is not a
+substitute for a native Windows run.
+
+Ubuntu validation was completed in an isolated staging directory:
+101 library tests passed, seven opt-in tests skipped, Clippy passed on all targets
+with warnings denied, and real public HTTPS/Exa search passed separately. The
+actual CPU agent test also passed in the preceding staged check. Runtime
+manifest file hashes and the staged smoke model were verified before execution.
+The normal Ubuntu checkout, settings, services and tunnels were not changed.
+No workstation services, user models, tunnels or existing client configurations
+were changed by these tests.
 
 ## Optional startup service, 27 October 2026
 

@@ -5,8 +5,8 @@ Llama Deck has one private loopback inference endpoint and one optional authenti
 | Client location | Connection | Setup |
 | --- | --- | --- |
 | Same computer | `http://127.0.0.1:<api-port>/v1` | Start the runner. A dummy key `local` satisfies clients that require one. |
-| Another computer on the LAN | `https://<runner-address>:<https-port>/v1` | Enable Secure access, trust its certificate on the client, copy the API key. |
-| Outside the LAN | The same HTTPS endpoint over a private VPN | Install and configure the VPN on both computers, use the runner's VPN address in Secure access, and allow the HTTPS port through the host firewall. |
+| Another computer on the LAN | `https://<runner-address>:<https-port>/v1` | Enable **Allow secure connections**, trust its certificate on the client, copy the API key. |
+| Outside the LAN | The same HTTPS endpoint over a private VPN | Install and configure the VPN on both computers, set the runner's VPN address in **Address clients will use**, and allow the HTTPS port through the host firewall. |
 | Client with existing SSH access | `http://127.0.0.1:18082/v1` on the client | Forward the runner's loopback API through SSH; the network segment is encrypted and authenticated by SSH. |
 
 The Connections page follows this order: connection, client setup, profile selection. A private VPN is the recommended off-LAN path because it avoids public port forwarding. [Tailscale's guided setup](https://tailscale.com/kb/1017/install), [WireGuard](https://www.wireguard.com/quickstart/), and [Headscale](https://headscale.net/stable/) are options; none is installed or configured by Llama Deck. A paid relay is not required by the app. HTTPS and the API key remain required over a VPN.

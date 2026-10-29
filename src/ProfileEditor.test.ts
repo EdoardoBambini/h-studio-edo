@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
+  ProfileEditor,
   newProfile,
   usesModelSamplingDefaults,
   initialCustomSampling,
   samplingProfileForSave,
 } from "./ProfileEditor";
+import { DEFAULT_SETTINGS } from "./lib/bridge";
 import type { ScannedModel } from "./lib/types";
 function model(contextLength: number | null): ScannedModel {
   return {
@@ -21,6 +25,20 @@ function model(contextLength: number | null): ScannedModel {
   };
 }
 describe("new API profile allocation", () => {
+  it.each([0, null])("shows explicit and inherited model maximum when app default is maximum (profile %s)", (contextSize) => {
+    const source = model(131072);
+    const html = renderToStaticMarkup(createElement(ProfileEditor, {
+      profile: { ...newProfile(source), contextSize },
+      settings: { ...DEFAULT_SETTINGS, contextSize: 0 },
+      library: [source],
+      busy: false,
+      onSave: () => {},
+      onClose: () => {},
+    }));
+    const control = html.match(/<button[^>]*id="context-window"[^>]*>(.*?)<\/button>/s)?.[1];
+    expect(control).toContain(`<span>${contextSize === null ? "App default · " : ""}Model maximum · ${(131072).toLocaleString()} tokens</span>`);
+    expect(control).not.toContain("Choose an option");
+  });
   it("inherits the model-derived policy rather than baking a global token cap", () => {
     expect(newProfile(model(4096)).contextSize).toBeNull();
     expect(newProfile(model(131072)).contextSize).toBeNull();

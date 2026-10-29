@@ -1,20 +1,46 @@
 import { describe, expect, it } from "vitest";
-import { agentIsWorking, approvalPreview, safeExternalUrl, sessionLabel } from "./agent";
+import {
+  agentIsWorking,
+  approvalPreview,
+  safeExternalUrl,
+  sessionLabel,
+} from "./agent";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Markdown } from "../Harness";
 
 describe("integrated agent controls", () => {
   it("keeps approval waits active so cancellation remains available", () => {
-    for (const status of ["running", "approval"]) expect(agentIsWorking(status)).toBe(true);
-    for (const status of ["idle", "cancelled", "interrupted", "error", undefined]) expect(agentIsWorking(status)).toBe(false);
+    for (const status of ["running", "approval"])
+      expect(agentIsWorking(status)).toBe(true);
+    for (const status of [
+      "idle",
+      "cancelled",
+      "interrupted",
+      "error",
+      undefined,
+    ])
+      expect(agentIsWorking(status)).toBe(false);
   });
   it("does not turn model-supplied links into executable WebView navigation", () => {
-    for (const link of ["javascript:alert(1)", "data:text/html,bad", "file:///etc/passwd", "https://user:secret@example.com"]) expect(safeExternalUrl(link)).toBeNull();
-    expect(safeExternalUrl("https://example.com/docs?q=tools")).toBe("https://example.com/docs?q=tools");
+    for (const link of [
+      "javascript:alert(1)",
+      "data:text/html,bad",
+      "file:///etc/passwd",
+      "https://user:secret@example.com",
+    ])
+      expect(safeExternalUrl(link)).toBeNull();
+    expect(safeExternalUrl("https://example.com/docs?q=tools")).toBe(
+      "https://example.com/docs?q=tools"
+    );
   });
   it("renders model HTML as escaped text and protects external links", () => {
-    const html = renderToStaticMarkup(createElement(Markdown, { text: '<img src=x onerror=alert(1)>\n\n[Source](https://example.com)\n\n```html\n<script>bad()</script>\n```', onCopy: () => {} }));
+    const html = renderToStaticMarkup(
+      createElement(Markdown, {
+        text: "<img src=x onerror=alert(1)>\n\n[Source](https://example.com)\n\n```html\n<script>bad()</script>\n```",
+        onCopy: () => {},
+      })
+    );
     expect(html).toContain("&lt;img");
     expect(html).toContain("&lt;script&gt;");
     expect(html).not.toContain("<script>");
@@ -22,10 +48,19 @@ describe("integrated agent controls", () => {
     expect(html).toContain("Copy");
   });
   it("keeps exact approval arguments and handles project paths on all targets", () => {
-    const approval = { id: "approval", toolName: "shell", arguments: { command: "printf 'hello'\ngit status" }, explanation: "Review" };
+    const approval = {
+      id: "approval",
+      toolName: "shell",
+      arguments: { command: "printf 'hello'\ngit status" },
+      explanation: "Review",
+    };
     expect(JSON.parse(approvalPreview(approval))).toEqual(approval.arguments);
-    expect(sessionLabel({projectDirectory: "C:\\Users\\name\\project"})).toBe("project");
-    expect(sessionLabel({projectDirectory: "/home/name/project"})).toBe("project");
-    expect(sessionLabel({projectDirectory: ""})).toBe("No project");
+    expect(sessionLabel({ projectDirectory: "C:\\Users\\name\\project" })).toBe(
+      "project"
+    );
+    expect(sessionLabel({ projectDirectory: "/home/name/project" })).toBe(
+      "project"
+    );
+    expect(sessionLabel({ projectDirectory: "" })).toBe("No project");
   });
 });

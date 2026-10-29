@@ -4,9 +4,12 @@ import type {
   ScannedModel,
   RemoteAccessStatus,
   LanAccessStatus,
+  RemoteHealthCheck,
 } from "./lib/types";
 import {
   connectionConfig,
+  connectionHealthChecks,
+  connectionHealthPassed,
   profileContext,
   sshTunnelCommand,
   type ConnectionMode,
@@ -26,6 +29,7 @@ export function Connections({
   settings,
   library = [],
   remoteStatus,
+  health,
   hostname,
   onCopy,
   onOpenSettings,
@@ -37,6 +41,7 @@ export function Connections({
   settings: Settings;
   library?: ScannedModel[];
   remoteStatus: RemoteAccessStatus | null;
+  health?: RemoteHealthCheck;
   /** Retained only for callers from an older desktop build. HTTP sharing is removed. */
   lanStatus?: LanAccessStatus | null;
   hostname?: string;
@@ -88,7 +93,7 @@ export function Connections({
   const contextFor = (profile: typeof profiles[number]) =>
     profileContext(profile, settings.contextSize, library);
   const keyHelp = secure
-    ? "Copy the API key from Settings → Secure access → API credentials. Store it in the client, never in a project repository."
+    ? "Copy the API key from Settings → API credentials and TLS trust. Store it in the client, never in a project repository."
     : "Enter local if a key is required. The endpoint stays on this computer; SSH authenticates the encrypted tunnel separately.";
   const selectedFields = (
     <>
@@ -162,9 +167,14 @@ export function Connections({
                       n={1}
                       title="Enable secure access on the runner computer"
                     >
-                      In Settings, turn on <strong>Secure access</strong>. Use
-                      the runner’s reserved LAN address or VPN hostname as the
-                      client address. Save, then start the runner.
+                      Open{" "}
+                      <strong>
+                        Settings → Secure access from another computer
+                      </strong>{" "}
+                      and turn on <strong>Allow secure connections</strong>. In{" "}
+                      <strong>Address clients will use</strong>, enter the
+                      runner’s reserved LAN address or VPN hostname. Save, then
+                      start the runner.
                       <div className="inline-actions connection-actions">
                         <Button small onClick={onOpenSettings}>
                           Open secure access settings
@@ -182,6 +192,9 @@ export function Connections({
                           </Button>
                         )}
                       </div>
+                      {remoteStatus?.running && health && !checkingAccess && (
+                        <ConnectionHealth health={health} />
+                      )}
                     </Step>
                     <Step
                       n={2}
@@ -194,11 +207,14 @@ export function Connections({
                       {managedCa ? (
                         <>
                           Llama Deck creates a certificate authority for this
-                          installation. Copy its public CA certificate from
-                          Settings, transfer it to the client over a trusted
-                          channel, and save it as <code>llama-deck-ca.pem</code>
-                          . The API key and private keys are separate; only the
-                          public CA is needed here.
+                          installation. Export its public CA certificate from{" "}
+                          <strong>
+                            Settings → API credentials and TLS trust
+                          </strong>
+                          , transfer it to the client over a trusted channel,
+                          and save it as <code>llama-deck-ca.crt</code>. The API
+                          key and private keys are separate; only the public CA
+                          is needed here.
                           <div className="inline-actions connection-actions">
                             {onExportCa && (
                               <Button
@@ -255,9 +271,10 @@ export function Connections({
                     <summary>Connect from outside the home network</summary>
                     <p className="form-help">
                       Use a private VPN on the runner and client, then use the
-                      runner’s VPN address in Secure access. This avoids public
-                      port forwarding. HTTPS and the API key remain required,
-                      even over the VPN.
+                      runner’s VPN address in{" "}
+                      <strong>Address clients will use</strong>. This avoids
+                      public port forwarding. HTTPS and the API key remain
+                      required, even over the VPN.
                     </p>
                     <p className="form-help">
                       <a
@@ -296,9 +313,10 @@ export function Connections({
                   </details>
                   {!configured && (
                     <Notice>
-                      Secure access is not configured. Open Settings to choose
-                      the address, then save and start the runner. The example
-                      URL below is a placeholder.
+                      HTTPS is not configured. In Settings, turn on Allow secure
+                      connections and set Address clients will use, then save
+                      and start the runner. The example URL below is a
+                      placeholder.
                     </Notice>
                   )}
                   {remoteStatus?.error && (
@@ -341,8 +359,8 @@ export function Connections({
                   </Step>
                   <Step n={3} title="Use the client-side URL below">
                     The harness uses HTTP only on its own loopback interface.
-                    SSH encrypts the path between computers. Secure access can
-                    remain off.
+                    SSH encrypts the path between computers. Allow secure
+                    connections can remain off.
                   </Step>
                 </div>
               )}
@@ -597,7 +615,7 @@ export function Connections({
                             copied key.{" "}
                             {managedCa && (
                               <>
-                                Keep the exported <code>llama-deck-ca.pem</code>{" "}
+                                Keep the exported <code>llama-deck-ca.crt</code>{" "}
                                 in the terminal’s current folder; the command
                                 includes it.
                               </>
@@ -720,6 +738,48 @@ export function Connections({
   );
 }
 
+function ConnectionHealth({ health }: { health: RemoteHealthCheck }) {
+  const passed = connectionHealthPassed(health);
+  const missing = connectionHealthChecks(health)
+    .filter(([, verified]) => verified !== true)
+    .map(([label]) => label);
+  const checkedAt = new Date(health.checkedAt);
+  const hasTime = !Number.isNaN(checkedAt.getTime());
+  return (
+    <section
+      className="connection-health-result"
+      role="status"
+      aria-label="Server connection check"
+    >
+      <div className="connection-health-header">
+        <Badge tone={passed ? "success" : "warning"}>
+          {passed ? "Server checks passed" : "Connection needs attention"}
+        </Badge>
+        {hasTime && (
+          <time dateTime={health.checkedAt}>
+            Checked{" "}
+            {checkedAt.toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </time>
+        )}
+      </div>
+      {health.error && <p>{health.error}</p>}
+      {!passed && missing.length > 0 && (
+        <p>Not verified: {missing.join(", ")}.</p>
+      )}
+      {passed && (
+        <p>Listener, TLS identity, API key and inference API verified.</p>
+      )}
+      <p className="connection-health-scope">
+        Checked on the runner computer. Client certificate trust and internet
+        reachability are not tested.
+      </p>
+    </section>
+  );
+}
+
 function TrustGuide({
   os,
   setOs,
@@ -755,7 +815,7 @@ function TrustGuide({
       {os === "mac" && (
         <p className="form-help">
           Open Keychain Access, select the login keychain and import{" "}
-          <code>llama-deck-ca.pem</code>. Open that certificate, expand Trust,
+          <code>llama-deck-ca.crt</code>. Open that certificate, expand Trust,
           set SSL to Always Trust, then close and approve. Verify that it is the
           CA exported by your runner before trusting it.
         </p>
@@ -764,7 +824,7 @@ function TrustGuide({
         <p className="form-help">
           Open <code>certmgr.msc</code>. Under Current User → Trusted Root
           Certification Authorities → Certificates, choose All Tasks → Import
-          and import <code>llama-deck-ca.pem</code>. Confirm the certificate
+          and import <code>llama-deck-ca.crt</code>. Confirm the certificate
           belongs to your runner.
         </p>
       )}
@@ -786,8 +846,8 @@ function TrustGuide({
       <Code
         text={
           os === "windows"
-            ? '$env:NODE_EXTRA_CA_CERTS = "C:\\Users\\you\\llama-deck-ca.pem"'
-            : 'export NODE_EXTRA_CA_CERTS="$HOME/llama-deck-ca.pem"'
+            ? '$env:NODE_EXTRA_CA_CERTS = "C:\\Users\\you\\llama-deck-ca.crt"'
+            : 'export NODE_EXTRA_CA_CERTS="$HOME/llama-deck-ca.crt"'
         }
         onCopy={onCopy}
       />

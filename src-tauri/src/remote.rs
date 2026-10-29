@@ -71,6 +71,9 @@ struct Running {
     token: Arc<RwLock<String>>,
     certificate_fingerprint: Option<String>,
     ca_certificate: Option<String>,
+    // Public trust captured from the exact PEM snapshot loaded by this listener.
+    // Custom chains remain runtime-only: they are not the managed/exportable CA.
+    probe_trust: Vec<reqwest::Certificate>,
 }
 static GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
 static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -174,7 +177,6 @@ struct Identity {
 struct Certificates {
     certificate: PathBuf,
     private_key: PathBuf,
-    fingerprint: Option<String>,
     ca: Option<String>,
 }
 
@@ -196,12 +198,9 @@ fn certificates(data: &Path, settings: &RemoteAccessSettings) -> Result<Certific
         }
         let certificate = PathBuf::from(&settings.certificate_path);
         let private_key = PathBuf::from(&settings.private_key_path);
-        let pem = fs::read_to_string(&certificate)
-            .map_err(|e| format!("Cannot read TLS certificate: {e}"))?;
         return Ok(Certificates {
             certificate,
             private_key,
-            fingerprint: pem_fingerprint(&pem),
             ca: None,
         });
     }
@@ -283,7 +282,6 @@ fn certificates(data: &Path, settings: &RemoteAccessSettings) -> Result<Certific
         )?;
     }
     Ok(Certificates {
-        fingerprint: pem_fingerprint(&fs::read_to_string(&certificate).map_err(|e| e.to_string())?),
         certificate,
         private_key,
         ca: Some(ca),
@@ -439,12 +437,23 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
         error: None,
     };
     let status = status(state).await;
-    let (running, bind, port, advertised_host, ca) = (
+    let (probe_trust, custom_probe) = gateway()
+        .lock()
+        .await
+        .as_ref()
+        .filter(|listener| !listener.task.is_finished())
+        .map(|listener| {
+            (
+                listener.probe_trust.clone(),
+                listener.ca_certificate.is_none(),
+            )
+        })
+        .unwrap_or_default();
+    let (running, bind, port, advertised_host) = (
         status.running,
         settings.remote_access.bind_address,
         settings.remote_access.port,
         settings.remote_access.advertised_host,
-        status.ca_certificate,
     );
     if !running {
         result.error = Some(
@@ -475,11 +484,8 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(3));
         if https {
-            if let Some(ca) = ca {
-                builder = builder.add_root_certificate(
-                    reqwest::Certificate::from_pem(ca.as_bytes())
-                        .map_err(|error| format!("Cannot trust the saved local CA: {error}"))?,
-                );
+            for certificate in probe_trust {
+                builder = builder.add_root_certificate(certificate);
             }
             // Self-probe connects only to our local bind address. The chain is
             // verified by reqwest; the real advertised name is verified below
@@ -493,7 +499,9 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
             .get(&target)
             .send()
             .await
-            .map_err(|error| format!("Local {scheme} check failed: {error}"))?;
+            .map_err(|error| if custom_probe {
+                format!("Cannot verify the running custom TLS identity. If it uses a private CA, include issuer certificates in the configured certificate PEM chain. Client trust is checked separately. Details: {error}")
+            } else { format!("Local {scheme} check failed: {error}") })?;
         if https {
             let peer = unauthenticated
                 .extensions()
@@ -599,11 +607,35 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
     let prepared = tokio::task::spawn_blocking(move || {
         let key = secret(&data, false)?;
         let identity = certificates(&data, &configuration)?;
-        Ok::<_, String>((key, identity))
+        // Read once, then use the same bytes for TLS and its local trust probe.
+        // A file replacement while serving must not change the checked identity.
+        let certificate_pem = fs::read(&identity.certificate)
+            .map_err(|error| format!("Cannot read TLS certificate: {error}"))?;
+        let private_key_pem = fs::read(&identity.private_key)
+            .map_err(|error| format!("Cannot read TLS private key: {error}"))?;
+        let fingerprint = std::str::from_utf8(&certificate_pem)
+            .ok()
+            .and_then(pem_fingerprint);
+        let trust_pem = identity
+            .ca
+            .as_ref()
+            .map(|ca| ca.as_bytes())
+            .unwrap_or(&certificate_pem);
+        let probe_trust = reqwest::Certificate::from_pem_bundle(trust_pem)
+            .map_err(|error| format!("Cannot read TLS trust certificates: {error}"))?;
+        Ok::<_, String>((
+            key,
+            identity,
+            certificate_pem,
+            private_key_pem,
+            fingerprint,
+            probe_trust,
+        ))
     })
     .await
     .map_err(|e| e.to_string())?;
-    let (key, identity) = match prepared {
+    let (key, identity, certificate_pem, private_key_pem, fingerprint, probe_trust) = match prepared
+    {
         Ok(value) => value,
         Err(error) => {
             error_message(Some(error.clone()));
@@ -611,16 +643,13 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
         }
     };
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(
-        &identity.certificate,
-        &identity.private_key,
-    )
-    .await
-    .map_err(|e| {
-        let message = format!("Invalid TLS identity: {e}");
-        error_message(Some(message.clone()));
-        message
-    })?;
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(certificate_pem, private_key_pem)
+        .await
+        .map_err(|e| {
+            let message = format!("Invalid TLS identity: {e}");
+            error_message(Some(message.clone()));
+            message
+        })?;
     let address: SocketAddr = format!(
         "{}:{}",
         if settings.remote_access.bind_address.contains(':') {
@@ -668,8 +697,9 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
         handle,
         task,
         token,
-        certificate_fingerprint: identity.fingerprint,
+        certificate_fingerprint: fingerprint,
         ca_certificate: identity.ca,
+        probe_trust,
     });
     error_message(None);
     drop(current);
@@ -896,6 +926,194 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    // A portable child owned exclusively by the test runner. Normal test runs
+    // return immediately; a spawned fixture blocks on its private stdin pipe.
+    #[test]
+    fn owned_probe_child_keeps_lifetime_for_tls_check() {
+        if std::env::var_os("LLAMA_DECK_REMOTE_PROBE_CHILD").as_deref()
+            != Some(std::ffi::OsStr::new("owned-tls-probe"))
+        {
+            return;
+        }
+        use std::io::Read;
+        let _ = std::io::stdin().read_to_end(&mut vec![]);
+    }
+
+    #[tokio::test]
+    async fn custom_tls_self_check_uses_the_served_public_identity_without_exporting_it_as_a_ca() {
+        let _isolation = TEST_GATEWAY_LOCK.lock().await;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        for (include_issuer, expired) in [
+            (None, false),
+            (Some(true), false),
+            (Some(false), false),
+            (None, true),
+        ] {
+            let root =
+                std::env::temp_dir().join(format!("ld-custom-probe-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&root).unwrap();
+            let key = KeyPair::generate().unwrap();
+            let mut parameters =
+                CertificateParams::new(vec!["models.custom.invalid".into()]).unwrap();
+            parameters.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+            parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+            if expired {
+                parameters.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(3);
+                parameters.not_after = time::OffsetDateTime::now_utc() - time::Duration::days(1);
+            }
+            let pem = if let Some(include) = include_issuer {
+                let ca_key = KeyPair::generate().unwrap();
+                let mut ca_parameters = CertificateParams::new(vec![]).unwrap();
+                ca_parameters
+                    .distinguished_name
+                    .push(DnType::CommonName, "Private test CA");
+                ca_parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+                ca_parameters.key_usages =
+                    vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+                let ca = ca_parameters.self_signed(&ca_key).unwrap();
+                let ca_pem = ca.pem();
+                let issuer = Issuer::from_ca_cert_pem(&ca_pem, ca_key).unwrap();
+                let leaf = parameters.signed_by(&key, &issuer).unwrap();
+                if include {
+                    leaf.pem() + &ca_pem
+                } else {
+                    leaf.pem()
+                }
+            } else {
+                parameters.self_signed(&key).unwrap().pem()
+            };
+            let certificate = root.join("custom.pem");
+            let private_key = root.join("private.pem");
+            fs::write(&certificate, &pem).unwrap();
+            fs::write(&private_key, key.serialize_pem()).unwrap();
+            let backend = Router::new().fallback(any(|request: Request<Body>| async move {
+                assert!(!request.headers().contains_key(header::AUTHORIZATION));
+                Response::new(Body::from(if request.uri().path() == "/v1/models" {
+                    r#"{"data":[{"id":"custom"}]}"#
+                } else {
+                    r#"{"status":"ok"}"#
+                }))
+            }));
+            let backend_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let backend_address = backend_listener.local_addr().unwrap();
+            let backend_task =
+                tokio::spawn(async move { axum::serve(backend_listener, backend).await.unwrap() });
+            let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            {
+                let mut settings = state.settings.lock().unwrap();
+                settings.remote_access = RemoteAccessSettings {
+                    enabled: true,
+                    bind_address: "127.0.0.1".into(),
+                    port,
+                    advertised_host: "models.custom.invalid".into(),
+                    certificate_path: certificate.to_string_lossy().into_owned(),
+                    private_key_path: private_key.to_string_lossy().into_owned(),
+                };
+            }
+            {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "--exact",
+                        "remote::tests::owned_probe_child_keeps_lifetime_for_tls_check",
+                        "--nocapture",
+                    ])
+                    .env("LLAMA_DECK_REMOTE_PROBE_CHILD", "owned-tls-probe")
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt;
+                    command.process_group(0);
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    command.creation_flags(0x08000000);
+                }
+                let child = command.spawn().unwrap();
+                let mut runner = state.runner.lock().unwrap();
+                runner.child = Some(child);
+                runner.endpoint = Some(format!("http://{backend_address}"));
+            }
+            let live = sync(&state).await.unwrap();
+            assert!(live.running && live.ca_certificate.is_none());
+            let initial = check(&state, "https").await.unwrap();
+            if expired || include_issuer == Some(false) {
+                assert!(
+                    initial.error.is_some()
+                        && !initial.authentication_valid
+                        && !initial.upstream_ready,
+                    "Invalid or incomplete trust must never pass: {initial:?}"
+                );
+                if !expired {
+                    assert!(initial
+                        .error
+                        .as_ref()
+                        .unwrap()
+                        .contains("include issuer certificates"));
+                }
+                state.stop_runner().unwrap();
+                sync(&state).await.unwrap();
+                backend_task.abort();
+                drop(state);
+                fs::remove_dir_all(root).unwrap();
+                continue;
+            }
+            assert!(initial.error.is_none() && initial.listener_ready && initial.tls_trusted == Some(true)
+                && initial.advertised_host_matches == Some(true) && initial.authentication_valid && initial.upstream_ready,
+                "Custom identity (issuer included: {include_issuer:?}) failed its own valid TLS check: {initial:?}");
+            assert_eq!(initial.external_reachability, "not-tested");
+            // Clients do not gain trust merely because the server's own probe
+            // trusts its configured identity.
+            assert!(reqwest::Client::builder()
+                .no_proxy()
+                .resolve(
+                    "models.custom.invalid",
+                    SocketAddr::from(([127, 0, 0, 1], port))
+                )
+                .build()
+                .unwrap()
+                .get(format!("https://models.custom.invalid:{port}/v1/models"))
+                .send()
+                .await
+                .is_err());
+            // Replacing files without restarting must not alter probe trust or
+            // the served fingerprint, and must not expose a private key.
+            fs::write(&certificate, "a replacement pending restart").unwrap();
+            fs::write(&private_key, "a private replacement pending restart").unwrap();
+            let repeated = check(&state, "https").await.unwrap();
+            assert!(
+                repeated.error.is_none() && repeated.authentication_valid,
+                "{repeated:?}"
+            );
+            let current = status(&state).await;
+            assert_eq!(
+                current.certificate_fingerprint,
+                live.certificate_fingerprint
+            );
+            assert!(current.ca_certificate.is_none());
+            assert!(!serde_json::to_string(&current)
+                .unwrap()
+                .contains("PRIVATE KEY"));
+            state.settings.lock().unwrap().remote_access.advertised_host = "wrong.invalid".into();
+            let wrong = check(&state, "https").await.unwrap();
+            assert_eq!(wrong.advertised_host_matches, Some(false));
+            assert!(!wrong.authentication_valid && wrong.error.is_some());
+            state.stop_runner().unwrap();
+            sync(&state).await.unwrap();
+            backend_task.abort();
+            drop(state);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn real_https_requires_trust_and_key_streams_and_rotates_credentials() {
         let _isolation = TEST_GATEWAY_LOCK.lock().await;
@@ -907,6 +1125,8 @@ mod tests {
             ..Default::default()
         };
         let identity = certificates(&directory, &configuration).unwrap();
+        let identity_fingerprint =
+            pem_fingerprint(&fs::read_to_string(&identity.certificate).unwrap());
         let key = secret(&directory, false).unwrap();
         let tail = Arc::new(tokio::sync::Notify::new());
         let tail_handler = tail.clone();
@@ -970,7 +1190,11 @@ mod tests {
             handle,
             task,
             token,
-            certificate_fingerprint: identity.fingerprint.clone(),
+            certificate_fingerprint: identity_fingerprint.clone(),
+            probe_trust: reqwest::Certificate::from_pem_bundle(
+                identity.ca.as_ref().unwrap().as_bytes(),
+            )
+            .unwrap(),
             ca_certificate: identity.ca,
         });
         let ca = fs::read(remote_dir(&directory).join("ca.pem")).unwrap();
@@ -1086,7 +1310,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             status(&state).await.certificate_fingerprint,
-            identity.fingerprint,
+            identity_fingerprint,
             "Status must report the certificate actually served, not a replacement on disk"
         );
         if let Some(running) = gateway().lock().await.take() {

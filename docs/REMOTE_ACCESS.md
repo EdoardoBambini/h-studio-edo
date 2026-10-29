@@ -11,15 +11,22 @@ There is no plaintext LAN inference option. Old configurations are migrated with
 
 ## Set up HTTPS
 
-1. Open **Settings → Secure access from another computer** on the runner computer and enable secure access.
-2. Enter the exact hostname or IP the client will use, without a scheme, port or path. For LAN use, reserve the computer's DHCP address or use a working stable hostname. For VPN use, enter its VPN hostname/address.
+1. Open **Settings → Secure access from another computer** on the runner computer and turn on **Allow secure connections**.
+2. In **Address clients will use**, enter the exact hostname or IP the client will use, without a scheme, port or path. For LAN use, reserve the computer's DHCP address or use a working stable hostname. For VPN use, enter its VPN hostname/address.
 3. Keep the default HTTPS port `8443` unless it is occupied. The bind address is an advanced setting; `0.0.0.0` listens on IPv4 interfaces. To limit exposure to a VPN, select that interface's address instead.
 4. Leave certificate paths empty for a managed certificate authority and server certificate. A custom PEM certificate chain and matching private key are an advanced alternative. Use a certificate covering the client hostname.
 5. Save, then start the runner. The HTTPS listener starts with the runner. Use **Check connection** to verify its local operation.
-6. Copy the API key and export the **public CA certificate** from the app. Transfer them privately to the intended client. The public CA is for trust; the API key is a secret. Never transfer server or CA private keys.
+6. In **Settings → API credentials and TLS trust**, copy the API key and export the **public CA certificate**. Transfer them privately to the intended client. The public CA is for trust; the API key is a secret. Never transfer server or CA private keys.
 7. On the client, complete the certificate instructions shown in **Connections**, then copy its client-specific fields or generated configuration. Select an exposed API profile and send a short message.
 
 Changing the advertised hostname issues a new server certificate under the same managed CA, so clients can keep the same trusted CA. Managed server certificates last a year and renew at gateway startup when fewer than 30 days remain; restart a continuously running listener periodically. The managed CA lasts ten years. Custom certificate renewal belongs to the user. Replacing custom files at the same paths requires a runner restart. Status shows the identity currently being served.
+
+For a custom certificate issued by a private CA, include the public issuer
+certificates in the configured PEM chain so the server can validate its own
+listener. A private-CA leaf without its issuer can work for clients that already
+trust that CA, but the server check cannot establish that chain. A self-signed
+certificate is checked against the exact public identity loaded by the listener.
+These server checks do not install trust on client computers.
 
 ## Client trust
 

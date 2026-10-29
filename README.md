@@ -24,7 +24,7 @@ manual model-loading action in the interface.
 - Field-by-field connection steps and multi-profile exports for coding clients.
 - Secure off-device inference over authenticated HTTPS, with managed or custom certificates.
 - Local endpoint health checks for listener, authentication, TLS and upstream readiness.
-- Independent desktop login startup and Linux systemd startup before graphical login.
+- Desktop login startup and optional native startup before login on all three platforms.
 
 Model weights and compiled application/runtime binaries are **not committed**.
 The same Rust core and React interface build natively on the three supported platforms.

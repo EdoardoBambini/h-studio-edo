@@ -20,9 +20,10 @@ Each session can enable:
 - **Edit files:** write or replace exact text, with approval of each change.
 - **Terminal:** execute an explicitly approved command with a bounded timeout and
   captured output. Cancellation also terminates command descendants.
-- **Internet:** fetch public HTTPS pages and search Wikipedia. Each outbound URL
-  or query is shown for approval. General web search uses an optional user-supplied
-  SearXNG HTTPS server with JSON search enabled.
+- **Internet:** search the web, fetch public HTTPS pages and search Wikipedia.
+  Each outbound URL or query is shown for approval. General search uses Exa's
+  anonymous hosted MCP endpoint, or an optional user-supplied SearXNG HTTPS server
+  with JSON search enabled.
 - **Skills:** advertise a small index and load a relevant skill's body only when
   the model calls `load_skill`.
 
@@ -76,10 +77,19 @@ no fabricated automatic budget.
 
 ## Internet and trust
 
-Page reading and Wikipedia need no API key. Wikipedia is a knowledge search,
-not a claim of general web coverage. For wider web search, enter a SearXNG server
-in Tools; many public instances disable JSON requests. The app reports provider
-failures rather than fabricating search results. See the
+Web search works without an account or API key using the
+[official Exa MCP service](https://exa.ai/mcp). Anonymous requests have public
+rate limits; the app reports quota and provider failures instead of fabricating
+results. The query is sent to Exa only after approval. This uses a hosted search
+provider, while inference stays on your runner. It receives the shown query and
+your public IP, not the full conversation. Review queries for private information;
+the app does not automatically attach project files. Search highlights
+keep returned context small; page reading is a separate approved operation.
+
+To use your own search provider, enter a SearXNG HTTPS address in Tools; many
+public instances disable JSON requests. Clear the address to return to Exa.
+Wikipedia remains a separate knowledge search, not a claim of general web
+coverage. Page reading and Wikipedia also need no API key. See the
 [SearXNG Search API](https://docs.searxng.org/dev/search_api.html) and
 [MediaWiki Search API](https://www.mediawiki.org/wiki/API:Search/en).
 

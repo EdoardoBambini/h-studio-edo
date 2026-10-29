@@ -1,10 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
   connectionConfig,
+  connectionHealthPassed,
   secureRemoteEndpoint,
   sshTunnelCommand,
 } from "./connections";
-import type { ModelProfile, ScannedModel } from "./types";
+import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
 const profile = (
   apiAlias: string,
   contextSize: number | null = null
@@ -144,7 +145,7 @@ describe("multi-model harness exports", () => {
     const command = x.curlFor("coder", "powershell", true);
     expect(command).toContain(" | curl.exe '");
     expect(command).toContain("$env:LLAMA_DECK_API_KEY");
-    expect(command).toContain("--cacert 'llama-deck-ca.pem'");
+    expect(command).toContain("--cacert 'llama-deck-ca.crt'");
     expect(command).toContain("--data-binary '@-'");
     expect(command).not.toContain("--data-raw");
     expect(x.curlFor("coder", "posix", true)).toContain("$LLAMA_DECK_API_KEY");
@@ -300,5 +301,44 @@ describe("GGUF-backed harness capabilities", () => {
       true
     );
     expect(pi.compat.supportsReasoningEffort).toBe(false);
+  });
+});
+
+describe("server connection check feedback", () => {
+  const healthy: RemoteHealthCheck = {
+    checkedAt: "2026-10-29T10:00:00Z",
+    transport: "https",
+    listenerReady: true,
+    tlsTrusted: true,
+    authenticationValid: true,
+    upstreamReady: true,
+    advertisedHostMatches: true,
+    externalReachability: "not-tested",
+    error: null,
+  };
+  it("requires every actual server check and never treats unknown TLS identity as success", () => {
+    expect(connectionHealthPassed(healthy)).toBe(true);
+    for (const key of [
+      "listenerReady",
+      "tlsTrusted",
+      "authenticationValid",
+      "upstreamReady",
+      "advertisedHostMatches",
+    ] as const) {
+      expect(connectionHealthPassed({ ...healthy, [key]: false })).toBe(false);
+    }
+    expect(connectionHealthPassed({ ...healthy, tlsTrusted: null })).toBe(
+      false
+    );
+    expect(
+      connectionHealthPassed({ ...healthy, advertisedHostMatches: null })
+    ).toBe(false);
+    expect(connectionHealthPassed({ ...healthy, error: "Probe failed" })).toBe(
+      false
+    );
+    expect(connectionHealthPassed({ ...healthy, transport: "lan" })).toBe(
+      false
+    );
+    expect(connectionHealthPassed(undefined)).toBe(false);
   });
 });

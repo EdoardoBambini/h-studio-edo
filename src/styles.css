@@ -2673,3 +2673,5 @@ html:has(.settings-save-bar) {
   font-size: 10px;
   line-height: 1.7;
 }
+
+#remote-access { scroll-margin-top: 92px; }
