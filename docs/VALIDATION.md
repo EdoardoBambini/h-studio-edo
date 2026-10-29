@@ -818,3 +818,13 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   isolated Linux: 163 pass / 9 ignored; all-target Clippy passes on both. The shared
   GPU module and its Windows constructors cross-compile successfully; Windows
   sensor hardware was not tested.
+
+## Chat streaming motion and tooltips
+
+- Production build and 130 frontend tests pass, including appended-text identity,
+  bounded streaming spans, Markdown safety/copy text and empty tooltip guards.
+- Browser checks at 980/1440 px verify append-only fades, collapsed/expanded
+  reasoning titles, shared heading/chevron shine, reduced motion, completion,
+  one disabled Add project tooltip and no enabled Delete chat tooltip. No
+  horizontal overflow or browser errors; the chat screenshot was inspected.
+- No native runtime or service changes.

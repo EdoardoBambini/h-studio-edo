@@ -362,6 +362,7 @@ export function ControlHint({
   reason: string;
   children: ReactNode;
 }) {
+  if (!reason.trim()) return <>{children}</>;
   return (
     <Tooltip content={reason} focusable className="control-hint">
       {children}

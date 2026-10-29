@@ -2,6 +2,9 @@
   min-width: 0;
   white-space: normal;
 }
+.stream-text-fade { animation: stream-text-appear 260ms ease-out both; }
+@keyframes stream-text-appear { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .stream-text-fade { animation: none; } }
 .chat-markdown > :first-child {
   margin-top: 0;
 }

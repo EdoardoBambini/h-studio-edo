@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AgentMessage, AgentSession, AgentToolCall } from "./lib/agent";
 import { agentIsWorking, humanTool } from "./lib/agent";
 import {
@@ -24,6 +24,9 @@ export function ChatTranscript({
   children?: ReactNode;
 }) {
   const turns = groupChatTurns(session.messages);
+  const baseline = useRef({id: session.id, messages: new Map(session.messages.map(message => [message.id, {content: !!message.content, reasoning: !!message.reasoning}]))});
+  if (baseline.current.id !== session.id)
+    baseline.current = {id: session.id, messages: new Map(session.messages.map(message => [message.id, {content: !!message.content, reasoning: !!message.reasoning}]))};
   return (
     <>
       {turns.map((turn, index) => {
@@ -38,6 +41,7 @@ export function ChatTranscript({
             status={status}
             workingLabel={workingLabel}
             onCopy={onCopy}
+            baseline={baseline.current.messages}
           >
             {latest ? children : null}
           </Turn>
@@ -52,14 +56,17 @@ function Turn({
   workingLabel,
   onCopy,
   children,
+  baseline,
 }: {
   turn: ChatTurn;
   status: string;
   workingLabel: string;
   onCopy: (text: string) => void;
   children?: ReactNode;
+  baseline: ReadonlyMap<string, {content: boolean; reasoning: boolean}>;
 }) {
   const active = agentIsWorking(status);
+  const liveMessage = active ? [...turn.messages].reverse().find(message => message.role === "assistant") : undefined;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!active || !turn.user?.turnStartedAtMs) return;
@@ -109,6 +116,7 @@ function Turn({
       {(active || hasWork || elapsed != null) && (
         <Disclosure
           className="agent-turn-work"
+          shimmer={status === "running"}
           open={active || (status !== "idle" && status !== "cancelled")}
           summary={
             <>
@@ -152,16 +160,17 @@ function Turn({
                       className="agent-reasoning agent-work-detail"
                       summary={
                         <span className="agent-reasoning-summary">
-                          {reasoningSummary(message.reasoning)}
+                          <span className="agent-reasoning-preview">{reasoningSummary(message.reasoning)}</span>
+                          <span className="agent-reasoning-title">Reasoning</span>
                         </span>
                       }
                     >
-                      <ChatMarkdown text={message.reasoning} onCopy={onCopy} />
+                      <ChatMarkdown text={message.reasoning} onCopy={onCopy} streaming={message === liveMessage} animateInitial={!baseline.get(message.id)?.reasoning} />
                     </Disclosure>
                   )}
                   {message !== final && message.content && (
                     <article className="agent-message assistant agent-commentary">
-                      <ChatMarkdown text={message.content} onCopy={onCopy} />
+                      <ChatMarkdown text={message.content} onCopy={onCopy} streaming={message === liveMessage} animateInitial={!baseline.get(message.id)?.content} />
                     </article>
                   )}
                   {message.toolCalls?.map((call) => (

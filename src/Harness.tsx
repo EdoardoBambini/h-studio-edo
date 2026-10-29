@@ -30,7 +30,6 @@ import {
   Notice,
   Select,
   Switch,
-  Tooltip,
   number,
 } from "./ui";
 import { ChatModelPicker } from "./ChatModelPicker";
@@ -734,31 +733,21 @@ export function Harness({
                             </Notice>
                           )}
                         <div className="agent-composer-model-row">
-                          <Tooltip
-                            content={
-                              session.projectDirectory ||
-                              "Choose a project folder."
-                            }
+                          <Button
+                            small
+                            icon="folder"
+                            title={session.projectDirectory || "Choose a project folder."}
+                            disabled={busy || isWorking || !native}
+                            disabledReason={isWorking ? "Stop this turn before changing project." : !native ? "Open the desktop app to choose a project." : "Wait for the current action."}
+                            onClick={() => {
+                              setProject(session.projectDirectory);
+                              setProjectOpen(true);
+                            }}
                           >
-                            <span>
-                              <Button
-                                small
-                                icon="folder"
-                                disabled={busy || isWorking || !native}
-                                disabledReason="Stop this turn before changing project."
-                                onClick={() => {
-                                  setProject(session.projectDirectory);
-                                  setProjectOpen(true);
-                                }}
-                              >
-                                <span className="agent-project-label">
-                                  {session.projectDirectory
-                                    ? sessionLabel(session)
-                                    : "Add project"}
-                                </span>
-                              </Button>
+                            <span className="agent-project-label">
+                              {session.projectDirectory ? sessionLabel(session) : "Add project"}
                             </span>
-                          </Tooltip>
+                          </Button>
                           <Button
                             small
                             icon="settings"

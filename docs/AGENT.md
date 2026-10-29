@@ -263,3 +263,9 @@ A protective memory stop emits an error toast while any page is open. Its
 persistent reason is shown only on Home, so the chat keeps its full conversation
 area. Dedicated VRAM and system RAM are protected separately; detected unified
 memory uses one physical pool without a second VRAM total.
+
+Streaming Markdown fades only newly appended text; settled text remains unchanged.
+Reasoning disclosures show a one-line content preview when collapsed and Reasoning
+when expanded. The active work heading and its chevron share a moving shine; both
+animations respect reduced motion. Empty tooltip content produces no tooltip or
+focus wrapper; disabled controls use a single explanation.

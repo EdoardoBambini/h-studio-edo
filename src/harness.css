@@ -1093,6 +1093,9 @@
 .agent-work-detail > .disclosure-trigger > .disclosure-label { flex: 0 1 auto; }
 
 .agent-reasoning-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-reasoning-title { display: none; }
+.agent-reasoning[data-expanded="true"] > .disclosure-trigger .agent-reasoning-preview { display: none; }
+.agent-reasoning[data-expanded="true"] > .disclosure-trigger .agent-reasoning-title { display: inline; }
 .agent-turn .agent-reasoning > .disclosure-trigger > .disclosure-label { flex: 0 1 auto; min-width: 0; }
 /* The same divider anchors the work log and final answer in both states. */
 .agent-turn-work > .disclosure-trigger { border-bottom: 1px solid var(--line); border-radius: 0; }

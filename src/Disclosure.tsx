@@ -10,6 +10,7 @@ export function Disclosure({
   defaultOpen = false,
   open,
   onOpenChange,
+  shimmer = false,
 }: {
   summary: ReactNode;
   children: ReactNode;
@@ -18,6 +19,7 @@ export function Disclosure({
   // Like the native details `open` attribute, changes also update local state.
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  shimmer?: boolean;
 }) {
   const [expanded, setExpanded] = useState(open ?? defaultOpen);
   const id = useId();
@@ -45,8 +47,13 @@ export function Disclosure({
           onOpenChange?.(next);
         }}
       >
-        <span className="disclosure-label">{summary}</span>
-        <Icon name="chevron" className="disclosure-chevron" />
+        {shimmer ? <span className="disclosure-shine">
+          <span className="disclosure-label">{summary}</span>
+          <Icon name="chevron" className="disclosure-chevron" />
+        </span> : <>
+          <span className="disclosure-label">{summary}</span>
+          <Icon name="chevron" className="disclosure-chevron" />
+        </>}
       </button>
       <div
         id={contentId}

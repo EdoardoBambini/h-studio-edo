@@ -34,6 +34,7 @@ export function Tooltip({
   };
   const show = () => {
     cancelDelay();
+    if (!content.trim()) return;
     delay.current = setTimeout(() => setOpen(true), 300);
   };
   const hide = () => {
@@ -66,6 +67,7 @@ export function Tooltip({
               .join(" ") || undefined,
         })
       : children;
+  if (!content.trim()) return <>{children}</>;
   return (
     <>
       <span

@@ -93,3 +93,21 @@ describe("syntax colors", () => {
     expect(html).toContain("language-typescript");
   });
 });
+
+describe("streamed Markdown rendering", () => {
+  it("preserves literal text and safe syntax rendering inside fade leaves", () => {
+    const html = renderToStaticMarkup(createElement(ChatMarkdown, {
+      text: "A **bold** answer.\n\n```ts\nconst count = 42;\n```\n\n<script>unsafe()</script>",
+      streaming: true, animateInitial: true, onCopy: () => {},
+    }));
+    expect(html).toContain("stream-text-fade");
+    expect(html).toContain("hljs-keyword");
+    expect(html).toContain('aria-label="Copy code"');
+    expect(html.replace(/<[^>]*>/g, "")).toContain("const count = 42;");
+    expect(html).not.toContain("<script>");
+  });
+  it("does not animate existing history when an active chat is opened", () => {
+    const html = renderToStaticMarkup(createElement(ChatMarkdown, {text:"Already here", streaming:true, onCopy:()=>{}}));
+    expect(html).not.toContain("stream-text-fade");
+  });
+});

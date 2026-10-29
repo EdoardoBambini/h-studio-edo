@@ -58,8 +58,26 @@
   transform: rotate(0deg);
   transition: transform 240ms var(--ease-out), color 180ms var(--ease-out);
 }
-.disclosure[data-expanded="true"] > .disclosure-trigger > .disclosure-chevron {
+.disclosure[data-expanded="true"] > .disclosure-trigger .disclosure-chevron {
   transform: rotate(90deg);
+}
+.disclosure-shine {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  color: #e5e5e5;
+  -webkit-mask-image: linear-gradient(110deg, #0009 35%, #000 50%, #0009 65%);
+  mask-image: linear-gradient(110deg, #0009 35%, #000 50%, #0009 65%);
+  -webkit-mask-size: 250% 100%;
+  mask-size: 250% 100%;
+  animation: disclosure-shine 2.8s linear infinite;
+}
+.disclosure-shine .disclosure-chevron { color: inherit; }
+@keyframes disclosure-shine {
+  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
+  to { -webkit-mask-position: 0% 0; mask-position: 0% 0; }
 }
 .disclosure-region {
   display: grid;
@@ -98,6 +116,7 @@
   margin-top: 10px;
 }
 @media (prefers-reduced-motion: reduce) {
+  .disclosure-shine { animation: none; -webkit-mask-image: none; mask-image: none; color: inherit; }
   .disclosure-trigger,
   .disclosure-chevron,
   .disclosure-region,
