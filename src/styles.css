@@ -460,6 +460,8 @@ body,
   margin-bottom: 22px;
 }
 .stat-card {
+  display: flex;
+  flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -512,13 +514,24 @@ body,
   align-items: center;
   gap: 6px;
 }
+.stat-foot.with-progress {
+  margin-top: auto;
+  padding-top: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+}
+.stat-description {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .stat-foot .mini-bar {
   height: 3px;
-  flex: 1;
+  width: 100%;
+  flex: none;
   background: #383838;
   border-radius: 99px;
   overflow: hidden;
-  margin-right: 5px;
 }
 .mini-bar i {
   display: block;

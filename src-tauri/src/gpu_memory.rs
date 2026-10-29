@@ -104,11 +104,7 @@ mod platform {
             } else {
                 (None, None, None)
             };
-            let name = fs::read_to_string(device.join("product_name"))
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .map(|v| v.trim().into())
-                .unwrap_or(card);
+            let name = crate::gpu_name::resolve(&device);
             let (temperature, power) = hwmon_sensors(&device);
             result.push(GpuMemorySnapshot {
                 id: device.to_string_lossy().into_owned(),

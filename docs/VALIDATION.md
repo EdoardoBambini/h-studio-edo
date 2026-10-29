@@ -848,3 +848,17 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   unsupported readings remain a dash rather than implying elevation helps.
 - Sampling uses macOS powermetrics' GPU power estimate. See the system
   powermetrics manual/help and [Fleet's root-required SoC power sampler](https://fleetdm.com/tables/macos_soc_power).
+
+## Home hardware names, 30 October 2026
+
+- CPU/GPU descriptions sit above their full-width utilization bars with a 9 px
+  gap and wrap inside the card. Browser checks at 980/1440 px verify spacing,
+  long GPU labels, no overflow and no browser errors; screenshot inspected.
+- Linux names prefer driver product_name, then the exact device's udev PCI model
+  (including board identity), then the local pci.ids database. Missing names
+  use actual PCI IDs rather than a misleading DRM card index.
+- The new standalone resolver compiled and identified a GPU and its board
+  in an isolated Linux test. No services, settings or source files changed.
+- Three native naming tests cover lookup precedence, PCI vendor/device parsing,
+  exclusion of subsystem/class entries and honest unknown-device fallback.
+  Production build, 130 frontend tests and macOS Clippy pass.

@@ -208,13 +208,13 @@ export function StatCard({
         {value}
         <span>{unit}</span>
       </div>
-      <div className="stat-foot">
+      <div className={`stat-foot${progress != null ? " with-progress" : ""}`}>
+        <span className="stat-description">{foot}</span>
         {progress !== undefined && progress !== null && (
           <div className="mini-bar">
             <i style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
           </div>
         )}
-        {foot}
       </div>
     </section>
   );

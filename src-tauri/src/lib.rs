@@ -4,6 +4,8 @@ mod agent_providers;
 mod downloads;
 mod gguf;
 mod gpu_memory;
+#[cfg(any(target_os = "linux", test))]
+mod gpu_name;
 mod library;
 mod monitor;
 mod power_access;
