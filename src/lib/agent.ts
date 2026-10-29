@@ -19,6 +19,9 @@ export interface AgentToolCall {
   arguments: string;
 }
 export interface AgentMessage {
+  turnStartedAtMs?: number;
+  turnDurationMs?: number;
+  turnStatus?: string;
   id: string;
   role: string;
   content: string;

@@ -213,3 +213,22 @@ images become explicit links instead of automatic network loads.
 
 The protocol follows the bundled llama.cpp server's
 [chat-completion and tool-calling API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
+
+## Conversation work log
+
+Each user turn groups assistant commentary, reasoning and tool operations into a
+compact work log. A tool call and its matching result share one expandable row;
+its summary shows the command, path or query. Reasoning and detailed tool output
+remain available through disclosures. Approval controls stay outside the
+collapsible log so they cannot disappear when the log is closed.
+
+While a turn is active, its log opens and shows `Working for …`. On successful
+completion it changes to `Worked for …` and closes; the final assistant answer
+stays visible below a subtle divider. Cancelled, failed and interrupted turns
+have distinct labels and do not promote partial text to a final answer.
+
+Turn start, elapsed duration and outcome are stored in the transcript. Elapsed
+time includes tool execution and approval waits. These fields never enter model
+requests or token counts. Old transcripts without timing data remain readable;
+the app does not invent their duration. A crashed turn is marked interrupted,
+without assuming when it stopped or replaying its tools.

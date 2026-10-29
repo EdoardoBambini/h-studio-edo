@@ -107,6 +107,12 @@ pub struct AgentMessage {
     pub id: String,
     pub role: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_started_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_status: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,11 +128,27 @@ impl AgentMessage {
             id: Uuid::new_v4().to_string(),
             role: role.into(),
             content,
+            turn_started_at_ms: None,
+            turn_duration_ms: None,
+            turn_status: None,
             reasoning: String::new(),
             tool_name: None,
             tool_call_id: None,
             tool_calls: vec![],
         }
+    }
+    fn start_turn(content: String) -> Self {
+        let mut user = Self::text("user", content);
+        user.turn_started_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| elapsed.as_millis().try_into().ok());
+        user.turn_status = Some("running".into());
+        user
+    }
+    fn finish_turn(&mut self, elapsed: Duration, status: &str) {
+        self.turn_duration_ms = Some(elapsed.as_millis().try_into().unwrap_or(u64::MAX));
+        self.turn_status = Some(status.to_owned());
     }
     fn wire(&self) -> Value {
         let mut value = json!({"role": self.role, "content": self.content});
@@ -340,8 +362,14 @@ impl AgentManager {
             {
                 continue;
             }
-            if session.status != "idle" {
+            if matches!(
+                session.status.as_str(),
+                "running" | "approval" | "awaiting_approval"
+            ) {
                 session.status = "interrupted".into();
+                if let Some(user) = session.messages.iter_mut().rev().find(|m| m.role == "user") {
+                    user.turn_status = Some("interrupted".into());
+                }
                 session.last_error = Some("The app closed during this turn. Send a message to continue; no commands are replayed automatically.".into());
             }
             // A crash can leave a tool call without its matching result. Do not
@@ -802,11 +830,12 @@ impl AgentManager {
         validate_config(&session.config)?;
         let run_id = Uuid::new_v4().to_string();
         let (cancel, receiver) = watch::channel(false);
+        let started = std::time::Instant::now();
         self.update(&id, |s| {
             if s.messages.is_empty() && s.title == "New session" {
                 s.title = text.chars().take(64).collect();
             }
-            s.messages.push(AgentMessage::text("user", text));
+            s.messages.push(AgentMessage::start_turn(text));
             s.status = "running".into();
             s.last_error = None;
         })?;
@@ -829,6 +858,9 @@ impl AgentManager {
                 close_unresolved_tools(&mut s.messages, if cancelled { "Cancelled. The operation may have started; inspect its state before retrying." } else { "No confirmed result was received. Inspect state before retrying." });
                 s.status = if cancelled { "cancelled" } else if error.is_some() { "error" } else { "idle" }.into();
                 s.last_error = error.clone();
+                if let Some(user) = s.messages.iter_mut().rev().find(|m| m.role == "user") {
+                    user.finish_turn(started.elapsed(), &s.status);
+                }
             });
             if let Ok(mut runs) = this.active.lock() {
                 runs.remove(&id);
@@ -4396,6 +4428,50 @@ mod tests {
             token_estimate(&json!({"tools":tool_schemas(&full.config,true)}).to_string())
         );
     }
+    #[test]
+    fn turn_timing_and_outcomes_persist_without_entering_model_requests() {
+        let data = Temp::new();
+        let manager = AgentManager::new(&data.0).unwrap();
+        let chat = manager.create(String::new(), "test".into()).unwrap();
+        let mut user = AgentMessage::start_turn("Check the handler".into());
+        assert!(user.turn_started_at_ms.is_some());
+        assert_eq!(user.turn_status.as_deref(), Some("running"));
+        user.finish_turn(Duration::from_millis(1632345), "idle");
+        assert_eq!(
+            user.wire(),
+            json!({"role":"user","content":"Check the handler"})
+        );
+        manager.update(&chat.id, |s| s.messages.push(user)).unwrap();
+        drop(manager);
+        let manager = AgentManager::new(&data.0).unwrap();
+        let restored = manager.get(&chat.id).unwrap();
+        assert_eq!(restored.messages[0].turn_duration_ms, Some(1632345));
+        assert_eq!(restored.messages[0].turn_status.as_deref(), Some("idle"));
+        for status in ["cancelled", "error"] {
+            manager
+                .update(&chat.id, |s| {
+                    s.status = status.into();
+                    s.messages[0].finish_turn(Duration::from_secs(2), status);
+                })
+                .unwrap();
+            let restored = AgentManager::new(&data.0).unwrap().get(&chat.id).unwrap();
+            assert_eq!(restored.status, status);
+            assert_eq!(restored.messages[0].turn_status.as_deref(), Some(status));
+        }
+        manager
+            .update(&chat.id, |s| {
+                s.status = "running".into();
+                s.messages
+                    .push(AgentMessage::start_turn("Interrupted turn".into()));
+            })
+            .unwrap();
+        let restored = AgentManager::new(&data.0).unwrap().get(&chat.id).unwrap();
+        assert_eq!(restored.status, "interrupted");
+        let last = restored.messages.last().unwrap();
+        assert_eq!(last.turn_status.as_deref(), Some("interrupted"));
+        assert_eq!(last.turn_duration_ms, None);
+    }
+
     #[test]
     fn chat_system_prompt_is_persisted_scoped_estimated_and_resettable() {
         let data = Temp::new();

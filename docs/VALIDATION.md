@@ -621,3 +621,21 @@ Model deletion regressions cover stale fingerprints, rollback on settings-save f
 - Production build, 100 frontend tests, empty-state/prompt/picker checks and the
   existing chat integration suite pass at 980/1440 px. The latter covers external
   models, stopped-runner chat, per-chat selections, Markdown and deletion.
+
+## Compact conversation turns, 29 October 2026
+
+- Work flows combine commentary, expandable Markdown reasoning and one row per
+  tool call/result. Summaries show commands/paths/queries. Nonzero shell exit
+  codes and tool errors are shown as failures rather than successful actions.
+- Native turn timing/outcome metadata persists across reopening and is excluded
+  from the model wire format. Recovery preserves cancelled/error outcomes and
+  marks unfinished turns interrupted without fabricating completion durations.
+- Browser checks at 980/1440 px cover live timing, tool details, reasoning,
+  successful transition to a closed `Worked for …`, final answer visibility,
+  reopening the work log, and absence of duplicated tool rows. Screenshots were
+  inspected in active, completed and expanded states. Existing chat/provider
+  regression checks also pass, including triple-click selection and Markdown.
+- Production build, 106 frontend tests, 149 native tests (8 explicitly ignored)
+  and native Clippy pass. Tests cover grouping, final-message detection, partial
+  errors/cancellation, permanently visible approvals, duration persistence and
+  exclusion of timing fields from inference requests.

@@ -8,7 +8,6 @@ import type {
   AgentConfig,
   AgentEstimate,
   AgentEvent,
-  AgentMessage,
   AgentSession,
   AgentSkill,
 } from "./lib/agent";
@@ -37,7 +36,7 @@ import {
 import { ChatModelPicker } from "./ChatModelPicker";
 import { ContextUsage } from "./ContextUsage";
 import { Disclosure } from "./Disclosure";
-import { ChatMarkdown, containMessageSelection } from "./ChatMarkdown";
+import { ChatTranscript } from "./ChatTranscript";
 import { AgentModelDialog } from "./AgentModelDialog";
 import { RunnerControls } from "./RunnerControls";
 import { ChatSessionMenu } from "./ChatSessionMenu";
@@ -659,73 +658,63 @@ export function Harness({
                             <pre>{session.contextSummary}</pre>
                           </Disclosure>
                         )}
-                        {session.messages.map((item, index) => (
-                          <Message
-                            key={item.id}
-                            message={item}
-                            streaming={
-                              isWorking &&
-                              index === session.messages.length - 1 &&
-                              item.role === "assistant"
-                            }
-                            onCopy={copyMessage}
-                          />
-                        ))}
-                        {isWorking && !approval && (
-                          <div className="agent-working">
-                            <i className="agent-pulse" />
-                            {workingLabel}…
-                          </div>
-                        )}
-                        {approval && (
-                          <section
-                            className="agent-approval"
-                            aria-label="Tool approval required"
-                          >
-                            <div className="agent-approval-heading">
-                              <Icon name="shield" />
-                              <strong>{humanTool(approval.toolName)}</strong>
-                              <Badge tone="warning">Approval required</Badge>
-                            </div>
-                            {approval.explanation && <p>{approval.explanation}</p>}
-                            <ApprovalContent approval={approval} />
-                            <div className="agent-approval-actions">
-                              <Button
-                                disabled={busy}
-                                onClick={() =>
-                                  void operation(async () => {
-                                    await api.agentApprove(
-                                      session.id,
-                                      approval.id,
-                                      false
-                                    );
-                                    setApproval(null);
-                                    await refreshSession(session.id, false);
-                                  })
-                                }
-                              >
-                                Deny
-                              </Button>
-                              <Button
-                                variant="primary"
-                                disabled={busy}
-                                onClick={() =>
-                                  void operation(async () => {
-                                    await api.agentApprove(
-                                      session.id,
-                                      approval.id,
-                                      true
-                                    );
-                                    setApproval(null);
-                                    await refreshSession(session.id, false);
-                                  })
-                                }
-                              >
-                                Allow once
-                              </Button>
-                            </div>
-                          </section>
-                        )}
+                        <ChatTranscript
+                          session={session}
+                          workingLabel={workingLabel}
+                          onCopy={copyMessage}
+                        >
+                          {approval && (
+                            <section
+                              className="agent-approval"
+                              aria-label="Tool approval required"
+                            >
+                              <div className="agent-approval-heading">
+                                <Icon name="shield" />
+                                <strong>{humanTool(approval.toolName)}</strong>
+                                <Badge tone="warning">Approval required</Badge>
+                              </div>
+                              {approval.explanation && (
+                                <p>{approval.explanation}</p>
+                              )}
+                              <ApprovalContent approval={approval} />
+                              <div className="agent-approval-actions">
+                                <Button
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void operation(async () => {
+                                      await api.agentApprove(
+                                        session.id,
+                                        approval.id,
+                                        false
+                                      );
+                                      setApproval(null);
+                                      await refreshSession(session.id, false);
+                                    })
+                                  }
+                                >
+                                  Deny
+                                </Button>
+                                <Button
+                                  variant="primary"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void operation(async () => {
+                                      await api.agentApprove(
+                                        session.id,
+                                        approval.id,
+                                        true
+                                      );
+                                      setApproval(null);
+                                      await refreshSession(session.id, false);
+                                    })
+                                  }
+                                >
+                                  Allow once
+                                </Button>
+                              </div>
+                            </section>
+                          )}
+                        </ChatTranscript>
                         {turnNotice && (
                           <Notice tone="warning">{turnNotice}</Notice>
                         )}
@@ -1608,72 +1597,6 @@ export function ApprovalContent({ approval }: { approval: AgentApproval }) {
   if (typeof args.url === "string") return <pre>{args.url}</pre>;
   if (typeof args.query === "string") return <pre>{args.query}</pre>;
   return <pre>{approvalPreview(approval)}</pre>;
-}
-
-function Message({
-  message,
-  streaming,
-  onCopy,
-}: {
-  message: AgentMessage;
-  streaming?: boolean;
-  onCopy: (text: string) => void;
-}) {
-  if (message.role === "tool")
-    return (
-      <Disclosure
-        className="agent-tool-result"
-        summary={
-          <>
-            <Icon name="terminal" />
-            <span>{humanTool(message.toolName || "Tool result")}</span>
-          </>
-        }
-      >
-        <pre>{message.content}</pre>
-      </Disclosure>
-    );
-  return (
-    <article
-      className={`agent-message ${message.role}`}
-      onMouseDown={containMessageSelection}
-    >
-      {message.reasoning && (
-        <Disclosure
-          className="agent-reasoning"
-          summary="Reasoning"
-          open={streaming && !message.content}
-        >
-          <ChatMarkdown text={message.reasoning} onCopy={onCopy} />
-        </Disclosure>
-      )}
-      {message.content && (
-        <ChatMarkdown text={message.content} onCopy={onCopy} />
-      )}
-      {message.toolCalls?.map((tool) => (
-        <div className="agent-tool-call" key={tool.id}>
-          <Icon name="bolt" />
-          <span>{humanTool(tool.name)}</span>
-          <Disclosure summary="Arguments">
-            <pre>{tool.arguments}</pre>
-          </Disclosure>
-        </div>
-      ))}
-      {!streaming && message.content && (
-        <div className="agent-message-actions">
-          <Button
-            small
-            icon="copy"
-            ariaLabel={
-              message.role === "user" ? "Copy your message" : "Copy response"
-            }
-            title="Copy message"
-            onClick={() => onCopy(message.content)}
-          />
-        </div>
-      )}
-    </article>
-  );
 }
 
 function ChatWelcome() {
