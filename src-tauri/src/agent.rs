@@ -1541,7 +1541,7 @@ impl AgentManager {
         } else if tool == "fetch_url" {
             "This requests the shown URL from an external website. Review it for private information before allowing.".into()
         } else {
-            "This changes a file outside the selected project, or there is no selected project. Review the resolved path and content before allowing.".into()
+            String::new()
         };
         let approval = AgentApproval {
             id: approval_id.clone(),

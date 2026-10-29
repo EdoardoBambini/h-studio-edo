@@ -687,7 +687,7 @@ export function Harness({
                               <strong>{humanTool(approval.toolName)}</strong>
                               <Badge tone="warning">Approval required</Badge>
                             </div>
-                            <p>{approval.explanation}</p>
+                            {approval.explanation && <p>{approval.explanation}</p>}
                             <ApprovalContent approval={approval} />
                             <div className="agent-approval-actions">
                               <Button
