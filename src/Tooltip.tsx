@@ -28,7 +28,6 @@ export function Tooltip({
   const floating = useRef<HTMLDivElement>(null);
   const delay = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [open, setOpen] = useState(false);
-  const focused = useRef(false);
   const position = useOverlayPosition(anchor, floating, open, side);
   const cancelDelay = () => {
     clearTimeout(delay.current);
@@ -39,9 +38,11 @@ export function Tooltip({
   };
   const hide = () => {
     cancelDelay();
-    delay.current = setTimeout(() => {
-      if (!focused.current) setOpen(false);
-    }, 100);
+    delay.current = setTimeout(() => setOpen(false), 100);
+  };
+  const dismiss = () => {
+    cancelDelay();
+    setOpen(false);
   };
   useEffect(() => () => clearTimeout(delay.current), []);
   useEffect(() => {
@@ -71,23 +72,13 @@ export function Tooltip({
         ref={anchor}
         className={`tooltip-trigger ${className}`}
         tabIndex={focusable ? 0 : undefined}
+        aria-description={focusable ? content : undefined}
         aria-describedby={focusable && open ? id : undefined}
         onPointerEnter={show}
         onPointerLeave={hide}
-        onFocusCapture={() => {
-          focused.current = true;
-          cancelDelay();
-          setOpen(true);
-        }}
-        onBlurCapture={(event) => {
-          if (
-            !event.currentTarget.contains(event.relatedTarget as Node | null)
-          ) {
-            focused.current = false;
-            cancelDelay();
-            setOpen(false);
-          }
-        }}
+        onPointerDownCapture={dismiss}
+        onPointerCancel={dismiss}
+        onClickCapture={dismiss}
       >
         {described}
       </span>
