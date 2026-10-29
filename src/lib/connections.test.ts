@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   connectionConfig,
+  lanEndpoint,
   connectionHealthPassed,
   secureRemoteEndpoint,
   sshTunnelCommand,
@@ -87,7 +88,7 @@ describe("multi-model harness exports", () => {
       "Authorization: Bearer $LLAMA_DECK_API_KEY"
     );
   });
-  it("refuses plaintext remote URLs and legacy LAN mode", () => {
+  it("refuses plaintext internet URLs and supports explicit private LAN mode", () => {
     expect(() =>
       connectionConfig(
         8082,
@@ -97,9 +98,15 @@ describe("multi-model harness exports", () => {
         "http://192.168.1.42:8083/v1"
       )
     ).toThrow("HTTPS");
-    expect(() =>
-      connectionConfig(8082, [profile("coder")], 32768, "lan" as never)
-    ).toThrow("Unencrypted");
+    expect(
+      connectionConfig(
+        8082,
+        [profile("coder")],
+        32768,
+        "lan",
+        "http://192.168.1.42:8083/v1"
+      ).api
+    ).toBe("http://192.168.1.42:8083/v1");
     for (const value of [
       "https://key@host.test/v1",
       "https://host.test/api/v1",
@@ -441,5 +448,36 @@ describe("server connection check feedback", () => {
       false
     );
     expect(connectionHealthPassed(undefined)).toBe(false);
+  });
+});
+
+describe("LAN HTTP", () => {
+  it("accepts private IPv4 endpoints and rejects internet URLs", () => {
+    expect(lanEndpoint("http://192.168.1.42:8083")).toBe(
+      "http://192.168.1.42:8083/v1"
+    );
+    for (const url of [
+      "http://8.8.8.8:8083",
+      "http://public.example:8083",
+      "http://100.80.0.1:8083",
+      "http://key@192.168.1.42:8083",
+      "http://192.168.1.42:8083/admin",
+      "https://192.168.1.42:8443",
+    ])
+      expect(() => lanEndpoint(url)).toThrow();
+  });
+  it("exports authentication without certificate flags for LAN", () => {
+    const config = connectionConfig(
+      8082,
+      [profile("coder")],
+      32768,
+      "lan",
+      "http://192.168.1.42:8083/v1"
+    );
+    expect(config.opencode).toContain("LLAMA_DECK_API_KEY");
+    expect(config.curlFor("coder", "posix", true)).toContain(
+      "Authorization: Bearer"
+    );
+    expect(config.curlFor("coder", "posix", true)).not.toContain("--cacert");
   });
 });

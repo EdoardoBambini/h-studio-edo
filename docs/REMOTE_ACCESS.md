@@ -3,21 +3,21 @@
 The simplest connection depends on where the client runs:
 
 - On the same computer, use Llama Deck's loopback URL. No network setup is needed.
-- On another computer, use **HTTPS with an API key**, including on the same LAN.
+- On a trusted LAN, choose **LAN** for HTTP with an API key and no certificate setup.
 - Outside the LAN, use that HTTPS endpoint through a **private VPN**. This avoids publishing the runner or opening a router port.
 - An existing **SSH connection** can carry encrypted forwarding to a client-side loopback URL instead.
 
-There is no plaintext LAN inference option. Old configurations are migrated with HTTP sharing disabled; HTTPS settings, API keys and certificates are retained. The private engine is never rebound to a network interface.
+For a trusted LAN, Connect offers separate HTTP sharing on a private IPv4 interface (default port 8083). It requires the installation API key, accepts private source addresses, and exposes inference routes only. HTTP does not encrypt prompts or credentials. Keep this port out of router forwarding. VPN and internet use HTTPS; certificate trust instructions apply to those routes. The private engine remains bound to loopback.
 
 ## Set up HTTPS
 
-1. Open **Connect → Another computer → Same LAN**. The app chooses the runner's detected address using the operating system's default route. It shows the actual LAN IP separately from configured DNS/public addresses. Other interface candidates are available under a disclosure if needed.
-2. Turn on **Allow secure connections**. This saves immediately, choosing the detected LAN address if no advertised name exists. Start the runner. The default HTTPS listener uses port `8443` on IPv4 interfaces.
-3. Managed certificates cover the configured hostname, detected private IPv4 addresses and supported VPN interface addresses (`100.64.0.0/10`). The page offers a LAN URL only when the actual running certificate covers the selected IP and the listener binds its interface. A custom certificate is never assumed to cover an IP.
+1. Open **Connect → VPN** or **Connect → Internet**. Enter the runner’s VPN address or configure the public hostname in Advanced connection options.
+2. Turn on **Allow HTTPS connections** and start the runner. VPN and internet share this listener, its certificate and key. Its default port is `8443`.
+3. Follow the shared HTTPS setup: verify the listener, then configure client certificate trust. The running certificate must cover the selected address.
 4. Export the **public CA certificate** and use **Copy API key** directly in Connect. Transfer them privately to the intended client. The public CA establishes trust; the API key is a secret. Never transfer server or CA private keys.
 5. On the client, complete the certificate instructions shown in Connect, then copy the client-specific fields or generated configuration. Select an exposed API profile and send a short message.
 
-**Advanced connection options** in Connect contain DNS/public hostname, HTTPS bind address and port, custom PEM paths, and the local API port. Ordinary LAN setup does not require editing them. The local API port can change only while the runner is stopped. Settings does not duplicate these controls. Cancelling the advanced dialog with edits offers save, discard or return to editing.
+**Advanced connection options** in Connect contain DNS/public hostname, HTTPS bind address and port, custom PEM paths, the LAN HTTP port, and the local API port. Ordinary LAN setup does not require editing them. The local API port can change only while the runner is stopped. Settings does not duplicate these controls. Cancelling the advanced dialog with edits offers save, discard or return to editing.
 
 Changing the managed certificate's host/address set issues a new server certificate under the same CA, so clients keep the same trusted CA. A new interface discovered after the listener starts requires restarting the runner to capture its certificate coverage. Managed server certificates last a year and renew at gateway startup when fewer than 30 days remain; restart a continuously running listener periodically. The managed CA lasts ten years. Custom certificate renewal belongs to the user. Replacing custom files at the same paths requires a runner restart. Status reports the identity and bind address currently being served, not replacements pending on disk.
 

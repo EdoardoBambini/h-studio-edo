@@ -156,6 +156,7 @@ export default function App() {
       snapshotPending.current = false;
     }
   }, [native]);
+  const [lanStatus, setLanStatus] = useState<import("./lib/types").LanAccessStatus | null>(null);
   const [desktopNeedsRestart, setDesktopNeedsRestart] = useState(false);
   const refreshServices = useCallback(async () => {
     if (!native) return;
@@ -164,6 +165,7 @@ export default function App() {
     await Promise.allSettled([
       api.getLanAccess().then(value => {
         if (request === serviceStatusRequest.current) {
+          setLanStatus(value);
           setServerAddresses(value.addresses || []);
           setPreferredAddress(value.preferredAddress || undefined);
         }
@@ -677,7 +679,7 @@ export default function App() {
     busy.healthHttps,
     busy.runner,
   ]);
-  const saveConnections = async (patch: Partial<Pick<Settings, "remoteAccess" | "apiPort">>) => {
+  const saveConnections = async (patch: Partial<Pick<Settings, "remoteAccess" | "apiPort" | "lanAccess">>) => {
     if (!native) throw new Error("Open the desktop app to change connection settings.");
     if (!settingsReady || pending.current.has("settings") || pending.current.has("service") || pending.current.has("runner"))
       throw new Error("Wait for the current runner or settings operation to finish.");
@@ -1443,6 +1445,7 @@ export default function App() {
               library={library}
               settings={settings}
               remoteStatus={remoteStatus}
+              lanStatus={lanStatus}
               hostname={snapshot?.system.hostname}
               serverAddresses={serverAddresses}
               serverUsername={serverUsername}

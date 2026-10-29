@@ -11,6 +11,7 @@ import {
   isVpnAddress,
   listenerCoversAddress,
   networkEndpoint,
+  lanEndpoint,
   connectionConfig,
   connectionHealthChecks,
   connectionHealthPassed,
@@ -45,6 +46,7 @@ export function Connections({
   settings,
   library = [],
   remoteStatus,
+  lanStatus,
   health,
   hostname,
   serverAddresses = [],
@@ -68,7 +70,6 @@ export function Connections({
   library?: ScannedModel[];
   remoteStatus: RemoteAccessStatus | null;
   health?: RemoteHealthCheck;
-  /** Retained only for callers from an older desktop build. HTTP sharing is removed. */
   lanStatus?: LanAccessStatus | null;
   hostname?: string;
   serverAddresses?: string[];
@@ -80,7 +81,7 @@ export function Connections({
   onSaveRemote?: (remote: Settings["remoteAccess"]) => Promise<void>;
   onSaveLocalPort?: (port: number) => Promise<void>;
   onSaveConnection?: (
-    patch: Partial<Pick<Settings, "apiPort" | "remoteAccess">>
+    patch: Partial<Pick<Settings, "apiPort" | "remoteAccess" | "lanAccess">>
   ) => Promise<void>;
   onRevealKey?: () => Promise<string>;
   onRotateKey?: () => Promise<string>;
@@ -100,7 +101,6 @@ export function Connections({
   const [apiKey, setApiKey] = useState("");
   const [rotateConfirm, setRotateConfirm] = useState(false);
   const [advanced, setAdvanced] = useState(false);
-  const [useLanHostname, setUseLanHostname] = useState(false);
   const [preferences, setPreferences] = useState(readConnectionPreferences);
   const updatePreference = (key: keyof ConnectionPreferences, value: string) =>
     setPreferences((previous) => ({ ...previous, [key]: value }));
@@ -120,11 +120,12 @@ export function Connections({
   const localHostname = hostname
     ? hostname.replace(/\.local$/i, "") + ".local"
     : "";
-  const selectedLan = lanAddresses.includes(preferences.lanAddress)
-    ? preferences.lanAddress
-    : preferredAddress && lanAddresses.includes(preferredAddress)
-    ? preferredAddress
-    : lanAddresses[0] || "";
+  const selectedLan =
+    lanStatus?.running && lanStatus.url
+      ? new URL(lanStatus.url).hostname
+      : preferredAddress && lanAddresses.includes(preferredAddress)
+      ? preferredAddress
+      : lanAddresses[0] || "";
   const remoteUrl =
     remoteStatus?.url ||
     (settings.remoteAccess.advertisedHost
@@ -138,23 +139,44 @@ export function Connections({
     : settings.remoteAccess.port;
   const networkHost =
     route === "lan"
-      ? useLanHostname && advertisedHost
-        ? advertisedHost
-        : selectedLan
+      ? selectedLan
       : route === "vpn"
       ? preferences.vpnHost.trim() || vpnAddresses[0] || ""
       : advertisedHost;
-  const secure = mode === "direct";
+  const network = mode === "direct";
+  const lan = network && route === "lan";
+  const secure = network && !lan;
+  const accessEnabled = lan
+    ? settings.lanAccess.enabled
+    : settings.remoteAccess.enabled;
   const managedCa = remoteStatus?.running
     ? !!remoteStatus.caCertificate
     : !settings.remoteAccess.certificatePath;
   let targetUrl: string | null = null;
   let targetError = "";
+  if (lan) {
+    try {
+      const liveHost =
+        lanStatus?.running && lanStatus.url
+          ? new URL(lanStatus.url).hostname
+          : selectedLan;
+      targetUrl = lanEndpoint(
+        `http://${liveHost}:${settings.lanAccess.port}/v1`
+      );
+    } catch (error) {
+      targetError = error instanceof Error ? error.message : String(error);
+    }
+    if (!targetError && !lanStatus?.running)
+      targetError = "Enable LAN access and start the runner.";
+    if (lanStatus?.error) targetError = lanStatus.error;
+  }
   if (secure) {
     if (!networkHost)
       targetError =
         route === "lan"
           ? "No LAN address was detected. Check the runner’s network connection, or use SSH with a known hostname."
+          : route === "public"
+          ? "Set the public hostname in Advanced connection options."
           : "Enter the runner’s VPN address or hostname.";
     else {
       try {
@@ -215,7 +237,11 @@ export function Connections({
   } catch (error) {
     sshError = error instanceof Error ? error.message : "Check the SSH fields.";
   }
-  const connectionError = secure ? targetError : mode === "ssh" ? sshError : "";
+  const connectionError = network
+    ? targetError
+    : mode === "ssh"
+    ? sshError
+    : "";
   const connectionReady = !connectionError;
   // Hidden fallback values only keep catalog generation independent of incomplete setup.
   // Client fields and exports remain unavailable until the chosen route is verified.
@@ -223,8 +249,8 @@ export function Connections({
     settings.apiPort,
     settings.modelProfiles,
     settings.contextSize,
-    mode,
-    targetUrl || remoteUrl,
+    lan ? "lan" : mode,
+    lan ? targetUrl || "http://192.168.1.1:8083/v1" : targetUrl || remoteUrl,
     null,
     library,
     Number.isInteger(localPort) && localPort > 0 && localPort <= 65535
@@ -262,7 +288,7 @@ export function Connections({
     });
   const contextFor = (profile: typeof profiles[number]) =>
     profileContext(profile, settings.contextSize, library);
-  const keyHelp = secure
+  const keyHelp = network
     ? "Use Copy API key above. Store it in the client, never in a project repository."
     : "Enter local if a key is required. The endpoint stays on this computer; SSH authenticates the encrypted tunnel separately.";
   const selectedFields = (
@@ -293,27 +319,37 @@ export function Connections({
               >
                 {(
                   [
-                    ["local", "This computer", "No network setup"],
-                    [
-                      "direct",
-                      "Another computer",
-                      "LAN, private VPN or public HTTPS",
-                    ],
-                    ["ssh", "SSH tunnel", "Alternative when SSH is available"],
+                    ["local", "This computer", "Local endpoint"],
+                    ["lan", "LAN", "HTTP · same network"],
+                    ["vpn", "VPN", "HTTPS · private VPN"],
+                    ["public", "Internet", "HTTPS · public address"],
+                    ["ssh", "SSH tunnel", "Encrypted forwarding"],
                   ] as const
-                ).map(([id, label, description]) => (
-                  <button
-                    key={id}
-                    className={`connection-choice ${
-                      mode === id ? "selected" : ""
-                    }`}
-                    aria-pressed={mode === id}
-                    onClick={() => setMode(id)}
-                  >
-                    <strong>{label}</strong>
-                    <span>{description}</span>
-                  </button>
-                ))}
+                ).map(([id, label, description]) => {
+                  const selected =
+                    id === "local" || id === "ssh"
+                      ? mode === id
+                      : mode === "direct" && route === id;
+                  return (
+                    <button
+                      key={id}
+                      className={`connection-choice ${
+                        selected ? "selected" : ""
+                      }`}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        if (id === "local" || id === "ssh") setMode(id);
+                        else {
+                          setMode("direct");
+                          setRoute(id);
+                        }
+                      }}
+                    >
+                      <strong>{label}</strong>
+                      <span>{description}</span>
+                    </button>
+                  );
+                })}
               </div>
               {mode === "local" && (
                 <p className="form-help">
@@ -324,26 +360,50 @@ export function Connections({
               {operationError && (
                 <Notice tone="warning">{operationError}</Notice>
               )}
-              {secure && (
+              {network && (
                 <>
                   <div className="connection-access-control">
                     <div>
-                      <strong>Allow secure connections</strong>
+                      <strong>
+                        {lan
+                          ? "Allow LAN connections"
+                          : "Allow HTTPS connections"}
+                      </strong>
                       <p>
-                        Share inference over HTTPS with an API key. Changes
-                        apply immediately.
+                        {lan
+                          ? "Share inference on this network over HTTP with an API key. Traffic is unencrypted; use a trusted network."
+                          : "VPN and internet connections share this HTTPS listener, certificate and API key."}
                       </p>
                     </div>
                     <Switch
-                      label="Allow secure connections"
-                      checked={settings.remoteAccess.enabled}
-                      onChange={toggleSecure}
+                      label={
+                        lan
+                          ? "Allow LAN connections"
+                          : "Allow HTTPS connections"
+                      }
+                      checked={accessEnabled}
+                      onChange={
+                        lan
+                          ? () =>
+                              void perform("lan", async () => {
+                                if (onSaveConnection)
+                                  await onSaveConnection({
+                                    lanAccess: {
+                                      ...settings.lanAccess,
+                                      enabled: !settings.lanAccess.enabled,
+                                      bindAddress: "0.0.0.0",
+                                    },
+                                  });
+                              })
+                          : toggleSecure
+                      }
                       disabled={
                         !native ||
                         busySaving ||
                         !!operation ||
-                        !onSaveRemote ||
-                        (!settings.remoteAccess.enabled &&
+                        (lan ? !onSaveConnection : !onSaveRemote) ||
+                        (!lan &&
+                          !settings.remoteAccess.enabled &&
                           !settings.remoteAccess.advertisedHost &&
                           !selectedLan &&
                           !localHostname)
@@ -357,174 +417,92 @@ export function Connections({
                       }
                     />
                   </div>
-                  <div
-                    className="tabs connection-route-tabs"
-                    aria-label="Network location"
-                  >
-                    {(
-                      [
-                        ["lan", "Same LAN"],
-                        ["vpn", "Away · private VPN"],
-                        ["public", "Public HTTPS"],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        className={`tab ${route === id ? "active" : ""}`}
-                        aria-pressed={route === id}
-                        onClick={() => setRoute(id)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="connection-address-card">
-                    {route === "lan" ? (
-                      <>
-                        <div className="connection-address-heading">
-                          <strong>Runner’s LAN address</strong>
-                        </div>
-                        {selectedLan ? (
-                          <CopyField
-                            label="LAN IP · client must share this network"
-                            value={selectedLan}
-                            onCopy={onCopy}
-                          />
-                        ) : (
-                          <Notice>No private IPv4 address was detected.</Notice>
-                        )}
-                        <details className="connection-details">
-                          <summary>
-                            Network details and other interfaces
-                          </summary>
-                          {localHostname && (
-                            <div className="connection-actions">
-                              <CopyField
-                                label="Local hostname · requires client name resolution"
-                                value={localHostname}
-                                onCopy={onCopy}
-                              />
-                            </div>
-                          )}
-                          {lanAddresses.length > 1 && (
-                            <div className="form-field connection-actions">
-                              <label htmlFor="lan-address">
-                                Use a different interface
-                              </label>
-                              <Select
-                                id="lan-address"
-                                value={selectedLan}
-                                onChange={(event) => {
-                                  updatePreference(
-                                    "lanAddress",
-                                    event.target.value
-                                  );
-                                  setUseLanHostname(false);
-                                }}
+                  {!lan && (
+                    <div className="connection-address-card">
+                      {route === "vpn" ? (
+                        <>
+                          <div className="connection-address-heading">
+                            <strong>Runner’s private VPN address</strong>
+                          </div>
+                          <div className="form-field">
+                            <label htmlFor="vpn-host">VPN hostname or IP</label>
+                            <input
+                              id="vpn-host"
+                              className="text-input"
+                              value={preferences.vpnHost}
+                              placeholder={
+                                vpnAddresses[0] ||
+                                "Enter the address shown by your VPN"
+                              }
+                              onChange={(event) =>
+                                updatePreference("vpnHost", event.target.value)
+                              }
+                            />
+                          </div>
+                          <p className="form-help">
+                            Connect the runner and client to the same private
+                            VPN. Enter the address assigned to the runner by
+                            your VPN. The connection uses HTTPS and an API key.
+                          </p>
+                          <details className="connection-details">
+                            <summary>Set up a private VPN</summary>
+                            <p className="form-help">
+                              <a
+                                href="https://tailscale.com/kb/1017/install"
+                                target="_blank"
+                                rel="noreferrer"
                               >
-                                {lanAddresses.map((address) => (
-                                  <option key={address} value={address}>
-                                    {address}
-                                    {address === preferredAddress
-                                      ? " · preferred route"
-                                      : ""}
-                                  </option>
-                                ))}
-                              </Select>
-                            </div>
-                          )}
-                          <p className="form-help">
-                            The default route selects the preferred address.
-                            Virtual interfaces may also appear; choose the
-                            network shared with your client. Reserve the IP in
-                            your router to keep it stable.
-                          </p>
-                        </details>
-                      </>
-                    ) : route === "vpn" ? (
-                      <>
-                        <div className="connection-address-heading">
-                          <strong>Runner’s private VPN address</strong>
-                          <Badge tone="neutral">No router forwarding</Badge>
-                        </div>
-                        <div className="form-field">
-                          <label htmlFor="vpn-host">VPN hostname or IP</label>
-                          <input
-                            id="vpn-host"
-                            className="text-input"
-                            value={preferences.vpnHost}
-                            placeholder={
-                              vpnAddresses[0] ||
-                              "Enter the address shown by your VPN"
-                            }
-                            onChange={(event) =>
-                              updatePreference("vpnHost", event.target.value)
-                            }
+                                Tailscale
+                              </a>{" "}
+                              offers guided setup.{" "}
+                              <a
+                                href="https://www.wireguard.com/quickstart/"
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                WireGuard
+                              </a>{" "}
+                              or{" "}
+                              <a
+                                href="https://headscale.net/stable/"
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                Headscale
+                              </a>{" "}
+                              support infrastructure you manage. Llama Deck does
+                              not install the VPN or change your router. If you
+                              use a VPN DNS name, add it in Advanced connection
+                              options so the certificate covers it.
+                            </p>
+                          </details>
+                        </>
+                      ) : (
+                        <>
+                          <div className="connection-address-heading">
+                            <strong>Configured public address</strong>
+                            <Badge tone="warning">Advanced setup</Badge>
+                          </div>
+                          <CopyField
+                            label="Address clients will use"
+                            value={advertisedHost || "Not configured"}
+                            onCopy={onCopy}
+                            disabled={!advertisedHost}
                           />
-                        </div>
-                        <p className="form-help">
-                          Connect the runner and client to the same private VPN.
-                          Enter the address assigned to the runner by your VPN.
-                          The connection uses HTTPS and an API key.
-                        </p>
-                        <details className="connection-details">
-                          <summary>Set up a private VPN</summary>
                           <p className="form-help">
-                            <a
-                              href="https://tailscale.com/kb/1017/install"
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              Tailscale
-                            </a>{" "}
-                            offers guided setup.{" "}
-                            <a
-                              href="https://www.wireguard.com/quickstart/"
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              WireGuard
-                            </a>{" "}
-                            or{" "}
-                            <a
-                              href="https://headscale.net/stable/"
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              Headscale
-                            </a>{" "}
-                            support infrastructure you manage. Llama Deck does
-                            not install the VPN or change your router. If you
-                            use a VPN DNS name, add it in Advanced connection
-                            options so the certificate covers it.
+                            Public access needs working DNS, router TCP
+                            forwarding of only the HTTPS port, and a host
+                            firewall rule. A private VPN is usually simpler. The
+                            server check cannot prove internet reachability.
                           </p>
-                        </details>
-                      </>
-                    ) : (
-                      <>
-                        <div className="connection-address-heading">
-                          <strong>Configured public address</strong>
-                          <Badge tone="warning">Advanced setup</Badge>
-                        </div>
-                        <CopyField
-                          label="Address clients will use"
-                          value={advertisedHost || "Not configured"}
-                          onCopy={onCopy}
-                          disabled={!advertisedHost}
-                        />
-                        <p className="form-help">
-                          Public access needs working DNS, router TCP
-                          forwarding of only the HTTPS port, and a host firewall
-                          rule. A private VPN is usually simpler. The server
-                          check cannot prove internet reachability.
-                        </p>
-                      </>
-                    )}
-                  </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                   <CopyField
                     label="Base URL · include /v1"
                     value={
-                      secure
+                      network
                         ? targetUrl || "Choose an address above"
                         : config.api
                     }
@@ -537,7 +515,8 @@ export function Connections({
                     <h3>API key</h3>
                     <div className="connection-step-body">
                       Store this secret in the client’s provider credentials. It
-                      grants inference access to all exposed API profiles.
+                      grants inference access to all exposed API profiles and is
+                      shared by LAN, VPN and internet.
                       <div className="inline-actions connection-actions">
                         <Button
                           small
@@ -545,12 +524,12 @@ export function Connections({
                           busy={operation === "copy-key"}
                           disabled={
                             !native ||
-                            !settings.remoteAccess.enabled ||
+                            !accessEnabled ||
                             !onRevealKey ||
                             !!operation ||
                             busySaving
                           }
-                          disabledReason="Enable secure access first."
+                          disabledReason="Enable this connection first."
                           onClick={() =>
                             void perform("copy-key", async () => {
                               if (onRevealKey) onCopy(await onRevealKey());
@@ -564,12 +543,12 @@ export function Connections({
                           busy={operation === "reveal-key"}
                           disabled={
                             !native ||
-                            !settings.remoteAccess.enabled ||
+                            !accessEnabled ||
                             !onRevealKey ||
                             !!operation ||
                             busySaving
                           }
-                          disabledReason="Enable secure access first."
+                          disabledReason="Enable this connection first."
                           onClick={() =>
                             apiKey
                               ? setApiKey("")
@@ -585,12 +564,12 @@ export function Connections({
                           small
                           disabled={
                             !native ||
-                            !settings.remoteAccess.enabled ||
+                            !accessEnabled ||
                             !onRotateKey ||
                             !!operation ||
                             busySaving
                           }
-                          disabledReason="Enable secure access first."
+                          disabledReason="Enable this connection first."
                           onClick={() => setRotateConfirm(true)}
                         >
                           Rotate key
@@ -608,10 +587,20 @@ export function Connections({
                     </div>
                   </div>
                   <div className="connection-security-state">
-                    <Icon name="shield" />
-                    <span>HTTPS · API key required</span>
-                    <Badge tone={remoteStatus?.running ? "success" : "neutral"}>
-                      {remoteStatus?.running
+                    <Icon name={lan ? "plug" : "shield"} />
+                    <span>
+                      {lan
+                        ? "HTTP · LAN only · API key required"
+                        : "HTTPS · API key required"}
+                    </span>
+                    <Badge
+                      tone={
+                        (lan ? lanStatus?.running : remoteStatus?.running)
+                          ? "success"
+                          : "neutral"
+                      }
+                    >
+                      {(lan ? lanStatus?.running : remoteStatus?.running)
                         ? "Listener running"
                         : "Not running"}
                     </Badge>
@@ -619,139 +608,123 @@ export function Connections({
                   {connectionError && (
                     <Notice tone="warning">{connectionError}</Notice>
                   )}
-                  <div className="step-list connection-setup-steps">
-                    <Step n={1} title="Check the selected address">
-                      Managed certificates include the detected LAN and
-                      supported VPN interface IPs automatically. Start the
-                      runner after enabling secure access. Address and
-                      certificate coverage are checked against the identity
-                      actually being served.
-                      <div className="inline-actions connection-actions">
-                        <Button
-                          small
-                          icon="settings"
-                          onClick={() => setAdvanced(true)}
-                        >
-                          Advanced connection options
-                        </Button>
-                        {onCheckAccess && (
-                          <Button
-                            small
-                            icon="refresh"
-                            busy={checkingAccess}
-                            disabled={!remoteStatus?.running}
-                            disabledReason="Start the runner with secure access enabled first."
-                            onClick={onCheckAccess}
-                          >
-                            Check listener
-                          </Button>
-                        )}
-                      </div>
-                      {remoteStatus?.running && health && !checkingAccess && (
-                        <ConnectionHealth health={health} />
-                      )}
-                      {remoteStatus?.running &&
-                        advertisedHost &&
-                        networkHost !== advertisedHost && (
-                          <p className="form-help">
-                            Configured certificate address:{" "}
-                            <code>{advertisedHost}</code>. This route uses{" "}
-                            <code>
-                              {networkHost || "an address you select above"}
-                            </code>
-                            . A listener check verifies the configured address;
-                            the real client must test the selected route.
-                          </p>
-                        )}
-                      {!managedCa &&
-                        route === "lan" &&
-                        advertisedHost &&
-                        !remoteStatus?.coveredAddresses?.includes(
-                          selectedLan
-                        ) && (
-                          <>
-                            <p className="form-help">
-                              To keep the custom certificate, local DNS on the
-                              client must resolve <code>{advertisedHost}</code>{" "}
-                              to{" "}
-                              <code>
-                                {selectedLan || "the runner’s LAN IP"}
-                              </code>
-                              . Then connect by the certificate’s hostname.
-                            </p>
+                  {lan && (
+                    <p className="form-help">
+                      Keep the LAN HTTP port out of router port-forwarding
+                      rules.
+                    </p>
+                  )}
+                  {secure && (
+                    <>
+                      <h3 className="connection-security-heading">
+                        HTTPS setup · VPN and internet
+                      </h3>
+                      <div className="step-list connection-setup-steps">
+                        <Step n={1} title="Verify HTTPS">
+                          Start the runner with HTTPS enabled. The check
+                          verifies the listener, certificate and API key. The
+                          certificate must cover the VPN or public address
+                          selected above.
+                          <div className="inline-actions connection-actions">
                             <Button
                               small
-                              onClick={() => setUseLanHostname(!useLanHostname)}
+                              icon="settings"
+                              onClick={() => setAdvanced(true)}
                             >
-                              {useLanHostname
-                                ? "Use detected LAN IP"
-                                : "Use certificate hostname with local DNS"}
+                              Advanced connection options
                             </Button>
-                          </>
-                        )}
-                    </Step>
-                    <Step
-                      n={2}
-                      title={
-                        managedCa
-                          ? "Trust the certificate once on the client"
-                          : "Check the certificate on the client"
-                      }
-                    >
-                      {managedCa ? (
-                        <>
-                          Export this installation’s public CA certificate,
-                          transfer it to the client over a trusted channel, and
-                          save it as <code>llama-deck-ca.crt</code>. Only the
-                          public CA is needed for trust. The separate API key is
-                          available above.
-                          <div className="inline-actions connection-actions">
-                            {onExportCa && (
+                            {onCheckAccess && (
                               <Button
                                 small
-                                icon="download"
-                                disabled={!remoteStatus?.caCertificate}
-                                disabledReason="Start secure access to generate its public CA."
-                                onClick={onExportCa}
+                                icon="refresh"
+                                busy={checkingAccess}
+                                disabled={!remoteStatus?.running}
+                                disabledReason="Start the runner with secure access enabled first."
+                                onClick={onCheckAccess}
                               >
-                                Export public CA certificate
+                                Check listener
                               </Button>
                             )}
-                            <Button
-                              small
-                              icon="copy"
-                              disabled={!remoteStatus?.caCertificate}
-                              disabledReason="Start secure access to generate its public CA."
-                              onClick={() =>
-                                remoteStatus?.caCertificate &&
-                                onCopy(remoteStatus.caCertificate)
-                              }
-                            >
-                              Copy public CA
-                            </Button>
                           </div>
-                          <TrustGuide
-                            os={clientOs}
-                            setOs={setClientOs}
-                            onCopy={onCopy}
-                          />
-                        </>
-                      ) : (
-                        <>
-                          A publicly trusted certificate needs no import. For a
-                          private CA, import the issuer into the client’s trust
-                          store and runtime. The URL must use a name or IP
-                          included in the running certificate.
-                        </>
-                      )}
-                    </Step>
-                    <Step n={3} title="Connect your client below">
-                      Use the selected HTTPS URL, API key and an exposed API
-                      profile ID. Run the generated cURL request on the client
-                      to check its network path and certificate trust.
-                    </Step>
-                  </div>
-                  {remoteStatus?.error && (
+                          {remoteStatus?.running &&
+                            health &&
+                            !checkingAccess && (
+                              <ConnectionHealth health={health} />
+                            )}
+                          {remoteStatus?.running &&
+                            advertisedHost &&
+                            networkHost !== advertisedHost && (
+                              <p className="form-help">
+                                Configured certificate address:{" "}
+                                <code>{advertisedHost}</code>. This route uses{" "}
+                                <code>
+                                  {networkHost || "an address you select above"}
+                                </code>
+                                . A listener check verifies the configured
+                                address; the real client must test the selected
+                                route.
+                              </p>
+                            )}
+                        </Step>
+                        <Step
+                          n={2}
+                          title={
+                            managedCa
+                              ? "Trust the certificate once on the client"
+                              : "Check the certificate on the client"
+                          }
+                        >
+                          {managedCa ? (
+                            <>
+                              Export this installation’s public CA certificate,
+                              transfer it to the client over a trusted channel,
+                              and save it as <code>llama-deck-ca.crt</code>.
+                              Only the public CA is needed for trust. The
+                              separate API key is available above.
+                              <div className="inline-actions connection-actions">
+                                {onExportCa && (
+                                  <Button
+                                    small
+                                    icon="download"
+                                    disabled={!remoteStatus?.caCertificate}
+                                    disabledReason="Start secure access to generate its public CA."
+                                    onClick={onExportCa}
+                                  >
+                                    Export public CA certificate
+                                  </Button>
+                                )}
+                                <Button
+                                  small
+                                  icon="copy"
+                                  disabled={!remoteStatus?.caCertificate}
+                                  disabledReason="Start secure access to generate its public CA."
+                                  onClick={() =>
+                                    remoteStatus?.caCertificate &&
+                                    onCopy(remoteStatus.caCertificate)
+                                  }
+                                >
+                                  Copy public CA
+                                </Button>
+                              </div>
+                              <TrustGuide
+                                os={clientOs}
+                                setOs={setClientOs}
+                                onCopy={onCopy}
+                              />
+                            </>
+                          ) : (
+                            <>
+                              A publicly trusted certificate needs no import.
+                              For a private CA, import the issuer into the
+                              client’s trust store and runtime. The URL must use
+                              a name or IP included in the running certificate.
+                            </>
+                          )}
+                        </Step>
+                      </div>
+                    </>
+                  )}
+                  {remoteStatus?.error && secure && (
                     <Notice tone="warning">{remoteStatus.error}</Notice>
                   )}
                 </>
@@ -840,8 +813,8 @@ export function Connections({
                             }
                           />
                           <p className="form-help">
-                            Private-key file on the client. Leave blank to
-                            use your SSH agent or normal authentication.
+                            Private-key file on the client. Leave blank to use
+                            your SSH agent or normal authentication.
                           </p>
                         </div>
                       </div>
@@ -884,13 +857,13 @@ export function Connections({
                   </Step>
                   <Step n={3} title="Use the client-side URL below">
                     The client connects to its own loopback address. SSH
-                    encrypts the connection to the runner. Allow secure
-                    connections can remain off for this route; no HTTPS port
-                    needs to be exposed.
+                    encrypts the connection to the runner. HTTPS sharing can
+                    remain off for this route; no HTTPS port needs to be
+                    exposed.
                   </Step>
                 </div>
               )}
-              {!secure && (
+              {!network && (
                 <CopyField
                   label="Base URL · include /v1"
                   value={
@@ -902,7 +875,7 @@ export function Connections({
                   prominent
                 />
               )}
-              {!secure && (
+              {(mode !== "direct" || lan) && (
                 <Button small icon="settings" onClick={() => setAdvanced(true)}>
                   Advanced connection options
                 </Button>
@@ -1002,7 +975,7 @@ export function Connections({
                           <code>provider.llama-deck</code> entry into the
                           client’s <code>opencode.json</code>, preserving other
                           providers.{" "}
-                          {secure && (
+                          {network && (
                             <>
                               Then run <code>/connect</code>, choose{" "}
                               <strong>Other</strong>, enter{" "}
@@ -1038,7 +1011,7 @@ export function Connections({
                           Official custom-provider instructions
                         </a>
                       </p>
-                      {secure && (
+                      {network && (
                         <details className="connection-details">
                           <summary>
                             Advanced · use an environment variable instead
@@ -1139,7 +1112,8 @@ export function Connections({
                       </Step>
                       <Step n={3} title="Select it and send a message">
                         The runner loads the requested profile automatically.
-                        Configure tools, web search and file access in your client.
+                        Configure tools, web search and file access in your
+                        client.
                       </Step>
                     </div>
                   )}
@@ -1148,11 +1122,11 @@ export function Connections({
                       <p className="form-help">
                         Run this on the client. A successful response confirms
                         that this client can reach inference.{" "}
-                        {secure && (
+                        {network && (
                           <>
                             First set <code>LLAMA_DECK_API_KEY</code> to the
                             copied key.{" "}
-                            {managedCa && (
+                            {secure && managedCa && (
                               <>
                                 Keep the exported <code>llama-deck-ca.crt</code>{" "}
                                 in the terminal’s current folder; the command
@@ -1187,7 +1161,7 @@ export function Connections({
                         text={config.curlFor(
                           alias,
                           clientOs === "windows" ? "powershell" : "posix",
-                          managedCa
+                          secure && managedCa
                         )}
                         onCopy={onCopy}
                       />
@@ -1587,7 +1561,7 @@ function AdvancedConnections({
   onSaveRemote?: (remote: Settings["remoteAccess"]) => Promise<void>;
   onSaveLocalPort?: (port: number) => Promise<void>;
   onSaveConnection?: (
-    patch: Partial<Pick<Settings, "apiPort" | "remoteAccess">>
+    patch: Partial<Pick<Settings, "apiPort" | "remoteAccess" | "lanAccess">>
   ) => Promise<void>;
   onClose: () => void;
 }) {
@@ -1603,7 +1577,9 @@ function AdvancedConnections({
     JSON.stringify(draft) !== JSON.stringify(settings.remoteAccess) ||
     remotePort !== String(settings.remoteAccess.port);
   const dirtyLocal = localPort !== String(settings.apiPort);
-  const dirty = dirtyRemote || dirtyLocal;
+  const [lanPort, setLanPort] = useState(String(settings.lanAccess.port));
+  const dirtyLan = lanPort !== String(settings.lanAccess.port);
+  const dirty = dirtyRemote || dirtyLocal || dirtyLan;
   const update = <K extends keyof Settings["remoteAccess"]>(
     key: K,
     value: Settings["remoteAccess"][K]
@@ -1617,7 +1593,9 @@ function AdvancedConnections({
     setSaving(true);
     setError("");
     try {
-      const patch: Partial<Pick<Settings, "apiPort" | "remoteAccess">> = {};
+      const patch: Partial<
+        Pick<Settings, "apiPort" | "remoteAccess" | "lanAccess">
+      > = {};
       if (dirtyLocal) {
         const port = Number(localPort);
         if (!Number.isInteger(port) || port < 1024 || port > 65535)
@@ -1629,6 +1607,14 @@ function AdvancedConnections({
             "Stop the runner before changing its local API port."
           );
         patch.apiPort = port;
+      }
+      if (dirtyLan) {
+        const port = Number(lanPort);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535)
+          throw new Error(
+            "The LAN port must be a whole number from 1024 to 65535."
+          );
+        patch.lanAccess = { ...settings.lanAccess, port };
       }
       if (dirtyRemote) {
         const port = Number(remotePort);
@@ -1643,12 +1629,14 @@ function AdvancedConnections({
       else if (
         patch.apiPort !== undefined &&
         !patch.remoteAccess &&
+        !patch.lanAccess &&
         onSaveLocalPort
       )
         await onSaveLocalPort(patch.apiPort);
       else if (
         patch.remoteAccess &&
         patch.apiPort === undefined &&
+        !patch.lanAccess &&
         onSaveRemote
       )
         await onSaveRemote(patch.remoteAccess);
@@ -1711,6 +1699,16 @@ function AdvancedConnections({
     >
       {error && <Notice tone="warning">{error}</Notice>}
       <div className="stack connection-advanced-form">
+        <div className="form-field">
+          <label htmlFor="lan-http-port">LAN HTTP port</label>
+          <input
+            id="lan-http-port"
+            className="text-input"
+            inputMode="numeric"
+            value={lanPort}
+            onChange={(event) => setLanPort(event.target.value)}
+          />
+        </div>
         <div className="form-field">
           <label htmlFor="remote-host">DNS or public address</label>
           <input

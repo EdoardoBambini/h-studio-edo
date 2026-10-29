@@ -118,7 +118,7 @@
 
 .connection-choice-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 8px;
   margin-bottom: 20px;
 }
@@ -354,3 +354,6 @@
   margin-bottom: 7px;
   font-size: 12px;
 }
+
+.connection-access-control { margin-bottom: 16px; }
+.connection-security-heading { margin: 22px 0 12px; font-size: 12px; }

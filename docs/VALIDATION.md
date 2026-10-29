@@ -1,5 +1,27 @@
 # Validation
 
+## Explicit LAN, VPN and internet routes, 29 October 2026
+
+Connect now offers this computer, LAN, VPN, internet and SSH directly. LAN uses
+an optional HTTP gateway (default 8083) with the installation API key and no
+certificate setup. VPN and internet share one HTTPS listener and one security
+procedure. The network key is common to both gateways; rotation updates both.
+The advanced dialog saves local API, LAN and HTTPS port edits atomically.
+
+The LAN gateway binds an automatically selected private IPv4 interface rather
+than all interfaces, rejects non-private source addresses, browser origins and
+administrative routes, and starts/stops with the runner. HTTP transport is
+explicitly described as unencrypted and intended for a trusted LAN.
+
+Verified: 82 frontend tests and production build; 117 macOS and 112 isolated Linux
+Rust tests; all-target Clippy on both and Rustfmt. A live HTTP integration test
+checks authentication, inference streaming, blocked administrative/browser
+requests, key rotation, disable/re-enable and runner shutdown. Browser fixtures
+check distinct LAN/VPN/internet/SSH paths, a single LAN URL, enabled credentials,
+absence of LAN certificate instructions, shared HTTPS steps and a 980px layout.
+No personal settings, normal source checkout, services or tunnels were changed.
+Native Windows execution was not repeated for this change.
+
 ## Compact chat controls and native-version diagnosis, 29 October 2026
 
 The composer now keeps project/tools above the message and model/permissions

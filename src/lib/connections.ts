@@ -1,6 +1,6 @@
 import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
 import { resolveModelContext } from "./modelContext";
-export type ConnectionMode = "local" | "ssh" | "direct";
+export type ConnectionMode = "local" | "ssh" | "direct" | "lan";
 export type NetworkRoute = "lan" | "vpn" | "public";
 /** Interface addresses are candidates, not a promise of reachability from a client. */
 export function isVpnAddress(address: string): boolean {
@@ -62,6 +62,24 @@ export function networkEndpoint(host: string, port: number): string {
       throw new Error("Enter a hostname or IP without a scheme, port or path.");
   }
   return secureRemoteEndpoint(parsed.href);
+}
+export function lanEndpoint(value: string): string {
+  const parsed = new URL(value);
+  if (
+    parsed.protocol !== "http:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    !["", "/", "/v1", "/v1/"].includes(parsed.pathname) ||
+    !connectionAddresses([parsed.hostname]).length ||
+    isVpnAddress(parsed.hostname)
+  ) {
+    throw new Error(
+      "LAN HTTP requires a private IPv4 address without credentials or extra paths."
+    );
+  }
+  return parsed.origin + "/v1";
 }
 export function listenerCoversAddress(
   host: string,
@@ -229,13 +247,15 @@ export function connectionConfig(
   const ids = enabled.map((p) => p.apiAlias);
   if (new Set(ids).size !== ids.length)
     throw new Error("API aliases must be unique.");
-  if (!["local", "ssh", "direct"].includes(mode))
-    throw new Error("Unencrypted network access is no longer supported.");
+  if (!["local", "ssh", "direct", "lan"].includes(mode))
+    throw new Error("Choose this computer, LAN, HTTPS, or SSH.");
   const api =
-    mode === "direct"
+    mode === "lan"
+      ? lanEndpoint(remoteUrl || "http://192.168.1.1:8083")
+      : mode === "direct"
       ? secureRemoteEndpoint(remoteUrl || "https://server.example:8443")
       : `http://127.0.0.1:${validPort(mode === "ssh" ? tunnelPort : port)}/v1`;
-  const authenticated = mode === "direct";
+  const authenticated = mode === "direct" || mode === "lan";
   const ocModels = Object.fromEntries(
     enabled.map((p) => {
       const m = harnessMetadata(p, library);
@@ -375,7 +395,7 @@ export function connectionConfig(
             }"`,
           ]
         : []),
-      ...(authenticated && useManagedCa
+      ...(mode === "direct" && useManagedCa
         ? ["  --cacert 'llama-deck-ca.crt'"]
         : []),
       shell === "powershell"

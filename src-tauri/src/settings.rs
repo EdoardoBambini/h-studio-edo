@@ -256,9 +256,6 @@ pub fn load(path: &Path) -> Result<Settings, String> {
     let content = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut settings: Settings =
         serde_json::from_slice(&content).map_err(|e| format!("Settings file is invalid: {e}"))?;
-    // Older versions exposed plain HTTP on the LAN. Preserve its configuration
-    // for diagnostics, but never reopen an unencrypted listener after an update.
-    settings.lan_access.enabled = false;
     settings.normalize_profiles();
     settings.validate()?;
     Ok(settings)
@@ -440,12 +437,26 @@ fn validate(settings: &Settings) -> Result<(), String> {
     }
     let lan = &settings.lan_access;
     if lan.enabled {
-        return Err(
-            "Unencrypted LAN access is no longer supported. Use HTTPS or SSH forwarding.".into(),
-        );
+        let address: std::net::Ipv4Addr = lan
+            .bind_address
+            .parse()
+            .map_err(|_| "LAN binding must be an IPv4 address")?;
+        if !(address.is_unspecified()
+            || address.is_private()
+            || address.is_loopback()
+            || address.is_link_local())
+        {
+            return Err("LAN HTTP must bind to a private interface".into());
+        }
+        if lan.port < 1024
+            || lan.port == settings.api_port
+            || (remote.enabled && lan.port == remote.port)
+        {
+            return Err(
+                "LAN port must be at least 1024 and different from API and HTTPS ports".into(),
+            );
+        }
     }
-    // Retained only so older settings files remain readable. Inactive legacy
-    // HTTP fields must not prevent the user from configuring a secure listener.
     Ok(())
 }
 
@@ -494,24 +505,22 @@ mod tests {
     }
 
     #[test]
-    fn legacy_plain_lan_is_disabled_on_load_and_cannot_be_enabled_again() {
-        let root =
-            std::env::temp_dir().join(format!("llama-deck-legacy-lan-{}", uuid::Uuid::new_v4()));
+    fn lan_http_settings_persist_and_reject_public_bindings() {
+        let root = std::env::temp_dir().join(format!("ld-lan-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let config = root.join("settings.json");
-        let certificate = root.join("cert.pem").to_string_lossy().to_string();
-        let private_key = root.join("key.pem").to_string_lossy().to_string();
-        std::fs::write(&config, serde_json::to_vec(&serde_json::json!({
-            "lanAccess": { "enabled": true, "port": 80, "advertisedHost": "legacy host" },
-            "remoteAccess": { "advertisedHost": "secure.example", "certificatePath": certificate, "privateKeyPath": private_key }
-        })).unwrap()).unwrap();
-        let mut loaded = load(&config).unwrap();
-        assert!(!loaded.lan_access.enabled);
-        assert_eq!(loaded.lan_access.port, 80);
-        assert_eq!(loaded.remote_access.advertised_host, "secure.example");
-        assert_eq!(loaded.remote_access.private_key_path, private_key);
-        loaded.lan_access.enabled = true;
-        assert!(loaded.validate().unwrap_err().contains("Unencrypted LAN"));
+        let path = root.join("settings.json");
+        let mut settings = Settings::default();
+        settings.lan_access.enabled = true;
+        save(&path, &settings).unwrap();
+        assert!(load(&path).unwrap().lan_access.enabled);
+        settings.lan_access.bind_address = "8.8.8.8".into();
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .contains("private interface"));
+        settings.lan_access.bind_address = "0.0.0.0".into();
+        settings.lan_access.port = settings.api_port;
+        assert!(settings.validate().is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

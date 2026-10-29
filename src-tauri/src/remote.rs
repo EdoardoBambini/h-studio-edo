@@ -1,8 +1,8 @@
-//! TLS inference gateway. Administrative runner routes never leave loopback.
+//! Authenticated LAN HTTP and HTTPS inference gateways. Administration stays on loopback.
 use crate::{settings::RemoteAccessSettings, CoreState};
 use axum::{
     body::{to_bytes, Body},
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{header, Method, Request, Response, StatusCode},
     routing::any,
     Router,
@@ -88,6 +88,11 @@ struct Running {
     port: u16,
 }
 static GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
+static LAN_GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
+static LAN_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+fn lan_gateway() -> &'static Mutex<Option<Running>> {
+    LAN_GATEWAY.get_or_init(|| Mutex::new(None))
+}
 static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static CREDENTIALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // Unit fixtures share the process-wide gateway slots. IPC tests that apply
@@ -147,7 +152,7 @@ fn secret(data: &Path, replace: bool) -> Result<String, String> {
             || !value.starts_with("ld_")
             || !value[3..].bytes().all(|b| b.is_ascii_hexdigit())
         {
-            return Err("Stored remote API key is invalid; rotate it in Settings".into());
+            return Err("Stored network API key is invalid; rotate it in Connect".into());
         }
         return Ok(value);
     }
@@ -493,9 +498,8 @@ fn preferred_network_address(addresses: &[String], route: Option<IpAddr>) -> Opt
         .or_else(|| candidates.first().copied())
         .map(|address| address.to_string())
 }
-/// Compatibility status for older clients. Plain HTTP is never served off-device.
-/// Retain address discovery so a client can offer a reachable HTTPS hostname.
-pub async fn lan_status(_state: &CoreState) -> LanStatus {
+/// LAN HTTP serves inference on a private interface with the same API key.
+pub async fn lan_status(state: &CoreState) -> LanStatus {
     let (addresses, preferred_address) = tokio::task::spawn_blocking(|| {
         let addresses = network_addresses();
         let preferred = preferred_network_address(&addresses, route_address());
@@ -503,20 +507,131 @@ pub async fn lan_status(_state: &CoreState) -> LanStatus {
     })
     .await
     .unwrap_or_default();
+    let current = lan_gateway().lock().await;
+    let live = current.as_ref().filter(|r| !r.task.is_finished());
     LanStatus {
-        running: false,
-        error: Some(
-            "Unencrypted LAN access has been removed. Configure HTTPS access or an SSH tunnel."
-                .into(),
-        ),
-        url: None,
-        configured: false,
+        running: live.is_some(),
+        error: LAN_ERROR.lock().ok().and_then(|error| error.clone()),
+        url: live.and_then(|r| r.url.clone()),
+        configured: state
+            .settings_snapshot()
+            .map(|s| s.lan_access.enabled)
+            .unwrap_or(false),
         addresses,
         preferred_address,
     }
 }
 pub async fn sync(state: &CoreState) -> Result<RemoteStatus, String> {
-    sync_https(state).await
+    let lan = sync_lan(state).await;
+    if let Ok(mut error) = LAN_ERROR.lock() {
+        *error = lan.as_ref().err().cloned();
+    }
+    let https = sync_https(state).await;
+    lan?;
+    https
+}
+async fn lan_proxy(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    state: State<Gateway>,
+    request: Request<Body>,
+) -> Response<Body> {
+    if !private_peer(peer.ip()) {
+        return response(
+            StatusCode::FORBIDDEN,
+            r#"{"error":{"message":"LAN clients only"}}"#,
+        );
+    }
+    proxy(state, request).await
+}
+async fn sync_lan(state: &CoreState) -> Result<(), String> {
+    let settings = state.settings_snapshot()?;
+    let endpoint = state.endpoint().ok();
+    let bind = if settings.lan_access.bind_address == "0.0.0.0" {
+        let addresses = tokio::task::spawn_blocking(network_addresses)
+            .await
+            .unwrap_or_default();
+        preferred_network_address(&addresses, route_address()).unwrap_or_default()
+    } else {
+        settings.lan_access.bind_address.clone()
+    };
+    let signature =
+        serde_json::to_string(&(&settings.lan_access, &endpoint, &bind, &state.data_dir))
+            .map_err(|e| e.to_string())?;
+    let desired = settings.lan_access.enabled && endpoint.is_some();
+    let mut current = lan_gateway().lock().await;
+    if desired
+        && current
+            .as_ref()
+            .is_some_and(|r| r.signature == signature && !r.task.is_finished())
+    {
+        return Ok(());
+    }
+    if let Some(previous) = current.take() {
+        previous.handle.shutdown();
+        let mut task = previous.task;
+        if tokio::time::timeout(Duration::from_secs(3), &mut task)
+            .await
+            .is_err()
+        {
+            task.abort();
+        }
+    }
+    if !desired {
+        return Ok(());
+    }
+    let ip: std::net::Ipv4Addr = bind
+        .parse()
+        .map_err(|_| "No private LAN interface is available")?;
+    if !private_peer(IpAddr::V4(ip)) {
+        return Err("LAN HTTP requires a private interface".into());
+    }
+    let address = SocketAddr::new(IpAddr::V4(ip), settings.lan_access.port);
+    let listener =
+        std::net::TcpListener::bind(address).map_err(|e| format!("Cannot bind LAN HTTP: {e}"))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let directory = state.data_dir.clone();
+    let key = tokio::task::spawn_blocking(move || secret(&directory, false))
+        .await
+        .map_err(|e| e.to_string())??;
+    let token = Arc::new(RwLock::new(key));
+    let app = Router::new().fallback(any(lan_proxy)).with_state(Gateway {
+        backend: endpoint.unwrap(),
+        token: token.clone(),
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string())?,
+    });
+    let handle = axum_server::Handle::new();
+    let server_handle = handle.clone();
+    let server = axum_server::from_tcp(listener).map_err(|e| e.to_string())?;
+    let task = tokio::spawn(async move {
+        if let Err(error) = server
+            .handle(server_handle)
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+            .await
+        {
+            if let Ok(mut stored) = LAN_ERROR.lock() {
+                *stored = Some(error.to_string());
+            }
+        }
+    });
+    *current = Some(Running {
+        signature,
+        handle,
+        task,
+        token,
+        certificate_fingerprint: None,
+        ca_certificate: None,
+        probe_trust: vec![],
+        covered_addresses: vec![],
+        url: Some(format!("http://{address}")),
+        bind_address: bind,
+        port: settings.lan_access.port,
+    });
+    Ok(())
 }
 
 fn certificate_matches(der: &[u8], host: &str) -> bool {
@@ -866,6 +981,9 @@ pub async fn rotate_key(state: &CoreState) -> Result<String, String> {
     if let Some(current) = gateway().lock().await.as_ref() {
         *current.token.write().await = key.clone();
     }
+    if let Some(current) = lan_gateway().lock().await.as_ref() {
+        *current.token.write().await = key.clone();
+    }
     Ok(key)
 }
 
@@ -1005,7 +1123,150 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn legacy_plaintext_settings_cannot_start_a_network_listener() {
+    async fn lan_http_authenticates_streams_rotates_and_stops_with_runner() {
+        let _isolation = TEST_GATEWAY_LOCK.lock().await;
+        assert!(!private_peer("8.8.8.8".parse().unwrap()));
+        let root = std::env::temp_dir().join(format!("ld-lan-live-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = listener.local_addr().unwrap();
+        let backend_task = tokio::spawn(async move {
+            let app = Router::new().fallback(any(|request: Request<Body>| async move {
+                assert!(!request.headers().contains_key(header::AUTHORIZATION));
+                if request.uri().path() == "/v1/models" {
+                    Response::new(Body::from(r#"{"data":[{"id":"test"}]}"#))
+                } else {
+                    Response::builder()
+                        .header(header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from("data: {\"choices\":[]}\n\ndata: [DONE]\n\n"))
+                        .unwrap()
+                }
+            }));
+            axum::serve(listener, app).await.unwrap();
+        });
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        {
+            let mut settings = state.settings.lock().unwrap();
+            settings.lan_access.enabled = true;
+            settings.lan_access.bind_address = "127.0.0.1".into();
+            settings.lan_access.port = port;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "remote::tests::owned_probe_child_keeps_lifetime_for_tls_check",
+                "--nocapture",
+            ])
+            .env("LLAMA_DECK_REMOTE_PROBE_CHILD", "owned-tls-probe")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        {
+            let mut runner = state.runner.lock().unwrap();
+            runner.child = Some(child);
+            runner.endpoint = Some(format!("http://{backend}"));
+        }
+        sync(&state).await.unwrap();
+        assert!(lan_status(&state).await.running);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{port}");
+        let key = reveal_key(&state).await.unwrap();
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .get(format!("{url}/slots"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .bearer_auth(&key)
+                .header(header::ORIGIN, "https://example.org")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let streamed = client
+            .post(format!("{url}/v1/chat/completions"))
+            .bearer_auth(&key)
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            streamed.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+        assert!(streamed.text().await.unwrap().contains("[DONE]"));
+        let next = rotate_key(&state).await.unwrap();
+        assert_ne!(key, next);
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .bearer_auth(&next)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        state.settings.lock().unwrap().lan_access.enabled = false;
+        sync(&state).await.unwrap();
+        assert!(!lan_status(&state).await.running);
+        state.settings.lock().unwrap().lan_access.enabled = true;
+        sync(&state).await.unwrap();
+        assert!(lan_status(&state).await.running);
+        state.stop_runner().unwrap();
+        sync(&state).await.unwrap();
+        assert!(!lan_status(&state).await.running);
+        backend_task.abort();
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn lan_listener_stays_closed_without_a_runner() {
         let _isolation = TEST_GATEWAY_LOCK.lock().await;
         let directory = std::env::temp_dir().join(format!("ld-no-http-{}", uuid::Uuid::new_v4()));
         let state = CoreState::new(directory.clone(), directory.join("resources")).unwrap();
@@ -1023,7 +1284,7 @@ mod tests {
         }
         sync(&state).await.unwrap();
         let status = lan_status(&state).await;
-        assert!(!status.running && !status.configured);
+        assert!(!status.running && status.configured);
         assert!(status.url.is_none());
         assert!(check(&state, "lan")
             .await

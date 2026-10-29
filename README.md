@@ -23,7 +23,7 @@ manual model-loading action in the interface.
   project changes, lazy skills, public web tools and prompt-overhead estimates.
 - Centralized connection setup with detected LAN addresses, credentials, TLS trust,
   complete SSH commands and multi-profile client exports.
-- Secure off-device inference over authenticated HTTPS, with managed or custom certificates.
+- LAN HTTP sharing with an API key; VPN and internet inference over authenticated HTTPS.
 - Local endpoint health checks for listener, authentication, TLS and upstream readiness.
 - Desktop login startup and optional native startup before login on all three platforms.
 
@@ -37,12 +37,13 @@ The same Rust core and React interface build natively on the three supported pla
    Profiles hold context, sampling and optional draft settings. Models themselves
    are files, not harness entries; a draft alone is not a chat model.
 3. Start the runner. Starting the router does not load model weights.
-4. Open **Connections**, choose this computer, HTTPS, or an encrypted SSH tunnel, and follow the client’s setup steps.
+4. Open **Connections**, choose this computer, LAN, VPN, internet, or an SSH tunnel, and follow the client’s setup steps.
 5. Select a profile in the external harness, or open **Agent** to work in Llama Deck.
 
 The private API defaults to `http://127.0.0.1:8082/v1`. Keep it on loopback.
-For another computer, configure HTTPS (default `8443`) and its API key, or use
-an existing encrypted SSH connection. Plaintext LAN access is not supported.
+For another computer on a trusted LAN, enable LAN HTTP (default `8083`) and copy
+its URL and API key. VPN and internet use HTTPS (default `8443`); existing SSH
+access can also forward the private API.
 A private VPN plus HTTPS is recommended outside the LAN. See
 [connection setup](docs/CONNECTIONS.md) and [secure access](docs/REMOTE_ACCESS.md).
 
