@@ -1040,10 +1040,10 @@ export default function App() {
                               : (powerEnabled ?? (gpu?.powerAccess === "enabled")) || gpu?.powerAccess !== "required"
                                 ? "—"
                                 : null}
-                            {(gpu?.powerAccess === "required" || (powerEnabled ?? (gpu?.powerAccess === "enabled"))) && (
+                            {gpu?.powerWatts == null && gpu?.powerAccess === "required" && !powerEnabled && (
                               <Button small icon="eye"
-                                ariaLabel={(powerEnabled ?? (gpu?.powerAccess === "enabled")) ? "Manage power readings" : "Unlock power readings"}
-                                title={(powerEnabled ?? (gpu?.powerAccess === "enabled")) ? "Manage power readings" : "Unlock power readings"}
+                                ariaLabel="Unlock power readings"
+                                title="Unlock power readings"
                                 onClick={() => { setPowerError(null); setPowerModal(true); }} />
                             )}
                           </strong>
