@@ -1026,3 +1026,6 @@
   }
   .chat-model-menu-content { animation: none; }
 }
+
+.agent-system-prompt { resize: vertical; min-height: 120px; max-height: 320px; line-height: 1.65; }
+.agent-system-prompt-actions { justify-content: flex-end; margin-top: 10px; }

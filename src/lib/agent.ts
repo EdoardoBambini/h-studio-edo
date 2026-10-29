@@ -1,4 +1,5 @@
 export interface AgentConfig {
+  systemPrompt: string;
   permissionMode: "ask" | "fullAccess";
   projectFiles: boolean;
   editFiles: boolean;

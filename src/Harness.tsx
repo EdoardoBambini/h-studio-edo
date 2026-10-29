@@ -132,6 +132,10 @@ export function Harness({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
   const [project, setProject] = useState("");
+  const [systemPromptDraft, setSystemPromptDraft] = useState("");
+  useEffect(() => {
+    setSystemPromptDraft(session?.config.systemPrompt || "");
+  }, [session?.id, session?.config.systemPrompt]);
   const [fullAccessConfirm, setFullAccessConfirm] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [searchUrl, setSearchUrl] = useState("");
@@ -381,6 +385,14 @@ export function Harness({
         projectDirectory
       );
       verifyPermissionChange(saved, patch.permissionMode);
+      if (
+        patch.systemPrompt !== undefined &&
+        (saved.config.systemPrompt ?? "") !== patch.systemPrompt
+      ) {
+        throw new Error(
+          "The desktop process did not save the system prompt. Rebuild and restart Llama Deck."
+        );
+      }
       if (selectedRef.current === id) setSession(saved);
       await refreshSession(id);
     });
@@ -900,6 +912,7 @@ export function Harness({
                       }
                     >
                       <div className="agent-tools">
+                        {error && <Notice tone="warning">{error}</Notice>}
                         <div className="agent-tools-cost">
                           <span>Added instructions</span>
                           <strong>
@@ -913,6 +926,67 @@ export function Harness({
                             ? "Full access is enabled: active tools run without asking."
                             : "Edits, commands and internet requests ask for approval."}
                         </p>
+                        <Field
+                          label="System prompt"
+                          help={
+                            isWorking
+                              ? "Stop this turn before changing the system prompt."
+                              : "Applies from the next message in this chat. Leave empty to use the app default."
+                          }
+                        >
+                          <textarea
+                            className="text-input agent-system-prompt"
+                            aria-label="System prompt"
+                            rows={6}
+                            value={systemPromptDraft}
+                            disabled={busy || isWorking}
+                            placeholder="Enter instructions for the model…"
+                            onChange={(event) =>
+                              setSystemPromptDraft(event.target.value)
+                            }
+                          />
+                          {systemPromptDraft !==
+                            (session.config.systemPrompt || "") && (
+                            <div className="inline-actions agent-system-prompt-actions">
+                              <Button
+                                small
+                                disabled={busy}
+                                onClick={() =>
+                                  setSystemPromptDraft(
+                                    session.config.systemPrompt || ""
+                                  )
+                                }
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                small
+                                variant="primary"
+                                busy={busy}
+                                disabled={
+                                  busy ||
+                                  isWorking ||
+                                  new TextEncoder().encode(systemPromptDraft)
+                                    .length > 65536
+                                }
+                                disabledReason={
+                                  isWorking
+                                    ? "Stop this turn first."
+                                    : "System prompt must be at most 64 KiB."
+                                }
+                                onClick={() =>
+                                  void configure({
+                                    systemPrompt: systemPromptDraft.trim()
+                                      ? systemPromptDraft
+                                      : "",
+                                  })
+                                }
+                              >
+                                Save system prompt
+                              </Button>
+                            </div>
+                          )}
+                        </Field>
                         {FEATURES.map((feature) => {
                           const needsProject =
                             ["projectFiles", "editFiles", "shell"].includes(

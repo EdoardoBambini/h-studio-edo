@@ -38,6 +38,7 @@ pub enum AgentPermissionMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentConfig {
+    pub system_prompt: String,
     pub project_files: bool,
     pub edit_files: bool,
     pub shell: bool,
@@ -52,6 +53,7 @@ pub struct AgentConfig {
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
+            system_prompt: String::new(),
             project_files: true,
             edit_files: false,
             shell: false,
@@ -388,6 +390,7 @@ impl AgentManager {
                 searxng_url: session.config.searxng_url.clone(),
                 skill_directories: session.config.skill_directories.clone(),
                 permission_mode: session.config.permission_mode,
+                system_prompt: session.config.system_prompt.clone(),
                 ..Default::default()
             };
             config.internet = false;
@@ -612,6 +615,9 @@ impl AgentManager {
 }
 
 fn validate_config(config: &AgentConfig) -> Result<(), String> {
+    if config.system_prompt.len() > 65536 {
+        return Err("System prompt must be at most 64 KiB".into());
+    }
     if !(1..=64).contains(&config.max_steps) {
         return Err("Maximum tool steps must be between 1 and 64".into());
     }
@@ -1324,7 +1330,11 @@ fn cancelled(cancel: &watch::Receiver<bool>) -> Result<(), String> {
     }
 }
 fn session_core_prompt(session: &AgentSession) -> String {
-    let mut prompt = CORE_PROMPT.to_owned();
+    let mut prompt = if session.config.system_prompt.trim().is_empty() {
+        CORE_PROMPT.to_owned()
+    } else {
+        session.config.system_prompt.clone()
+    };
     prompt.push_str(match session.config.permission_mode {
         AgentPermissionMode::Ask => "\nAsk for approval selected: call enabled tools directly; the app handles tool approval.",
         AgentPermissionMode::FullAccess => "\nFull access selected by user: call enabled tools directly; no tool confirmation needed within the user's request.",
@@ -3442,6 +3452,54 @@ mod tests {
             token_estimate(&json!({"tools":tool_schemas(&full.config,true)}).to_string())
         );
     }
+    #[test]
+    fn chat_system_prompt_is_persisted_scoped_estimated_and_resettable() {
+        let data = Temp::new();
+        let manager = AgentManager::new(&data.0).unwrap();
+        let chat = manager.create(String::new(), "test".into()).unwrap();
+        let other = manager.create(String::new(), "test".into()).unwrap();
+        let base = manager.estimate(&chat.id).unwrap();
+        let custom = format!(
+            "Rispondi in italiano.\n{}",
+            "Usa esempi concreti. ".repeat(100)
+        );
+        let mut config = chat.config.clone();
+        config.system_prompt = custom.clone();
+        let saved = manager
+            .configure(&chat.id, "test".into(), config.clone())
+            .unwrap();
+        let messages = manager.request_messages(&saved);
+        let actual = messages[0]["content"].as_str().unwrap();
+        assert!(actual.starts_with(&custom));
+        assert_eq!(actual.matches(&custom).count(), 1);
+        assert!(actual.contains("Ask for approval selected"));
+        let estimate = manager.estimate(&chat.id).unwrap();
+        assert!(estimate.core_tokens > base.core_tokens);
+        assert_eq!(
+            estimate.core_tokens,
+            token_estimate(&messages[0].to_string())
+        );
+        assert!(manager
+            .get(&other.id)
+            .unwrap()
+            .config
+            .system_prompt
+            .is_empty());
+        drop(manager);
+        let manager = AgentManager::new(&data.0).unwrap();
+        assert_eq!(manager.get(&chat.id).unwrap().config.system_prompt, custom);
+        config.system_prompt.clear();
+        let reset = manager.configure(&chat.id, "test".into(), config).unwrap();
+        assert!(session_core_prompt(&reset).starts_with(CORE_PROMPT));
+        let legacy: AgentConfig = serde_json::from_value(json!({})).unwrap();
+        assert!(legacy.system_prompt.is_empty());
+        assert!(validate_config(&AgentConfig {
+            system_prompt: "x".repeat(65537),
+            ..Default::default()
+        })
+        .is_err());
+    }
+
     #[test]
     fn skill_guidance_exception_is_opt_in_scoped_and_included_in_estimates() {
         let data = Temp::new();

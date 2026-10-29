@@ -1,5 +1,25 @@
 # Validation
 
+## Per-chat system prompt, 29 October 2026
+
+Tools & instructions now includes a saved system prompt for the current chat.
+A nonblank value replaces default assistant instructions from the next request;
+blank restores the default. Operational tool permissions/project context remain
+configured by the app. No model/API profile behavior is changed.
+
+The prompt persists in the session, defaults to empty in legacy sessions, is
+limited to 64 KiB UTF-8, and contributes to the existing instruction/context
+estimate. Active turns cannot change their configuration. Save requires the
+native response to acknowledge the field, so an older process cannot silently
+ignore it. Draft edits can be cancelled.
+
+Verified: 88 frontend tests, TypeScript/production build, 118 macOS and 113 Linux
+Rust tests and Clippy. The new backend test covers request contents, persistence
+across manager reloads, per-chat isolation, reset/default, size validation and
+actual prompt cost. Actual App browser fixture checks save, close/reopen, cancel
+and clear at 980px. Normal user app/settings/services remain untouched; a native
+rebuild/restart is required for this new configuration field.
+
 ## Native scrollbar continuation and unclipped approval labels, 29 October 2026
 
 DOM pointer capture alone did not cover leaving the native WebView. During an
