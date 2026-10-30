@@ -2151,8 +2151,7 @@ input[type="number"]::-webkit-outer-spin-button {
 .settings-save-bar {
   position: fixed;
   left: calc(
-    var(--window-gutter, 0px) + var(--sidebar-width) + var(--content-inset) +
-      max(0px, (100vw - 2 * var(--window-gutter, 0px) - var(--sidebar-width) - 1580px) / 2)
+    var(--window-gutter, 0px) + var(--sidebar-width) + var(--content-inset)
   );
   right: calc(var(--content-inset) + var(--window-gutter, 0px));
   bottom: calc(20px + var(--window-gutter, 0px));
@@ -2163,7 +2162,7 @@ input[type="number"]::-webkit-outer-spin-button {
   gap: 18px;
   max-width: 900px;
   padding: 14px 18px;
-  margin: 0;
+  margin: 0 auto;
   background: var(--surface-raised);
   backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border-strong);

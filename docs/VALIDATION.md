@@ -1093,3 +1093,9 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
 - Production build and 150 frontend tests pass. Chromium/WebKit at 980/1440 px
   verify the active hint, removed duplicate disclosure, matching computed body
   styles, Markdown, shine lifecycle and automatic same-task continuation UI.
+
+## Centered unsaved-settings bar, 30 October 2026
+
+- The fixed save bar is horizontally centered in the content area, including
+  wide windows. Production build passes; Chromium/WebKit at 980/1440/2000 px
+  verify centering, unchanged scroll anchoring, viewport bounds and Cancel.
