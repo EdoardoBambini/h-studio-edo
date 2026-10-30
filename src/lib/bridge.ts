@@ -97,7 +97,7 @@ export const DEFAULT_SETTINGS: Settings = {
   runnerAutostart: false,
   appAutostart: false,
   startMinimized: false,
-  closeToTray: true,
+  closeToTray: false,
   contextSize: 32768,
   modelIdleTimeoutSeconds: 60,
   memoryReserveMib: 0,

@@ -1632,6 +1632,7 @@ mod core_tests {
             std::env::temp_dir().join(format!("ld-remove-settings-{}", uuid::Uuid::new_v4()));
         let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
         let mut before = state.settings_snapshot().unwrap();
+        before.close_to_tray = true;
         before.boot_desktop_startup = Some(settings::DesktopStartup::capture(&before));
         before.runner_before_login = true;
         let before = state.persist_settings(before).unwrap();

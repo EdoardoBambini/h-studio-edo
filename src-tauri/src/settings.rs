@@ -187,7 +187,7 @@ impl Default for Settings {
         }
         Self {
             api_port: 8082,
-            close_to_tray: true,
+            close_to_tray: false,
             runner_path: String::new(),
             model_directories: directories,
             download_directory: download.to_string_lossy().to_string(),
