@@ -939,3 +939,18 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   WebKit screenshot inspected. Existing chat/external-provider and streamed-text
   regressions pass, including draft/session actions and append-only fades.
 - No release, service/configuration changes or model operations are performed.
+
+## Directional page transitions, 30 October 2026
+
+- Sections enter with an 8 px vertical movement and fade over 220 ms, upward
+  toward lower rail destinations and downward toward higher ones. Settings is
+  last in the order. Back/Forward follows destination position, not history
+  direction. Initial entry keeps its fade; selecting the current page does not
+  restart motion. Unsaved-settings prompts animate only after navigation commits.
+- Relative offsets preserve viewport anchoring for fixed controls/dialogs.
+  Captured scrollbars remeasure during page movement and once it ends/cancels.
+  Reduced motion disables the page transition.
+- Production build passes. Chromium and WebKit at 980/1440 px pass directional
+  keyframe checks, history, same-page selection, settings discard navigation,
+  fixed save-bar/dialog positioning, final scrollbar alignment, reduced motion,
+  no horizontal overflow and no browser errors. No release or system changes.

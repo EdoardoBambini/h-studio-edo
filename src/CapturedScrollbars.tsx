@@ -117,6 +117,7 @@ export function CapturedScrollbars() {
     let sequence = 0;
     const hosts = new Map<HTMLElement, string>();
     const disclosureRegions = new Set<HTMLElement>();
+    const movingPages = new Set<Element>();
     const generatedIds = new Set<HTMLElement>();
     const resize = new ResizeObserver(() => schedule());
 
@@ -280,11 +281,19 @@ export function CapturedScrollbars() {
       setTracks((before) =>
         sameTracks(before, unobscured) ? before : unobscured
       );
+      for (const page of movingPages) if (!page.isConnected) movingPages.delete(page);
+      if (movingPages.size) schedule();
     }
     function schedule() {
       if (!frame) frame = requestAnimationFrame(update);
     }
     const geometry = () => schedule();
+    const pageMotion = (event: AnimationEvent) => {
+      if (event.animationName !== "page-section-in" || !(event.target instanceof Element) || !event.target.matches(".content")) return;
+      if (event.type === "animationstart") movingPages.add(event.target);
+      else movingPages.delete(event.target);
+      schedule();
+    };
     const resized = () => {
       schedule();
       window.clearTimeout(resizeTimer);
@@ -326,6 +335,9 @@ export function CapturedScrollbars() {
     document.addEventListener("scroll", geometry, true);
     document.addEventListener("load", geometry, true);
     document.addEventListener("input", geometry, true);
+    document.addEventListener("animationstart", pageMotion, true);
+    document.addEventListener("animationend", pageMotion, true);
+    document.addEventListener("animationcancel", pageMotion, true);
     window.addEventListener("resize", resized);
     resize.observe(document.documentElement);
     schedule();
@@ -338,6 +350,9 @@ export function CapturedScrollbars() {
       document.removeEventListener("scroll", geometry, true);
       document.removeEventListener("load", geometry, true);
       document.removeEventListener("input", geometry, true);
+      document.removeEventListener("animationstart", pageMotion, true);
+      document.removeEventListener("animationend", pageMotion, true);
+      document.removeEventListener("animationcancel", pageMotion, true);
       window.removeEventListener("resize", resized);
       window.clearTimeout(resizeTimer);
       for (const host of hosts.keys()) {

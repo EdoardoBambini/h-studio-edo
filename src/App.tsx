@@ -68,6 +68,7 @@ const NAV: { id: Page; label: string; icon: IconName }[] = [
   { id: "sessions", label: "Activity", icon: "activity" },
   { id: "connections", label: "Connect", icon: "plug" },
 ];
+const PAGE_ORDER: Page[] = [...NAV.map(item => item.id), "settings"];
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function normalizedSettings(value: Settings): Settings {
   return {
@@ -92,6 +93,7 @@ export default function App() {
   const [serverUsername, setServerUsername] = useState<string | undefined>();
   const [preferredAddress, setPreferredAddress] = useState<string | undefined>();
   const [page, setPage] = useState<Page>("overview");
+  const [pageMotion, setPageMotion] = useState<"up" | "down" | "none">("none");
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const settingsRef = useRef(settings);
@@ -465,6 +467,8 @@ export default function App() {
   const [historyIndex, setHistoryIndex] = useState(0);
   const historyTarget = useRef<number | null>(null);
   const showPage = (next: Page) => {
+    if (next !== page)
+      setPageMotion(PAGE_ORDER.indexOf(next) > PAGE_ORDER.indexOf(page) ? "up" : "down");
     if (historyTarget.current !== null) {
       setHistoryIndex(historyTarget.current);
       historyTarget.current = null;
@@ -830,7 +834,7 @@ export default function App() {
               })}><Icon name="close" /></button>
           </div></Presence>
         </div>
-        <div key={page} ref={contentRef} className={`content ${page === "agent" ? "content-agent" : ""}`}>
+        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : ""}`}>
           {!native && (
             <Notice>
               Browser preview. Runtime controls, local files and telemetry

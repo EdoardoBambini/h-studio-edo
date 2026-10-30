@@ -297,3 +297,7 @@ move neighboring content. Important-notice height updates the toast CSS origin
 directly, avoiding whole-app React renders on every animation frame. Collapsed
 chat sidebars stay mounted but inert/hidden and keep their scroll position.
 The runner's hover roll applies only when the status and action labels differ.
+Page changes fade and travel 8 px along the rail order over 220 ms. Direction is
+set only when navigation commits, including history and settings save/discard.
+Relative positioning keeps fixed controls viewport-anchored; captured scrollbar
+geometry follows the moving page. Reduced motion disables the page transition.

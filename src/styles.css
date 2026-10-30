@@ -2653,8 +2653,18 @@ textarea:not(:disabled),
   cursor: text;
 }
 
-/* Page changes fade without transforming anchored/fixed descendants. */
-.content { animation: page-content-in 180ms ease-out; }
+/* Relative offsets preserve viewport anchoring for fixed controls and dialogs. */
+.content { position: relative; top: 0; animation: page-section-in 220ms var(--ease-out); }
+.content[data-page-motion="none"] { animation: page-content-in 180ms ease-out; }
+.content[data-page-motion="up"] { --page-entry-offset: 8px; }
+.content[data-page-motion="down"] { --page-entry-offset: -8px; }
+@keyframes page-section-in {
+  from { opacity: 0; top: var(--page-entry-offset, 0px); }
+  to { opacity: 1; top: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .content { animation: none; }
+}
 @keyframes page-content-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes content-item-in {
   from { opacity: 0; transform: translateY(4px); }
