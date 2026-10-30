@@ -77,6 +77,9 @@ See [Linux source setup](docs/LINUX_SOURCE.md) for a complete Ubuntu setup and
 [release builds](docs/RELEASES.md) for other platforms. The supported release
 matrix is Linux x64, Windows x64 and macOS arm64; Intel Mac builds are excluded.
 
+To regenerate platform icon resources after editing the shared SVG, use
+`npm run icons:generate`. See [application icons](docs/APP_ICONS.md).
+
 ```sh
 npm run check
 npm test

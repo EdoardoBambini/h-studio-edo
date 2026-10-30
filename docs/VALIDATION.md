@@ -1174,3 +1174,21 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   and setup failure preventing launch. A real occupied-port guard test confirms
   the listener is retained and launch is rejected. Both scripts pass syntax checks.
   Tests create no native app/provider session or persistent dev server. No release.
+
+## Platform icon optical sizing, 30 October 2026
+
+- Replaced edge-to-edge desktop resources with transparent optical margins, using
+  the original shared SVG unchanged. Windows/Linux target a 42/48 live area;
+  macOS uses Apple production-template sizes, from 14/16 and 28/32 up to 824/1024.
+  Small/medium ICNS representations are adjusted separately to retain legibility.
+- Added npm run icons:generate using the existing cross-platform Tauri SVG renderer.
+  ICNS entries are deterministically ordered. macOS overrides its PNG/ICNS paths
+  for both source builds and bundles; shared Windows/Linux assets include the
+  complete desktop size set. In-app logo geometry is unchanged.
+- Native cargo check and script syntax checks pass. PNG alpha bounds match the
+  target live areas. iconutil successfully extracts all ten standard ICNS
+  representations; each decoded 16–1024 px representation has the expected bounds.
+  ICO frames validate at 16/24/32/48/64/256 px. All configured files exist, and a
+  second generation is byte-identical. New macOS PNG visually inspected.
+- No app/provider start, Dock restart, installed-bundle replacement or release.
+  Restart/recompile the source app to use the new embedded icon.
