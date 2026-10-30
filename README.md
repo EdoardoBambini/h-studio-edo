@@ -62,14 +62,16 @@ Linux and Windows Vulkan builds also need Vulkan development tools. The CI
 workflow records the native build dependencies.
 
 ```sh
-npm ci
-npm run runtime:prepare
-npm run tauri -- dev
+npm run start
 ```
 
-`tauri dev` starts the native app with the live frontend, not a packaged release.
-`runtime:prepare` compiles the engine pinned by `runtime.lock.json`; subsequent
-runs reuse its cache. Only opening Vite in a browser does not start the Rust core.
+This installs dependencies when missing or changed, verifies/prepares the bundled
+runtime, then compiles and opens the native app. Subsequent launches reuse the
+dependencies and runtime. The frontend updates live; Rust is rebuilt on launch
+(`--no-watch`). Keep the terminal open and use Ctrl+C to stop the dev session.
+Native OS prerequisites remain a one-time setup. The launcher does not pull Git
+changes or install system services. Only opening Vite in a browser does not start
+the Rust core. Low-level commands remain available for separate build steps.
 
 See [Linux source setup](docs/LINUX_SOURCE.md) for a complete Ubuntu setup and
 [release builds](docs/RELEASES.md) for other platforms. The supported release

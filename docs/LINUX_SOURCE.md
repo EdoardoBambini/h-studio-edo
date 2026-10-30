@@ -29,15 +29,17 @@ listeners. Close the old desktop app, then use the source checkout:
 ```sh
 cd /path/to/llama-deck
 git pull --ff-only
-npm ci
-npm run runtime:prepare
-npm run tauri -- dev
+npm run start
 ```
 
 The first runtime build compiles the pinned Vulkan/CPU engine. Subsequent runs
 reuse its cache. The native app owns the engine; no external llama.cpp installation
 is used. Keep this terminal open during development. Editing the frontend updates
-the interface; Rust changes rebuild the core.
+the interface; restart `npm run start` to rebuild Rust changes. The launcher
+adds the standard `~/.cargo/bin` toolchain location to its child PATH, installs
+locked npm dependencies when needed and prepares missing/outdated runtime files.
+Once the one-time prerequisites are installed, only `npm run start` is needed
+from the checkout. Git updates remain explicit.
 
 Desktop login startup is disabled in `tauri dev`: its interface depends on the
 Vite development server. Unrelated settings changes preserve any existing login

@@ -1157,3 +1157,20 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   alongside existing profile-swap/watchdog/stop checks. Shell syntax checks pass.
 - No release, user-service or startup-configuration changes. The temporary QA dev
   server is stopped after verification.
+
+## One-command source launch, 30 October 2026
+
+- npm start runs the native source app, syncing locked npm dependencies only when
+  missing/changed and verifying the bundled runtime before preparing it if needed.
+  A forced runtime preparation repairs invalid artifacts without accepting a stale
+  executable-only cache hit. Existing valid Metal/Vulkan/CPU artifacts are reused.
+- The launcher uses Node subprocess arguments without shell interpolation, supports
+  spaced paths, adds the normal Cargo location to child PATH and normalizes PATH
+  casing for Windows. It forwards CLI arguments and signals to the active child.
+  Tauri uses --no-watch; frontend HMR remains enabled. No Git pull, OS dependency
+  install, service change or occupied-port termination is performed.
+- Real npm start -- --help and a warm --version run pass. Isolated scratch-project
+  checks cover cold install, warm reuse, runtime preparation, spaced paths/arguments
+  and setup failure preventing launch. A real occupied-port guard test confirms
+  the listener is retained and launch is rejected. Both scripts pass syntax checks.
+  Tests create no native app/provider session or persistent dev server. No release.

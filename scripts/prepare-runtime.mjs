@@ -24,7 +24,7 @@ async function sha(p){const h=createHash('sha256');for await(const chunk of crea
 async function run(bin,args,opts={}){return new Promise((resolve,reject)=>{let text='';const p=spawn(bin,args,{cwd:root,stdio:opts.capture?['ignore','pipe','inherit']:'inherit',...opts});if(opts.capture)p.stdout.on('data',b=>{text+=b});p.on('error',reject);p.on('close',code=>code===0?resolve(text.trim()):reject(new Error(`${bin} exited with status ${code}`)));});}
 await mkdir(target,{recursive:true});
 const manifestPath=path.join(target,'runtime-manifest.json');
-if(await exists(manifestPath)&&await exists(output)){
+if(!process.argv.includes('--force')&&await exists(manifestPath)&&await exists(output)){
  const previous=JSON.parse(await readFile(manifestPath,'utf8'));
  if(previous.recipeVersion===lock.recipeVersion&&previous.commit===lock.commit&&previous.platform===process.platform&&previous.arch===process.arch&&previous.backend===backend&&previous.files?.[exe]===await sha(output)){
   console.log(`Bundled llama.cpp ${lock.tag} (${backend}) already verified.`);process.exit(0);
