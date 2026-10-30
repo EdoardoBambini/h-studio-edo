@@ -274,6 +274,10 @@ An early usage snapshot does not freeze later progress: only subsequent
 unreported output is estimated. Cumulative spend and draft text do not fill the
 ring. Model changes invalidate stale counts; successful compaction installs the
 smaller working-context count. Rich usage details remain in Tools.
+When no current measured count exists, the ring falls back to the passive
+request estimate (instructions, enabled tools and retained conversation), also
+for an unsaved chat or stopped/unloaded runner. The tooltip marks it Estimated;
+known current usage takes precedence. No model/tokenizer endpoint is contacted.
 
 The runner has independent sampled RAM/VRAM protection; see [memory protection](PROFILES.md#memory-protection).
 App context defaults to 32k and new profiles inherit it. The explicit Model limit

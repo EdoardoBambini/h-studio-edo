@@ -4,11 +4,13 @@ import { Tooltip } from "./ui";
 export function ContextUsage({
   context,
   usage,
+  estimatedTokens,
 }: {
   context: number | null;
   usage: AgentUsage;
+  estimatedTokens?: number | null;
 }) {
-  const { tokens, fraction, estimated } = contextOccupancy(context, usage);
+  const { tokens, fraction, estimated } = contextOccupancy(context, usage, estimatedTokens);
   const count = (value: number) => value.toLocaleString();
   const usedFraction = Math.min(1, Math.max(0, fraction ?? 0));
   const details = [
@@ -22,7 +24,7 @@ export function ContextUsage({
       : context === null
       ? `${count(tokens)} tokens · limit unavailable`
       : `${count(tokens)} / ${count(context)} tokens`,
-    ...(estimated ? ["Live estimate"] : []),
+    ...(estimated ? ["Estimated"] : []),
     ...(context === null ? [] : ["Compacts automatically"]),
   ].join("\n");
   return (

@@ -130,7 +130,7 @@ export function contextSummaryText(summary: string): string {
   return summary;
 }
 
-export function contextOccupancy(context: number | null, usage: AgentUsage) {
+export function contextOccupancy(context: number | null, usage: AgentUsage, estimatedTokens?: number | null) {
   // Current request occupancy is supplied passively by the native stream. It
   // may be an estimate until the provider reports usage. Completed-request
   // totals already include cached input and reasoning; never add them again.
@@ -146,14 +146,16 @@ export function contextOccupancy(context: number | null, usage: AgentUsage) {
     usage.lastPromptTokens >= 0 &&
     Number.isSafeInteger(usage.lastCompletionTokens) &&
     (usage.lastCompletionTokens ?? -1) >= 0;
+  const hasEstimate = Number.isSafeInteger(estimatedTokens) && (estimatedTokens ?? -1) >= 0;
+  const usesEstimate = !hasCurrentContext && !hasReportedContext && hasEstimate;
   const tokens = hasCurrentContext
     ? (usage.currentContextTokens as number)
     : hasReportedContext
     ? usage.lastPromptTokens + (usage.lastCompletionTokens as number)
-    : null;
+    : hasEstimate ? estimatedTokens as number : null;
   return {
     tokens,
-    estimated: hasCurrentContext && usage.currentContextEstimated !== false,
+    estimated: usesEstimate || (hasCurrentContext && usage.currentContextEstimated !== false),
     fraction:
       tokens === null || context === null || context <= 0
         ? null

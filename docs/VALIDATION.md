@@ -1053,3 +1053,16 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   credential/history retention, internal download navigation, unloaded draft
   estimates, tool switches and external sending with the runner stopped.
   WebKit spacing screenshot inspected. No release or Linux service changes.
+
+## Passive context ring, 30 October 2026
+
+- The context ring uses the existing passive request estimate when current
+  usage is unavailable, including unsaved chats and stopped/unloaded runners.
+  Instructions, enabled schemas and retained history contribute to the estimate;
+  cumulative spend is excluded. The tooltip marks approximate counts Estimated.
+  Current measured usage, including a real zero, takes precedence. Invalid
+  estimates are ignored; unknown context limits remain unknown.
+- Production build and 151 frontend tests pass. Chromium/WebKit verify the
+  stopped-runner/new-chat arc and tooltip, actual-count precedence and absence
+  of runner starts, inference requests or saved-chat creation during estimates.
+  No native runtime or service changes; no release.

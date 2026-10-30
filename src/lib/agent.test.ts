@@ -192,6 +192,14 @@ describe("chat state acknowledgement and context", () => {
       });
     }
   });
+  it("falls back to passive estimates after model changes without inventing a context limit", () => {
+    const usage = {requests: 1, lastPromptTokens: 100, lastCompletionTokens: 50,
+      lastUsageReported: true, contextUsageCurrent: false, currentContextTokens: 150} as AgentUsage;
+    expect(contextOccupancy(1000, usage, 250)).toEqual({tokens: 250, estimated: true, fraction: 0.25});
+    expect(contextOccupancy(null, usage, 250)).toEqual({tokens: 250, estimated: true, fraction: null});
+    for (const invalid of [null, undefined, NaN, Infinity, -1, 1.5])
+      expect(contextOccupancy(1000, usage, invalid)).toEqual({tokens: null, estimated: false, fraction: null});
+  });
   it("uses actual last-request totals without double-counting cache or reasoning", () => {
     const usage = {
       requests: 4,

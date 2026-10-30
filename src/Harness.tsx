@@ -953,6 +953,7 @@ export function Harness({
                           <ContextUsage
                             context={context}
                             usage={session.usage}
+                            estimatedTokens={estimate?.requestTokens}
                           />
                           {isWorking ? (
                             <Button

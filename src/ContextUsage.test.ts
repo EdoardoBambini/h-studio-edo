@@ -18,7 +18,7 @@ const usage: AgentUsage = {
   lastRequestCompleted: true,
 };
 const render = (
-  changes: Partial<{ usage: AgentUsage; context: number | null }> = {}
+  changes: Partial<{ usage: AgentUsage; context: number | null; estimatedTokens: number | null }> = {}
 ) =>
   renderToStaticMarkup(
     createElement(ContextUsage, { context: 8192, usage, ...changes })
@@ -50,7 +50,7 @@ describe("context usage", () => {
       },
     });
     expect(html).toContain("Context used ~13%\n1,024 / 8,192 tokens");
-    expect(html).toContain("Live estimate");
+    expect(html).toContain("Estimated");
     expect(html).toContain('stroke-dashoffset="87.5"');
     expect(html).toContain('aria-valuenow="1024"');
   });
@@ -62,6 +62,15 @@ describe("context usage", () => {
     expect(html).toContain('aria-valuenow="0"');
     expect(html).not.toContain("estimate");
     expect(html).not.toContain("unavailable");
+  });
+  it("shows a passive request estimate before loading a model and preserves actual usage when available", () => {
+    const html = render({usage: {...usage, requests: 0, lastUsageReported: false}, estimatedTokens: 1024});
+    expect(html).toContain("Context used ~13%\n1,024 / 8,192 tokens\nEstimated");
+    expect(html).toContain('stroke-dashoffset="87.5"');
+    expect(html).toContain('aria-valuenow="1024"');
+    const reported = render({estimatedTokens: 4096});
+    expect(reported).toContain("Context used 25%\n2,048 / 8,192 tokens");
+    expect(reported).not.toContain("Estimated");
   });
   it("uses reported final usage after the live estimate is cleared", () => {
     const html = render({
