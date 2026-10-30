@@ -271,7 +271,7 @@ Selecting a model or opening a chat only changes desktop session state. Actual
 loading/switching is initiated by Send. The idle timeout, sleep policy and
 one-model limit remain unchanged. Runtime model states feed the status control:
 loaded models show their profile name; loading/unloading phases show their names;
-sleeping/unloaded models leave the control at Runner online. Matching router stop
+sleeping/unloaded models leave the control at Provider online. Matching router stop
 logs supplement the pinned catalog, which has no unloading state of its own.
 
 The context ring shows occupancy of the current request, including streamed

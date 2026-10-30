@@ -22,7 +22,7 @@ and `rustc --version` before compiling.
 
 ## Update and launch
 
-Before updating or rebuilding the native core, click **Stop runner** in the app.
+Before updating or rebuilding the native core, click **Stop provider** in the app.
 This ends the complete runner process, including its control socket and network
 listeners. Close the old desktop app, then use the source checkout:
 
@@ -68,11 +68,11 @@ and reload weights.
 ## Runner lifecycle and startup before graphical login
 
 The app opens directly without installing a service or requesting administrator
-approval. **Start runner**, the tray and **Start runner with app** launch the
+approval. **Start provider**, the tray and **Start provider with app** launch the
 bundled engine as your user. Stop and Quit terminate that managed process.
 Closing into the tray keeps it running.
 
-**Runner before login** is the first Desktop startup option and is off by default.
+**Provider before login** is the first Desktop startup option and is off by default.
 Stop the runner before changing it. Enabling it explicitly installs/enables the
 systemd service and scoped controls through the OS approval dialog, leaving the
 runner stopped. Start and Stop then control that service without further

@@ -38,7 +38,7 @@ use windows_sys::Win32::{
 };
 
 const WARNING: &str = "Keep the app, runtime resources and model folders at their configured paths. Windows runs inference in a dedicated service account. Files encrypted for your personal Windows account, mapped network drives and removable disks may be unavailable before login.";
-const PENDING_CLEANUP_WARNING: &str = "The Windows runner service and its added permissions were removed. Cleanup of the generated private profile is unfinished; models and data were retained. Retry Settings > Danger zone > Uninstall service. If Windows reports the profile is in use, restart Windows before retrying.";
+const PENDING_CLEANUP_WARNING: &str = "The Windows provider service and its added permissions were removed. Cleanup of the generated private profile is unfinished; models and data were retained. Retry Settings > Danger zone > Uninstall service. If Windows reports the profile is in use, restart Windows before retrying.";
 const SERVICE_SCRIPT: &str = include_str!("../../scripts/manage-windows-service.ps1");
 const CONTROL_RIGHTS: u32 =
     SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP;
@@ -124,7 +124,7 @@ fn account_sid(account: &str) -> Result<String, String> {
         );
     }
     if sid_size == 0 || sid_size > 4096 {
-        return Err(os_error("Cannot find the runner service account"));
+        return Err(os_error("Cannot find the provider service account"));
     }
     let mut sid = vec![0usize; (sid_size as usize).div_ceil(mem::size_of::<usize>())];
     let mut domain = vec![0u16; domain_size as usize];
@@ -140,7 +140,7 @@ fn account_sid(account: &str) -> Result<String, String> {
         )
     } == 0
     {
-        return Err(os_error("Cannot find the runner service account"));
+        return Err(os_error("Cannot find the provider service account"));
     }
     sid_text(sid.as_mut_ptr().cast())
 }
@@ -174,7 +174,7 @@ fn open_service(name: &str, rights: u32) -> Result<Option<ServiceHandle>, String
         if unsafe { GetLastError() } == ERROR_SERVICE_DOES_NOT_EXIST {
             return Ok(None);
         }
-        return Err(os_error("Cannot access the Llama Deck runner service"));
+        return Err(os_error("Cannot access the Llama Deck provider service"));
     }
     Ok(Some(ServiceHandle(service)))
 }
@@ -200,7 +200,7 @@ fn query(name: &str, rights: u32) -> Result<Option<NativeStatus>, String> {
         )
     } == 0
     {
-        return Err(os_error("Cannot read the runner service status"));
+        return Err(os_error("Cannot read the provider service status"));
     }
     unsafe {
         QueryServiceConfigW(service.0, ptr::null_mut(), 0, &mut needed);
@@ -211,11 +211,11 @@ fn query(name: &str, rights: u32) -> Result<Option<NativeStatus>, String> {
     let mut buffer = vec![0usize; (needed as usize).div_ceil(mem::size_of::<usize>())];
     let config = buffer.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
     if unsafe { QueryServiceConfigW(service.0, config, needed, &mut needed) } == 0 {
-        return Err(os_error("Cannot read the runner service configuration"));
+        return Err(os_error("Cannot read the provider service configuration"));
     }
     let actual = unsafe { (*config).lpServiceStartName };
     if actual.is_null() {
-        return Err("The Windows runner service has no dedicated account".into());
+        return Err("The Windows provider service has no dedicated account".into());
     }
     let mut length = 0;
     unsafe {
@@ -227,7 +227,7 @@ fn query(name: &str, rights: u32) -> Result<Option<NativeStatus>, String> {
     if !account.eq_ignore_ascii_case(&format!(r"NT SERVICE\{name}"))
         || unsafe { (*config).dwServiceType } != SERVICE_WIN32_OWN_PROCESS
     {
-        return Err("The installed runner uses an unexpected Windows account or service type. Repair setup before running inference.".into());
+        return Err("The installed provider uses an unexpected Windows account or service type. Repair setup before running inference.".into());
     }
     Ok(Some(NativeStatus {
         state: status.dwCurrentState,
@@ -241,7 +241,7 @@ fn plain_file(path: &Path) -> io::Result<std::fs::Metadata> {
         let metadata = std::fs::symlink_metadata(value)?;
         if metadata.file_attributes() & 0x400 != 0 {
             return Err(io::Error::other(
-                "Runner metadata must not cross a reparse point",
+                "Provider metadata must not cross a reparse point",
             ));
         }
         current = value
@@ -334,18 +334,18 @@ fn status_sync(data: &Path) -> SystemServiceStatus {
             status.enabled = native.enabled;
             status.active = native.state != SERVICE_STOPPED;
             status.control_ready = matches!(open_service(&name, CONTROL_RIGHTS), Ok(Some(_)));
-            if !status.control_ready { status.reason = Some("The runner service exists, but this Windows account cannot control it. Repair runner setup in the app to restore its scoped permissions.".into()); }
+            if !status.control_ready { status.reason = Some("The provider service exists, but this Windows account cannot control it. Repair provider setup in the app to restore its scoped permissions.".into()); }
         }
         Ok(None) if data.join("service/windows-acl-journal.json").is_file() => {
             status.installed = true;
             if registration_removed(data) {
                 status.warning = Some(PENDING_CLEANUP_WARNING.into());
-                status.reason = Some("The native runner is removed; its private profile cleanup can be retried in Settings > Danger zone > Uninstall service.".into());
+                status.reason = Some("The native provider is removed; its private profile cleanup can be retried in Settings > Danger zone > Uninstall service.".into());
             } else {
-                status.reason = Some("Windows runner cleanup is unfinished. Retry Settings > Danger zone > Uninstall service to remove the remaining service references; models and data are preserved.".into());
+                status.reason = Some("Windows provider cleanup is unfinished. Retry Settings > Danger zone > Uninstall service to remove the remaining service references; models and data are preserved.".into());
             }
         }
-        Ok(None) => status.reason = Some("Enable startup before login to install the Windows runner service. Ordinary runner controls do not need it.".into()),
+        Ok(None) => status.reason = Some("Enable startup before login to install the Windows provider service. Ordinary provider controls do not need it.".into()),
         Err(error) => status.reason = Some(error),
     }
     status
@@ -459,20 +459,20 @@ fn run_elevated(powershell: PathBuf, encoded: String) -> Result<u32, ElevationEr
     }
     if info.hProcess.is_null() {
         return Err(ElevationError {
-            message: "Windows did not return the runner setup process".into(),
+            message: "Windows did not return the provider setup process".into(),
             uncertain: true,
         });
     }
     let process = KernelHandle(info.hProcess);
     match unsafe { WaitForSingleObject(process.0, 180000) } {
         WAIT_OBJECT_0 => (),
-        WAIT_TIMEOUT => return Err(ElevationError { message: "The Windows service operation timed out. It may still be finishing; check runner setup before retrying.".into(), uncertain: true }),
-        _ => return Err(ElevationError { message: os_error("Cannot wait for Windows runner setup"), uncertain: true }),
+        WAIT_TIMEOUT => return Err(ElevationError { message: "The Windows service operation timed out. It may still be finishing; check provider setup before retrying.".into(), uncertain: true }),
+        _ => return Err(ElevationError { message: os_error("Cannot wait for Windows provider setup"), uncertain: true }),
     }
     let mut exit = 0;
     if unsafe { GetExitCodeProcess(process.0, &mut exit) } == 0 {
         return Err(ElevationError {
-            message: os_error("Cannot confirm Windows runner setup"),
+            message: os_error("Cannot confirm Windows provider setup"),
             uncertain: true,
         });
     }
@@ -541,11 +541,11 @@ async fn manage(
     let _diagnostic_file = RequestFile(diagnostic_path.clone());
     let digest = Sha256::digest(SERVICE_SCRIPT.as_bytes());
     let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    let body = format!("$ErrorActionPreference='Stop'; $o=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{diagnostic}')); try {{ $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{path}')); $s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{script}')); $b=[IO.File]::ReadAllBytes($s); $h=[Security.Cryptography.SHA256]::Create(); $d=[BitConverter]::ToString($h.ComputeHash($b)).Replace('-','').ToLowerInvariant(); if($d -ne '{digest}'){{throw 'Runner helper verification failed'}}; $r=[Convert]::ToBase64String([IO.File]::ReadAllBytes($p)); & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($b))) -RequestBase64 $r }} catch {{ try {{ $e=[Text.Encoding]::UTF8.GetBytes($_.Exception.Message); $f=[IO.File]::Open($o,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try {{$f.Write($e,0,[Math]::Min($e.Length,131072));$f.Flush($true)}} finally {{$f.Dispose()}} }} catch {{ }}; exit 1 }}");
+    let body = format!("$ErrorActionPreference='Stop'; $o=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{diagnostic}')); try {{ $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{path}')); $s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{script}')); $b=[IO.File]::ReadAllBytes($s); $h=[Security.Cryptography.SHA256]::Create(); $d=[BitConverter]::ToString($h.ComputeHash($b)).Replace('-','').ToLowerInvariant(); if($d -ne '{digest}'){{throw 'Provider helper verification failed'}}; $r=[Convert]::ToBase64String([IO.File]::ReadAllBytes($p)); & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($b))) -RequestBase64 $r }} catch {{ try {{ $e=[Text.Encoding]::UTF8.GetBytes($_.Exception.Message); $f=[IO.File]::Open($o,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try {{$f.Write($e,0,[Math]::Min($e.Length,131072));$f.Flush($true)}} finally {{$f.Dispose()}} }} catch {{ }}; exit 1 }}");
     let encoded = encode_powershell(&body);
     if encoded.len() > 30000 {
         return Err(
-            "The Windows runner setup helper exceeds the operating system command-line limit"
+            "The Windows provider setup helper exceeds the operating system command-line limit"
                 .into(),
         );
     }
@@ -588,7 +588,7 @@ async fn manage(
         let result = tokio::time::timeout(Duration::from_secs(180), command.output())
             .await
             .map_err(|_| {
-                "Windows file-access preparation timed out. No runner was started.".to_string()
+                "Windows file-access preparation timed out. No provider was started.".to_string()
             })?
             .map_err(|error| error.to_string())?;
         (
@@ -601,9 +601,9 @@ async fn manage(
     }
     if code != 0 {
         return Err(if details.is_empty() {
-            format!("Windows could not complete the runner service {action}. Check setup and try again; models and data were retained.")
+            format!("Windows could not complete the provider service {action}. Check setup and try again; models and data were retained.")
         } else {
-            format!("Cannot {action} the runner service: {details}")
+            format!("Cannot {action} the provider service: {details}")
         });
     }
     Ok(())
@@ -654,7 +654,7 @@ async fn ensure_owner_settings(state: &CoreState) -> Result<(), String> {
     let path = state.data_dir.join("settings.json");
     if !tokio::fs::try_exists(&path)
         .await
-        .map_err(|error| format!("Cannot inspect the runner configuration: {error}"))?
+        .map_err(|error| format!("Cannot inspect the provider configuration: {error}"))?
     {
         // Virtual service accounts have a different USERPROFILE. Persist the
         // controller's actual defaults before installing/starting the service,
@@ -678,12 +678,12 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
         return Ok(existing);
     }
     if existing.active {
-        return Err("Stop the runner before repairing its service installation".into());
+        return Err("Stop the provider before repairing its service installation".into());
     }
     manage(&state, "install", false, true).await?;
     let status = system_status(&state.data_dir).await;
     if !status.installed || !status.control_ready {
-        return Err(status.reason.unwrap_or_else(|| "Windows installed the runner service, but this account's controls are not available. Check setup again; inference was not started.".into()));
+        return Err(status.reason.unwrap_or_else(|| "Windows installed the provider service, but this account's controls are not available. Check setup again; inference was not started.".into()));
     }
     reconcile(&state, status.enabled).await?;
     state.gui_service_uncertain.store(false, Ordering::Release);
@@ -697,7 +697,7 @@ pub(super) async fn enable_before_login(state: CoreState) -> Result<SystemServic
         return install(state, true).await;
     }
     if status.active {
-        return Err("Stop the runner before enabling startup before login".into());
+        return Err("Stop the provider before enabling startup before login".into());
     }
     ensure_owner_settings(&state).await?;
     let previous = state.settings_snapshot()?;
@@ -733,7 +733,7 @@ pub(super) async fn install(
 ) -> Result<SystemServiceStatus, String> {
     let status = system_status(&state.data_dir).await;
     if !status.installed || !status.control_ready {
-        return Err("Install the runner service before changing startup before login".into());
+        return Err("Install the provider service before changing startup before login".into());
     }
     let previous = match forward(&state.data_dir, "get_settings", json!({})).await {
         Some(result) => result?,
@@ -773,7 +773,7 @@ pub(super) async fn install(
         } else {
             state.gui_service_uncertain.store(true, Ordering::Release);
         }
-        return Err("Windows did not confirm the new runner startup setting. Check service setup before starting inference.".into());
+        return Err("Windows did not confirm the new provider startup setting. Check service setup before starting inference.".into());
     }
     Ok(actual)
 }
@@ -811,14 +811,14 @@ pub(super) async fn remove(state: CoreState) -> Result<SystemServiceStatus, Remo
                 Err(error) => state.log(
                     "warning",
                     format!(
-                        "Runner removed; could not remove its empty metadata directory: {error}"
+                        "Provider removed; could not remove its empty metadata directory: {error}"
                     ),
                 ),
             }
             return Ok(status);
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(RemovalError { message: "Windows is still removing the runner service. Close other Windows service management windows, then check setup again. Models and source files were retained.".into(), restore_login: false, registration_removed: false });
+            return Err(RemovalError { message: "Windows is still removing the provider service. Close other Windows service management windows, then check setup again. Models and source files were retained.".into(), restore_login: false, registration_removed: false });
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
@@ -838,18 +838,18 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
     let service_name = name.clone();
     tokio::task::spawn_blocking(move || {
         let service = open_service(&service_name, CONTROL_RIGHTS)?
-            .ok_or("Install the runner service in Llama Deck first")?;
+            .ok_or("Install the provider service in Llama Deck first")?;
         let mut status = SERVICE_STATUS::default();
         if start {
             if unsafe { StartServiceW(service.0, 0, ptr::null()) } == 0
                 && unsafe { GetLastError() } != ERROR_SERVICE_ALREADY_RUNNING
             {
-                return Err(os_error("Windows could not start the runner service"));
+                return Err(os_error("Windows could not start the provider service"));
             }
         } else if unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } == 0
             && unsafe { GetLastError() } != ERROR_SERVICE_NOT_ACTIVE
         {
-            return Err(os_error("Windows could not stop the runner service"));
+            return Err(os_error("Windows could not stop the provider service"));
         }
         Ok::<_, String>(())
     })
@@ -868,7 +868,7 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
             return Err(if start {
                 "The Windows service did not open its control channel. Check Activity and the Windows service status; model inference was not confirmed.".into()
             } else {
-                "The Windows runner has not finished stopping. Wait before starting it again."
+                "The Windows provider has not finished stopping. Wait before starting it again."
                     .into()
             });
         }
@@ -880,7 +880,7 @@ pub(super) async fn wait_for_shutdown(data: &Path) -> Result<(), String> {
     while daemon_available(data) {
         if tokio::time::Instant::now() >= deadline {
             return Err(
-                "The Windows runner service is still shutting down. Wait before starting it again."
+                "The Windows provider service is still shutting down. Wait before starting it again."
                     .into(),
             );
         }
@@ -891,13 +891,13 @@ pub(super) async fn wait_for_shutdown(data: &Path) -> Result<(), String> {
 fn authenticate_server(pipe: &NamedPipeClient, service: &str) -> Result<(), String> {
     let mut pid = 0;
     if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
-        return Err(os_error("Cannot authenticate the runner control pipe"));
+        return Err(os_error("Cannot authenticate the provider control pipe"));
     }
     let status = query(service, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG)?
-        .ok_or("The Windows runner service is no longer installed")?;
+        .ok_or("The Windows provider service is no longer installed")?;
     if status.pid == 0 || status.pid != pid {
         return Err(
-            "The control pipe does not belong to the installed Windows runner service".into(),
+            "The control pipe does not belong to the installed Windows provider service".into(),
         );
     }
     // SCM supplies the authenticated PID, and query() checks its dedicated
@@ -966,13 +966,13 @@ async fn forward_transport<T: DeserializeOwned>(
                 // A busy live service must not make callers fall back to a
                 // detached desktop settings copy or another runner owner.
                 if tokio::time::Instant::now() >= connect_deadline {
-                    return Some(Err("The Windows runner control channel is busy. Wait for the current operation to finish and retry.".into()));
+                    return Some(Err("The Windows provider control channel is busy. Wait for the current operation to finish and retry.".into()));
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             Err(error) => {
                 return Some(Err(format!(
-                    "Cannot contact the Windows runner service: {error}"
+                    "Cannot contact the Windows provider service: {error}"
                 )))
             }
         }
@@ -1000,7 +1000,7 @@ async fn forward_transport<T: DeserializeOwned>(
         serde_json::from_value(reply.result.unwrap_or(Value::Null))
             .map_err(|error| error.to_string())
     };
-    Some(tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(5), operation).await.unwrap_or_else(|_| Err("The Windows runner service operation timed out; check Activity before retrying".into())))
+    Some(tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(5), operation).await.unwrap_or_else(|_| Err("The Windows provider service operation timed out; check Activity before retrying".into())))
 }
 struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
 impl Drop for SecurityDescriptor {
@@ -1025,7 +1025,7 @@ fn create_pipe(name: &str, owner: &str, first: bool) -> Result<NamedPipeServer, 
         )
     } == 0
     {
-        return Err(os_error("Cannot secure the Windows runner control pipe"));
+        return Err(os_error("Cannot secure the Windows provider control pipe"));
     }
     let descriptor = SecurityDescriptor(descriptor);
     let mut attributes = SECURITY_ATTRIBUTES {
@@ -1042,7 +1042,7 @@ fn create_pipe(name: &str, owner: &str, first: bool) -> Result<NamedPipeServer, 
                 (&mut attributes as *mut SECURITY_ATTRIBUTES).cast(),
             )
     }
-    .map_err(|error| format!("Cannot create the private Windows runner control pipe: {error}"))
+    .map_err(|error| format!("Cannot create the private Windows provider control pipe: {error}"))
 }
 async fn serve_client(
     pipe: NamedPipeServer,
@@ -1172,7 +1172,7 @@ fn report_status(state: u32, exit: u32) -> Result<(), String> {
         )
     } == 0
     {
-        return Err(os_error("Cannot report the runner state to Windows"));
+        return Err(os_error("Cannot report the provider state to Windows"));
     }
     Ok(())
 }
@@ -1198,7 +1198,7 @@ unsafe extern "system" fn service_main(_count: u32, _values: *mut *mut u16) {
     if handle.is_null() {
         if let Ok(mut error) = DISPATCH_ERROR.lock() {
             *error = Some(os_error(
-                "Cannot register the Windows runner service controls",
+                "Cannot register the Windows provider service controls",
             ));
         }
         return;
@@ -1245,7 +1245,7 @@ pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
     ];
     if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } == 0 {
         return Err(os_error(
-            "Run the Windows runner through its installed service in the app",
+            "Run the Windows provider through its installed service in the app",
         ));
     }
     match DISPATCH_ERROR
@@ -1259,7 +1259,7 @@ pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
 }
 async fn run_service(arguments: Arguments) -> Result<(), String> {
     if !arguments.data.join("settings.json").is_file() {
-        return Err("The controlling account's runner settings are missing. Open Llama Deck and check runner setup before starting the Windows service.".into());
+        return Err("The controlling account's provider settings are missing. Open Llama Deck and check provider setup before starting the Windows service.".into());
     }
     let state = CoreState::new(arguments.data, arguments.resources)?;
     let control = ControlState::new(state.clone(), true);

@@ -54,8 +54,8 @@ export function bootStartupBlockedReason({
 }): string | undefined {
   if (!native) return "Open the desktop app to configure startup before login.";
   if (running || transitioning)
-    return "Stop the runner before changing startup before login.";
-  if (busy) return "Wait for the current runner or settings operation to finish.";
+    return "Stop the provider before changing startup before login.";
+  if (busy) return "Wait for the current provider or settings operation to finish.";
   if (!settingsReady) return "Settings are loading.";
   if (startupDirty) return "Save or cancel startup changes first.";
   if (!service) return checking

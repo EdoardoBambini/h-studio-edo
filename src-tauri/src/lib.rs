@@ -110,7 +110,7 @@ impl CoreState {
     pub(crate) fn clear_runner_error(&self, expected: &str) -> Result<(), String> {
         self.runner
             .lock()
-            .map_err(|_| "Runner state unavailable")?
+            .map_err(|_| "Provider state unavailable")?
             .clear_error(expected)
     }
     pub fn settings_snapshot(&self) -> Result<settings::Settings, String> {
@@ -146,14 +146,14 @@ impl CoreState {
         Ok(())
     }
     pub fn endpoint(&self) -> Result<String, String> {
-        let mut runner = self.runner.lock().map_err(|_| "Runner state unavailable")?;
+        let mut runner = self.runner.lock().map_err(|_| "Provider state unavailable")?;
         if !runner.running() {
-            return Err("Start the Llama Deck runner first".into());
+            return Err("Start the Llama Deck provider first".into());
         }
         runner
             .endpoint
             .clone()
-            .ok_or("Runner has no endpoint".into())
+            .ok_or("Provider has no endpoint".into())
     }
     pub fn is_runner_running(&self) -> bool {
         self.runner.lock().map(|mut r| r.running()).unwrap_or(false)
@@ -195,7 +195,16 @@ impl CoreState {
                     .send()
                     .await
                 {
-                    Ok(response) if response.status().is_success() => Phase::Ready,
+                    Ok(response) if response.status().is_success() => {
+                        let loaded = match self.client.get(format!("{endpoint}/models"))
+                            .timeout(Duration::from_secs(1)).send().await {
+                            Ok(response) => response.json::<serde_json::Value>().await.ok().is_some_and(|catalog|
+                                catalog["data"].as_array().is_some_and(|models| models.iter().any(|model|
+                                    matches!(model["status"]["value"].as_str(), Some("loaded" | "running"))))),
+                            Err(_) => false,
+                        };
+                        if loaded { Phase::Loaded } else { Phase::Ready }
+                    },
                     Ok(response) if response.status().as_u16() != 503 => Phase::Error,
                     _ => Phase::Starting,
                 },
@@ -214,7 +223,7 @@ impl CoreState {
     fn start_desktop_runner(&self) -> Result<(), String> {
         self.start_runner_checked(|settings| {
             if settings.runner_before_login || service::daemon_available(&self.data_dir) {
-                return Err("The system runner owns inference. Stop it before switching to the desktop runner.".into());
+                return Err("The system provider owns inference. Stop it before switching to the desktop provider.".into());
             }
             Ok(())
         })
@@ -226,15 +235,15 @@ impl CoreState {
         let _operation = self
             .operation_gate
             .lock()
-            .map_err(|_| "Runner operation unavailable")?;
+            .map_err(|_| "Provider operation unavailable")?;
         let settings = self.settings_snapshot()?;
         // Check ownership after acquiring the operation lock: a queued desktop
         // start must not outlive a completed switch to the boot service.
         check(&settings)?;
         let mut owned = {
-            let mut stored = self.runner.lock().map_err(|_| "Runner state unavailable")?;
+            let mut stored = self.runner.lock().map_err(|_| "Provider state unavailable")?;
             if stored.running() {
-                return Err("The managed runner is already running".into());
+                return Err("The managed provider is already running".into());
             }
             let owned = std::mem::take(&mut *stored);
             stored.logs = owned.logs.clone();
@@ -247,7 +256,7 @@ impl CoreState {
             owned.last_error = Some(error.clone());
             owned.push("error", error.clone());
         }
-        *self.runner.lock().map_err(|_| "Runner state unavailable")? = owned;
+        *self.runner.lock().map_err(|_| "Provider state unavailable")? = owned;
         self.runner_transition
             .store(0, std::sync::atomic::Ordering::Release);
         result
@@ -256,9 +265,9 @@ impl CoreState {
         let _operation = self
             .operation_gate
             .lock()
-            .map_err(|_| "Runner operation unavailable")?;
+            .map_err(|_| "Provider operation unavailable")?;
         let mut owned = {
-            let mut stored = self.runner.lock().map_err(|_| "Runner state unavailable")?;
+            let mut stored = self.runner.lock().map_err(|_| "Provider state unavailable")?;
             let owned = std::mem::take(&mut *stored);
             stored.logs = owned.logs.clone();
             owned
@@ -266,7 +275,7 @@ impl CoreState {
         self.runner_transition
             .store(2, std::sync::atomic::Ordering::Release);
         let result = owned.stop();
-        *self.runner.lock().map_err(|_| "Runner state unavailable")? = owned;
+        *self.runner.lock().map_err(|_| "Provider state unavailable")? = owned;
         self.runner_transition
             .store(0, std::sync::atomic::Ordering::Release);
         result
@@ -300,7 +309,7 @@ impl CoreState {
         }
         if self.is_runner_running() && runtime_settings_changed(&previous, &next) {
             return Err(
-                "Stop the runner before changing exposed profiles or runtime settings".into(),
+                "Stop the provider before changing exposed profiles or runtime settings".into(),
             );
         }
         settings::save(&self.data_dir.join("settings.json"), &next)?;
@@ -375,7 +384,7 @@ impl CoreState {
             .lock()
             .map_err(|_| "Settings operation unavailable")?;
         if self.is_runner_running() {
-            return Err("Stop the runner before deleting a model".into());
+            return Err("Stop the provider before deleting a model".into());
         }
         let previous = self.settings_snapshot()?;
         let model = self
@@ -445,7 +454,7 @@ impl CoreState {
     pub async fn snapshot(&self) -> Result<Value, String> {
         let settings = self.settings_snapshot()?;
         let (running, safety_stopped, pid, endpoint, error, logs) = {
-            let mut r = self.runner.lock().map_err(|_| "Runner state unavailable")?;
+            let mut r = self.runner.lock().map_err(|_| "Provider state unavailable")?;
             let running = r.running();
             (
                 running,
@@ -481,11 +490,11 @@ impl CoreState {
                     health = r.status().is_success();
                     latency = Some(before.elapsed().as_millis() as u64);
                     if !health {
-                        error = Some(format!("Runner HTTP {} (may still be loading)", r.status()));
+                        error = Some(format!("Provider HTTP {} (may still be loading)", r.status()));
                     }
                 }
                 Err(e) => {
-                    error = Some(format!("Runner is starting or unavailable: {e}"));
+                    error = Some(format!("Provider is starting or unavailable: {e}"));
                 }
             }
             if health {
@@ -514,7 +523,7 @@ impl CoreState {
                         }
                     }
                     _ => {
-                        error = Some("Bundled runner did not return its model catalog".into());
+                        error = Some("Bundled provider did not return its model catalog".into());
                     }
                 }
                 for m in &mut models {
@@ -653,8 +662,8 @@ impl CoreState {
             .ok()
             .and_then(|error| error.clone()));
         snapshot["library"] = json!(library);
-        let runner = self.runner.lock().map_err(|_| "Runner state unavailable")?;
-        let local_logs = runner.logs.lock().map_err(|_| "Runner logs unavailable")?;
+        let runner = self.runner.lock().map_err(|_| "Provider state unavailable")?;
+        let local_logs = runner.logs.lock().map_err(|_| "Provider logs unavailable")?;
         if let Some(logs) = snapshot["logs"].as_array_mut() {
             logs.extend(local_logs.iter().map(|entry| json!(entry)));
             logs.sort_by(|left, right| {
@@ -927,7 +936,7 @@ async fn delete_model(
 ) -> Result<Value, String> {
     let _action = RunnerAction::begin(&state, false)?;
     if service::daemon_available(&state.data_dir) {
-        return Err("Stop the runner before deleting a model".into());
+        return Err("Stop the provider before deleting a model".into());
     }
     let owned = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1023,7 +1032,7 @@ impl RunnerAction {
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
             )
-            .map_err(|_| "A runner operation is already in progress")?;
+            .map_err(|_| "A provider operation is already in progress")?;
         Ok(Self(state.gui_runner_action.clone()))
     }
 }
@@ -1039,7 +1048,7 @@ async fn execute_runner_action(state: &CoreState, start: bool) -> Result<(), Str
             .load(std::sync::atomic::Ordering::Acquire)
             != 0
     {
-        return Err("Llama Deck is stopping the runner before quitting".into());
+        return Err("Llama Deck is stopping the provider before quitting".into());
     }
     if start {
         service::start(state.clone()).await
@@ -1693,12 +1702,12 @@ mod core_tests {
                     _ => changed.runner_vram_limit_mib = 8192,
                 }
                 let error = state.persist_settings(changed).unwrap_err();
-                assert!(error.contains("Stop the runner"));
+                assert!(error.contains("Stop the provider"));
                 assert_eq!(state.settings_snapshot().unwrap(), previous);
             }
             for enabled in [true, false] {
                 let error = service::install(state.clone(), enabled).await.unwrap_err();
-                assert!(error.contains("Stop the runner"), "{error}");
+                assert!(error.contains("Stop the provider"), "{error}");
             }
             assert!(
                 !root.join("data/service").exists(),

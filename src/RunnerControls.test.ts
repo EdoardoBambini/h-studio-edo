@@ -31,27 +31,27 @@ const controls = (state: string, active = false, busy = false) =>
     })
   );
 
-describe("runner header", () => {
+describe("provider header", () => {
   it("keeps the app accessible without any installed service", () => {
     const html = renderToStaticMarkup(createElement(App));
     expect(html).toContain('aria-label="Main navigation"');
-    expect(html).toContain('aria-label="Start runner"');
-    expect(html).not.toContain("Set up your runner");
-    expect(html).not.toContain("Install runner service");
+    expect(html).toContain('aria-label="Start provider"');
+    expect(html).not.toContain("Set up your provider");
+    expect(html).not.toContain("Install provider service");
   });
 
-  it("uses the status itself as the only runner action", () => {
+  it("uses the status itself as the only provider action", () => {
     const html = controls("stopped");
-    expect(html).toContain('aria-label="Runner controls"');
-    expect(html).toContain('aria-label="Start runner"');
-    expect(html).not.toContain('aria-label="Refresh runner status"');
+    expect(html).toContain('aria-label="Provider controls"');
+    expect(html).toContain('aria-label="Start provider"');
+    expect(html).not.toContain('aria-label="Refresh provider status"');
     expect(html).not.toContain("Stopped");
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(html).toContain("runner-tag-action");
-    expect(html).toContain("Start runner");
+    expect(html).toContain("Start provider");
     expect(html).not.toContain("disabled");
-    expect(controls("running", true)).toContain('aria-label="Stop runner"');
-    expect(controls("running", true)).toContain("Runner online");
+    expect(controls("running", true)).toContain('aria-label="Stop provider"');
+    expect(controls("running", true)).toContain("Provider online");
     expect(controls("running", true)).toContain("is-online");
     expect(controls("stopped")).not.toContain("is-online");
     expect(controls("stopped")).not.toContain("has-action-roll");
@@ -63,8 +63,8 @@ describe("runner header", () => {
       ["loaded", "Qwen Coder loaded"],
       ["loading", "Loading Qwen Coder"],
       ["unloading", "Unloading Qwen Coder"],
-      ["sleeping", "Runner online"],
-      ["unloaded", "Runner online"],
+      ["sleeping", "Provider online"],
+      ["unloaded", "Provider online"],
     ]) {
       const html = renderToStaticMarkup(
         createElement(RunnerControls, {
@@ -85,8 +85,9 @@ describe("runner header", () => {
         })
       );
       expect(html).toContain(label);
-      expect(html).toContain('aria-label="Stop runner"');
+      expect(html).toContain('aria-label="Stop provider"');
       expect(html).not.toContain('disabled=""');
+      expect(html.includes("is-model-loaded")).toBe(state === "loaded");
     }
   });
 
@@ -98,7 +99,7 @@ describe("runner header", () => {
       ["stopping", true, "Stopping"],
     ] as const) {
       const html = controls(state, active);
-      expect(html).toContain(`aria-label="${label} runner"`);
+      expect(html).toContain(`aria-label="${label} provider"`);
       expect(html).toMatch(/disabled=""[^>]*aria-label=/);
       expect(html).toContain('aria-busy="true"');
       expect(html).toContain(label);

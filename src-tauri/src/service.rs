@@ -20,7 +20,7 @@ mod macos;
 mod windows;
 
 #[cfg(target_os = "linux")]
-const SERVICE_WARNING: &str = "Keep this app binary, its runtime resources and model folders at their configured paths. Stop the runner before rebuilding source. An encrypted system disk still requires its boot passphrase.";
+const SERVICE_WARNING: &str = "Keep this app binary, its runtime resources and model folders at their configured paths. Stop the provider before rebuilding source. An encrypted system disk still requires its boot passphrase.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,7 +80,7 @@ pub async fn start(state: CoreState) -> Result<(), String> {
         .gui_service_uncertain
         .load(std::sync::atomic::Ordering::Acquire)
     {
-        return Err("The previous service operation could not be confirmed. Check runner setup in the app before starting it.".into());
+        return Err("The previous service operation could not be confirmed. Check provider setup in the app before starting it.".into());
     }
     if state.is_runner_running() {
         return Ok(());
@@ -100,7 +100,7 @@ pub(crate) async fn start_with_status(
     if !boot {
         if status.active {
             return Err(
-                "The system runner is still active. Stop it before starting the desktop runner."
+                "The system provider is still active. Stop it before starting the desktop provider."
                     .into(),
             );
         }
@@ -114,7 +114,7 @@ pub(crate) async fn start_with_status(
         return Ok(());
     }
     if !status.installed || !status.control_ready {
-        return Err("Startup before login is enabled, but its system service is unavailable. Turn it off in Settings to use the desktop runner, or repair its setup.".into());
+        return Err("Startup before login is enabled, but its system service is unavailable. Turn it off in Settings to use the desktop provider, or repair its setup.".into());
     }
     #[cfg(target_os = "linux")]
     {
@@ -240,7 +240,7 @@ pub async fn status(state: &CoreState) -> SystemServiceStatus {
         .load(std::sync::atomic::Ordering::Acquire)
     {
         status.control_ready = false;
-        status.reason = Some("The previous service operation could not be confirmed. Wait for it to finish, then complete runner setup or retry removal.".into());
+        status.reason = Some("The previous service operation could not be confirmed. Wait for it to finish, then complete provider setup or retry removal.".into());
     }
     status
 }
@@ -255,7 +255,7 @@ pub async fn require_stopped(state: &CoreState) -> Result<(), String> {
         || system_status(&state.data_dir).await.active
     {
         return Err(
-            "Stop the runner before changing startup before login or removing its system service."
+            "Stop the provider before changing startup before login or removing its system service."
                 .into(),
         );
     }
@@ -296,7 +296,7 @@ pub async fn remove(state: CoreState) -> Result<SystemServiceStatus, RemovalErro
         state
             .gui_service_uncertain
             .store(true, std::sync::atomic::Ordering::Release);
-        return Err(RemovalError { message: "System service removal has not finished. Wait for the runner to exit before using desktop mode or retrying cleanup.".into(), restore_login: false, registration_removed: false });
+        return Err(RemovalError { message: "System service removal has not finished. Wait for the provider to exit before using desktop mode or retrying cleanup.".into(), restore_login: false, registration_removed: false });
     }
     #[cfg(unix)]
     {
@@ -333,7 +333,7 @@ fn committed_removal_status(
     }
     status.warning = Some(match status.warning {
         Some(previous) => format!("Desktop inference is available. {previous}"),
-        None => "The system runner and its access permissions were removed. Windows profile cleanup is pending. Desktop inference is available; review Activity and retry cleanup from Settings.".into(),
+        None => "The system provider and its access permissions were removed. Windows profile cleanup is pending. Desktop inference is available; review Activity and retry cleanup from Settings.".into(),
     });
     status.control_ready = false;
     status.setup_required = false;
@@ -619,7 +619,7 @@ mod unix {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err("The runner has not finished shutting down; its control channel or ownership lock is still active. Wait before starting it again.".into());
+                return Err("The provider has not finished shutting down; its control channel or ownership lock is still active. Wait before starting it again.".into());
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -827,7 +827,7 @@ mod unix {
     pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
         if uid() == 0 {
             return Err(
-                "Run the headless app as your normal user; the model runner must not run as root"
+                "Run the headless app as your normal user; the model provider must not run as root"
                     .into(),
             );
         }
@@ -1220,7 +1220,7 @@ mod unix {
                         .context_size,
                     4096
                 );
-                state.runner.lock().unwrap().last_error = Some("A stopped runner failure".into());
+                state.runner.lock().unwrap().last_error = Some("A stopped provider failure".into());
                 let control = ControlState::new(state.clone(), false);
                 let request = Request {
                     version: IPC_VERSION,
@@ -1232,7 +1232,7 @@ mod unix {
                 let request = Request {
                     version: IPC_VERSION,
                     method: "dismiss_runner_error".into(),
-                    params: json!({"expected":"A stopped runner failure"}),
+                    params: json!({"expected":"A stopped provider failure"}),
                 };
                 assert!(dispatch(control, request).await.unwrap().is_null());
                 assert!(state.runner.lock().unwrap().last_error.is_none());
@@ -1403,14 +1403,14 @@ mod linux {
             reason: Some(if supported {
                 SERVICE_WARNING.into()
             } else {
-                "Runner service setup requires Linux with systemd, PolicyKit and a normal user account. Use a native installation or a persistent source build.".into()
+                "Provider service setup requires Linux with systemd, PolicyKit and a normal user account. Use a native installation or a persistent source build.".into()
             }),
             warning: None,
         }
     }
     fn persistent_paths(state: &CoreState) -> Result<(PathBuf, PathBuf), String> {
         if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
-            return Err("Install a native package or build from a persistent source checkout before setting up the runner service; temporary AppImage mounts disappear when the app closes".into());
+            return Err("Install a native package or build from a persistent source checkout before setting up the provider service; temporary AppImage mounts disappear when the app closes".into());
         }
         let executable = std::env::current_exe()
             .and_then(fs::canonicalize)
@@ -1467,7 +1467,7 @@ mod linux {
         if !existing.supported {
             return Err(existing
                 .reason
-                .unwrap_or("Runner service setup is unavailable".into()));
+                .unwrap_or("Provider service setup is unavailable".into()));
         }
         let owner = state.clone();
         let (executable, resources, helper) = tokio::task::spawn_blocking(move || {
@@ -1493,9 +1493,9 @@ mod linux {
             .await
             .map_err(|_| {
                 state.gui_service_uncertain.store(true, std::sync::atomic::Ordering::Release);
-                "Runner service setup or the operating-system authorization timed out. Check startup before login before retrying".to_string()
+                "Provider service setup or the operating-system authorization timed out. Check startup before login before retrying".to_string()
             })?
-            .map_err(|error| format!("Cannot start runner service setup: {error}"))?;
+            .map_err(|error| format!("Cannot start provider service setup: {error}"))?;
         if !output.status.success() {
             if output
                 .status
@@ -1508,7 +1508,7 @@ mod linux {
             }
             let detail = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
-                "Runner service setup was not completed: {}",
+                "Provider service setup was not completed: {}",
                 if detail.trim().is_empty() {
                     "operating-system authorization was cancelled or denied"
                 } else {
@@ -1529,7 +1529,7 @@ mod linux {
                 return Ok(status);
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err("The runner service was installed, but its controls are not available yet. Check setup again; the runner was not started.".into());
+                return Err("The provider service was installed, but its controls are not available yet. Check setup again; the provider was not started.".into());
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -1604,7 +1604,7 @@ mod linux {
                 state
                     .gui_service_uncertain
                     .store(true, std::sync::atomic::Ordering::Release);
-                return Err(RemovalError { message: "Service removal timed out and its final state could not be confirmed. Login startup is temporarily disabled. Wait for the operation to finish, then retry removal or check runner setup.".into(), restore_login: false, registration_removed: false });
+                return Err(RemovalError { message: "Service removal timed out and its final state could not be confirmed. Login startup is temporarily disabled. Wait for the operation to finish, then retry removal or check provider setup.".into(), restore_login: false, registration_removed: false });
             }
         };
         if !output.status.success() {
@@ -1624,9 +1624,9 @@ mod linux {
             };
             return Err(RemovalError {
                 message: if uncertain {
-                    format!("Service removal could not be confirmed: {message}. Login startup remains disabled. Wait before retrying removal or runner setup")
+                    format!("Service removal could not be confirmed: {message}. Login startup remains disabled. Wait before retrying removal or provider setup")
                 } else {
-                    format!("The runner service was not removed: {message}")
+                    format!("The provider service was not removed: {message}")
                 },
                 restore_login: !uncertain,
                 registration_removed: false,
@@ -1664,14 +1664,14 @@ mod linux {
         let mut command = runtime_command(&systemctl().ok_or("systemd is unavailable")?, start);
         let output = tokio::time::timeout(Duration::from_secs(30), command.output())
             .await
-            .map_err(|_| format!("The runner {action} operation timed out"))?
-            .map_err(|error| format!("Cannot {action} the runner's system service: {error}"))?;
+            .map_err(|_| format!("The provider {action} operation timed out"))?
+            .map_err(|error| format!("Cannot {action} the provider's system service: {error}"))?;
         if !output.status.success() {
             let detail = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
-                "Could not {action} the runner's system service: {}",
+                "Could not {action} the provider's system service: {}",
                 if detail.trim().is_empty() {
-                    "service control is unavailable; reopen the app to repair runner setup"
+                    "service control is unavailable; reopen the app to repair provider setup"
                 } else {
                     detail.trim()
                 }
@@ -1695,7 +1695,7 @@ mod linux {
             }
         })
         .await
-        .map_err(|_| "The runner service did not open its control channel within ten seconds. Inspect Activity for its startup error.".into())
+        .map_err(|_| "The provider service did not open its control channel within ten seconds. Inspect Activity for its startup error.".into())
     }
     async fn persist(
         state: &CoreState,
@@ -1742,8 +1742,8 @@ mod linux {
         }
         let restore = persist(state, previous).await.map(|_| ());
         match restore {
-            Err(restore) => format!("{error}. Could not restore the startup settings: {restore}. Review Runner before login in Settings"),
-            Ok(()) if uncertain => format!("{error}. Boot startup may still be enabled. Review Runner before login in Settings to reconcile its state"),
+            Err(restore) => format!("{error}. Could not restore the startup settings: {restore}. Review Provider before login in Settings"),
+            Ok(()) if uncertain => format!("{error}. Boot startup may still be enabled. Review Provider before login in Settings to reconcile its state"),
             Ok(()) => format!("{error}. The previous startup settings were restored"),
         }
     }
@@ -1754,7 +1754,7 @@ mod linux {
         let status = system_status(&state.data_dir).await;
         if !status.installed || !status.control_ready {
             return Err(
-                "Complete runner service setup in the app before changing startup before login"
+                "Complete provider service setup in the app before changing startup before login"
                     .into(),
             );
         }
@@ -1785,8 +1785,8 @@ mod linux {
             Ok(Ok(output)) => output,
             error => {
                 let (uncertain, message) = match error {
-                    Ok(Err(error)) => (false, format!("Cannot change runner startup: {error}")),
-                    _ => (true, "Changing runner startup timed out".into()),
+                    Ok(Err(error)) => (false, format!("Cannot change provider startup: {error}")),
+                    _ => (true, "Changing provider startup timed out".into()),
                 };
                 return Err(installation_failed(&state, previous, uncertain, message).await);
             }
@@ -1796,7 +1796,7 @@ mod linux {
             let message = format!(
                 "System service configuration was not completed: {}",
                 if detail.trim().is_empty() {
-                    "the installed startup control is unavailable; check runner service setup"
+                    "the installed startup control is unavailable; check provider service setup"
                 } else {
                     detail.trim()
                 }
@@ -1864,7 +1864,7 @@ mod linux {
                 let status = system_status(&unused_data).await;
                 assert!(
                     status.installed,
-                    "Install the runner service explicitly before this test"
+                    "Install the provider service explicitly before this test"
                 );
                 assert!(
                     status.control_ready,

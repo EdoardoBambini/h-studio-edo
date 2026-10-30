@@ -17,6 +17,11 @@ Model weights remain outside the application bundle. After installing a release,
 
 ## Runner ownership
 
+The interface calls the inference service **Provider**. API/settings keys,
+service identities and code identifiers retain their existing `runner` names.
+An online provider without loaded weights uses a blue accent; green denotes a
+loaded model. The tray applies the same distinction using passive model status.
+
 Llama Deck owns one runner lifecycle and starts its bundled inference process with structured arguments, not a shell command assembled from model names. The GUI's Start and Stop actions control that complete runner; a headless process is not kept idle after an explicit Stop. It binds to `127.0.0.1:8082` by default. External coding harnesses connect to this endpoint. Llama Deck does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
 
 The router starts without preloading weights. Enabled API profile aliases are its catalog; inference requests select and load a profile, with one main profile resident at a time. There is no manual GUI load/unload action. Start, stop and state are explicit; an HTTP health result alone cannot prove that model weights are loaded or that inference is using the GPU.
@@ -52,7 +57,7 @@ The application can observe inference activity and timings returned by its runne
 
 ## Startup and shutdown
 
-**Runner before login** is the first startup setting, off by default. It applies
+**Provider before login** is the first startup setting, off by default. It applies
 immediately and controls future Linux systemd boot startup, without starting or
 stopping the current runner. While enabled, the other desktop startup values are
 true and locked: app login startup, tray startup, runner startup with the app, and
@@ -72,7 +77,7 @@ its normal launcher when a tray is unavailable.
 
 The normal desktop owns its bundled inference process as the signed-in user.
 It needs no installed OS service. Every Start path, including tray and app startup,
-uses this ordinary runner while **Runner before login** is off. The process action
+uses this ordinary runner while **Provider before login** is off. The process action
 and settings gate serialize mode changes, so a delayed startup scan cannot revive
 an old owner after Stop or a completed transition.
 

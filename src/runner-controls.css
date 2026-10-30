@@ -37,19 +37,27 @@
   box-shadow: inset 0 1px 3px #00000026;
 }
 .runner-controls .runner-status-button.is-online {
-  border-color: #8ccfa82b;
-  background: #74c4930b;
-  box-shadow: inset 0 1px 0 #b5edca0b, 0 0 16px #6bb9870b, 0 2px 8px #00000010;
-  color: #b9d2c2;
+  --provider-accent: #80bfee;
+  --provider-accent-rgb: 128 191 238;
+  --provider-status-text: #b7cfe0;
+  border-color: rgb(var(--provider-accent-rgb) / .17);
+  background: rgb(var(--provider-accent-rgb) / .045);
+  box-shadow: inset 0 1px 0 rgb(var(--provider-accent-rgb) / .045), 0 0 16px rgb(var(--provider-accent-rgb) / .045), 0 2px 8px #00000010;
+  color: var(--provider-status-text);
+}
+.runner-controls .runner-status-button.is-online.is-model-loaded {
+  --provider-accent: #8ccfa8;
+  --provider-accent-rgb: 140 207 168;
+  --provider-status-text: #b9d2c2;
 }
 .runner-status-button.is-online:not(:disabled):is(:hover, :focus-visible) {
-  border-color: #8ccfa84a;
-  background: #74c49313;
-  box-shadow: inset 0 1px 0 #b5edca12, 0 0 20px #6bb98712, 0 3px 12px #00000020;
+  border-color: rgb(var(--provider-accent-rgb) / .29);
+  background: rgb(var(--provider-accent-rgb) / .075);
+  box-shadow: inset 0 1px 0 rgb(var(--provider-accent-rgb) / .07), 0 0 20px rgb(var(--provider-accent-rgb) / .07), 0 3px 12px #00000020;
 }
 .runner-status-button.is-online .dot {
-  background: var(--success, #8ccfa8);
-  box-shadow: 0 0 7px #8ccfa85c;
+  background: var(--provider-accent);
+  box-shadow: 0 0 7px rgb(var(--provider-accent-rgb) / .36);
   animation: runner-online-pulse 3.8s ease-in-out infinite;
 }
 .runner-tag-text {
@@ -101,7 +109,7 @@
 }
 @keyframes runner-online-pulse {
   50% {
-    box-shadow: 0 0 10px #8ccfa88a;
+    box-shadow: 0 0 10px rgb(var(--provider-accent-rgb) / .54);
   }
 }
 @media (prefers-reduced-motion: reduce) {

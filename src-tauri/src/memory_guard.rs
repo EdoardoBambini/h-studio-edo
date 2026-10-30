@@ -34,7 +34,7 @@ pub(super) struct MemoryPolicy {
 impl MemoryPolicy {
     fn resolve(settings: &Settings, total: u64) -> Result<Self, String> {
         if total < 512 * MIB {
-            return Err("Cannot determine a usable physical memory budget for the runner".into());
+            return Err("Cannot determine a usable physical memory budget for the provider".into());
         }
         let reserve = if settings.memory_reserve_mib == 0 {
             // At least 2 GiB on normal desktops, 10% on large-memory hosts;
@@ -44,7 +44,7 @@ impl MemoryPolicy {
             u64::from(settings.memory_reserve_mib) * MIB
         };
         let maximum = total.checked_sub(reserve).filter(|n| *n >= 256 * MIB)
-            .ok_or("The system memory reserve leaves less than 256 MiB for the runner; reduce it in Settings")?;
+            .ok_or("The system memory reserve leaves less than 256 MiB for the provider; reduce it in Settings")?;
         let limit = if settings.runner_memory_limit_mib == 0 {
             maximum
         } else {
@@ -75,7 +75,7 @@ impl MemoryPolicy {
     fn violation(&self, sample: &MemorySample) -> Option<String> {
         if sample.resident > self.limit {
             return Some(format!(
-                "Runner stopped by memory protection: the runner and its model processes use {} MiB, above the {} MiB RAM budget. Use a smaller model, reduce context, or adjust memory protection in Settings.",
+                "Provider stopped by memory protection: the provider and its model processes use {} MiB, above the {} MiB RAM budget. Use a smaller model, reduce context, or adjust memory protection in Settings.",
                 sample.resident / MIB, self.limit / MIB
             ));
         }
@@ -83,7 +83,7 @@ impl MemoryPolicy {
         // RAM. During model loading/inference, the reserve always applies.
         if sample.has_model && sample.available < self.reserve {
             return Some(format!(
-                "Runner stopped to preserve system memory: {} MiB RAM available, below the {} MiB reserve. Use a smaller model, reduce context, or adjust memory protection in Settings.",
+                "Provider stopped to preserve system memory: {} MiB RAM available, below the {} MiB reserve. Use a smaller model, reduce context, or adjust memory protection in Settings.",
                 sample.available / MIB, self.reserve / MIB
             ));
         }
@@ -104,7 +104,7 @@ impl MemoryPolicy {
                 };
                 if total.saturating_sub(reserve) < 256 * MIB {
                     return Some(format!(
-                        "Runner stopped by GPU memory protection: the {} MiB GPU memory reserve leaves less than 256 MiB available on {} ({} MiB total). Reduce the GPU memory reserve in Settings.",
+                        "Provider stopped by GPU memory protection: the {} MiB GPU memory reserve leaves less than 256 MiB available on {} ({} MiB total). Reduce the GPU memory reserve in Settings.",
                         reserve / MIB, gpu.name, total / MIB
                     ));
                 }
@@ -118,7 +118,7 @@ impl MemoryPolicy {
                 // Only adapters actually used by our tree are sampled here.
                 if gpu.used_bytes.is_some_and(|used| used > limit) {
                     return Some(format!(
-                        "Runner stopped by GPU memory protection: {} uses {} MiB VRAM, above the {} MiB GPU memory limit. GPU usage includes other applications. Use a smaller model, reduce context or GPU layers, or adjust memory protection in Settings.",
+                        "Provider stopped by GPU memory protection: {} uses {} MiB VRAM, above the {} MiB GPU memory limit. GPU usage includes other applications. Use a smaller model, reduce context or GPU layers, or adjust memory protection in Settings.",
                         gpu.name, gpu.used_bytes.unwrap() / MIB, limit / MIB
                     ));
                 }
@@ -127,7 +127,7 @@ impl MemoryPolicy {
                     .is_some_and(|available| available < reserve)
                 {
                     return Some(format!(
-                        "Runner stopped to preserve GPU memory: {} has {} MiB VRAM available, below the {} MiB reserve. Use a smaller model, reduce context or GPU layers, or adjust memory protection in Settings.",
+                        "Provider stopped to preserve GPU memory: {} has {} MiB VRAM available, below the {} MiB reserve. Use a smaller model, reduce context or GPU layers, or adjust memory protection in Settings.",
                         gpu.name, gpu.available_bytes.unwrap() / MIB, reserve / MIB
                     ));
                 }
@@ -279,7 +279,7 @@ impl MemoryGuard {
         let started = system
             .process(Pid::from_u32(root))
             .map(|process| process.start_time())
-            .ok_or("Cannot monitor the managed runner process; the runner was not left running")?;
+            .ok_or("Cannot monitor the managed provider process; the provider was not left running")?;
         let guard = Self {
             active: Arc::new(AtomicBool::new(true)),
             failure: Arc::new(Mutex::new(None)),
@@ -291,7 +291,7 @@ impl MemoryGuard {
         let lifecycle = guard.lifecycle.clone();
         let owned_tree = guard.tree.clone();
         push_log(&logs, "info", format!(
-            "Memory protection: {} MiB system reserve, {} MiB runner RAM budget; dedicated GPU reserve/limit {}, {}; sampled every 250 ms, not an OS allocation cap",
+            "Memory protection: {} MiB system reserve, {} MiB provider RAM budget; dedicated GPU reserve/limit {}, {}; sampled every 250 ms, not an OS allocation cap",
             policy.reserve / MIB, policy.limit / MIB,
             if policy.vram_reserve == 0 { "Automatic".into() } else { format!("{} MiB", policy.vram_reserve / MIB) },
             if policy.vram_limit == 0 { "Automatic".into() } else { format!("{} MiB", policy.vram_limit / MIB) }
@@ -338,7 +338,7 @@ impl MemoryGuard {
                     if let Ok(mut error) = failure.lock() { *error = Some(message.clone()); }
                     push_log(&logs, "error", message);
                     if let Err(error) = owned_tree.stop() {
-                        push_log(&logs, "error", format!("Cannot terminate the managed runner after memory pressure: {error}"));
+                        push_log(&logs, "error", format!("Cannot terminate the managed provider after memory pressure: {error}"));
                         // Keep protecting the same owned tree. A failed kill
                         // cannot silently leave an overbudget runner unguarded.
                         drop(_locked);
@@ -349,7 +349,7 @@ impl MemoryGuard {
                 }
                 std::thread::sleep(POLL_INTERVAL);
             }
-        }).map_err(|e| format!("Cannot start runner memory protection: {e}"))?;
+        }).map_err(|e| format!("Cannot start provider memory protection: {e}"))?;
         Ok(guard)
     }
 
@@ -381,7 +381,7 @@ impl MemoryGuard {
             };
             if result != 0 {
                 return Err(format!(
-                    "Cannot inspect the owned runner lifecycle: {}",
+                    "Cannot inspect the owned provider lifecycle: {}",
                     std::io::Error::last_os_error()
                 ));
             }
@@ -482,7 +482,7 @@ impl OwnedTree {
                 let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
                 if job.is_null() {
                     return Err(format!(
-                        "Cannot own runner process tree: {}",
+                        "Cannot own provider process tree: {}",
                         std::io::Error::last_os_error()
                     ));
                 }
@@ -498,7 +498,7 @@ impl OwnedTree {
                 {
                     let error = std::io::Error::last_os_error();
                     CloseHandle(job);
-                    return Err(format!("Cannot protect runner process tree: {error}"));
+                    return Err(format!("Cannot protect provider process tree: {error}"));
                 }
                 Ok(Self { job })
             }
@@ -565,7 +565,7 @@ pub(super) fn stop_owned_tree(pid: u32) -> Result<(), String> {
         // Runner::start gives its child a distinct process group; router-spawned
         // model instances inherit it. Never signal the app's process group.
         if pid == 0 || pid > i32::MAX as u32 {
-            return Err("Invalid runner process group".into());
+            return Err("Invalid provider process group".into());
         }
         if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } != 0 {
             return Err(std::io::Error::last_os_error().to_string());
@@ -820,7 +820,7 @@ mod tests {
         }
         assert!(
             !runner.running(),
-            "The owned sleeping runner must be stopped"
+            "The owned sleeping provider must be stopped"
         );
         assert!(
             runner.memory_safety_blocked(),

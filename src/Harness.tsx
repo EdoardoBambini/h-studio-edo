@@ -968,8 +968,8 @@ export function Harness({
                               disabledReason={
                                 !usesExternal && !inferenceReady
                                   ? runnerBusy || runnerOperation === "starting" || runner?.state === "starting"
-                                    ? "Wait for the runner to finish starting."
-                                    : "Start the runner or select an external model"
+                                    ? "Wait for the provider to finish starting."
+                                    : "Start the provider or select an external model"
                                   : !nativeToolsReady
                                   ? "Rebuild and restart the desktop app."
                                   : !modelAvailable

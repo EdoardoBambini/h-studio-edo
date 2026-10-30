@@ -318,7 +318,7 @@ export function ProfileEditor({
           </p>
           <Setting
             title="Expose through API"
-            description="The runner loads this profile when a client requests its alias."
+            description="The provider loads this profile when a client requests its alias."
           >
             <Switch
               label="Expose through API"

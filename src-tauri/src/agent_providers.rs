@@ -552,7 +552,7 @@ mod tests {
         }
     }
     fn input(base: &str) -> ExternalModelInput {
-        serde_json::from_value(json!({"providerId":"local-other","providerName":"Other runner","baseUrl":base,"modelId":"example/model","displayName":"Example","apiKey":"private-test-key","headers":{"x-api-version":"version-test-secret"}})).unwrap()
+        serde_json::from_value(json!({"providerId":"local-other","providerName":"Other provider","baseUrl":base,"modelId":"example/model","displayName":"Example","apiKey":"private-test-key","headers":{"x-api-version":"version-test-secret"}})).unwrap()
     }
     #[test]
     fn configured_provider_urls_preserve_api_prefixes_and_require_tls_off_lan() {

@@ -98,10 +98,10 @@ The guard checks every 250 ms. A threshold crossing stops the owned runner/model
 tree and latches automatic retries off. An error toast appears once per stop;
 an anchored application notice shows the reason and a Memory settings shortcut.
 Its close control acknowledges the runner error without restarting it or
-clearing the protective restart latch. An explicit Start runner is still required.
+clearing the protective restart latch. An explicit Start provider is still required.
 Settings remain editable, preserve unsaved drafts and need no administrator
 access for these thresholds. Change the allocation/model/threshold, then use
-Start runner. This is sampled protection: brief overshoots remain possible,
+Start provider. This is sampled protection: brief overshoots remain possible,
 and it is not an OS allocation cap or a physical memory reservation.
 
 Native fit uses the chosen VRAM reserve as its device margin, or 1024 MiB when

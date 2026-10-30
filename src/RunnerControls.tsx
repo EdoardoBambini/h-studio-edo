@@ -50,7 +50,7 @@ export function RunnerControls({
       }`
     : loaded
     ? `${loaded.name || loaded.id} loaded`
-    : "Runner online";
+    : "Provider online";
   const status = !native
     ? "Browser preview"
     : changing
@@ -67,23 +67,24 @@ export function RunnerControls({
     ? "Running"
     : state === "checking"
     ? "Checking"
-    : "Start runner";
+    : "Start provider";
   const reason = !native
-    ? "Open the desktop app to control the runner."
+    ? "Open the desktop app to control the provider."
     : changing
-    ? "The runner is changing state."
+    ? "The provider is changing state."
     : blockedReason;
   const action = changing
-    ? `${status} runner`
+    ? `${status} provider`
     : running
-    ? "Stop runner"
-    : "Start runner";
+    ? "Stop provider"
+    : "Start provider";
   const canRoll = status !== (changing ? status : action);
   const control = (
     <button
       type="button"
       className={`runner-status-button ${canRoll ? "has-action-roll" : ""} ${
         runnerReady && !changing ? "is-online" : ""
+      } ${runnerReady && !changing && loaded && !modelTransition ? "is-model-loaded" : ""
       } ${changing || modelTransition ? "is-transitioning" : ""} ${
         state === "error" ? "is-error" : ""
       }`}
@@ -106,7 +107,7 @@ export function RunnerControls({
     </button>
   );
   return (
-    <div className="runner-controls" role="group" aria-label="Runner controls">
+    <div className="runner-controls" role="group" aria-label="Provider controls">
       {reason ? <ControlHint reason={reason}>{control}</ControlHint> : control}
       <span
         id={statusId}

@@ -13,7 +13,7 @@ describe("memory protection settings", () => {
     expect(html).toContain("VRAM reserve");
     expect(html).toContain("GPU memory limit");
     expect(html).toContain("System RAM reserve");
-    expect(html).toContain("Runner RAM limit");
+    expect(html).toContain("Provider RAM limit");
   });
   it("uses a single physical pool for detected unified memory", () => {
     const html = render({...system, memoryTopology:"unified", gpu:{...system.gpu!, memoryKind:"unified", memoryUsedBytes:null, memoryTotalBytes:null}});

@@ -505,7 +505,7 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
         .filter(|p| p.enabled)
         .collect::<Vec<_>>();
     if profiles.is_empty() {
-        return Err("Expose at least one model profile before starting the API runner".into());
+        return Err("Expose at least one model profile before starting the API provider".into());
     }
     // Native fit leaves a GPU margin where allocation parameters are automatic;
     // explicit context/layer choices remain explicit. The runner's independent

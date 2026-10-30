@@ -191,6 +191,8 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         "The model catalog must not preload weights: {snapshot}"
     );
     let first = infer(&client, &base, "smoke-a").await;
+    let loaded_status: Value = control(&data, "get_runner_status", json!({})).await;
+    assert_eq!(loaded_status["phase"], "loaded");
     let second = infer(&client, &base, "smoke-b").await;
     let switched: Value = control(&data, "get_snapshot", json!({})).await;
     let profiles = switched["models"].as_array().unwrap();

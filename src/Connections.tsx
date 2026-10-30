@@ -168,17 +168,17 @@ export function Connections({
       targetError = error instanceof Error ? error.message : String(error);
     }
     if (!targetError && !lanStatus?.running)
-      targetError = "Enable LAN access and start the runner.";
+      targetError = "Enable LAN access and start the provider.";
     if (lanStatus?.error) targetError = lanStatus.error;
   }
   if (secure) {
     if (!networkHost)
       targetError =
         route === "lan"
-          ? "No LAN address was detected. Check the runner’s network connection, or use SSH with a known hostname."
+          ? "No LAN address was detected. Check the provider’s network connection, or use SSH with a known hostname."
           : route === "public"
           ? "Set the public hostname in Advanced connection options."
-          : "Enter the runner’s VPN address or hostname.";
+          : "Enter the provider’s VPN address or hostname.";
     else {
       try {
         targetUrl = networkEndpoint(networkHost, remotePort);
@@ -191,7 +191,7 @@ export function Connections({
     }
     if (!targetError && !remoteStatus?.running)
       targetError =
-        "Enable secure access here and start the runner to verify the address and certificate.";
+        "Enable secure access here and start the provider to verify the address and certificate.";
     if (
       !targetError &&
       !listenerCoversAddress(
@@ -201,14 +201,14 @@ export function Connections({
       )
     ) {
       targetError = !remoteStatus?.coveredAddresses
-        ? "This runner has not reported certificate coverage. Restart it using the current app to verify this address."
+        ? "This provider has not reported certificate coverage. Restart it using the current app to verify this address."
         : !remoteStatus.coveredAddresses.some(
             (host) => host.toLowerCase() === networkHost.toLowerCase()
           )
         ? managedCa
-          ? "Restart the runner to include this detected address in its managed certificate. The trusted CA stays the same."
+          ? "Restart the provider to include this detected address in its managed certificate. The trusted CA stays the same."
           : "The running custom certificate does not cover this address. Use its configured hostname with local DNS, or supply a certificate that includes this IP."
-        : "The HTTPS listener is bound to a different interface. In Advanced connection options, select this interface or 0.0.0.0, then restart the runner.";
+        : "The HTTPS listener is bound to a different interface. In Advanced connection options, select this interface or 0.0.0.0, then restart the provider.";
     }
   }
   const sshHost = preferences.sshHost.trim() || selectedLan || localHostname;
@@ -219,7 +219,7 @@ export function Connections({
   let sshError = "";
   try {
     if (!sshTarget)
-      throw new Error("Enter the SSH username and the runner’s address.");
+      throw new Error("Enter the SSH username and the provider’s address.");
     if (
       /[\s@]/.test(sshHost) ||
       /[\s@]/.test(sshUser) ||
@@ -414,7 +414,7 @@ export function Connections({
                           ? "Open the desktop app to change connection settings."
                           : busySaving || operation
                           ? "A connection change is in progress."
-                          : "A runner address must be available before enabling secure access."
+                          : "A provider address must be available before enabling secure access."
                       }
                     />
                   </div>
@@ -423,7 +423,7 @@ export function Connections({
                       {route === "vpn" ? (
                         <>
                           <div className="connection-address-heading">
-                            <strong>Runner’s private VPN address</strong>
+                            <strong>Provider’s private VPN address</strong>
                           </div>
                           <div className="form-field">
                             <label htmlFor="vpn-host">VPN hostname or IP</label>
@@ -441,8 +441,8 @@ export function Connections({
                             />
                           </div>
                           <p className="form-help">
-                            Connect the runner and client to the same private
-                            VPN. Enter the address assigned to the runner by
+                            Connect the provider and client to the same private
+                            VPN. Enter the address assigned to the provider by
                             your VPN. The connection uses HTTPS and an API key.
                           </p>
                           <Disclosure className="connection-details" summary="Set up a private VPN">
@@ -621,7 +621,7 @@ export function Connections({
                       </h3>
                       <div className="step-list connection-setup-steps">
                         <Step n={1} title="Verify HTTPS">
-                          Start the runner with HTTPS enabled. The check
+                          Start the provider with HTTPS enabled. The check
                           verifies the listener, certificate and API key. The
                           certificate must cover the VPN or public address
                           selected above.
@@ -639,7 +639,7 @@ export function Connections({
                                 icon="refresh"
                                 busy={checkingAccess}
                                 disabled={!remoteStatus?.running}
-                                disabledReason="Start the runner with secure access enabled first."
+                                disabledReason="Start the provider with secure access enabled first."
                                 onClick={onCheckAccess}
                               >
                                 Check listener
@@ -731,19 +731,19 @@ export function Connections({
               )}
               {mode === "ssh" && (
                 <div className="step-list connection-setup-steps">
-                  <Step n={1} title="Choose the runner’s SSH login">
+                  <Step n={1} title="Choose the provider’s SSH login">
                     Run this command on the client computer. SSH must already be
-                    enabled on the runner. The detected address and signed-in
+                    enabled on the provider. The detected address and signed-in
                     desktop account are filled in when available; edit them if
                     your SSH login differs.
                     <div className="connection-form-grid connection-actions">
                       <div className="form-field">
-                        <label htmlFor="ssh-host">Runner address</label>
+                        <label htmlFor="ssh-host">Provider address</label>
                         <input
                           id="ssh-host"
                           className="text-input"
                           value={sshHost}
-                          placeholder="Runner IP or hostname"
+                          placeholder="Provider IP or hostname"
                           onChange={(event) =>
                             updatePreference("sshHost", event.target.value)
                           }
@@ -755,7 +755,7 @@ export function Connections({
                           id="ssh-user"
                           className="text-input"
                           value={sshUser}
-                          placeholder="Your account on the runner"
+                          placeholder="Your account on the provider"
                           onChange={(event) =>
                             updatePreference("sshUser", event.target.value)
                           }
@@ -849,14 +849,14 @@ export function Connections({
                     ) : (
                       <Notice tone="warning">{sshError}</Notice>
                     )}
-                    Verify the runner’s host-key fingerprint before accepting a
+                    Verify the provider’s host-key fingerprint before accepting a
                     first connection. Leave the terminal open; stop the tunnel
                     with Ctrl+C. From outside the LAN, use an SSH address
                     reachable through your VPN or existing remote SSH setup.
                   </Step>
                   <Step n={3} title="Use the client-side URL below">
                     The client connects to its own loopback address. SSH
-                    encrypts the connection to the runner. HTTPS sharing can
+                    encrypts the connection to the provider. HTTPS sharing can
                     remain off for this route; no HTTPS port needs to be
                     exposed.
                   </Step>
@@ -1107,7 +1107,7 @@ export function Connections({
                         )}
                       </Step>
                       <Step n={3} title="Select it and send a message">
-                        The runner loads the requested profile automatically.
+                        The provider loads the requested profile automatically.
                         Configure tools, web search and file access in your
                         client.
                       </Step>
@@ -1213,8 +1213,8 @@ export function Connections({
           <Panel title="Connection troubleshooting" icon="info">
             <div className="panel-body connection-troubleshooting">
               <p>
-                <strong>Timeout:</strong> check the address, VPN, runner, and
-                host firewall. The runner’s self-check cannot prove access from
+                <strong>Timeout:</strong> check the address, VPN, provider, and
+                host firewall. The provider’s self-check cannot prove access from
                 another computer.
               </p>
               <p>
@@ -1232,7 +1232,7 @@ export function Connections({
               </p>
               <p>
                 Only inference routes are shared over HTTPS. Files, downloads,
-                settings and runner administration stay private.
+                settings and provider administration stay private.
               </p>
             </div>
           </Panel>
@@ -1253,7 +1253,7 @@ export function Connections({
       {rotateConfirm && (
         <Modal
           title="Rotate API key?"
-          description="Existing clients will need the new key. Requests already accepted by the runner may continue."
+          description="Existing clients will need the new key. Requests already accepted by the provider may continue."
           onClose={() => !operation && setRotateConfirm(false)}
           footer={
             <>
@@ -1325,7 +1325,7 @@ function ConnectionHealth({ health }: { health: RemoteHealthCheck }) {
         <p>Listener, TLS identity, API key and inference API verified.</p>
       )}
       <p className="connection-health-scope">
-        Checked on the runner computer. Client certificate trust and internet
+        Checked on the provider computer. Client certificate trust and internet
         reachability are not tested.
       </p>
     </section>
@@ -1368,7 +1368,7 @@ function TrustGuide({
           Open Keychain Access, select the login keychain and import{" "}
           <code>llama-deck-ca.crt</code>. Open that certificate, expand Trust,
           set SSL to Always Trust, then close and approve. Verify that it is the
-          CA exported by your runner before trusting it.
+          CA exported by your provider before trusting it.
         </p>
       )}
       {os === "windows" && (
@@ -1376,7 +1376,7 @@ function TrustGuide({
           Open <code>certmgr.msc</code>. Under Current User → Trusted Root
           Certification Authorities → Certificates, choose All Tasks → Import
           and import <code>llama-deck-ca.crt</code>. Confirm the certificate
-          belongs to your runner.
+          belongs to your provider.
         </p>
       )}
       {os === "linux" && (
@@ -1598,7 +1598,7 @@ function AdvancedConnections({
           );
         if (runnerRunning)
           throw new Error(
-            "Stop the runner before changing its local API port."
+            "Stop the provider before changing its local API port."
           );
         patch.apiPort = port;
       }
@@ -1709,7 +1709,7 @@ function AdvancedConnections({
             id="remote-host"
             className="text-input"
             value={draft.advertisedHost}
-            placeholder="runner.example.net"
+            placeholder="provider.example.net"
             onChange={(event) => update("advertisedHost", event.target.value)}
           />
           <p className="form-help">
@@ -1752,7 +1752,7 @@ function AdvancedConnections({
           </p>
           <div className="form-field connection-actions">
             <label htmlFor="remote-cert">
-              Certificate PEM path on the runner
+              Certificate PEM path on the provider
             </label>
             <input
               id="remote-cert"
@@ -1765,7 +1765,7 @@ function AdvancedConnections({
           </div>
           <div className="form-field connection-actions">
             <label htmlFor="remote-key">
-              Private key PEM path on the runner
+              Private key PEM path on the provider
             </label>
             <input
               id="remote-key"
@@ -1781,7 +1781,7 @@ function AdvancedConnections({
             <ControlHint
               reason={
                 runnerRunning
-                  ? "Stop the runner using its control above before changing the port."
+                  ? "Stop the provider using its control above before changing the port."
                   : "Only apps on this computer and SSH forwarding use this port."
               }
             >
@@ -1799,7 +1799,7 @@ function AdvancedConnections({
             <p className="form-help">
               This endpoint stays on 127.0.0.1.{" "}
               {runnerRunning
-                ? "Stop the runner to change it."
+                ? "Stop the provider to change it."
                 : "Update existing local clients and SSH tunnels if you change it."}
             </p>
           </div>

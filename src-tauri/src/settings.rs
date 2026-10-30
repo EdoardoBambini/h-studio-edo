@@ -296,7 +296,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
         && !(256..=1_048_576).contains(&settings.runner_memory_limit_mib)
     {
         return Err(
-            "Runner memory limit must be automatic (0) or between 256 and 1,048,576 MiB".into(),
+            "Provider memory limit must be automatic (0) or between 256 and 1,048,576 MiB".into(),
         );
     }
     if settings.vram_reserve_mib > 1_048_576 {
@@ -442,7 +442,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
         return Err("Remote HTTPS port must be between 1024 and 65535".into());
     }
     if remote.port == settings.api_port {
-        return Err("Remote HTTPS port must differ from the private runner API port".into());
+        return Err("Remote HTTPS port must differ from the private provider API port".into());
     }
     if remote.bind_address.parse::<std::net::IpAddr>().is_err() {
         return Err("Remote bind address must be an IPv4 or IPv6 address".into());

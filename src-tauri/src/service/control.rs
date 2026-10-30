@@ -385,7 +385,7 @@ pub(crate) fn start_supervisor(supervisor: ControlState) {
             {
                 let result = supervisor.runner_action(None).await;
                 if let Err(error) = result {
-                    supervisor.core.log("error", format!("Runner start failed: {error}. Automatic retry in {retry}s; Stop runner cancels retries."));
+                    supervisor.core.log("error", format!("Provider start failed: {error}. Automatic retry in {retry}s; Stop provider cancels retries."));
                     tokio::time::sleep(Duration::from_secs(retry)).await;
                     retry = (retry * 2).min(60);
                     continue;

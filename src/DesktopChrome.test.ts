@@ -30,7 +30,7 @@ describe("desktop window chrome", () => {
         )
       ).toBe("");
   });
-  it("identifies the desktop platform without using the runner's operating system", () => {
+  it("identifies the desktop platform without using the provider's operating system", () => {
     expect(
       desktopPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
     ).toBe("mac");

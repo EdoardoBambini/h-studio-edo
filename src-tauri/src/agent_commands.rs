@@ -269,9 +269,9 @@ async fn send_request(
         .timeout(std::time::Duration::from_secs(2))
         .send()
         .await
-        .map_err(|_| "Start the runner before sending a message")?;
+        .map_err(|_| "Start the provider before sending a message")?;
     if !response.status().is_success() {
-        return Err("The runner is not ready. Wait for startup to finish.".into());
+        return Err("The provider is not ready. Wait for startup to finish.".into());
     }
     manager.inner().send(
         app,

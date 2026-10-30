@@ -207,6 +207,6 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
                 .body(Body::from_stream(upstream.bytes_stream()))
                 .unwrap()
         }
-        Err(_) => error(StatusCode::BAD_GATEWAY, "Local runner unavailable"),
+        Err(_) => error(StatusCode::BAD_GATEWAY, "Local provider unavailable"),
     }
 }

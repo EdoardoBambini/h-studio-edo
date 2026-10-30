@@ -13,7 +13,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt
 use std::os::unix::net::UnixListener;
 
 const INSTALLER: &str = include_str!("../../scripts/install-macos-service.sh");
-const WARNING: &str = "Keep model folders accessible at their configured paths. Stop the runner before rebuilding source. FileVault still requires the disk to be unlocked at startup.";
+const WARNING: &str = "Keep model folders accessible at their configured paths. Stop the provider before rebuilding source. FileVault still requires the disk to be unlocked at startup.";
 const MARKER: &str = "Llama Deck launchd service";
 
 fn uid() -> u32 {
@@ -97,7 +97,7 @@ fn private_directory(data_dir: &Path) -> Result<PathBuf, String> {
     let metadata = fs::symlink_metadata(&directory).map_err(|error| error.to_string())?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata.uid() != uid() {
         return Err(
-            "The runner service data directory must be a folder owned by your account".into(),
+            "The provider service data directory must be a folder owned by your account".into(),
         );
     }
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
@@ -313,7 +313,7 @@ fn persistent_paths(state: &CoreState) -> Result<(PathBuf, PathBuf), String> {
             .iter()
             .any(|prefix| value.starts_with(prefix))
         {
-            return Err("Install Llama Deck in Applications or build from a persistent source folder before setting up its runner service. Temporary folders and mounted disk images cannot host the service.".into());
+            return Err("Install Llama Deck in Applications or build from a persistent source folder before setting up its provider service. Temporary folders and mounted disk images cannot host the service.".into());
         }
     }
     let mut bundled = state.settings_snapshot()?;
@@ -507,7 +507,7 @@ fn stage_runtime(
         fs::write(destination.join("runtime-manifest.json"), &bytes)
             .map_err(|error| error.to_string())?;
         if source_stamp(executable, &bytes)? != stamp {
-            return Err("The source build changed during runner setup. Finish building before retrying setup.".into());
+            return Err("The source build changed during provider setup. Finish building before retrying setup.".into());
         }
         fs::write(
             generation.join("source-stamp.json"),
@@ -613,7 +613,7 @@ async fn administrative_action(state: &CoreState, operation: &str) -> Result<(),
             state
                 .gui_service_uncertain
                 .store(true, std::sync::atomic::Ordering::Release);
-            return Err("macOS service authorization timed out. Wait for it to finish, then check runner setup before another operation.".into());
+            return Err("macOS service authorization timed out. Wait for it to finish, then check provider setup before another operation.".into());
         }
     };
     if output.status.success() {
@@ -631,7 +631,7 @@ async fn administrative_action(state: &CoreState, operation: &str) -> Result<(),
             detail.trim()
         };
         Err(format!(
-            "Runner service {operation} was not completed: {message}"
+            "Provider service {operation} was not completed: {message}"
         ))
     }
 }
@@ -686,11 +686,11 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
         return Ok(existing);
     }
     if !existing.supported {
-        return Err("Runner service setup requires a normal macOS user account and launchd".into());
+        return Err("Provider service setup requires a normal macOS user account and launchd".into());
     }
     if existing.active {
         return Err(
-            "Stop the runner from Llama Deck's tray menu before repairing its service installation"
+            "Stop the provider from Llama Deck's tray menu before repairing its service installation"
                 .into(),
         );
     }
@@ -722,7 +722,7 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             let _ = set_boot_enabled(&state.data_dir, before);
-            return Err(format!("Cannot reset the runner's boot check: {error}"));
+            return Err(format!("Cannot reset the provider's boot check: {error}"));
         }
     }
     let result = administrative_action(&state, "prepare").await;
@@ -751,7 +751,7 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
         }
         if tokio::time::Instant::now() >= deadline {
             let _ = set_boot_enabled(&state.data_dir, before);
-            return Err("The runner service was installed, but launchd has not confirmed its controls. Check setup again; inference was not started.".into());
+            return Err("The provider service was installed, but launchd has not confirmed its controls. Check setup again; inference was not started.".into());
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
@@ -763,7 +763,7 @@ pub(super) async fn install(
 ) -> Result<SystemServiceStatus, String> {
     let status = system_status(&state.data_dir).await;
     if !status.installed || !status.control_ready {
-        return Err("Complete runner service setup before changing startup before login".into());
+        return Err("Complete provider service setup before changing startup before login".into());
     }
     let mut configuration = match forward(&state.data_dir, "get_settings", json!({})).await {
         Some(result) => result?,
@@ -793,13 +793,13 @@ pub(super) async fn install(
 pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), String> {
     let status = system_status(&state.data_dir).await;
     if !status.installed || !status.control_ready {
-        return Err("Complete runner service setup in the app before using the runner".into());
+        return Err("Complete provider service setup in the app before using the provider".into());
     }
     if start {
         if daemon_available(&state.data_dir) {
             return forward::<()>(&state.data_dir, "start_runner", json!({}))
                 .await
-                .ok_or("The runner control channel disappeared")?;
+                .ok_or("The provider control channel disappeared")?;
         }
         // Socket activation is authorized by filesystem ownership and launchd's
         // UserName. There is no admin dialog, shell or implicit setup here.
@@ -819,14 +819,14 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
                     let worker = state.clone();
                     tokio::task::spawn_blocking(move || persistent_paths(&worker)).await.map_err(|error| error.to_string())??;
                     let connection = tokio::time::timeout(Duration::from_secs(5), tokio::net::UnixStream::connect(activation_path()))
-                        .await.map_err(|_| "The runner activation connection timed out".to_string())?
-                        .map_err(|error| format!("Cannot activate the runner service: {error}"))?;
+                        .await.map_err(|_| "The provider activation connection timed out".to_string())?
+                        .map_err(|error| format!("Cannot activate the provider service: {error}"))?;
                     drop(connection);
                     activated = true;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.map_err(|_| "The runner service did not open its control channel. Check Activity for the launchd startup error.".to_string())?
+        }).await.map_err(|_| "The provider service did not open its control channel. Check Activity for the launchd startup error.".to_string())?
     } else {
         if let Some(result) = forward::<()>(&state.data_dir, "stop_runner", json!({})).await {
             result?;
@@ -835,7 +835,7 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
             // SIGTERM is already authorized by the kernel, without elevation.
             if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
                 return Err(format!(
-                    "Cannot stop the runner service: {}",
+                    "Cannot stop the provider service: {}",
                     std::io::Error::last_os_error()
                 ));
             }
@@ -849,7 +849,7 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
             .is_some()
         {
             if tokio::time::Instant::now() >= deadline {
-                return Err("The runner service is still stopping".into());
+                return Err("The provider service is still stopping".into());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -903,7 +903,7 @@ pub(super) async fn remove(state: CoreState) -> Result<SystemServiceStatus, Remo
         state
             .gui_service_uncertain
             .store(true, std::sync::atomic::Ordering::Release);
-        return Err(RemovalError { message: "macOS has not confirmed runner service removal. Check setup before starting it again.".into(), restore_login: false, registration_removed: false });
+        return Err(RemovalError { message: "macOS has not confirmed provider service removal. Check setup before starting it again.".into(), restore_login: false, registration_removed: false });
     }
     if let Err(error) = unix::wait_for_shutdown(&state.data_dir).await {
         result.warning = Some(format!(
@@ -1094,7 +1094,7 @@ fn consume_activations(listener: &UnixListener) -> Result<bool, String> {
 /// `--launchd-managed` cannot be used outside the actual registered launchd job.
 pub(super) fn run_launchd_headless(mut arguments: Vec<String>) -> Result<(), String> {
     if uid() == 0 {
-        return Err("The runner service must run as its normal user, never root".into());
+        return Err("The provider service must run as its normal user, never root".into());
     }
     let positions: Vec<usize> = arguments
         .iter()
@@ -1110,7 +1110,7 @@ pub(super) fn run_launchd_headless(mut arguments: Vec<String>) -> Result<(), Str
         .find(|pair| pair[0] == "--data-dir")
         .map(|pair| PathBuf::from(&pair[1]))
         .filter(|path| path.is_absolute())
-        .ok_or("Managed runner requires an absolute data directory")?;
+        .ok_or("Managed provider requires an absolute data directory")?;
     #[link(name = "System")]
     unsafe extern "C" {
         fn launch_activate_socket(
@@ -1124,7 +1124,7 @@ pub(super) fn run_launchd_headless(mut arguments: Vec<String>) -> Result<(), Str
     let error = unsafe { launch_activate_socket(c"Activation".as_ptr(), &mut fds, &mut count) };
     if error != 0 {
         return Err(format!(
-            "This runner must be started by its installed launchd service: {}",
+            "This provider must be started by its installed launchd service: {}",
             std::io::Error::from_raw_os_error(error)
         ));
     }
@@ -1139,7 +1139,7 @@ pub(super) fn run_launchd_headless(mut arguments: Vec<String>) -> Result<(), Str
                 libc::free(fds.cast());
             }
         }
-        return Err("launchd supplied an unexpected runner activation socket".into());
+        return Err("launchd supplied an unexpected provider activation socket".into());
     }
     let fd = unsafe { *fds };
     unsafe {

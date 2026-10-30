@@ -113,9 +113,9 @@ impl Runner {
                         }
                     }
                     if memory_failure.is_none() {
-                        self.last_error = Some(format!("Runner exited with {status}"));
+                        self.last_error = Some(format!("Provider exited with {status}"));
                     }
-                    self.push("error", format!("Runner exited with {status}"));
+                    self.push("error", format!("Provider exited with {status}"));
                 }
                 Err(e) => self.last_error = Some(e.to_string()),
             }
@@ -138,7 +138,7 @@ impl Runner {
         let running = self.running();
         if self.last_error.as_deref() != Some(expected) {
             return Err(
-                "The runner error changed. Review the current message before dismissing it.".into(),
+                "The provider error changed. Review the current message before dismissing it.".into(),
             );
         }
         if running && self.memory_safety_blocked() {
@@ -164,7 +164,7 @@ impl Runner {
         resources: &Path,
     ) -> Result<(), String> {
         if self.running() {
-            return Err("The managed runner is already running".into());
+            return Err("The managed provider is already running".into());
         }
         // The app never adopts another process that happens to use the API port.
         let listener=TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port)).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?;
@@ -399,7 +399,7 @@ impl Runner {
         self.started = None;
         self.endpoint = None;
         self.api_server = None;
-        self.push("info", "Managed runner stopped".into());
+        self.push("info", "Managed provider stopped".into());
         Ok(())
     }
 }
@@ -426,7 +426,7 @@ pub(crate) fn resolve_binary(settings: &Settings, resources: &Path) -> Result<Pa
         if p.is_absolute() && p.is_file() {
             return Ok(p);
         }
-        return Err("Advanced runner override must be an absolute executable path".into());
+        return Err("Advanced provider override must be an absolute executable path".into());
     }
     let name = if cfg!(windows) {
         "llama-server.exe"
@@ -495,13 +495,13 @@ mod lifecycle_tests {
     #[test]
     fn dismissed_error_stays_cleared_without_masking_a_new_failure() {
         let mut runner = Runner::default();
-        runner.record_memory_failure("Memory protection stopped the runner");
+        runner.record_memory_failure("Memory protection stopped the provider");
         assert!(runner.clear_error("Old error").is_err());
         assert!(runner.last_error.is_some());
         runner
-            .clear_error("Memory protection stopped the runner")
+            .clear_error("Memory protection stopped the provider")
             .unwrap();
-        runner.record_memory_failure("Memory protection stopped the runner");
+        runner.record_memory_failure("Memory protection stopped the provider");
         assert!(runner.last_error.is_none());
         assert!(!runner.running());
         runner.record_memory_failure("A new failure");

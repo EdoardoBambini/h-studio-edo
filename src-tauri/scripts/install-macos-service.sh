@@ -63,7 +63,7 @@ if [[ $mode == remove ]]; then
   for logfile in "$log_directory/launchd.log" "$log_directory/launchd-error.log"; do
     if [[ -e $logfile || -L $logfile ]]; then
       if [[ ! -f $logfile || -L $logfile || $(/usr/bin/stat -f %u "$logfile") != 0 ]]; then
-        echo "An unexpected runner log prevents safe service removal: $logfile" >&2; exit 2
+        echo "An unexpected provider log prevents safe service removal: $logfile" >&2; exit 2
       fi
     fi
   done
@@ -76,7 +76,7 @@ if [[ $before_loaded == true ]]; then
   if /usr/bin/grep -Eq '^[[:space:]]*pid = [1-9][0-9]*$' <<< "$description"; then before_active=true; fi
 fi
 if [[ $mode == prepare && $before_active == true ]]; then
-  echo 'Stop the runner in Llama Deck before repairing its service installation.' >&2; exit 2
+  echo 'Stop the provider in Llama Deck before repairing its service installation.' >&2; exit 2
 fi
 # A kernel file lock serializes authorization transactions and is released even
 # after a crash/SIGKILL; a persistent directory lock would strand future setup.
@@ -86,13 +86,13 @@ if [[ ! -d $activation_directory ]]; then
 fi
 if [[ -e $lock || -L $lock ]]; then
   if [[ ! -f $lock || -L $lock || $(/usr/bin/stat -f %u "$lock") != 0 ]]; then
-    echo 'The runner service installation lock is not a protected regular file.' >&2; exit 2
+    echo 'The provider service installation lock is not a protected regular file.' >&2; exit 2
   fi
 fi
 exec 9>"$lock"
 /bin/chmod 0600 "$lock"
 if ! /usr/bin/lockf -s -t 0 9; then
-  echo 'Another runner service operation is in progress. Wait for it to finish before retrying.' >&2; exit 2
+  echo 'Another provider service operation is in progress. Wait for it to finish before retrying.' >&2; exit 2
 fi
 transaction=$(/usr/bin/mktemp -d "/Library/LaunchDaemons/.llama-deck-$target_uid.XXXXXX")
 had_plist=false
@@ -120,7 +120,7 @@ finish() {
   set +e
   if [[ $result -ne 0 && $mutated == true ]]; then
     if ! rollback; then
-      echo "Runner service rollback is incomplete; recovery files are retained in $transaction." >&2
+      echo "Provider service rollback is incomplete; recovery files are retained in $transaction." >&2
       result=75
     fi
   fi
@@ -153,13 +153,13 @@ if [[ $mode == remove ]]; then
   mutated=true
   if [[ $before_loaded == true ]]; then /bin/launchctl bootout "$job"; fi
   if /bin/launchctl print "$job" >/dev/null 2>&1; then
-    echo 'launchd has not unloaded the runner service.' >&2; exit 1
+    echo 'launchd has not unloaded the provider service.' >&2; exit 1
   fi
   /bin/rm -f "$plist"
   # launchd normally unlinks its socket during bootout. A stale socket can be
   # removed here because this root-owned directory cannot be replaced by users.
   if [[ -S $activation_socket && ! -L $activation_socket ]]; then /bin/rm -f "$activation_socket"; fi
-  echo 'The runner service was removed. App data and models were retained.'
+  echo 'The provider service was removed. App data and models were retained.'
   exit 0
 fi
 
@@ -185,7 +185,7 @@ primary_gid=$(/usr/bin/id -g "$username")
 for logfile in "$log_directory/launchd.log" "$log_directory/launchd-error.log"; do
   if [[ -e $logfile || -L $logfile ]]; then
     if [[ ! -f $logfile || -L $logfile || $(/usr/bin/stat -f %u "$logfile") != 0 ]]; then
-      echo 'An existing runner log is not a protected regular file.' >&2; exit 2
+      echo 'An existing provider log is not a protected regular file.' >&2; exit 2
     fi
   else
     /usr/bin/install -o root -g "$primary_gid" -m 0640 /dev/null "$logfile"
@@ -246,6 +246,6 @@ if [[ $before_loaded == true ]]; then /bin/launchctl bootout "$job"; fi
 /bin/launchctl bootstrap system "$plist"
 /bin/launchctl print "$job" >/dev/null
 if [[ ! -S $activation_socket || -L $activation_socket || $(/usr/bin/stat -f %u "$activation_socket") != "$target_uid" || $(/usr/bin/stat -f %Lp "$activation_socket") != 600 ]]; then
-  echo 'launchd did not create the protected runner activation socket.' >&2; exit 1
+  echo 'launchd did not create the protected provider activation socket.' >&2; exit 1
 fi
-echo 'The runner service was installed. Inference starts only when requested.'
+echo 'The provider service was installed. Inference starts only when requested.'

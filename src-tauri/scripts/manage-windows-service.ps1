@@ -14,11 +14,11 @@ function Invoke-Sc([string[]]$ScArguments) {
 # Write-ahead entries make interrupted setup/removal safe to retry, and retain
 # paths removed from the model configuration until their grants are cleaned up.
 function Assert-PlainPath([string]$Path) {
-    if (-not [IO.Path]::IsPathRooted($Path) -or $Path -match '["\r\n]' -or $Path.StartsWith('\\')) { throw 'Runner permission paths must be local absolute paths' }
+    if (-not [IO.Path]::IsPathRooted($Path) -or $Path -match '["\r\n]' -or $Path.StartsWith('\\')) { throw 'Provider permission paths must be local absolute paths' }
     $pathItem = Get-Item -Force -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $pathItem) { return }
     while ($pathItem) {
-        if ($pathItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Runner permission paths must not cross Windows reparse points: $Path" }
+        if ($pathItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Provider permission paths must not cross Windows reparse points: $Path" }
         $parent = [IO.Path]::GetDirectoryName($pathItem.FullName.TrimEnd('\'))
         if (-not $parent -or $parent -eq $pathItem.FullName) { break }
         $pathItem = Get-Item -Force -LiteralPath $parent -ErrorAction Stop
@@ -39,22 +39,22 @@ function New-Journal {
 function Read-Journal {
     Assert-PlainPath $journalPath
     if (-not (Test-Path -LiteralPath $journalPath)) { return New-Journal }
-    if ((Get-Item -LiteralPath $journalPath).Length -gt 2097152) { throw 'Runner permission journal is too large; existing permissions were retained' }
+    if ((Get-Item -LiteralPath $journalPath).Length -gt 2097152) { throw 'Provider permission journal is too large; existing permissions were retained' }
     $value = [IO.File]::ReadAllText($journalPath) | ConvertFrom-Json
-    if ($value.version -ne 1 -or $value.name -ne $name -or $value.ownerSid -ne $ownerSid -or $value.serviceSid -ne $serviceSid -or @($value.grants).Count -gt 16384) { throw 'Runner permission journal identity is invalid; existing permissions were retained' }
-    if($null -ne $value.registrationRemoved -and $value.registrationRemoved -isnot [bool]) { throw 'Runner cleanup progress is invalid; existing permissions were retained' }
+    if ($value.version -ne 1 -or $value.name -ne $name -or $value.ownerSid -ne $ownerSid -or $value.serviceSid -ne $serviceSid -or @($value.grants).Count -gt 16384) { throw 'Provider permission journal identity is invalid; existing permissions were retained' }
+    if($null -ne $value.registrationRemoved -and $value.registrationRemoved -isnot [bool]) { throw 'Provider cleanup progress is invalid; existing permissions were retained' }
     $grants = @()
     foreach ($entry in @($value.grants)) {
-        if (-not $entry.path -or $entry.inheritance -notin @(0,1,2,3) -or $entry.propagation -notin @(0,1,2,3) -or [int64]$entry.mask -le 0 -or [int64]$entry.mask -gt 2032127 -or [int64]$entry.after -lt 0 -or [int64]$entry.after -gt 2032127) { throw 'Runner permission journal entry is invalid; existing permissions were retained' }
+        if (-not $entry.path -or $entry.inheritance -notin @(0,1,2,3) -or $entry.propagation -notin @(0,1,2,3) -or [int64]$entry.mask -le 0 -or [int64]$entry.mask -gt 2032127 -or [int64]$entry.after -lt 0 -or [int64]$entry.after -gt 2032127) { throw 'Provider permission journal entry is invalid; existing permissions were retained' }
         $grants += @{ path=[string]$entry.path; inheritance=[int]$entry.inheritance; propagation=[int]$entry.propagation; mask=[int64]$entry.mask; after=[int64]$entry.after }
     }
     $roots=@($value.writableRoots | Where-Object { $_ })
-    if ($roots.Count -gt 16384) { throw 'Runner writable-path journal is invalid' }
-    foreach($root in $roots) { if($root -isnot [string] -or -not [IO.Path]::IsPathRooted($root)) { throw 'Runner writable-path journal contains an invalid path' } }
+    if ($roots.Count -gt 16384) { throw 'Provider writable-path journal is invalid' }
+    foreach($root in $roots) { if($root -isnot [string] -or -not [IO.Path]::IsPathRooted($root)) { throw 'Provider writable-path journal contains an invalid path' } }
     $protected=@($value.protectedPaths | Where-Object { $_ }) + @($roots) + @($grants | ForEach-Object { $_.path })
     $protected=@($protected | Sort-Object -Unique)
-    if($protected.Count -gt 16384) { throw 'Runner protected-path journal is invalid' }
-    foreach($path in $protected) { if($path -isnot [string] -or -not [IO.Path]::IsPathRooted($path)) { throw 'Runner protected-path journal contains an invalid path' } }
+    if($protected.Count -gt 16384) { throw 'Provider protected-path journal is invalid' }
+    foreach($path in $protected) { if($path -isnot [string] -or -not [IO.Path]::IsPathRooted($path)) { throw 'Provider protected-path journal contains an invalid path' } }
     return @{ version=1; name=$name; ownerSid=$ownerSid; serviceSid=$serviceSid; registrationRemoved=($value.registrationRemoved -eq $true); grants=$grants; writableRoots=$roots; protectedPaths=$protected }
 }
 function Save-Journal {
@@ -63,7 +63,7 @@ function Save-Journal {
     $temporary = $journalPath + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
     try {
         $bytes = [Text.Encoding]::UTF8.GetBytes(($script:journal | ConvertTo-Json -Depth 8 -Compress))
-        if ($bytes.Length -gt 2097152 -or @($script:journal.grants).Count -gt 16384 -or @($script:journal.writableRoots).Count -gt 16384 -or @($script:journal.protectedPaths).Count -gt 16384) { throw 'Too many runner permission records; no further permissions were applied' }
+        if ($bytes.Length -gt 2097152 -or @($script:journal.grants).Count -gt 16384 -or @($script:journal.writableRoots).Count -gt 16384 -or @($script:journal.protectedPaths).Count -gt 16384) { throw 'Too many provider permission records; no further permissions were applied' }
         $stream = New-Object IO.FileStream($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::WriteThrough)
         try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
         if (Test-Path -LiteralPath $journalPath) { [IO.File]::Replace($temporary, $journalPath, [NullString]::Value) } else { [IO.File]::Move($temporary, $journalPath) }
@@ -190,7 +190,7 @@ public static class LlamaDeckOwnershipRestore {
         if(!System.Text.RegularExpressions.Regex.IsMatch(sid, "^S-1-5-80-(?:[0-9]+-){4}[0-9]+$")) throw new ArgumentException("Invalid private service profile");
         if(!DeleteProfile(sid, path, null)) {
             int error=Marshal.GetLastWin32Error();
-            throw new Win32Exception(error, "Windows could not delete the stopped runner's private service profile (Win32 " + error + ": " + new Win32Exception(error).Message + ")");
+            throw new Win32Exception(error, "Windows could not delete the stopped provider's private service profile (Win32 " + error + ": " + new Win32Exception(error).Message + ")");
         }
     }
 }
@@ -318,13 +318,13 @@ function Remove-ServiceProfile {
         else { $profile.Loaded=(Test-Path -LiteralPath "Registry::HKEY_USERS\$serviceSid") -or (Test-Path -LiteralPath "Registry::HKEY_USERS\${serviceSid}_Classes") }
     }
     $profilePath = [IO.Path]::GetFullPath([string]$profile.LocalPath).TrimEnd('\')
-    if (-not $profilePath.Equals($expected, [StringComparison]::OrdinalIgnoreCase)) { throw "The runner's Windows profile uses an unexpected location; it was preserved: $profilePath" }
+    if (-not $profilePath.Equals($expected, [StringComparison]::OrdinalIgnoreCase)) { throw "The provider's Windows profile uses an unexpected location; it was preserved: $profilePath" }
     Assert-PlainPath $profilePath
     $protected = @($data, [string]$request.resources, [string]$request.executable) + @($request.readPaths) + @($request.writePaths) + @($script:journal.grants | ForEach-Object { $_.path }) + @($script:journal.protectedPaths) + @($script:journal.writableRoots)
     foreach ($path in $protected) {
         if (-not $path) { continue }
         $full = [IO.Path]::GetFullPath([string]$path).TrimEnd('\')
-        if ($full.Equals($profilePath, [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith($profilePath+'\', [StringComparison]::OrdinalIgnoreCase)) { throw "A model or data path uses the runner's Windows profile; it was preserved: $profilePath" }
+        if ($full.Equals($profilePath, [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith($profilePath+'\', [StringComparison]::OrdinalIgnoreCase)) { throw "A model or data path uses the provider's Windows profile; it was preserved: $profilePath" }
     }
     if (Test-Path -LiteralPath $profilePath) {
         $pending=New-Object 'Collections.Generic.Queue[string]'
@@ -338,16 +338,16 @@ function Remove-ServiceProfile {
                     # known scaffold names pointing within this exact private
                     # profile, and never traverse the link during validation.
                     $target=Get-InternalLinkTarget $entry $profilePath
-                    if(-not $target) { throw "The runner profile links to data outside its directory or uses an unfamiliar link; all files were preserved: $($entry.FullName)" }
+                    if(-not $target) { throw "The provider profile links to data outside its directory or uses an unfamiliar link; all files were preserved: $($entry.FullName)" }
                     $known=$entry.LinkType -eq 'Junction' -and $relative -match '^(?:Application Data|Cookies|Local Settings|My Documents|NetHood|PrintHood|Recent|SendTo|Start Menu|Templates|AppData\\Local\\(?:Application Data|History|Temporary Internet Files)|Documents\\(?:My Music|My Pictures|My Videos))$'
-                    if(-not $known -and -not (Test-DefaultProfileLink $entry $relative $target)) { throw "The runner profile contains a link that differs from its Windows template; its files were preserved: $($entry.FullName)" }
+                    if(-not $known -and -not (Test-DefaultProfileLink $entry $relative $target)) { throw "The provider profile contains a link that differs from its Windows template; its files were preserved: $($entry.FullName)" }
                     continue
                 }
                 Assert-PlainPath $entry.FullName
                 if ($entry.PSIsContainer) { $pending.Enqueue($entry.FullName); continue }
                 # Generated registry hives/logs are OS scaffolding, not model
                 # data. Any unfamiliar payload remains untouched.
-                if ($relative -notmatch '^(?:NTUSER\.INI|NTUSER\.DAT(?:\.LOG[12]?)?|NTUSER\.DAT\{[0-9a-f-]+\}\.(?:TM\.blf|TMContainer[0-9]+\.regtrans-ms)|AppData\\Local\\Microsoft\\Windows\\UsrClass\.dat(?:\.LOG[12]?|\{[0-9a-f-]+\}\.(?:TM\.blf|TMContainer[0-9]+\.regtrans-ms))?)$' -and -not (Test-DefaultProfileCopy $entry $relative)) { throw "The runner profile contains files that may be user data; all files were preserved: $($entry.FullName)" }
+                if ($relative -notmatch '^(?:NTUSER\.INI|NTUSER\.DAT(?:\.LOG[12]?)?|NTUSER\.DAT\{[0-9a-f-]+\}\.(?:TM\.blf|TMContainer[0-9]+\.regtrans-ms)|AppData\\Local\\Microsoft\\Windows\\UsrClass\.dat(?:\.LOG[12]?|\{[0-9a-f-]+\}\.(?:TM\.blf|TMContainer[0-9]+\.regtrans-ms))?)$' -and -not (Test-DefaultProfileCopy $entry $relative)) { throw "The provider profile contains files that may be user data; all files were preserved: $($entry.FullName)" }
             }
         }
     }
@@ -357,12 +357,12 @@ function Remove-ServiceProfile {
     # an unload or close another process' handles when Windows refuses removal.
     Enable-OwnershipRestore
     try { [LlamaDeckOwnershipRestore]::DeletePrivateProfile($serviceSid,$profilePath) }
-    catch { throw "Private runner profile cleanup is incomplete (Loaded=$($profile.Loaded), RefCount=$($profile.RefCount)). $($_.Exception.Message). Its permission journal was retained for a safe retry" }
+    catch { throw "Private provider profile cleanup is incomplete (Loaded=$($profile.Loaded), RefCount=$($profile.RefCount)). $($_.Exception.Message). Its permission journal was retained for a safe retry" }
     if ((Get-CimInstance Win32_UserProfile -Filter "SID='$serviceSid'" -ErrorAction Stop) -or
         (Test-Path -LiteralPath $profilePath) -or
         (Test-Path -LiteralPath "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$serviceSid") -or
         (Test-Path -LiteralPath "Registry::HKEY_USERS\$serviceSid") -or
-        (Test-Path -LiteralPath "Registry::HKEY_USERS\${serviceSid}_Classes")) { throw 'Windows did not confirm complete removal of the generated runner profile; its permission journal was retained for a safe retry' }
+        (Test-Path -LiteralPath "Registry::HKEY_USERS\${serviceSid}_Classes")) { throw 'Windows did not confirm complete removal of the generated provider profile; its permission journal was retained for a safe retry' }
 }
 function Get-ServiceSid([string]$Name) {
     $output = & "$env:SystemRoot\System32\sc.exe" showsid $Name
@@ -386,7 +386,7 @@ $operationLockPath=Join-Path $data 'service/windows-operation.lock'
 Assert-PlainPath ([IO.Path]::GetDirectoryName($operationLockPath))
 Assert-PlainPath $operationLockPath
 try { $operationLock=[IO.File]::Open($operationLockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None) }
-catch { throw 'Another Windows runner setup or cleanup operation is still running. Wait for it to finish, then retry; no permissions were changed' }
+catch { throw 'Another Windows provider setup or cleanup operation is still running. Wait for it to finish, then retry; no permissions were changed' }
 $removeOperationLock=$false
 try {
 $service = Get-Service -Name $name -ErrorAction SilentlyContinue
@@ -429,7 +429,7 @@ if ($action -eq 'remove') {
         $pendingService=Get-Service -Name $name -ErrorAction SilentlyContinue
         if(-not $pendingService) { break }
         $pendingService.Dispose()
-        if([DateTime]::UtcNow -ge $deleteDeadline) { throw 'Windows is still releasing the deleted runner service. Retry cleanup after closing other service-management windows' }
+        if([DateTime]::UtcNow -ge $deleteDeadline) { throw 'Windows is still releasing the deleted provider service. Retry cleanup after closing other service-management windows' }
         Start-Sleep -Milliseconds 150
     } while($true)
     # Persist a separate committed boundary: the registration and all tracked
@@ -437,9 +437,9 @@ if ($action -eq 'remove') {
     # later profile refusal must not put the app back into the deleted service.
     foreach($process in Get-CimInstance Win32_Process) {
         $owner=Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction SilentlyContinue
-        if($owner.ReturnValue -eq 0 -and $owner.Sid -eq $serviceSid) { throw 'A runner service process is still exiting. Wait and retry removal; all profile files were preserved' }
+        if($owner.ReturnValue -eq 0 -and $owner.Sid -eq $serviceSid) { throw 'A provider service process is still exiting. Wait and retry removal; all profile files were preserved' }
     }
-    if($script:journal.grants.Count -ne 0) { throw 'Runner permissions remain; cleanup cannot switch to desktop mode yet' }
+    if($script:journal.grants.Count -ne 0) { throw 'Provider permissions remain; cleanup cannot switch to desktop mode yet' }
     $script:journal.registrationRemoved=$true
     Save-Journal
     Remove-ServiceProfile
@@ -457,7 +457,7 @@ if ($action -eq 'remove') {
     exit 0
 }
 if ($action -eq 'startup') {
-    if (-not $service) { throw 'The runner service is not installed' }
+    if (-not $service) { throw 'The provider service is not installed' }
     $script:journal.registrationRemoved=$false
     Save-Journal
     $startup = if ($request.enabled) { 'auto' } else { 'demand' }
@@ -472,7 +472,7 @@ $data = [string]$request.dataDir
 $resources = [string]$request.resources
 foreach ($path in @($exe, $data, $resources)) {
     if (-not [IO.Path]::IsPathRooted($path) -or $path -match '["\r\n]') { throw 'Service paths must be absolute and must not contain quotation marks or newlines' }
-    if (-not (Test-Path -LiteralPath $path)) { throw "A required runner path is unavailable: $path" }
+    if (-not (Test-Path -LiteralPath $path)) { throw "A required provider path is unavailable: $path" }
 }
 $account = "NT SERVICE\$name"
 $binaryPath = '"{0}" --headless --windows-service --service-name {1} --owner-sid {2} --data-dir "{3}" --resources "{4}"' -f $exe, $name, $ownerSid, $data.TrimEnd('\'), $resources.TrimEnd('\')
@@ -497,15 +497,15 @@ try {
     if ($service) {
         $existing = Get-CimInstance Win32_Service -Filter "Name='$name'"
         if ($existing.StartName -ne $account) { throw 'Refusing to replace a service that uses a different Windows account' }
-        if ($service.Status -ne 'Stopped') { throw 'Stop the existing runner before repairing its installation' }
+        if ($service.Status -ne 'Stopped') { throw 'Stop the existing provider before repairing its installation' }
         $previousSddl = ((& "$env:SystemRoot\System32\sc.exe" sdshow $name) | Where-Object { $_ -match '^[OGDS]:' } | Select-Object -First 1)
-        if ($LASTEXITCODE -ne 0 -or -not $previousSddl) { throw 'Cannot snapshot the runner service permissions before repair' }
+        if ($LASTEXITCODE -ne 0 -or -not $previousSddl) { throw 'Cannot snapshot the provider service permissions before repair' }
         $privilegeOutput = & "$env:SystemRoot\System32\sc.exe" qprivs $name
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot snapshot the runner service privileges before repair' }
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot snapshot the provider service privileges before repair' }
         $previousPrivileges = @([Regex]::Matches(($privilegeOutput -join "`n"), 'Se[A-Za-z]+Privilege') | ForEach-Object { $_.Value }) -join '/'
         if (-not $previousPrivileges) { throw 'The existing service privilege configuration is not recognized; repair was not started' }
         $changed = Invoke-CimMethod -InputObject $existing -MethodName Change -Arguments @{ PathName = $binaryPath; StartName = $account }
-        if ($changed.ReturnValue -ne 0) { throw "Windows could not repair the runner service (code $($changed.ReturnValue))" }
+        if ($changed.ReturnValue -ne 0) { throw "Windows could not repair the provider service (code $($changed.ReturnValue))" }
     } else {
         # A virtual account requires a NULL password, not an empty credential.
         # Use the native API explicitly so no cmdlet can prompt for or persist
@@ -531,7 +531,7 @@ public static class LlamaDeckServiceInstaller {
     }
 }
 '@
-        [LlamaDeckServiceInstaller]::Create($name, "Llama Deck runner ($($name.Substring(10,6)))", $binaryPath, $account)
+        [LlamaDeckServiceInstaller]::Create($name, "Llama Deck provider ($($name.Substring(10,6)))", $binaryPath, $account)
         $created = $true
     }
     Invoke-Sc -ScArguments @('sidtype', $name, 'unrestricted')
@@ -567,7 +567,7 @@ public static class LlamaDeckServiceInstaller {
                 Save-Journal
             }
             $restored = Invoke-CimMethod -InputObject $existing -MethodName Change -Arguments @{ PathName = $existing.PathName; StartName = $existing.StartName }
-            if ($restored.ReturnValue -ne 0) { throw "Cannot restore the previous runner image (code $($restored.ReturnValue))" }
+            if ($restored.ReturnValue -ne 0) { throw "Cannot restore the previous provider image (code $($restored.ReturnValue))" }
             $previousStart = if ($existing.StartMode -eq 'Auto') { 'auto' } elseif ($existing.StartMode -eq 'Disabled') { 'disabled' } else { 'demand' }
             Invoke-Sc -ScArguments @('config', $name, 'start=', $previousStart)
             Invoke-Sc -ScArguments @('privs', $name, $previousPrivileges)
@@ -576,7 +576,7 @@ public static class LlamaDeckServiceInstaller {
             Remove-Item -Force -LiteralPath $journalPath
         }
     } catch {
-        Write-Error -ErrorAction Continue "Runner setup failed and Windows could not confirm rollback: $($_.Exception.Message). Original error: $($originalError.Exception.Message)"
+        Write-Error -ErrorAction Continue "Provider setup failed and Windows could not confirm rollback: $($_.Exception.Message). Original error: $($originalError.Exception.Message)"
         exit 75
     }
     throw $originalError

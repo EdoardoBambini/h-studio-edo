@@ -699,7 +699,7 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
     );
     if !running {
         result.error = Some(
-            "The app's listener is not running. Start its runner and enable this transport first"
+            "The app's listener is not running. Start its provider and enable this transport first"
                 .into(),
         );
         return Ok(result);
@@ -795,11 +795,11 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
             .get(format!("{endpoint}/health"))
             .send()
             .await
-            .map_err(|error| format!("Private runner health check failed: {error}"))?;
+            .map_err(|error| format!("Private provider health check failed: {error}"))?;
         result.upstream_ready = health.status().is_success();
         if !result.upstream_ready {
             return Err(format!(
-                "Private runner health returned HTTP {}",
+                "Private provider health returned HTTP {}",
                 health.status()
             ));
         }

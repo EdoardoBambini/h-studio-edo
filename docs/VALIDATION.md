@@ -1136,3 +1136,24 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   default effort, editing the effort and no inference/start or chat creation.
   Existing add/edit/delete, credential/history retention, Discover navigation,
   passive tools and external-chat checks pass at 980/1440 px. No release.
+
+## Provider terminology and status accents, 30 October 2026
+
+- Replaced user-facing Runner wording with Provider across controls, settings,
+  Connect, activity, notifications/errors, tray and native setup/removal messages.
+  Internal API/configuration keys, executable paths and service identities are
+  unchanged. Current documentation uses the updated UI labels.
+- Provider online has a light-blue border/background/glow/dot; the existing green
+  treatment applies only to a loaded model. Loading/unloading and sleeping models
+  do not receive the loaded accent. Home indicators follow the same distinction.
+  Start/Stop hover rolls, progress states and reduced-motion behavior remain.
+- The tray uses blue for ready/idle and green for a reported loaded model. Its
+  existing passive model-list route supplies the state without loading weights.
+- Production build, 150 frontend tests, 200 native tests (8 ignored) and all-target
+  Clippy pass. Chromium/WebKit at 980/1440 px verify wording, actual dot colors for
+  loaded/loading/unloading/sleeping/unloaded models, hover actions and stopped
+  controls. Native icon tests verify both palettes. The isolated real headless
+  runtime test verifies ready before inference and loaded after the first request,
+  alongside existing profile-swap/watchdog/stop checks. Shell syntax checks pass.
+- No release, user-service or startup-configuration changes. The temporary QA dev
+  server is stopped after verification.

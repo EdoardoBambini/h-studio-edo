@@ -19,7 +19,7 @@ const runner = (state: string, active = false): AppSnapshot["runner"] => ({
   runtimePath: null,
 });
 
-describe("runner service controls", () => {
+describe("provider service controls", () => {
   it("keeps a live service stoppable after its inference engine fails", () => {
     expect(runnerControlState(runner("error"), { active: true })).toEqual({
       running: true,
@@ -57,18 +57,18 @@ const startup = {
 };
 
 describe("boot startup controls", () => {
-  it("allows explicit installation when the ordinary runner is stopped", () => {
+  it("allows explicit installation when the ordinary provider is stopped", () => {
     expect(bootStartupBlockedReason(startup)).toBeUndefined();
     expect(runnerControlState(runner("stopped"), null).running).toBe(false);
   });
 
-  it("prevents replacing an active runner or one changing state", () => {
+  it("prevents replacing an active provider or one changing state", () => {
     for (const state of [
       { running: true },
       { transitioning: true },
       { running: true, transitioning: true },
     ]) {
-      expect(bootStartupBlockedReason({ ...startup, ...state })).toMatch(/Stop the runner/);
+      expect(bootStartupBlockedReason({ ...startup, ...state })).toMatch(/Stop the provider/);
     }
     expect(bootStartupBlockedReason({ ...startup, busy: true })).toMatch(/Wait/);
   });

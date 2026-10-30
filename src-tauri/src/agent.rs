@@ -1094,7 +1094,7 @@ fn canonical_project(project_directory: &str) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 fn validate_local_endpoint(endpoint: &str) -> Result<(), String> {
-    let url = Url::parse(endpoint).map_err(|_| "Invalid local runner endpoint")?;
+    let url = Url::parse(endpoint).map_err(|_| "Invalid local provider endpoint")?;
     if url.scheme() != "http"
         || url.host_str() != Some("127.0.0.1")
         || !url.username().is_empty()
@@ -1103,7 +1103,7 @@ fn validate_local_endpoint(endpoint: &str) -> Result<(), String> {
         || url.fragment().is_some()
         || url.path() != "/"
     {
-        return Err("The integrated agent only connects to this app's local runner".into());
+        return Err("The integrated agent only connects to this app's local provider".into());
     }
     Ok(())
 }
@@ -1352,7 +1352,7 @@ impl AgentManager {
             .map_err(|e| e.to_string())?;
         emit(app, id, run_id, "status", Some("running".into()), None);
         if target.context_tokens == 0 {
-            emit(app, id, run_id, "notice", Some("Context limit is unknown. Automatic context compaction is unavailable; the runner will enforce its actual limit.".into()), None);
+            emit(app, id, run_id, "notice", Some("Context limit is unknown. Automatic context compaction is unavailable; the provider will enforce its actual limit.".into()), None);
         }
         let max_steps = self.get(id)?.config.max_steps;
         let mut output_compactions = 0u32;

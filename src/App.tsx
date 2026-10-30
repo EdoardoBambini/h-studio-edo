@@ -262,7 +262,7 @@ export default function App() {
     try {
       const status = await api.uninstallRunnerService();
       if (!serviceRemovalAllowsDesktopRunner(status))
-        throw new Error(status.reason || status.warning || "The runner service is still installed. Try again.");
+        throw new Error(status.reason || status.warning || "The provider service is still installed. Try again.");
       let warning = status.warning || null;
       try {
         const updated = await api.getSettings();
@@ -419,7 +419,7 @@ export default function App() {
       ["processing", "generating", "busy"].includes(s.state),
     ) || [];
   const nativeReason =
-    "Open the desktop app to access local files and the runner.";
+    "Open the desktop app to access local files and the provider.";
   const loginStartupReason = import.meta.env.DEV
     ? "Login startup requires a stable local native build. Development mode depends on Vite and cannot start by itself at login. Build with npm run tauri -- build --no-bundle, then open that app to configure startup."
     : undefined;
@@ -445,13 +445,13 @@ export default function App() {
       ? "A settings operation is in progress."
       : undefined;
   const serviceRemovalBlocked = settingsDirty
-    ? "Save or cancel your unsaved settings before uninstalling the runner service."
+    ? "Save or cancel your unsaved settings before uninstalling the provider service."
     : !settingsReady
       ? "Settings are loading."
       : running
-        ? "Stop the runner before removing its system service."
+        ? "Stop the provider before removing its system service."
       : transitioning || !!busy.runner || !!busy.service || !!busy.settings
-        ? "Wait for the current runner or settings operation to finish."
+        ? "Wait for the current provider or settings operation to finish."
         : undefined;
   const downloadHistoryReason = snapshot?.downloadQueueError
     ? `Download history could not be loaded: ${snapshot.downloadQueueError}`
@@ -461,7 +461,7 @@ export default function App() {
   const modelDeletionBlocked = !native
     ? "Model deletion requires the desktop app."
     : runtimeLocked
-      ? "Stop the runner before deleting model files."
+      ? "Stop the provider before deleting model files."
       : downloadHistoryReason;
   const [pageHistory, setPageHistory] = useState<Page[]>(["overview"]);
   const [historyIndex, setHistoryIndex] = useState(0);
@@ -583,7 +583,7 @@ export default function App() {
     void action(
       "runner",
       () => (running ? api.stopRunner() : api.startRunner()),
-      running ? "Runner stopped." : "Runner started.",
+      running ? "Provider stopped." : "Provider started.",
     );
   const unlock = (
     <Button
@@ -592,24 +592,24 @@ export default function App() {
       disabled={transitioning || !!busy.service}
       disabledReason={
         transitioning
-          ? "The runner is changing state."
+          ? "The provider is changing state."
           : "The boot startup setting is changing."
       }
       onClick={() =>
-        void action("runner", () => api.stopRunner(), "Runner stopped.")
+        void action("runner", () => api.stopRunner(), "Provider stopped.")
       }
     >
-      Stop runner to edit
+      Stop provider to edit
     </Button>
   );
   const lockProps = {
     locked: runtimeLocked,
     title: busy.service
       ? "Boot startup is changing"
-      : "Runner configuration is locked",
+      : "Provider configuration is locked",
     reason: busy.service
       ? "Wait for the boot startup update to finish. Other app sections remain available."
-      : "Stop the runner before changing model files, API profiles or inference settings.",
+      : "Stop the provider before changing model files, API profiles or inference settings.",
     action: busy.service ? undefined : unlock,
   };
   const addFolders = () =>
@@ -736,7 +736,7 @@ export default function App() {
   const saveConnections = async (patch: Partial<Pick<Settings, "remoteAccess" | "apiPort" | "lanAccess">>) => {
     if (!native) throw new Error("Open the desktop app to change connection settings.");
     if (!settingsReady || pending.current.has("settings") || pending.current.has("service") || pending.current.has("runner"))
-      throw new Error("Wait for the current runner or settings operation to finish.");
+      throw new Error("Wait for the current provider or settings operation to finish.");
     pending.current.add("settings");
     setBusy(value => ({ ...value, settings: true }));
     try {
@@ -756,6 +756,7 @@ export default function App() {
     declaredModelContext(activeModel?.contextSize) ??
     (profileForActive ? resolveModelContext(profileForActive, settings.contextSize, library.find((model) => model.path === profileForActive.modelPath)) : null);
   const runnerState = !native ? "Browser preview" : runner?.state || "Checking";
+  const providerHasModel = runnerReady && !!snapshot?.models.some(model => ["loaded", "running"].includes(model.state));
   const filtered = library.filter((m) =>
     (m.name + " " + m.path).toLowerCase().includes(filter.toLowerCase()),
   );
@@ -824,7 +825,7 @@ export default function App() {
               <span>{importantRunnerError}</span>
               {runner?.safetyStopped && <Button small icon="settings" onClick={() => { setMemorySettingsRequested(true); navigate("settings"); }}>Memory settings</Button>}
             </div>
-            <button className="icon-button" aria-label="Dismiss runner error" disabled={!!busy.dismissRunnerError} aria-busy={!!busy.dismissRunnerError}
+            <button className="icon-button" aria-label="Dismiss provider error" disabled={!!busy.dismissRunnerError} aria-busy={!!busy.dismissRunnerError}
               onClick={() => void action("dismissRunnerError", async () => {
                 if (!importantRunnerError) return;
                 await api.dismissRunnerError(importantRunnerError);
@@ -845,7 +846,7 @@ export default function App() {
             <>
               <PageHeading
                 title="Home"
-                description="Runner status, model activity and system utilization."
+                description="Provider status, model activity and system utilization."
               />
               <div className="grid stats">
                 <StatCard
@@ -884,7 +885,7 @@ export default function App() {
               <div className="dashboard-grid">
                 <div>
                   <Panel
-                    title="Runner"
+                    title="Provider"
                     icon="layers"
                     className="runner-panel"
                     action={
@@ -893,11 +894,11 @@ export default function App() {
                           runner?.state === "error"
                             ? "warning"
                             : runnerReady
-                              ? "success"
+                              ? providerHasModel ? "success" : "info"
                               : "neutral"
                         }
                       >
-                        <span className={`dot ${runnerReady ? "" : "gray"}`} />
+                        <span className={`dot ${runnerReady ? providerHasModel ? "" : "blue" : "gray"}`} />
                         {runnerState}
                       </Badge>
                     }
@@ -941,11 +942,11 @@ export default function App() {
                       <div className="runner-footer">
                         <span
                           className={`status-inline ${
-                            runnerReady ? "success" : ""
+                            runnerReady ? providerHasModel ? "success" : "info" : ""
                           }`}
                         >
                           <span
-                            className={`dot ${runnerReady ? "" : "gray"}`}
+                            className={`dot ${runnerReady ? providerHasModel ? "" : "blue" : "gray"}`}
                           />
                           {runnerReady
                             ? `Listening${
@@ -995,7 +996,7 @@ export default function App() {
                       </ul>
                     ) : (
                       <Empty icon="activity" title="No runtime events">
-                        Runner events appear here.
+                        Provider events appear here.
                       </Empty>
                     )}
                   </Panel>
@@ -1462,7 +1463,7 @@ export default function App() {
                     ) : (
                       <Empty icon="layers" title="No API profiles">
                         Create a profile from a target model. Clients request
-                        its alias; the runner loads its model and optional draft
+                        its alias; the provider loads its model and optional draft
                         automatically.
                       </Empty>
                     )}
@@ -1488,7 +1489,7 @@ export default function App() {
           {page === "agent" && (
             <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
             <Harness sidebarOpen={agentSidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
-              onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Runner started.")}
+              onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Provider started.")}
               runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("discover")} />
             </Suspense>
           )}
@@ -1585,11 +1586,11 @@ export default function App() {
               <div className="settings-layout">
                 <Panel title="Desktop startup" icon="sun">
                   <Setting
-                    title="Runner before login"
-                    description="Install a system service to start the runner before desktop login. Turning this off removes the service and returns to the app-managed runner. Applies immediately and requires system approval. Encrypted disks still need their boot passphrase."
+                    title="Provider before login"
+                    description="Install a system service to start the provider before desktop login. Turning this off removes the service and returns to the app-managed provider. Applies immediately and requires system approval. Encrypted disks still need their boot passphrase."
                   >
                     <Switch
-                      label="Runner before login"
+                      label="Provider before login"
                       checked={settings.runnerBeforeLogin}
                       disabled={!!bootStartupReason}
                       disabledReason={bootStartupReason}
@@ -1631,7 +1632,7 @@ export default function App() {
                   </Setting>
                   {settings.runnerBeforeLogin && (
                     <p className="startup-managed-note">
-                      Runner before login keeps the desktop startup options
+                      Provider before login keeps the desktop startup options
                       below enabled. Turn it off to edit them.
                     </p>
                   )}
@@ -1661,7 +1662,7 @@ export default function App() {
                         !native
                           ? nativeReason
                           : settings.runnerBeforeLogin
-                            ? "Managed by Runner before login."
+                            ? "Managed by Provider before login."
                             : loginStartupReason ||
                               "A startup setting is being applied."
                       }
@@ -1702,7 +1703,7 @@ export default function App() {
                           !native
                             ? nativeReason
                             : settings.runnerBeforeLogin
-                              ? "Managed by Runner before login."
+                              ? "Managed by Provider before login."
                               : !settingsDraft.appAutostart
                                 ? "Enable Open the app at login first."
                                 : "A startup setting is being applied."
@@ -1711,11 +1712,11 @@ export default function App() {
                     </Setting>
                   </div>
                   <Setting
-                    title="Start runner with app"
-                    description="Start the same runner when the desktop app opens. Reuse it if it is already running."
+                    title="Start provider with app"
+                    description="Start the same provider when the desktop app opens. Reuse it if it is already running."
                   >
                     <Switch
-                      label="Start runner with app"
+                      label="Start provider with app"
                       checked={
                         settings.runnerBeforeLogin ||
                         settingsDraft.runnerAutostart
@@ -1736,14 +1737,14 @@ export default function App() {
                         !native
                           ? nativeReason
                           : settings.runnerBeforeLogin
-                            ? "Managed by Runner before login."
+                            ? "Managed by Provider before login."
                             : "A startup setting is being applied."
                       }
                     />
                   </Setting>
                   <Setting
                     title="Keep running when the window closes"
-                    description="Close the window to the tray while inference keeps running. Quit in the tray menu stops the runner and exits the app."
+                    description="Close the window to the tray while inference keeps running. Quit in the tray menu stops the provider and exits the app."
                   >
                     <Switch
                       label="Keep running when the window closes"
@@ -1766,7 +1767,7 @@ export default function App() {
                         !native
                           ? nativeReason
                           : settings.runnerBeforeLogin
-                            ? "Managed by Runner before login."
+                            ? "Managed by Provider before login."
                             : "A startup setting is being applied."
                       }
                     />
@@ -1821,7 +1822,7 @@ export default function App() {
                         </Field>
                         <Field
                           label="Unload idle models"
-                          help="Release model weights and KV cache only after all inference work finishes, including reasoning. The next request reloads the model; the runner stays available."
+                          help="Release model weights and KV cache only after all inference work finishes, including reasoning. The next request reloads the model; the provider stays available."
                         >
                           <Select
                             id="model-idle-timeout"
@@ -1945,8 +1946,8 @@ export default function App() {
                 {native && serviceStatus?.installed && (
                   <Panel title="Danger zone" icon="alert" className="danger-zone">
                     <Setting
-                      title="Uninstall runner service"
-                      description={serviceStatus.warning || "Remove the system service, its startup entries and its permissions. The app-managed runner remains available. Models, settings and downloads are kept."}
+                      title="Uninstall provider service"
+                      description={serviceStatus.warning || "Remove the system service, its startup entries and its permissions. The app-managed provider remains available. Models, settings and downloads are kept."}
                     >
                       <Button
                         icon="trash"
@@ -1985,8 +1986,8 @@ export default function App() {
       {confirmServiceRemoval && (
         <div className={`service-removal-modal ${serviceRemoving ? "is-busy" : ""}`}>
           <Modal
-            title="Uninstall runner service?"
-            description="Remove startup before login and return to the app-managed runner."
+            title="Uninstall provider service?"
+            description="Remove startup before login and return to the app-managed provider."
             onClose={() => {
               if (!serviceRemoving) setConfirmServiceRemoval(false);
             }}
@@ -2013,11 +2014,11 @@ export default function App() {
           >
             <div className="service-removal-copy" aria-busy={serviceRemoving}>
               <p>
-                This removes the runner service and disables its startup before
+                This removes the provider service and disables its startup before
                 login. Your models, saved settings and downloads are kept.
               </p>
               <p>
-                You can still start and stop the runner from the app afterward.
+                You can still start and stop the provider from the app afterward.
                 Your system may ask you to approve removal.
               </p>
               {serviceRemovalError && (
@@ -2176,7 +2177,7 @@ export default function App() {
                         void action("runner", () => api.stopRunner())
                       }
                     >
-                      Stop runner to delete
+                      Stop provider to delete
                     </Button>
                   )}
                   <Button

@@ -299,6 +299,7 @@ body,
 .dot.red {
   background: var(--danger);
 }
+.dot.blue { background: #80bfee; }
 .icon-button {
   display: grid;
   place-items: center;
@@ -1855,6 +1856,7 @@ select {
 .status-inline.success {
   color: var(--success);
 }
+.badge.info, .status-inline.info { color: #80bfee; }
 .toast > svg {
   color: var(--success);
 }

@@ -15,7 +15,7 @@ const pending: SystemServiceStatus = {
 };
 
 describe("service removal results", () => {
-  it("returns to the ordinary runner while preserving a retryable cleanup warning", () => {
+  it("returns to the ordinary provider while preserving a retryable cleanup warning", () => {
     expect(serviceRemovalAllowsDesktopRunner(pending)).toBe(true);
     expect(pending.warning).toBeTruthy();
     expect(pending.installed).toBe(true); // Keep the cleanup action available.

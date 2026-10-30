@@ -50,7 +50,7 @@ export function Sessions({
               : "—"
           }
           icon="activity"
-          foot="Requests currently using the runner"
+          foot="Requests currently using the provider"
         />
         <StatCard
           label="Queued requests"
@@ -137,7 +137,7 @@ export function Sessions({
             </div>
           ) : (
             <Empty icon="activity" title="No slot telemetry yet">
-              Start the runner and send a request from your coding agent. Slots
+              Start the provider and send a request from your coding agent. Slots
               appear when llama.cpp exposes them.
             </Empty>
           )}
@@ -201,7 +201,7 @@ export function Sessions({
           </div>
         ) : (
           <Empty icon="terminal" title="Nothing to report">
-            The bundled runner’s output will appear here as it starts and serves
+            The bundled provider’s output will appear here as it starts and serves
             requests.
           </Empty>
         )}

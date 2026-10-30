@@ -9,6 +9,7 @@ pub(crate) enum Phase {
     Stopped,
     Starting,
     Ready,
+    Loaded,
     Stopping,
     Error,
 }
@@ -24,17 +25,18 @@ impl Status {
         match self.phase {
             Phase::Starting => ("Starting…", false),
             Phase::Stopping => ("Stopping…", false),
-            _ if self.active => ("Stop runner", true),
-            _ => ("Start runner", true),
+            _ if self.active => ("Stop provider", true),
+            _ => ("Start provider", true),
         }
     }
     fn tooltip(self) -> &'static str {
         match self.phase {
-            Phase::Stopped => "Llama Deck — Runner stopped",
-            Phase::Starting => "Llama Deck — Runner starting",
-            Phase::Ready => "Llama Deck — Runner ready",
-            Phase::Stopping => "Llama Deck — Runner stopping",
-            Phase::Error => "Llama Deck — Runner error",
+            Phase::Stopped => "Llama Deck — Provider stopped",
+            Phase::Starting => "Llama Deck — Provider starting",
+            Phase::Ready => "Llama Deck — Provider online",
+            Phase::Loaded => "Llama Deck — Model loaded",
+            Phase::Stopping => "Llama Deck — Provider stopping",
+            Phase::Error => "Llama Deck — Provider error",
         }
     }
     fn color(self) -> Option<[u8; 3]> {
@@ -42,7 +44,8 @@ impl Status {
             return None;
         }
         Some(match self.phase {
-            Phase::Ready => [0x8b, 0xc9, 0x9a],
+            Phase::Ready => [0x80, 0xbf, 0xee],
+            Phase::Loaded => [0x8b, 0xc9, 0x9a],
             Phase::Starting | Phase::Stopping => [0xdc, 0xc1, 0x87],
             Phase::Error => [0xef, 0xa5, 0x99],
             Phase::Stopped => return None,
@@ -122,7 +125,7 @@ async fn status(state: &CoreState) -> Status {
 pub(crate) fn install(app: &tauri::App, state: CoreState) -> Result<(), String> {
     let show = MenuItem::with_id(app, "show", "Open Llama Deck", true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let runner = MenuItem::with_id(app, "runner", "Checking runner…", false, None::<&str>)
+    let runner = MenuItem::with_id(app, "runner", "Checking provider…", false, None::<&str>)
         .map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(app, "quit", "Quit Llama Deck", true, None::<&str>)
         .map_err(|e| e.to_string())?;
@@ -154,7 +157,7 @@ pub(crate) fn install(app: &tauri::App, state: CoreState) -> Result<(), String> 
                         use tauri_plugin_dialog::DialogExt;
                         app.dialog()
                             .message(error)
-                            .title("Runner operation failed")
+                            .title("Provider operation failed")
                             .kind(tauri_plugin_dialog::MessageDialogKind::Error)
                             .show(|_| {});
                     }
@@ -209,7 +212,7 @@ pub(crate) fn install(app: &tauri::App, state: CoreState) -> Result<(), String> 
             // Setup never runs implicitly from a tray click. An existing active
             // runner remains stoppable while an older integration needs updating.
             let (label, enabled) = if setup_needed && !current.active {
-                ("Set up runner in app", false)
+                ("Set up provider in app", false)
             } else {
                 current.menu()
             };
@@ -240,7 +243,7 @@ mod tests {
                     active: false,
                     phase: Phase::Stopped,
                 },
-                ("Start runner", true),
+                ("Start provider", true),
             ),
             (
                 Status {
@@ -254,7 +257,7 @@ mod tests {
                     active: true,
                     phase: Phase::Ready,
                 },
-                ("Stop runner", true),
+                ("Stop provider", true),
             ),
             (
                 Status {
@@ -268,14 +271,14 @@ mod tests {
                     active: true,
                     phase: Phase::Error,
                 },
-                ("Stop runner", true),
+                ("Stop provider", true),
             ),
             (
                 Status {
                     active: false,
                     phase: Phase::Error,
                 },
-                ("Start runner", true),
+                ("Start provider", true),
             ),
         ] {
             assert_eq!(status.menu(), expected);
@@ -293,7 +296,8 @@ mod tests {
         );
         assert_eq!(stopped.rgba(), base.rgba());
         for (phase, color) in [
-            (Phase::Ready, [0x8b, 0xc9, 0x9a]),
+            (Phase::Ready, [0x80, 0xbf, 0xee]),
+            (Phase::Loaded, [0x8b, 0xc9, 0x9a]),
             (Phase::Starting, [0xdc, 0xc1, 0x87]),
             (Phase::Error, [0xef, 0xa5, 0x99]),
         ] {

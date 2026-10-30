@@ -266,10 +266,10 @@ if [[ $mode == remove ]]; then
     # Stop even an inactive unit to cancel any queued activation before removing
     # its unit. These commands are fixed to this user's managed runner only.
     systemctl_safe stop "$unit_name"
-    [[ $(active_state) == false ]] || { echo 'The runner is still active; its installation was retained.' >&2; exit 1; }
+    [[ $(active_state) == false ]] || { echo 'The provider is still active; its installation was retained.' >&2; exit 1; }
     systemctl_safe disable --runtime "$unit_name"
     systemctl_safe disable "$unit_name"
-    [[ $(enabled_state) == disabled ]] || { echo 'The runner is still enabled; its installation was retained.' >&2; exit 1; }
+    [[ $(enabled_state) == disabled ]] || { echo 'The provider is still enabled; its installation was retained.' >&2; exit 1; }
   fi
   # Revoke the permission first, then remove the fixed helper and unit. User
   # settings, models, downloads, source files and build dependencies are never
@@ -281,11 +281,11 @@ if [[ $mode == remove ]]; then
     fi
   done
   systemctl_safe daemon-reload
-  [[ $(active_state) == false ]] || { echo 'The runner remains active after removal.' >&2; exit 1; }
+  [[ $(active_state) == false ]] || { echo 'The provider remains active after removal.' >&2; exit 1; }
   after_enabled=$(enabled_state)
-  [[ $after_enabled == not-found || -z $after_enabled ]] || { echo 'The runner remains registered after removal.' >&2; exit 1; }
+  [[ $after_enabled == not-found || -z $after_enabled ]] || { echo 'The provider remains registered after removal.' >&2; exit 1; }
   for path in "${paths[@]}"; do
-    [[ ! -e $path && ! -L $path ]] || { echo 'A runner integration file remains after removal.' >&2; exit 1; }
+    [[ ! -e $path && ! -L $path ]] || { echo 'A provider integration file remains after removal.' >&2; exit 1; }
   done
   exit 0
 fi
@@ -293,7 +293,7 @@ cat > "$transaction/new.0" <<UNIT
 $managed_marker
 $integration_marker
 [Unit]
-Description=Llama Deck model runner for $username
+Description=Llama Deck model provider for $username
 After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=$(unit_word "$executable") $(unit_word "$resources") $(unit_word "$data_directory")
@@ -323,7 +323,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 if [[ $# -ne 1 || ( $1 != enable && $1 != disable ) || $(id -u) != 0 || ${PKEXEC_UID:-} != @UID@ ]]; then
-  echo 'Only this Llama Deck account may change its runner startup.' >&2; exit 2
+  echo 'Only this Llama Deck account may change its provider startup.' >&2; exit 2
 fi
 unit_name=llama-deck-@UID@.service
 unit_path=/etc/systemd/system/llama-deck-@UID@.service
@@ -352,9 +352,9 @@ secure_tree "${unit_path%/*}" && secure_tree "${helper_path%/*}" && secure_tree 
 if [[ ! -e $lock_directory && ! -L $lock_directory ]]; then
   install -d -o root -g root -m 0700 -- "$lock_directory"
 fi
-secure_tree "$lock_directory" || { echo 'Unsafe runner lock directory.' >&2; exit 2; }
+secure_tree "$lock_directory" || { echo 'Unsafe provider lock directory.' >&2; exit 2; }
 IFS= read -r marker < "$unit_path" || true
-[[ $marker == '# Llama Deck managed service; UID=@UID@' ]] || { echo 'Unexpected runner unit.' >&2; exit 2; }
+[[ $marker == '# Llama Deck managed service; UID=@UID@' ]] || { echo 'Unexpected provider unit.' >&2; exit 2; }
 exec 9>"$lock_directory/install-@UID@.lock"
 flock -n 9 || { echo 'Another Llama Deck service operation is in progress.' >&2; exit 2; }
 systemctl_safe() { /usr/bin/timeout --signal=TERM --kill-after=5s 45s /usr/bin/systemctl "$@"; }
@@ -369,9 +369,9 @@ active_state() {
   case "$status" in 0) printf true ;; 3|4) printf false ;; *) return 1 ;; esac
 }
 fragment=$(systemctl_safe show --property=FragmentPath --value "$unit_name")
-[[ $fragment == "$unit_path" ]] || { echo 'Unexpected runner unit location.' >&2; exit 2; }
+[[ $fragment == "$unit_path" ]] || { echo 'Unexpected provider unit location.' >&2; exit 2; }
 before_enabled=$(enabled_state)
-case "$before_enabled" in enabled|enabled-runtime|disabled) ;; *) echo 'Unsupported runner startup state.' >&2; exit 2 ;; esac
+case "$before_enabled" in enabled|enabled-runtime|disabled) ;; *) echo 'Unsupported provider startup state.' >&2; exit 2 ;; esac
 before_active=$(active_state)
 mutating=false
 finish() {
@@ -387,7 +387,7 @@ finish() {
     restored_enabled=$(enabled_state) || failed=true
     restored_active=$(active_state) || failed=true
     [[ $restored_enabled == "$before_enabled" && $restored_active == "$before_active" ]] || failed=true
-    if [[ $failed == true ]]; then echo 'Startup rollback incomplete; refresh the runner state.' >&2; status=75; else status=1; fi
+    if [[ $failed == true ]]; then echo 'Startup rollback incomplete; refresh the provider state.' >&2; status=75; else status=1; fi
   fi
   exit "$status"
 }
@@ -401,7 +401,7 @@ if [[ $1 == disable && $before_enabled == enabled-runtime ]]; then systemctl_saf
 systemctl_safe "$1" "$unit_name"
 after_enabled=$(enabled_state)
 if [[ $1 == enable ]]; then [[ $after_enabled == enabled ]]; else [[ $after_enabled == disabled ]]; fi
-[[ $(active_state) == "$before_active" ]] || { echo 'Startup configuration unexpectedly changed runner activity.' >&2; exit 1; }
+[[ $(active_state) == "$before_active" ]] || { echo 'Startup configuration unexpectedly changed provider activity.' >&2; exit 1; }
 BOOT
 boot_contents=$(< "$transaction/new.1")
 printf '%s\n' "${boot_contents//@UID@/$target_uid}" > "$transaction/new.1"
@@ -411,8 +411,8 @@ cat > "$transaction/new.2" <<POLICY
 <policyconfig>
 <!-- $integration_marker -->
   <action id="io.llamadeck.service.boot-$target_uid">
-    <description>Change Llama Deck runner startup</description>
-    <message>Change startup for your Llama Deck runner</message>
+    <description>Change Llama Deck provider startup</description>
+    <message>Change startup for your Llama Deck provider</message>
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
     <annotate key="org.freedesktop.policykit.exec.path">$boot_path</annotate>
   </action>
@@ -455,4 +455,4 @@ after_enabled=$(enabled_state)
 expected_enabled=$before_enabled
 if [[ ${before_exists[0]} == false ]]; then expected_enabled=disabled; fi
 [[ $after_enabled == "$expected_enabled" ]] || { echo 'Installing the service unexpectedly changed its boot startup.' >&2; exit 1; }
-[[ $(active_state) == "$before_active" ]] || { echo 'Installing the service unexpectedly changed runner activity.' >&2; exit 1; }
+[[ $(active_state) == "$before_active" ]] || { echo 'Installing the service unexpectedly changed provider activity.' >&2; exit 1; }
