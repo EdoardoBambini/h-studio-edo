@@ -11,9 +11,8 @@ const label = (value: number) => value < 1024 ? `${value} MiB` : `${value / 1024
 function MemorySelect({ id, value, choices, onChange }: {
   id: string; value: number; choices: number[]; onChange: (value: number) => void;
 }) {
-  return <Select id={id} value={value} onChange={event => onChange(Number(event.target.value))}>
+  return <Select id={id} value={value} custom={{suffix: "MiB", min: id.includes("limit") ? 256 : 1, max: 1048576}} onChange={event => onChange(Number(event.target.value))}>
     <option value={0}>Automatic</option>
-    {value !== 0 && !choices.includes(value) && <option value={value}>{label(value)}</option>}
     {choices.map(value => <option key={value} value={value}>{label(value)}</option>)}
   </Select>;
 }

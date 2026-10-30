@@ -48,6 +48,7 @@ import { memoryPresentation } from "./lib/memory";
 import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 import { RemoteChatDialog } from "./RemoteChatDialog";
+import { FieldErrors, reportFieldError, clearFieldError } from "./FieldErrors";
 import { UpdaterButton, UpdateSettings } from "./UpdaterButton";
 import "./styles.css";
 import "./runner-controls.css";
@@ -527,6 +528,8 @@ export default function App() {
     return () => window.cancelAnimationFrame(frame);
   }, [memorySettingsRequested, page, settingsReady, settingsDirty]);
   const saveSettings = async (destination?: Page) => {
+    const invalid = document.querySelector<HTMLInputElement>(".settings-layout input:invalid");
+    if (invalid) { setPendingNavigation(null); invalid.reportValidity(); return; }
     if (pending.current.has("settings")) return;
     if (pending.current.has("chat-sharing")) { setSettingsSaveError("Wait for chat sharing to finish updating before saving settings."); return; }
     if (pending.current.has("service")) {
@@ -534,6 +537,10 @@ export default function App() {
         "Wait for the boot startup update to finish before saving settings.",
       );
       return;
+    }
+    if (!/^(all|auto|[0-9]+)$/.test(settingsDraftRef.current.gpuLayers.trim())) {
+      setPendingNavigation(null);
+      reportFieldError("gpu-layers", "Use all, auto or a non-negative number of layers."); return;
     }
     const submitted = {
       ...structuredClone(settingsDraftRef.current),
@@ -569,7 +576,7 @@ export default function App() {
           );
       }
     } catch (error) {
-      setSettingsSaveError(message(error));
+      setSettingsSaveError(null);
       notify(message(error), true);
     } finally {
       pending.current.delete("settings");
@@ -783,6 +790,7 @@ export default function App() {
   );
   return (
     <div className="app" data-platform={platform}>
+      <FieldErrors />
       <DesktopSurface native={native} platform={platform} />
       <header className="topbar" data-tauri-drag-region>
         <div className="section-controls" data-tauri-drag-region>
@@ -1536,6 +1544,7 @@ export default function App() {
               native={native}
               runnerRunning={running || transitioning}
               busySaving={!!busy.settings || !!busy.service || !!busy.runner || transitioning || !settingsReady}
+              onError={text => notify(text, true)}
               onSaveRemote={remoteAccess => saveConnections({ remoteAccess })}
               onSaveLocalPort={apiPort => saveConnections({ apiPort })}
               onSaveConnection={saveConnections}
@@ -1574,6 +1583,7 @@ export default function App() {
                       disabled={!!busy.settings || !!busy.service}
                       disabledReason="Wait for the current settings operation to finish."
                       onClick={() => {
+                        clearFieldError();
                         setSettingsDraft(structuredClone(settingsRef.current));
                         setSettingsSaveError(null);
                       }}
@@ -1592,6 +1602,7 @@ export default function App() {
                             ? "Wait for the boot startup update to finish."
                             : "Settings are loading."
                       }
+                      validate
                       onClick={() => void saveSettings()}
                     >
                       Save changes
@@ -1824,6 +1835,7 @@ export default function App() {
                         >
                           <Select
                             id="default-context"
+                            custom={{suffix: "tokens", min: 512, max: 2097152}}
                             value={settingsDraft.contextSize}
                             onChange={(e) =>
                               setSettingsDraft((s) => ({
@@ -1833,12 +1845,6 @@ export default function App() {
                             }
                           >
                             <option value={0}>Model limit</option>
-                            {declaredModelContext(settingsDraft.contextSize) !== null &&
-                              !CONTEXT_PRESETS.includes(settingsDraft.contextSize) && (
-                                <option value={settingsDraft.contextSize}>
-                                  {settingsDraft.contextSize.toLocaleString()} tokens
-                                </option>
-                              )}
                             {CONTEXT_PRESETS.map((n) => (
                               <option key={n} value={n}>
                                 {n.toLocaleString()} tokens
@@ -1852,6 +1858,7 @@ export default function App() {
                         >
                           <Select
                             id="model-idle-timeout"
+                            custom={{prefix: "After", suffix: "seconds", min: 1, max: 86400}}
                             value={settingsDraft.modelIdleTimeoutSeconds}
                             onChange={(event) =>
                               setSettingsDraft((value) => ({
@@ -2079,6 +2086,7 @@ export default function App() {
               <Button
                 disabled={!!busy.settings}
                 onClick={() => {
+                  clearFieldError();
                   setSettingsDraft(structuredClone(settingsRef.current));
                   setSettingsSaveError(null);
                   showPage(pendingNavigation);
@@ -2091,6 +2099,7 @@ export default function App() {
                 busy={!!busy.settings}
                 disabled={!!busy.service}
                 disabledReason="Wait for the boot startup update to finish."
+                validate
                 onClick={() => void saveSettings(pendingNavigation)}
               >
                 Save changes

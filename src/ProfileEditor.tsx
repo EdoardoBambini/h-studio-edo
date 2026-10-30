@@ -1,3 +1,4 @@
+import { reportFieldError } from "./FieldErrors";
 import { useEffect, useState } from "react";
 import { api } from "./lib/bridge";
 import { contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
@@ -11,7 +12,6 @@ import {
   Button,
   Field,
   Modal,
-  Notice,
   Switch,
   Setting,
   Select,
@@ -102,7 +102,6 @@ export function ProfileEditor({
   const [customSamplingInitialized, setCustomSamplingInitialized] = useState(
     !usesModelSamplingDefaults(profile),
   );
-  const [error, setError] = useState("");
   const [choosing, setChoosing] = useState(false);
   const [effortOverride, setEffortOverride] = useState(
     profile.reasoningEffort != null,
@@ -114,7 +113,7 @@ export function ProfileEditor({
   const contextChoices = [
     ...new Set([
       ...CONTEXT_PRESETS,
-      ...(draft.contextSize ? [draft.contextSize] : []),
+
     ]),
   ]
     .filter(
@@ -135,25 +134,34 @@ export function ProfileEditor({
           draft: p.draft ? { ...p.draft, modelPath: path } : null,
         }));
     } catch (e) {
-      setError(String(e));
+      reportFieldError("draft-gguf", String(e));
     } finally {
       setChoosing(false);
     }
   };
   const save = () => {
     if (!/^[A-Za-z0-9_.-]{1,160}$/.test(draft.apiAlias.trim())) {
-      setError(
+      setTab("profile");
+      reportFieldError("api-alias",
         "Use a unique alias of 1–160 ASCII letters, digits, dots, underscores or hyphens.",
       );
       return;
     }
+    if (settings.modelProfiles.some(profile => profile.id !== draft.id && profile.apiAlias === draft.apiAlias.trim())) {
+      setTab("profile"); reportFieldError("api-alias", "This API alias is already in use."); return;
+    }
+    for (const [field, layers] of [["gpu-layers", draft.gpuLayers], ["draft-gpu-layers", draft.draft?.gpuLayers]] as const) {
+      if (layers != null && !/^(all|auto|[0-9]+)$/.test(layers)) {
+        setTab(field.startsWith("draft") ? "draft" : "gpu"); reportFieldError(field, "Use all, auto or a non-negative number of layers."); return;
+      }
+    }
     if (draft.draft && !draft.draft.modelPath) {
-      setError("Choose a draft GGUF file.");
+      reportFieldError("draft-gguf", "Choose a draft GGUF file.");
       setTab("draft");
       return;
     }
     if (effortOverride && !draft.reasoningEffort?.trim()) {
-      setError(
+      reportFieldError("fallback-effort",
         "Enter an effort value supported by this model, or choose From request/model.",
       );
       setTab("reasoning");
@@ -165,11 +173,10 @@ export function ProfileEditor({
       levels?.length &&
       !levels.includes(draft.reasoningEffort?.trim() || "")
     ) {
-      setError("Choose an effort declared by this model’s chat template.");
+      reportFieldError("fallback-effort", "Choose an effort declared by this model’s chat template.");
       setTab("reasoning");
       return;
     }
-    setError("");
     onSave({
       ...samplingProfileForSave(draft, modelDefault),
       reasoningEffort: effortOverride
@@ -231,7 +238,7 @@ export function ProfileEditor({
             )}
           </div>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" busy={busy} onClick={save}>
+          <Button variant="primary" busy={busy} validate onClick={save}>
             Save profile
           </Button>
         </>
@@ -254,7 +261,6 @@ export function ProfileEditor({
           </button>
         ))}
       </div>
-      {error && <Notice tone="warning">{error}</Notice>}
       {tab === "profile" && (
         <>
           <Field
@@ -282,6 +288,7 @@ export function ProfileEditor({
           >
             <Select
               id="context-window"
+              custom={{suffix: "tokens", min: 512, max: 2097152}}
               value={draft.contextSize ?? ""}
               onChange={(event) =>
                 set(
@@ -304,11 +311,11 @@ export function ProfileEditor({
           </Field>
           {modelMaximum &&
             effectiveContext !== null && effectiveContext > modelMaximum && (
-              <Notice tone="warning">
+              <p className="form-help">
                 This allocation exceeds the GGUF training limit. Select a
                 smaller context unless you have verified extended-context
                 settings.
-              </Notice>
+              </p>
             )}
           <p className="profile-context-note">
             App default follows Settings, capped at this model's limit. Model limit uses

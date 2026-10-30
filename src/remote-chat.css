@@ -64,7 +64,7 @@ html.remote-chat-document, .remote-chat-document body, .remote-chat-document #ro
   .remote-chat-main .agent-composer-actions { gap: 4px; flex-wrap: wrap; }
   .remote-chat-main .chat-model-trigger { max-width: min(220px, 55vw); }
   .remote-chat-app .agent-permission-select { max-width: none; }
-  .remote-chat-app .agent-permission-select .chat-permission-trigger { font-size: 10px; }
+  .remote-chat-app .agent-permission-select .chat-permission-trigger, .remote-chat-app .chat-model-trigger { font-size: 11px; }
   .remote-chat-app .modal-backdrop { padding: 12px; }
   .remote-chat-app .modal-header { padding: 19px 18px 14px; }
   .remote-chat-app .modal-body { padding: 18px; }

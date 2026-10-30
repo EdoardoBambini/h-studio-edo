@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AgentExternalModel, AgentExternalModelInput } from "./lib/agent";
 import { Button, Field, Modal, Notice, Select } from "./ui";
 import { Disclosure } from "./Disclosure";
+import { reportFieldError } from "./FieldErrors";
 
 export function AgentModelDialog({
   onClose,
@@ -42,6 +43,7 @@ export function AgentModelDialog({
     if (busy) return;
     setError(null);
     setBusy(true);
+    let field = "external-base-url";
     try {
       const url = new URL(baseUrl.trim());
       if (!["http:", "https:"].includes(url.protocol))
@@ -55,7 +57,8 @@ export function AgentModelDialog({
           .replace(/^-|-$/g, "") ||
         "provider";
       const customHeaders: Record<string, string> = {};
-      for (const header of headers) {
+      for (const [index, header] of headers.entries()) {
+        field = !header.name.trim() ? `external-header-${index}-name` : `external-header-${index}-value`;
         if (!header.name.trim() && !header.value.trim()) continue;
         if (!header.name.trim() || !header.value.trim())
           throw Error("Enter both a header name and value.");
@@ -67,6 +70,7 @@ export function AgentModelDialog({
           throw Error("Header names must be unique.");
         customHeaders[header.name.trim()] = header.value;
       }
+      field = "external-context";
       const contextTokens = context.trim() ? Number(context) : null;
       if (
         contextTokens !== null &&
@@ -77,6 +81,7 @@ export function AgentModelDialog({
         throw Error(
           "Context tokens must be a whole number between 1,024 and 16,777,216."
         );
+      field = "external-base-url";
       await onSave({
         id: initial?.id,
         providerId: id,
@@ -93,7 +98,9 @@ export function AgentModelDialog({
       setHeaders([]);
       onClose();
     } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      const fields: [string, string][] = [["provider id", "external-provider-id"], ["provider name", "external-provider-name"], ["model display name", "external-display-name"], ["model id", "external-model-id"], ["context", "external-context"]];
+      reportFieldError(fields.find(([name]) => message.toLowerCase().includes(name))?.[1] || field, message);
     } finally {
       setBusy(false);
     }
@@ -164,7 +171,7 @@ export function AgentModelDialog({
             variant="primary"
             busy={busy}
             disabled={busy || !baseUrl.trim() || !modelId.trim()}
-            onClick={() => void save()}
+            validate onClick={() => void save()}
           >
             {initial ? "Save model" : "Add model"}
           </Button>
@@ -172,13 +179,13 @@ export function AgentModelDialog({
       }
     >
       <div className="agent-model-form">
-        {error && <Notice tone="warning">{error}</Notice>}
         <Field
           label="Base URL"
           help="For example http://localhost:1234/v1 or your provider’s HTTPS API URL."
         >
           <input
             className="text-input"
+            id="external-base-url"
             aria-label="Base URL"
             type="url"
             value={baseUrl}
@@ -229,6 +236,7 @@ export function AgentModelDialog({
         >
           <input
             className="text-input"
+            id="external-model-id"
             aria-label="Model ID"
             value={modelId}
             disabled={busy}
@@ -239,6 +247,7 @@ export function AgentModelDialog({
         <Field label="Display name" help="Optional. Defaults to the model ID.">
           <input
             className="text-input"
+            id="external-display-name"
             aria-label="Model display name"
             value={displayName}
             disabled={busy}
@@ -265,6 +274,7 @@ export function AgentModelDialog({
           >
             <input
               className="text-input"
+              id="external-provider-name"
               aria-label="Provider name"
               value={providerName}
               disabled={busy}
@@ -277,6 +287,7 @@ export function AgentModelDialog({
           >
             <input
               className="text-input"
+              id="external-provider-id"
               aria-label="Provider ID"
               value={providerId}
               disabled={busy}
@@ -289,6 +300,7 @@ export function AgentModelDialog({
           >
             <input
               className="text-input"
+              id="external-context"
               aria-label="External context tokens"
               type="number"
               min="1024"
@@ -343,6 +355,7 @@ export function AgentModelDialog({
               <div className="agent-model-header" key={index}>
                 <input
                   className="text-input"
+                  id={`external-header-${index}-name`}
                   aria-label={`Header ${index + 1} name`}
                   value={header.name}
                   placeholder="Header name"
@@ -359,6 +372,7 @@ export function AgentModelDialog({
                 />
                 <input
                   className="text-input"
+                  id={`external-header-${index}-value`}
                   aria-label={`Header ${index + 1} value`}
                   type="password"
                   autoComplete="off"

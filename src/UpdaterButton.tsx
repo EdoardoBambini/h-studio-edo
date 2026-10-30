@@ -1,3 +1,4 @@
+import { reportFieldError } from "./FieldErrors";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
@@ -87,7 +88,7 @@ export function UpdateSettings() {
   const run = async (operation: () => Promise<AppUpdateStatus>) => {
     setBusy(true); setError(null);
     try { const value = await operation(); setStatus(value); publishUpdateStatus(value); }
-    catch (failure) { setError(String(failure)); }
+    catch (failure) { if (credentialOpen) reportFieldError("github-token", String(failure)); else setError(String(failure)); }
     finally { setBusy(false); }
   };
   return <Panel title="App updates" icon="download" className="app-update-settings">

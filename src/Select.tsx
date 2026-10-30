@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { Icon } from "./icons";
 import { useOverlayPosition } from "./overlays";
 import { scrollbarControlsTarget } from "./CapturedScrollbars";
+import { clearFieldError } from "./FieldErrors";
 
 type Option = {
   value: string;
@@ -43,6 +44,7 @@ export function Select({
   "aria-label": label,
   "aria-describedby": describedBy,
   name,
+  custom,
 }: {
   id?: string;
   value: string | number;
@@ -56,9 +58,15 @@ export function Select({
   "aria-label"?: string;
   "aria-describedby"?: string;
   name?: string;
+  custom?: {prefix?: string; suffix?: string; min?: number; max?: number; step?: number; placeholder?: string};
 }) {
   const listId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
+  const anchor = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const [customMode, setCustomMode] = useState(false);
+  const [customText, setCustomText] = useState(String(value));
+  const emittedValue = useRef(String(value));
   const list = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -81,15 +89,19 @@ export function Select({
         description: optionDescriptions?.[String(props.value ?? text)],
       };
     });
+  const known = options.some(option => option.value === String(value));
+  const editing = !!custom && (customMode || !known);
+  const customValue = "__llama_deck_custom_value__";
+  if (custom) options.push({value: customValue, label: "Custom…", disabled: false});
   const selected = options.findIndex(
-    (option) => option.value === String(value)
+    (option) => option.value === (editing ? customValue : String(value))
   );
   const last = options.reduce(
     (found, option, index) => (option.disabled ? found : index),
     -1
   );
   const position = useOverlayPosition(
-    trigger,
+    anchor,
     list,
     open,
     "bottom",
@@ -102,6 +114,7 @@ export function Select({
   const first = options.findIndex((option) => !option.disabled);
   const show = () => {
     if (!disabled) {
+      clearFieldError(anchor.current);
       setActive(selected >= 0 ? selected : Math.max(0, first));
       setOpen(true);
     }
@@ -109,16 +122,30 @@ export function Select({
   const choose = (index: number) => {
     const option = options[index];
     if (!option || option.disabled) return;
-    onChange({ target: { value: option.value } });
+    clearFieldError(anchor.current);
+    if (option.value === customValue) {
+      setCustomText(Number(value) >= (custom?.min ?? 0) ? String(value) : "");
+      setCustomMode(true);
+      requestAnimationFrame(() => input.current?.focus({preventScroll: true}));
+    } else {
+      setCustomMode(false);
+      emittedValue.current = option.value;
+      onChange({ target: { value: option.value } });
+      requestAnimationFrame(() => trigger.current?.focus({preventScroll: true}));
+    }
     setOpen(false);
-    trigger.current?.focus();
   };
+  useEffect(() => {
+    if (String(value) !== emittedValue.current) setCustomMode(false);
+    emittedValue.current = String(value);
+    setCustomText(String(value));
+  }, [value]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
       const target = event.target as Node;
       if (
-        !trigger.current?.contains(target) &&
+        !anchor.current?.contains(target) &&
         !list.current?.contains(target) &&
         !scrollbarControlsTarget(event.target, list.current)
       )
@@ -199,14 +226,31 @@ export function Select({
   };
   return (
     <>
+      <div ref={anchor} className={`select-control${editing ? " select-control-custom" : ""}${fitContent ? " select-control-fit" : ""}`}>
+      {editing && <>
+        {custom?.prefix && <span className="select-affix">{custom.prefix}</span>}
+        <input ref={input} id={id} type="number" inputMode="numeric" required
+          aria-label={label} aria-describedby={describedBy} className="select-custom-input"
+          min={custom?.min ?? 0} max={custom?.max} step={custom?.step ?? 1} placeholder={custom?.placeholder || "Value"}
+          value={customText} disabled={disabled}
+          onChange={event => {
+            setCustomText(event.target.value);
+            if (event.target.validity.valid) { emittedValue.current = event.target.value; onChange({target: {value: event.target.value}}); }
+          }}
+          onKeyDown={event => {
+            if (event.key === "Enter") { event.preventDefault(); event.currentTarget.reportValidity(); }
+            if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setCustomMode(false); setCustomText(String(value)); setOpen(false); }
+          }}/>
+        {custom?.suffix && <span className="select-affix">{custom.suffix}</span>}
+      </>}
       <button
         ref={trigger}
         type="button"
-        id={id}
+        id={editing ? undefined : id}
         role="combobox"
         className={`select-trigger ${className}`}
         disabled={disabled}
-        aria-label={label}
+        aria-label={editing ? `${label || "Value"} options` : label}
         aria-describedby={describedBy}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -216,9 +260,10 @@ export function Select({
         onKeyDown={keyDown}
         onBlur={() => setOpen(false)}
       >
-        <span>{options[selected]?.label || "Choose an option"}</span>
+        {!editing && <span>{options[selected]?.label || "Choose an option"}</span>}
         <Icon name="chevronDown" />
       </button>
+      </div>
       {name && (
         <input type="hidden" name={name} value={value} disabled={disabled} />
       )}
@@ -254,10 +299,10 @@ export function Select({
                 key={`${option.value}-${index}`}
                 id={`${listId}-${index}`}
                 role="option"
-                aria-selected={option.value === String(value)}
+                aria-selected={index === selected}
                 aria-disabled={option.disabled || undefined}
                 className={`select-option ${active === index ? "active" : ""} ${
-                  option.value === String(value) ? "selected" : ""
+                  index === selected ? "selected" : ""
                 }`}
                 onPointerMove={() => {
                   if (!option.disabled) setActive(index);
@@ -273,7 +318,7 @@ export function Select({
                     </small>
                   )}
                 </span>
-                {option.value === String(value) && <Icon name="check" />}
+                {index === selected && <Icon name="check" />}
               </div>
             ))}
           </div>,

@@ -6,6 +6,7 @@ import type { RemoteChatBootstrap } from "./lib/types";
 import { Button, Field, Notice } from "./ui";
 import { Icon } from "./icons";
 import { PresenceList } from "./Presence";
+import { FieldErrors } from "./FieldErrors";
 import "./styles.css";
 import "./runner-controls.css";
 import "./remote-chat.css";
@@ -126,6 +127,7 @@ export default function RemoteChat() {
   const runner = bootstrap?.snapshot.runner;
   const running = !!runner && (runner.active ?? ["ready", "running"].includes(runner.state));
   return <div className={`remote-chat-app${sidebar ? " sidebar-open" : ""}`}>
+    <FieldErrors />
     {bootstrap && settings ? <>
       <header className="remote-chat-header"><Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/><span>{bootstrap.hostName || "Llama Deck"}</span><small role="status"><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small></header>
       <main className="remote-chat-main" onClickCapture={(event) => { if (window.innerWidth <= 760 && (event.target as HTMLElement).closest(".agent-session-item,.agent-sessions > .button")) setSidebar(false); }}>

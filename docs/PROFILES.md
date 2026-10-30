@@ -223,3 +223,5 @@ Sources: [macmon sensor implementation](https://github.com/vladkens/macmon),
 [Intel IGCL telemetry](https://intel.github.io/drivers.gpu.control-library/Control/api.html),
 [Level Zero Sysman](https://oneapi-src.github.io/level-zero-spec/level-zero/latest/sysman/api.html),
 [NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html).
+
+Numeric context, idle timeout and memory selectors include **Custom…**. The custom input stays inside the selector, with units and prefixes outside the input. Custom values obey the same numeric limits as presets; Automatic, App default and Model limit retain their original meanings. Categorical selections such as permissions, model identities and supported reasoning modes remain restricted to valid choices.

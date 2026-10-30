@@ -22,11 +22,23 @@ import {
 } from "./lib/connections";
 import { Icon } from "./icons";
 import { Disclosure } from "./Disclosure";
+import { reportFieldError } from "./FieldErrors";
+
+class ConnectionFieldError extends Error {
+  constructor(readonly field: string, message: string) { super(message); }
+}
+function validateHost(field: string, host: string, port: number, publicAddress = false) {
+  try { networkEndpoint(host, port); } catch { throw new ConnectionFieldError(field, "Enter a hostname or IP without a scheme, port or path."); }
+  if (publicAddress && isLocalHost(host)) throw new ConnectionFieldError(field, "Use your router’s public IP or a domain pointing to it. For a private address, choose LAN or Private VPN.");
+}
+function checkHost(field: string, host: string, port: number, publicAddress = false) {
+  if (!host.trim()) return;
+  try { validateHost(field, host.trim(), port, publicAddress); } catch (error) { if (error instanceof ConnectionFieldError) reportFieldError(error.field, error.message); }
+}
 import {
   Badge,
   Button,
   Empty,
-  Notice,
   PageHeading,
   Panel,
   Select,
@@ -70,6 +82,7 @@ export function Connections({
   onCheckAccess,
   onExportCa,
   checkingAccess = false,
+  onError,
 }: {
   settings: Settings;
   library?: ScannedModel[];
@@ -95,6 +108,7 @@ export function Connections({
   onCheckAccess?: () => void;
   onExportCa?: () => void;
   checkingAccess?: boolean;
+  onError?: (message: string) => void;
 }) {
   const [mode, setMode] = useState<ConnectionMode>("local");
   const [route, setRoute] = useState<NetworkRoute>("lan");
@@ -102,7 +116,6 @@ export function Connections({
   const [exampleAlias, setExampleAlias] = useState("");
   const [clientOs, setClientOs] = useState<ClientOs>("mac");
   const [operation, setOperation] = useState("");
-  const [operationError, setOperationError] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [rotateConfirm, setRotateConfirm] = useState(false);
   const [advanced, setAdvanced] = useState(false);
@@ -176,8 +189,6 @@ export function Connections({
     } catch (error) {
       targetError = error instanceof Error ? error.message : String(error);
     }
-    if (!targetError && !lanStatus?.running)
-      targetError = "Enable LAN access and start the provider.";
     if (lanStatus?.error) targetError = lanStatus.error;
   }
   if (secure) {
@@ -200,11 +211,8 @@ export function Connections({
     }
     if (route === "public" && networkHost && isLocalHost(networkHost))
       targetError = "This is a private address. Enter your router’s public IP or a domain pointing to it, or choose LAN / Private VPN.";
-    if (!targetError && !remoteStatus?.running)
-      targetError =
-        "Enable secure access here and start the provider to verify the address and certificate.";
     if (
-      !targetError &&
+      !targetError && remoteStatus?.running &&
       !listenerCoversAddress(
         networkHost,
         remoteStatus?.coveredAddresses,
@@ -276,11 +284,11 @@ export function Connections({
   const alias = selected?.apiAlias || "";
   const perform = async (name: string, action: () => Promise<void>) => {
     setOperation(name);
-    setOperationError("");
     try {
       await action();
     } catch (error) {
-      setOperationError(error instanceof Error ? error.message : String(error));
+      if (error instanceof ConnectionFieldError) reportFieldError(error.field, error.message);
+      else onError?.(error instanceof Error ? error.message : String(error));
     } finally {
       setOperation("");
     }
@@ -289,9 +297,7 @@ export function Connections({
     void perform("secure", async () => {
       if (!onSaveRemote) return;
       const host = secureHostCandidate;
-      if (!settings.remoteAccess.enabled && route === "public" && isLocalHost(host))
-        throw new Error("Use your router’s public IP or a domain pointing to it. For a private address, choose LAN or Private VPN.");
-      if (!settings.remoteAccess.enabled) networkEndpoint(host, settings.remoteAccess.port || 8443);
+      if (!settings.remoteAccess.enabled) validateHost(route === "public" ? "public-host" : "vpn-host", host, settings.remoteAccess.port || 8443, route === "public");
       await onSaveRemote({
         ...settings.remoteAccess,
         enabled: !settings.remoteAccess.enabled,
@@ -373,9 +379,6 @@ export function Connections({
                   Llama Deck.
                 </p>
               )}
-              {operationError && (
-                <Notice tone="warning">{operationError}</Notice>
-              )}
               {network && (
                 <>
                   <div className="connection-access-control">
@@ -444,6 +447,7 @@ export function Connections({
                               id="vpn-host"
                               className="text-input"
                               value={preferences.vpnHost}
+                              onBlur={() => checkHost("vpn-host", preferences.vpnHost, remotePort)}
                               placeholder={
                                 vpnAddresses[0] ||
                                 "Enter the address shown by your VPN"
@@ -499,14 +503,14 @@ export function Connections({
                             <div className="form-field">
                               <label htmlFor="public-host">Public IP or domain</label>
                               <input id="public-host" className="text-input" value={publicHost}
+                                onBlur={() => checkHost("public-host", publicHost, remotePort, true)}
                                 placeholder="203.0.113.10 or provider.example.net"
                                 onChange={(event) => setPublicHost(event.target.value)} />
                             </div>
                             <Button small busy={operation === "public-address"}
                               disabled={!native || busySaving || !!operation || !onSaveRemote || publicHost.trim() === settings.remoteAccess.advertisedHost}
                               onClick={() => void perform("public-address", async () => {
-                                networkEndpoint(publicHost.trim(), settings.remoteAccess.port);
-                                if (isLocalHost(publicHost.trim())) throw new Error("Use your router’s public IP or a domain pointing to it. For a private address, choose LAN or Private VPN.");
+                                validateHost("public-host", publicHost.trim(), settings.remoteAccess.port, true);
                                 await onSaveRemote?.({...settings.remoteAccess, advertisedHost: publicHost.trim()});
                               })}>Save address</Button>
                           </div>
@@ -541,13 +545,10 @@ export function Connections({
                       }
                     >
                       {(lan ? lanStatus?.running : remoteStatus?.running)
-                        ? "Listener running"
-                        : "Not running"}
+                        ? "Sharing active"
+                        : accessEnabled ? "Starts with provider" : "Sharing off"}
                     </Badge>
                   </div>
-                  {connectionError && (
-                    <Notice tone="warning">{connectionError}</Notice>
-                  )}
                   {lan && (
                     <p className="form-help">
                       Keep the LAN HTTP port out of router port-forwarding
@@ -555,7 +556,7 @@ export function Connections({
                     </p>
                   )}
                   {secure && (
-                    <Disclosure key={route} className="connection-details" summary="Certificate and connection check" defaultOpen={!connectionReady}>
+                    <Disclosure key={route} className="connection-details" summary="Certificate and connection check" defaultOpen={accessEnabled && !connectionReady}>
                       <div className="step-list connection-setup-steps">
                         <Step n={1} title="Verify HTTPS">
                           Start the provider with HTTPS enabled. The check
@@ -663,9 +664,6 @@ export function Connections({
                       </div>
                     </Disclosure>
                   )}
-                  {remoteStatus?.error && secure && (
-                    <Notice tone="warning">{remoteStatus.error}</Notice>
-                  )}
                 </>
               )}
               {mode === "ssh" && (
@@ -682,6 +680,7 @@ export function Connections({
                           id="ssh-host"
                           className="text-input"
                           value={sshHost}
+                          onBlur={() => checkHost("ssh-host", sshHost, 22)}
                           placeholder="Provider IP or hostname"
                           onChange={(event) =>
                             updatePreference("sshHost", event.target.value)
@@ -694,6 +693,7 @@ export function Connections({
                           id="ssh-user"
                           className="text-input"
                           value={sshUser}
+                          onBlur={() => { if (/[\s@]/.test(sshUser) || sshUser.startsWith("-")) reportFieldError("ssh-user", "Enter the SSH username without spaces or SSH options."); }}
                           placeholder="Your account on the provider"
                           onChange={(event) =>
                             updatePreference("sshUser", event.target.value)
@@ -708,7 +708,7 @@ export function Connections({
                             Client tunnel port
                           </label>
                           <input
-                            id="ssh-local-port"
+                            id="ssh-local-port" type="number" min={1} max={65535} step={1}
                             className="text-input"
                             inputMode="numeric"
                             value={preferences.localPort}
@@ -724,7 +724,7 @@ export function Connections({
                         <div className="form-field">
                           <label htmlFor="ssh-port">SSH server port</label>
                           <input
-                            id="ssh-port"
+                            id="ssh-port" type="number" min={1} max={65535} step={1}
                             className="text-input"
                             inputMode="numeric"
                             value={preferences.sshPort}
@@ -786,14 +786,14 @@ export function Connections({
                     {sshCommand ? (
                       <Code text={sshCommand} onCopy={onCopy} />
                     ) : (
-                      <Notice tone="warning">{sshError}</Notice>
+                      <p className="form-help">Enter the SSH login to generate its command.</p>
                     )}
                     Verify the provider’s host-key fingerprint before accepting a
                     first connection. Leave the terminal open; stop the tunnel
                     with Ctrl+C. From outside the LAN, use an SSH address
                     reachable through your VPN or existing remote SSH setup.
                   </Step>
-                  <Step n={3} title="Use the client-side URL below">
+                  <Step n={3} title="Configure the client with the tunnel running">
                     The client connects to its own loopback address. SSH
                     encrypts the connection to the provider. HTTPS sharing can
                     remain off for this route; no HTTPS port needs to be
@@ -802,20 +802,9 @@ export function Connections({
                 </div>
               )}
               <div className="connection-client-setup">
-                <CopyField
-                  label="Base URL · include /v1"
-                  value={network ? targetUrl || "Complete the connection setup above" : config.api}
-                  onCopy={onCopy}
-                  disabled={!connectionReady}
-                  disabledReason={connectionError}
-                  prominent
-                />
               {network && (
                   <div className="connection-credentials">
-                    <h3>API key</h3>
                     <div className="connection-step-body">
-                      Store this secret in the client’s provider credentials. It
-                        grants inference access to all exposed API profiles.
                       <div className="inline-actions connection-actions">
                         <Button
                           small
@@ -837,7 +826,17 @@ export function Connections({
                         >
                           Copy API key
                         </Button>
-                        <Button
+                      </div>
+                      {apiKey && (
+                        <div className="connection-key">
+                          <CopyField
+                            label="API key · keep private"
+                            value={apiKey}
+                            onCopy={onCopy}
+                          />
+                        </div>
+                      )}
+                      <Disclosure className="connection-key-options" summary="Manage API key"><div className="inline-actions">                        <Button
                           small
                           busy={operation === "reveal-key"}
                           disabled={
@@ -873,16 +872,7 @@ export function Connections({
                         >
                           Rotate key
                         </Button>
-                      </div>
-                      {apiKey && (
-                        <div className="connection-key">
-                          <CopyField
-                            label="API key · keep private"
-                            value={apiKey}
-                            onCopy={onCopy}
-                          />
-                        </div>
-                      )}
+</div></Disclosure>
                     </div>
                   </div>
               )}
@@ -943,9 +933,7 @@ export function Connections({
                     <>
                       <div className="step-list">
                         <Step n={1} title="Add Llama Deck as a custom provider">
-                          In a version with a custom-provider form, choose an
-                          OpenAI-compatible provider and use these fields. Add
-                          the model rows from the catalog.
+                          Choose an OpenAI-compatible custom provider and enter these fields. If your OpenCode version uses configuration files, use the configuration in the next step.
                           <FieldList>
                             <CopyField
                               label="Provider ID"
@@ -957,7 +945,8 @@ export function Connections({
                               value="Llama Deck"
                               onCopy={onCopy}
                             />
-                            {selectedFields}
+                            <CopyField label="Base URL" value={config.api} onCopy={onCopy} />
+                          {selectedFields}
                           </FieldList>
                           <p className="form-help">
                             <strong>API key:</strong> {keyHelp}
@@ -1079,6 +1068,7 @@ export function Connections({
                         when they expose a custom provider form; exact labels
                         depend on the client version.
                         <FieldList>
+                          <CopyField label="Base URL" value={config.api} onCopy={onCopy} />
                           {selectedFields}
                         </FieldList>
                         <p className="form-help">
@@ -1204,8 +1194,7 @@ export function Connections({
               <Empty icon="layers" title="No exposed profiles" />
             )}
           </Panel>
-          <Panel title="Connection troubleshooting" icon="info">
-            <div className="panel-body connection-troubleshooting">
+          <Disclosure className="connection-troubleshooting" summary="Troubleshooting">
               <p>
                 <strong>Timeout:</strong> check the address, VPN, provider, and
                 host firewall. The provider’s self-check cannot prove access from
@@ -1228,8 +1217,7 @@ export function Connections({
                 Only inference requests are shared through this connection. Files, downloads,
                 settings and provider administration stay private.
               </p>
-            </div>
-          </Panel>
+          </Disclosure>
         </div>
       </div>
       {advanced && (
@@ -1241,6 +1229,7 @@ export function Connections({
           onSaveRemote={onSaveRemote}
           onSaveLocalPort={onSaveLocalPort}
           onSaveConnection={onSaveConnection}
+          onError={onError}
           onClose={() => setAdvanced(false)}
         />
       )}
@@ -1274,7 +1263,6 @@ export function Connections({
             </>
           }
         >
-          {operationError && <Notice tone="warning">{operationError}</Notice>}
           <p className="form-help">
             Copy the new key into each client after rotating it.
           </p>
@@ -1541,6 +1529,7 @@ function AdvancedConnections({
   onSaveLocalPort,
   onSaveConnection,
   onClose,
+  onError,
 }: {
   settings: Settings;
   runnerRunning: boolean;
@@ -1552,6 +1541,7 @@ function AdvancedConnections({
     patch: Partial<Pick<Settings, "apiPort" | "remoteAccess" | "lanAccess">>
   ) => Promise<void>;
   onClose: () => void;
+  onError?: (message: string) => void;
 }) {
   const [draft, setDraft] = useState({ ...settings.remoteAccess });
   const [remotePort, setRemotePort] = useState(
@@ -1559,7 +1549,6 @@ function AdvancedConnections({
   );
   const [localPort, setLocalPort] = useState(String(settings.apiPort));
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
   const [discard, setDiscard] = useState(false);
   const dirtyRemote =
     JSON.stringify(draft) !== JSON.stringify(settings.remoteAccess) ||
@@ -1579,7 +1568,6 @@ function AdvancedConnections({
   };
   const save = async () => {
     setSaving(true);
-    setError("");
     try {
       const patch: Partial<
         Pick<Settings, "apiPort" | "remoteAccess" | "lanAccess">
@@ -1587,7 +1575,7 @@ function AdvancedConnections({
       if (dirtyLocal) {
         const port = Number(localPort);
         if (!Number.isInteger(port) || port < 1024 || port > 65535)
-          throw new Error(
+          throw new ConnectionFieldError("local-api-port",
             "The local API port must be a whole number from 1024 to 65535."
           );
         if (runnerRunning)
@@ -1599,7 +1587,7 @@ function AdvancedConnections({
       if (dirtyLan) {
         const port = Number(lanPort);
         if (!Number.isInteger(port) || port < 1024 || port > 65535)
-          throw new Error(
+          throw new ConnectionFieldError("lan-http-port",
             "The LAN port must be a whole number from 1024 to 65535."
           );
         patch.lanAccess = { ...settings.lanAccess, port };
@@ -1607,9 +1595,15 @@ function AdvancedConnections({
       if (dirtyRemote) {
         const port = Number(remotePort);
         if (!Number.isInteger(port) || port < 1024 || port > 65535)
-          throw new Error(
+          throw new ConnectionFieldError("remote-port",
             "The HTTPS port must be a whole number from 1024 to 65535."
           );
+        if (draft.advertisedHost.trim()) validateHost("remote-host", draft.advertisedHost.trim(), port);
+        const bind = draft.bindAddress.trim();
+        const ipv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(bind) && bind.split(".").every(part => Number(part) <= 255);
+        let ipv6 = false;
+        try { ipv6 = bind.includes(":") && !!new URL(`http://[${bind}]`).hostname; } catch { /* Invalid IPv6. */ }
+        if (!ipv4 && !ipv6) throw new ConnectionFieldError("remote-bind", "Enter an IPv4 or IPv6 interface address.");
         patch.remoteAccess = { ...draft, port };
       }
       // Validate the entire draft first; the desktop persists one atomic settings update.
@@ -1634,7 +1628,8 @@ function AdvancedConnections({
         );
       onClose();
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : String(problem));
+      if (problem instanceof ConnectionFieldError) reportFieldError(problem.field, problem.message);
+      else onError?.(problem instanceof Error ? problem.message : String(problem));
       setDiscard(false);
     } finally {
       setSaving(false);
@@ -1653,7 +1648,7 @@ function AdvancedConnections({
             <Button
               busy={saving}
               disabled={busy || saving || !native}
-              onClick={() => void save()}
+              validate onClick={() => void save()}
             >
               Save changes
             </Button>
@@ -1678,19 +1673,18 @@ function AdvancedConnections({
           <Button
             disabled={!native || !dirty || busy || saving}
             busy={saving}
-            onClick={() => void save()}
+            validate onClick={() => void save()}
           >
             Save changes
           </Button>
         </>
       }
     >
-      {error && <Notice tone="warning">{error}</Notice>}
       <div className="stack connection-advanced-form">
         <div className="form-field">
           <label htmlFor="lan-http-port">LAN HTTP port</label>
           <input
-            id="lan-http-port"
+            id="lan-http-port" type="number" min={1024} max={65535} step={1}
             className="text-input"
             inputMode="numeric"
             value={lanPort}
@@ -1716,7 +1710,7 @@ function AdvancedConnections({
           <div className="form-field">
             <label htmlFor="remote-port">HTTPS port</label>
             <input
-              id="remote-port"
+              id="remote-port" type="number" min={1024} max={65535} step={1}
               className="text-input"
               inputMode="numeric"
               value={remotePort}
@@ -1780,7 +1774,7 @@ function AdvancedConnections({
               }
             >
               <input
-                id="local-api-port"
+                id="local-api-port" type="number" min={1024} max={65535} step={1}
                 className="text-input"
                 inputMode="numeric"
                 value={localPort}

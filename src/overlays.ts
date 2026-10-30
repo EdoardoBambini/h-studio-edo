@@ -158,6 +158,9 @@ export function useOverlayPosition(
     const observer = new ResizeObserver(schedule);
     observer.observe(target);
     observer.observe(floating);
+    for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+      if (parent.matches(".disclosure,.modal,.modal-body")) observer.observe(parent);
+    }
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
     window.visualViewport?.addEventListener("resize", schedule);

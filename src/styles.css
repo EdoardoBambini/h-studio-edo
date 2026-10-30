@@ -2026,7 +2026,7 @@ select {
   outline-offset: 3px;
   border-radius: 5px;
 }
-.control-hint > :disabled { pointer-events: none; }
+.control-hint :disabled { pointer-events: none; }
 .floating-tooltip {
   position: fixed;
   z-index: 1000;
@@ -2684,3 +2684,19 @@ textarea:not(:disabled),
 .badge { transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease; }
 
 .connection-health-result { animation: page-content-in 180ms ease-out; }
+
+.select-control { display: inline-flex; width: 100%; min-width: 0; align-items: center; }
+.select-control-fit { width: max-content; max-width: 100%; }
+.select-control-custom { gap: 8px; border: 1px solid var(--border-strong); background: var(--surface-inset); border-radius: var(--control-radius); padding-left: 12px; }
+.select-control-custom:focus-within { border-color: #ffffff40; box-shadow: 0 0 0 2px #ffffff06; }
+.select-control-custom > .select-trigger { width: 32px; flex: 0 0 32px; border: 0; background: transparent; padding: 9px; box-shadow: none; }
+.select-custom-input { flex: 1; min-width: 28px; width: 0; border: 0; outline: 0; box-shadow: none; background: transparent; color: var(--text); padding: 9px 0; font-size: 12px; }
+.select-affix { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+.field-validation-error { border-color: #efa59955; color: #f0b7ad; animation: overlay-fade-in 140ms var(--ease-out); }
+.field-validation-error::before { content: ""; position: absolute; left: var(--field-error-arrow); width: 8px; height: 8px; background: var(--surface-raised); border: 1px solid #efa59955; transform: translateX(-50%) rotate(45deg); }
+.field-validation-error[data-side="bottom"]::before { top: -5px; border-right: 0; border-bottom: 0; }
+.field-validation-error[data-side="top"]::before { bottom: -5px; border-left: 0; border-top: 0; }
+.field-validation-error { overflow: visible; }
+@media (max-width: 760px), (hover: none) and (pointer: coarse) {
+  input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, [contenteditable="true"] { font-size: 16px !important; }
+}

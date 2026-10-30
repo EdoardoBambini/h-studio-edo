@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { isValidElement, useEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
 import { Tooltip } from "./Tooltip";
 export { Tooltip } from "./Tooltip";
@@ -15,6 +15,7 @@ export function Button({
   type = "button",
   disabledReason,
   ariaLabel,
+  validate = false,
 }: {
   children?: ReactNode;
   icon?: IconName;
@@ -27,6 +28,7 @@ export function Button({
   type?: "button" | "submit";
   disabledReason?: string;
   ariaLabel?: string;
+  validate?: boolean;
 }) {
   const inactive = disabled || busy;
   const reason = disabledReason || (busy ? "Operation in progress." : title);
@@ -34,7 +36,14 @@ export function Button({
     <button
       type={type}
       className={`button ${variant} ${small ? "small" : ""}`}
-      onClick={onClick}
+      onClick={(event) => {
+        if (validate) {
+          const scope = event.currentTarget.closest('[role="dialog"]') || event.currentTarget.closest("main");
+          const invalid = scope?.querySelector<HTMLInputElement>("input:invalid,textarea:invalid");
+          if (invalid) { invalid.focus({preventScroll: true}); invalid.reportValidity(); return; }
+        }
+        onClick?.();
+      }}
       disabled={inactive}
       aria-label={ariaLabel}
       aria-busy={busy || undefined}
@@ -415,7 +424,7 @@ export function Field({
   help?: string;
   children: ReactNode;
 }) {
-  const id = label.toLowerCase().replaceAll(" ", "-");
+  const id = (isValidElement<{id?: string}>(children) ? children.props.id : undefined) || label.toLowerCase().replaceAll(" ", "-");
   return (
     <div className="form-field">
       <label htmlFor={id}>{label}</label>
