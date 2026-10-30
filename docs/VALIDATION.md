@@ -1233,3 +1233,6 @@ Native Windows testing was unavailable. A read-only local AMD diagnostic is supp
 scripts/diagnostics; it was not run on the physical PC during this audit.
 No driver/firewall/remote-access installation, user service change or release
 was performed. A latest-package clean-OS installation matrix remains unverified.
+
+The post-push native CI run
+did not execute any steps and provides no new native test results.
