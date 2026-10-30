@@ -117,9 +117,31 @@ concurrent-edit protection and cancellation still apply. This mode does not
 request administrator rights or install a service. Changing mode requires an
 idle turn. Denied approval becomes a tool result, not a successful operation.
 
+Terminal commands use Windows PowerShell on Windows and POSIX `/bin/sh` on
+macOS/Linux. The tool schema states the active shell, including when the custom
+system prompt is empty. Windows commands run without an extra console window;
+the child uses UTF-8 pipe input/output so Unicode paths and command results are
+preserved. This does not change the encoding chosen by commands when they write
+files, and it does not add permissions or load the user's PowerShell profile.
+
 The project shell sandbox uses macOS Seatbelt (`sandbox-exec`) or Linux
-Landlock with a syscall filter (kernel Landlock ABI 3 or later). Windows currently asks for approval of commands
-in Ask mode because there is no bundled equivalent write-confinement mechanism.
+Landlock with a syscall filter (kernel Landlock ABI 3 or later). On Windows,
+Ask mode currently confirms every terminal command, including commands in the
+project. This is a limitation of this app's current Windows integration, not a
+requirement to run PowerShell as administrator. File tools retain the project
+scope described above; Full access does not request administrator rights.
+
+Windows has native containment options. [Microsoft MXC](https://github.com/microsoft/mxc)
+provides an embeddable Rust SDK and per-workload filesystem/network policies.
+Its native ProcessContainer backend requires supported Windows 11 updates and
+runtime capability checks; see [OS support](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/os-version-support.md)
+and [network enforcement](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/networking.md).
+The SDK is not bundled or enabled in Llama Deck today. Integrating it requires
+native tests for PowerShell, child processes, external paths, links, IPC and
+network access. Unsupported or unenforceable policies must continue to require
+approval. A token that only restricts writes, or proxy environment variables,
+does not enforce the full boundary.
+
 Missing or unusable sandbox support on macOS/Linux uses the same approval
 fallback. Linux confines writes with Landlock and blocks network/IPC access and
 filesystem metadata operations that the kernel cannot scope to a project. A

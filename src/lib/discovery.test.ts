@@ -14,9 +14,10 @@ const G = 1024 ** 3;
 const file = (size: number) => ({ sizeBytes: size * G, isAuxiliary: false });
 const desktop: FitHardware = {
   os: "Linux",
+  memoryTopology: "dedicated",
   memoryTotalBytes: 64 * G,
   memoryUsedBytes: 12 * G,
-  gpu: { memoryTotalBytes: 24 * G, memoryUsedBytes: G },
+  gpu: { memoryKind: "dedicated", memoryTotalBytes: 24 * G, memoryUsedBytes: G },
 };
 const llama: ModelMemoryMetadata = {
   architecture: "llama",
@@ -92,7 +93,7 @@ describe("metadata-based memory guidance", () => {
       file(15),
       {
         ...desktop,
-        gpu: { memoryTotalBytes: 24 * G, memoryUsedBytes: 23 * G },
+        gpu: { memoryKind: "dedicated", memoryTotalBytes: 24 * G, memoryUsedBytes: 23 * G },
       },
       32768,
       "all",
@@ -123,6 +124,7 @@ describe("metadata-based memory guidance", () => {
     const mac = {
       ...desktop,
       os: "Darwin",
+      memoryTopology: "unified" as const,
       memoryTotalBytes: 16 * G,
       memoryUsedBytes: 4 * G,
     };
@@ -130,7 +132,22 @@ describe("metadata-based memory guidance", () => {
     const fit = modelFit(file(2), mac, 32768, "all", llama);
     expect(fit.label).toBe("Shared-memory estimate");
     expect(fit.vramCapacityBytes).toBeNull();
-    expect(fit.reason).toContain("Metal allocation limit is not measured");
+    expect(fit.reason).toContain("GPU allocation budget is not measured");
+  });
+  it("uses native unified topology on every OS without counting firmware VRAM twice", () => {
+    for (const os of ["Windows", "Linux", "Darwin"]) {
+      const hardware: FitHardware = {
+        ...desktop, os, memoryTopology: "unified", memoryTotalBytes: 16 * G,
+        gpu: {memoryKind: "unified", memoryTotalBytes: 2 * G, memoryUsedBytes: G},
+      };
+      const fit = modelFit(file(2), hardware, 32768, "all", llama);
+      expect(fit.placement).toBe("shared");
+      expect(fit.vramCapacityBytes).toBeNull();
+      expect(fit.label).toBe("Shared-memory estimate");
+      expect(modelFit(file(16), hardware, 32768, "all", llama).tone).toBe("error");
+    }
+    expect(modelFit(file(2), {...desktop, os: "Darwin"}, 32768, "all", llama).placement).toBe("gpu");
+    expect(modelFit(file(2), {...desktop, memoryTopology: "unknown", gpu: {...desktop.gpu!, memoryKind: "unknown"}}, 32768, "all", llama).label).toBe("GPU memory unavailable");
   });
   it("requires an explicit placement choice and never treats RAM as an automatic GPU fallback", () => {
     expect(modelFit(file(17), desktop, 32768, "0", llama).label).toBe(

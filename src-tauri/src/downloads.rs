@@ -452,8 +452,42 @@ pub fn validate_file(file: &str) -> Result<(), String> {
     {
         return Err("Select a valid GGUF file path from the repository".into());
     }
+    // Catalog downloads use portable filenames. In particular, a colon is an
+    // NTFS alternate data stream separator, and reserved device names are not
+    // ordinary files even when followed by a .gguf extension.
+    for component in file.split('/') {
+        let base = component
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(' ')
+            .to_ascii_uppercase();
+        let device = matches!(
+            base.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+        ) || ["COM", "LPT"].iter().any(|prefix| {
+            base.strip_prefix(prefix).is_some_and(|suffix| {
+                suffix.chars().count() == 1
+                    && suffix
+                        .chars()
+                        .next()
+                        .is_some_and(|c| matches!(c, '1'..='9' | '¹' | '²' | '³'))
+            })
+        });
+        if component.is_empty()
+            || component.len() > 255
+            || component.ends_with([' ', '.'])
+            || device
+            || component
+                .chars()
+                .any(|c| c.is_control() || "<>:\"|?*".contains(c))
+        {
+            return Err("This model filename is not supported on all desktop platforms. Choose a GGUF file without reserved Windows names or characters".into());
+        }
+    }
     Ok(())
 }
+
 const SEARCH_PAGE_SIZE: &str = "24";
 
 fn search_url(query: &str, cursor: Option<&str>) -> Result<url::Url, String> {
@@ -1469,6 +1503,35 @@ fn reserved_bytes(jobs: &HashMap<String, DownloadJob>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_paths_are_portable_without_rewriting_remote_file_names() {
+        for invalid in [
+            "CON.gguf",
+            "nul.GGUF",
+            "COM1/file.gguf",
+            "aux.txt/model.gguf",
+            "CON .gguf",
+            "LPT¹.gguf",
+            "model:weights.gguf",
+            "dir./model.gguf",
+            "dir /model.gguf",
+            "foo//model.gguf",
+            "weights?.gguf",
+            "weights*.gguf",
+            "models/\u{001b}.gguf",
+        ] {
+            assert!(validate_file(invalid).is_err(), "{invalid:?}");
+        }
+        for valid in [
+            "Qwen3.8.Q4_K_M.gguf",
+            "weights/模型.GGUF",
+            "auxiliary/model-00001-of-00002.gguf",
+            "COM10.gguf",
+        ] {
+            assert!(validate_file(valid).is_ok(), "{valid:?}");
+        }
+    }
 
     fn queue_fixture(root: &Path, state: &str) -> DownloadJob {
         DownloadJob {

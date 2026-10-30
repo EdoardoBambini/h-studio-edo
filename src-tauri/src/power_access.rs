@@ -15,20 +15,52 @@ pub fn enabled() -> bool {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub struct PowerSample {
+    pub watts: Option<f64>,
+    /// Percentage of the sampling interval in which the GPU was active.
+    pub utilization_percent: Option<f64>,
+}
+
 #[cfg(target_os = "macos")]
-pub fn watts() -> Option<f64> {
-    #[cfg(target_os = "macos")]
-    {
-        let path = std::path::Path::new(DIRECTORY).join("sample.txt");
-        let metadata = std::fs::metadata(&path).ok()?;
-        if metadata.modified().ok()?.elapsed().ok()?.as_secs() > 30 {
+pub fn sample() -> PowerSample {
+    read_sample(&std::path::Path::new(DIRECTORY).join("sample.txt"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn read_sample(path: &std::path::Path) -> PowerSample {
+    use std::io::Read;
+    let read = || -> Option<String> {
+        let file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file()
+            || metadata.len() > 1_048_576
+            || metadata.modified().ok()?.elapsed().ok()?.as_secs() > 30
+        {
             return None;
         }
-        if metadata.len() > 1_048_576 {
-            return None;
-        }
-        parse_watts(&std::fs::read_to_string(path).ok()?)
+        let mut text = String::new();
+        file.take(1_048_577).read_to_string(&mut text).ok()?;
+        (text.len() <= 1_048_576).then_some(text)
+    };
+    let Some(text) = read() else {
+        return PowerSample::default();
+    };
+    PowerSample {
+        watts: parse_watts(&text),
+        utilization_percent: parse_utilization(&text),
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_utilization(text: &str) -> Option<f64> {
+    text.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("GPU HW active residency:")?.trim();
+        let (value, _) = value.split_once('%')?;
+        let percent = value.trim().parse::<f64>().ok()?;
+        (percent.is_finite() && (0.0..=100.0).contains(&percent)).then_some(percent)
+    })
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -87,6 +119,57 @@ pub async fn set_power_access(enabled: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gpu_residency_requires_explicit_valid_percent() {
+        assert_eq!(
+            parse_utilization(
+                "GPU HW active residency:  16.27% (444 MHz: 16%)\nGPU idle residency: 83.73%"
+            ),
+            Some(16.27)
+        );
+        assert_eq!(parse_utilization("GPU HW active residency: 0%"), Some(0.0));
+        assert_eq!(
+            parse_utilization("GPU HW active residency: 100.0%"),
+            Some(100.0)
+        );
+        for invalid in [
+            "GPU HW active residency: 16.27",
+            "GPU HW active residency: -1%",
+            "GPU HW active residency: 100.01%",
+            "GPU HW active residency: NaN%",
+            "GPU HW active residency: inf%",
+            "GPU idle residency: 83.73%",
+        ] {
+            assert_eq!(parse_utilization(invalid), None);
+        }
+    }
+    #[test]
+    fn helper_sample_is_fresh_bounded_and_keeps_missing_fields_unknown() {
+        use std::{
+            fs,
+            time::{Duration, SystemTime},
+        };
+        let path = std::env::temp_dir().join(format!("llama-deck-power-{}", uuid::Uuid::new_v4()));
+        fs::write(&path, "GPU Power: 404 mW\nGPU HW active residency: 16.27%").unwrap();
+        let sample = read_sample(&path);
+        assert_eq!(sample.watts, Some(0.404));
+        assert_eq!(sample.utilization_percent, Some(16.27));
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_times(
+            fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(40)),
+        )
+        .unwrap();
+        let sample = read_sample(&path);
+        assert_eq!(sample.watts, None);
+        assert_eq!(sample.utilization_percent, None);
+        fs::write(&path, "GPU Power: 0 mW").unwrap();
+        assert_eq!(read_sample(&path).watts, Some(0.0));
+        assert_eq!(read_sample(&path).utilization_percent, None);
+        file.set_len(1_048_577).unwrap();
+        assert_eq!(read_sample(&path).watts, None);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(read_sample(&path).utilization_percent, None);
+    }
     #[test]
     fn power_is_gpu_only_with_explicit_units() {
         assert_eq!(

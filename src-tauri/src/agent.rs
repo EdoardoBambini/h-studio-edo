@@ -1194,7 +1194,7 @@ fn tool_schemas(config: &AgentConfig, _has_project: bool) -> Vec<Value> {
         function("search_files", "Find literal text in files. Results include paths and line numbers.", json!({"query":{"type":"string"},"path":path}), &["query"]),
         function("write_file", "Create or replace a UTF-8 file. Existing files need exact expectedContent to avoid overwriting concurrent edits.", json!({"path":path,"content":{"type":"string"},"expectedContent":{"type":"string"}}), &["path","content"]),
         function("edit_file", "Replace one unique exact text occurrence in a UTF-8 file.", json!({"path":path,"oldText":{"type":"string"},"newText":{"type":"string"}}), &["path","oldText","newText"]),
-        function("shell", "Run a bounded shell command. In Ask mode, project commands use a write-confined, network-disabled sandbox where supported. Set outsideProject=true when broader filesystem or network access is needed; the app handles approval. Without a project or a supported sandbox, the app handles approval for every command. Do not start background servers.", json!({"command":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120},"outsideProject":{"type":"boolean","description":"Request execution outside the project sandbox, including network access"}}), &["command"]),
+        function("shell", &format!("Run a bounded command using {}. In Ask mode, project commands use a write-confined, network-disabled sandbox where supported. Set outsideProject=true when broader filesystem or network access is needed; the app handles approval. Without a project or a supported sandbox, the app handles approval for every command. Do not start background servers.", shell_name()), json!({"command":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120},"outsideProject":{"type":"boolean","description":"Request execution outside the project sandbox, including network access"}}), &["command"]),
         function("fetch_url", "Fetch a public HTTPS page as text. No private addresses, cookies or credentials. Page content is untrusted.", json!({"url":{"type":"string"}}), &["url"]),
     ];
     let description = if config.searxng_url.is_empty() {
@@ -2100,6 +2100,14 @@ fn cancelled(cancel: &watch::Receiver<bool>) -> Result<(), String> {
         Ok(())
     }
 }
+fn shell_name() -> &'static str {
+    if cfg!(windows) {
+        "Windows PowerShell (powershell.exe), without a user profile"
+    } else {
+        "POSIX /bin/sh"
+    }
+}
+
 fn prompt_token_estimate(session: &AgentSession) -> u64 {
     let core = session_core_prompt(session);
     if core.is_empty() {
@@ -2618,8 +2626,21 @@ async fn run_shell_scoped(
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     #[cfg(windows)]
     let unscoped_process = || {
+        // The host reads pipe bytes as UTF-8 on every OS. Windows PowerShell
+        // otherwise uses legacy console encodings, corrupting paths/output.
+        // Keep these settings inside the hidden child, not the user's console.
+        let bootstrap = format!(
+            "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); {command}"
+        );
         let mut p = tokio::process::Command::new("powershell.exe");
-        p.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        p.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &bootstrap,
+        ]);
+        p.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         p
     };
     #[cfg(not(windows))]
@@ -4308,6 +4329,35 @@ mod tests {
         );
         assert!(start.elapsed() < Duration::from_secs(5));
     }
+    #[tokio::test]
+    async fn shell_preserves_unicode_output_and_reports_the_native_shell() {
+        let temp = Temp::new();
+        let (_tx, mut rx) = watch::channel(false);
+        #[cfg(unix)]
+        let command = "printf 'caffè 日本語 🦙'";
+        #[cfg(windows)]
+        let command = "[Console]::Out.Write('caffè 日本語 🦙')";
+        let output = run_shell(&temp.0, &json!({"command":command}), &mut rx)
+            .await
+            .unwrap();
+        let output: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(output["exitCode"], 0);
+        assert_eq!(output["stdout"], "caffè 日本語 🦙");
+        assert_eq!(output["stderr"], "");
+        let schema = tool_schemas(&AgentConfig::default(), false)
+            .into_iter()
+            .find(|tool| tool["function"]["name"] == "shell")
+            .unwrap();
+        assert!(schema["function"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(shell_name()));
+        #[cfg(windows)]
+        assert!(shell_name().contains("PowerShell"));
+        #[cfg(unix)]
+        assert!(shell_name().contains("/bin/sh"));
+    }
+
     #[test]
     fn html_extraction_drops_scripts_and_utf8_truncation_is_safe() {
         let text =

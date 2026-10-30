@@ -232,7 +232,15 @@ fn linux_landlock_ruleset(root: &Path) -> Result<std::fs::File, String> {
     Ok(ruleset)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
+fn prepare_platform_shell(_root: &Path, _command: &str) -> Result<SandboxedCommand, String> {
+    Err(
+        "Project command isolation is not yet available in this Windows app; approval is required"
+            .into(),
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn prepare_platform_shell(_root: &Path, _command: &str) -> Result<SandboxedCommand, String> {
     Err("Project command confinement is unavailable on this system; approval is required".into())
 }

@@ -4,5 +4,5 @@
   "commit": "d854d98bae598388ecea1ed84396587e5edc326d",
   "license": "MIT",
   "reason": "Pinned inference engine with router and DFlash2 support; built and shipped inside desktop releases.",
-  "recipeVersion": 2
+  "recipeVersion": 3
 }

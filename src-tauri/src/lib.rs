@@ -453,7 +453,7 @@ impl CoreState {
     }
     pub async fn snapshot(&self) -> Result<Value, String> {
         let settings = self.settings_snapshot()?;
-        let (running, safety_stopped, pid, endpoint, error, logs) = {
+        let (running, safety_stopped, pid, endpoint, error, logs, active_runtime) = {
             let mut r = self.runner.lock().map_err(|_| "Provider state unavailable")?;
             let running = r.running();
             (
@@ -466,6 +466,7 @@ impl CoreState {
                     .lock()
                     .map(|v| v.iter().cloned().collect::<Vec<_>>())
                     .unwrap_or_default(),
+                running.then(|| r.runtime_path.clone()).flatten(),
             )
         };
         let endpoint =
@@ -603,8 +604,8 @@ impl CoreState {
                 .lock()
                 .map_err(|_| "System telemetry unavailable")?;
             let system = monitor::sample(&mut sys);
-            let path = runner::resolve_binary(&runtime_settings, &resources)
-                .ok()
+            let path = active_runtime
+                .or_else(|| runner::resolve_binary(&runtime_settings, &resources).ok())
                 .map(|p| p.to_string_lossy().to_string());
             Ok::<_, String>((system, path))
         })

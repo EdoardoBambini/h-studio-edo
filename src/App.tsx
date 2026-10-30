@@ -763,8 +763,32 @@ export default function App() {
   return (
     <div className="app" data-platform={platform}>
       <DesktopSurface native={native} platform={platform} />
+      <header className="topbar" data-tauri-drag-region>
+        <div className="section-controls" data-tauri-drag-region>
+          <Tooltip content="Back"><button className="icon-button" aria-label="Back" disabled={historyIndex === 0} onClick={() => navigate(pageHistory[historyIndex - 1], historyIndex - 1)}><Icon name="arrowLeft" /></button></Tooltip>
+          <Tooltip content="Forward"><button className="icon-button" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><Icon name="arrowRight" /></button></Tooltip>
+          {page === "agent" && (
+            <Tooltip content={agentSidebarOpen ? "Hide conversations" : "Show conversations"}>
+              <button className="icon-button section-sidebar-toggle"
+                aria-label={agentSidebarOpen ? "Hide conversations" : "Show conversations"}
+                aria-expanded={agentSidebarOpen} aria-controls="agent-session-sidebar"
+                onClick={() => setAgentSidebarOpen(value => !value)}>
+                <Icon name="panelLeft" />
+              </button>
+            </Tooltip>
+          )}
+        </div>
+        <RunnerControls
+          runner={runner} service={serviceStatus} models={snapshot?.models} native={native}
+          busy={!!busy.runner} operation={runnerOperation}
+          blockedReason={busy.service ? "The boot startup setting is changing."
+            : busy.settings ? "Wait for the settings operation to finish."
+            : !settingsReady ? "Settings are loading." : undefined}
+          onToggle={runnerAction}
+        />
+        <div className="window-controls-slot" data-tauri-drag-region><WindowControls native={native} platform={platform} onError={text => notify(text, true)} /></div>
+      </header>
       <aside className="app-rail" aria-label="Application navigation">
-        <div className="rail-drag-region" data-tauri-drag-region />
         <nav className="rail-nav" aria-label="Main navigation">
           {NAV.map((item) => (
             <Tooltip content={item.label} side="right" key={item.id}>
@@ -791,31 +815,6 @@ export default function App() {
         </div>
       </aside>
       <main className="main">
-        <header className="topbar" data-tauri-drag-region>
-          <div className="section-controls" data-tauri-drag-region>
-            <Tooltip content="Back"><button className="icon-button" aria-label="Back" disabled={historyIndex === 0} onClick={() => navigate(pageHistory[historyIndex - 1], historyIndex - 1)}><Icon name="arrowLeft" /></button></Tooltip>
-            <Tooltip content="Forward"><button className="icon-button" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><Icon name="arrowRight" /></button></Tooltip>
-            {page === "agent" && (
-              <Tooltip content={agentSidebarOpen ? "Hide conversations" : "Show conversations"}>
-                <button className="icon-button section-sidebar-toggle"
-                  aria-label={agentSidebarOpen ? "Hide conversations" : "Show conversations"}
-                  aria-expanded={agentSidebarOpen} aria-controls="agent-session-sidebar"
-                  onClick={() => setAgentSidebarOpen(value => !value)}>
-                  <Icon name="panelLeft" />
-                </button>
-              </Tooltip>
-            )}
-          </div>
-          <RunnerControls
-            runner={runner} service={serviceStatus} models={snapshot?.models} native={native}
-            busy={!!busy.runner} operation={runnerOperation}
-            blockedReason={busy.service ? "The boot startup setting is changing."
-              : busy.settings ? "Wait for the settings operation to finish."
-              : !settingsReady ? "Settings are loading." : undefined}
-            onToggle={runnerAction}
-          />
-          <div className="window-controls-slot" data-tauri-drag-region><WindowControls native={native} platform={platform} onError={text => notify(text, true)} /></div>
-        </header>
         <div ref={criticalNoticesRef} className="critical-notices" aria-label="Important notices">
           <Presence show={desktopNeedsRestart} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart Llama Deck.</div></div></Presence>
           <Presence show={!!error} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>{error}</div><button className="icon-button" aria-label="Dismiss connection error" onClick={() => setError(null)}><Icon name="close" /></button></div></Presence>
@@ -2034,7 +2033,7 @@ export default function App() {
         catch (e) { setPowerError(message(e)); }
         finally { setPowerBusy(false); }
       }}>{(powerEnabled ?? (gpu?.powerAccess === "enabled")) ? "Remove access" : "Unlock power readings"}</Button>}>
-        <p>A small system sampler reads GPU power every 10 seconds, including after restarting your Mac. Permission is requested once. Your password is handled by macOS and is never saved by Llama Deck.</p>
+        <p>A small system sampler reads GPU power and activity every 10 seconds, including after restarting your Mac. Permission is requested once. Your password is handled by macOS and is never saved by Llama Deck.</p>
         <p>You can remove the sampler here. Power readings are estimates and depend on hardware support.</p>
         {powerError && <Notice tone="danger">{powerError}</Notice>}
       </Modal>}

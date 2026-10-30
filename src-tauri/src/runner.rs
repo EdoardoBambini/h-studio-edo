@@ -1,6 +1,8 @@
 use crate::{library, settings::Settings};
 #[path = "memory_guard.rs"]
 mod memory_guard;
+#[path = "runtime_selection.rs"]
+mod runtime_selection;
 pub(crate) use memory_guard::available_memory as system_available_memory;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -57,6 +59,7 @@ pub struct Runner {
     pub logs: Arc<Mutex<VecDeque<LogEntry>>>,
     pub last_error: Option<String>,
     pub endpoint: Option<String>,
+    pub runtime_path: Option<PathBuf>,
     memory_guard: Option<memory_guard::MemoryGuard>,
     acknowledged_memory_failure: Option<String>,
     api_server: Option<crate::model_api::ApiServer>,
@@ -69,6 +72,7 @@ impl Default for Runner {
             logs: Arc::new(Mutex::new(VecDeque::new())),
             last_error: None,
             endpoint: None,
+            runtime_path: None,
             memory_guard: None,
             acknowledged_memory_failure: None,
             api_server: None,
@@ -168,7 +172,11 @@ impl Runner {
         }
         // The app never adopts another process that happens to use the API port.
         let listener=TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port)).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?;
-        let binary = resolve_binary(settings, resources)?;
+        let selected = runtime_selection::select(resolve_binary(settings, resources)?, settings)?;
+        if let Some(warning) = selected.warning {
+            self.push("warning", warning);
+        }
+        let binary = selected.binary;
         let backend_listener =
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
         let backend_port = backend_listener
@@ -213,9 +221,6 @@ impl Runner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null());
-        if settings.amd_vulkan_workaround {
-            command.env("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", "1");
-        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -226,39 +231,8 @@ impl Runner {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000 | 0x00000200);
         }
-        // Dynamic runtimes live beside the binary, never in a system directory.
-        if let Some(bin_dir) = binary.parent() {
-            #[cfg(target_os = "linux")]
-            {
-                let previous = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
-                let mut paths = vec![bin_dir.to_path_buf(), bin_dir.join("lib")];
-                paths.extend(std::env::split_paths(&previous));
-                command.env(
-                    "LD_LIBRARY_PATH",
-                    std::env::join_paths(paths).map_err(|e| e.to_string())?,
-                );
-            }
-            #[cfg(target_os = "macos")]
-            {
-                let previous = std::env::var_os("DYLD_LIBRARY_PATH").unwrap_or_default();
-                let mut paths = vec![bin_dir.to_path_buf(), bin_dir.join("lib")];
-                paths.extend(std::env::split_paths(&previous));
-                command.env(
-                    "DYLD_LIBRARY_PATH",
-                    std::env::join_paths(paths).map_err(|e| e.to_string())?,
-                );
-            }
-            #[cfg(windows)]
-            {
-                let previous = std::env::var_os("PATH").unwrap_or_default();
-                let mut paths = vec![bin_dir.to_path_buf()];
-                paths.extend(std::env::split_paths(&previous));
-                command.env(
-                    "PATH",
-                    std::env::join_paths(paths).map_err(|e| e.to_string())?,
-                );
-            }
-        }
+        // Use the same isolated libraries during probing and actual inference.
+        runtime_selection::configure_environment(&mut command, &binary, settings)?;
         let api_server = crate::model_api::ApiServer::start(
             listener,
             format!("http://127.0.0.1:{backend_port}"),
@@ -311,6 +285,7 @@ impl Runner {
                 settings.api_port
             ),
         );
+        self.runtime_path = Some(binary);
         self.child = Some(child);
         self.api_server = Some(api_server);
         self.started = Some(Instant::now());

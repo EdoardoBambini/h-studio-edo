@@ -1,12 +1,14 @@
-import type { HubFile, HubModel, ModelMemoryMetadata } from "./types";
+import type { HubFile, HubModel, MemoryKind, ModelMemoryMetadata } from "./types";
 import { declaredModelContext, resolveContextSize } from "./modelContext";
 
 const GiB = 1024 ** 3;
 export interface FitHardware {
   os: string;
+  memoryTopology?: MemoryKind;
   memoryTotalBytes: number;
   memoryUsedBytes: number;
   gpu: {
+    memoryKind?: MemoryKind;
     memoryTotalBytes: number | null;
     memoryUsedBytes: number | null;
   } | null;
@@ -306,10 +308,12 @@ export function modelFit(
     Number.isFinite(hardware.memoryUsedBytes) && hardware.memoryUsedBytes >= 0
       ? Math.max(0, ram - hardware.memoryUsedBytes)
       : null;
-  const sharedMemory = /mac|darwin/i.test(hardware.os);
+  // Native topology handles UMA on Windows/Linux too; OS names cannot tell
+  // dedicated VRAM apart from a firmware reservation inside shared RAM.
+  const sharedMemory = hardware.memoryTopology === "unified";
   const cpuOnly = gpuLayers === "0";
   const gpuTotal =
-    !sharedMemory && !cpuOnly && positiveInteger(hardware.gpu?.memoryTotalBytes)
+    !sharedMemory && !cpuOnly && hardware.gpu?.memoryKind === "dedicated" && positiveInteger(hardware.gpu.memoryTotalBytes)
       ? hardware.gpu.memoryTotalBytes
       : null;
   const gpuUsed = hardware.gpu?.memoryUsedBytes;
@@ -416,7 +420,7 @@ export function modelFit(
           : "Shared-memory estimate",
       reason:
         reason +
-        " CPU and GPU share one memory pool. The Metal allocation limit is not measured, so GPU fit is not confirmed.",
+        " CPU and GPU share one memory pool. The GPU allocation budget is not measured, so GPU fit is not confirmed.",
     };
   if (vram === null)
     return {

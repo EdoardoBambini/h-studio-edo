@@ -1192,3 +1192,44 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   second generation is byte-identical. New macOS PNG visually inspected.
 - No app/provider start, Dock restart, installed-bundle replacement or release.
   Restart/recompile the source app to use the new embedded icon.
+
+
+## Cross-platform parity audit, 30 October 2026
+
+The audit and remaining gaps are recorded in [platform parity](PLATFORM_PARITY.md).
+Changes cover Windows WDDM utilization and optional read-only NVML/ADL sensors,
+modern Radeon PMLog values, Mac GPU activity from the existing fresh authorized
+power sample, native topology in Discover, the separate CPU runtime fallback,
+Windows shell UTF-8/console handling, portable catalog paths, split GGUF case and
+Unicode handling, and left-aligned Windows/Linux navigation. Native service
+ownership/startup policy was reviewed and left unchanged. The actual Accelerate
+requirements now match the macOS 13.3 minimum in the runtime and desktop bundle.
+
+Checks completed locally:
+
+- Frontend production build and all 151 tests passed.
+- Rust library tests: 208 passed, 9 intentionally ignored. Relevant download,
+  model deletion, memory, shell cancellation and sandbox tests are included.
+- Real independent CPU inference generated 12 tokens. An explicit ignored
+  CoreState integration test was also run successfully: a simulated missing
+  Vulkan loader selected the real CPU executable, generated output, reported
+  the selected runtime path and recorded the Activity warning. No user provider
+  or service was started by these isolated tests.
+- Windows GPU modules (including vendor ABI tests and PMLog parsing tests)
+  cross-typecheck and pass Clippy with warnings denied. The runtime-selection
+  Windows module/tests and actual Windows shell-construction block also
+  cross-typecheck in isolated check crates. This is not native Windows sensor
+  or PowerShell execution. Native CI includes those executable tests where
+  applicable, but hosted machines do not validate physical GPU sensors.
+- Chromium and WebKit platform fixtures at widths 610, 980 and 1360 verify
+  navigation placement, centered provider status, sidebar control and viewport
+  bounds. Native-window fixtures also verify right-side window controls and
+  notification positioning below the titlebar. Screenshots were inspected.
+  Browser checks do not prove physical window-manager interactions.
+- Runtime resource verification, JS syntax and git diff checks pass. The
+  regenerated Mac runtime reports minimum OS 13.3 in its Mach-O build command.
+
+Native Windows testing was unavailable. A read-only local AMD diagnostic is supplied under
+scripts/diagnostics; it was not run on the physical PC during this audit.
+No driver/firewall/remote-access installation, user service change or release
+was performed. A latest-package clean-OS installation matrix remains unverified.

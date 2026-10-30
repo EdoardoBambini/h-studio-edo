@@ -12,9 +12,13 @@ Use Node.js 22 LTS, npm, a current Rust stable toolchain (at least 1.90), Git, C
 |---|---|---|
 | Linux x64 | GCC/Clang, WebKitGTK 4.1, GTK/AppIndicator dependencies, Vulkan development headers and `glslc` | Vulkan + CPU |
 | Windows x64 | Visual Studio C++ build tools, Windows SDK, WebView2, Vulkan SDK | Vulkan + CPU |
-| macOS arm64 (Apple Silicon) | Xcode command line tools and macOS SDK | Metal + CPU |
+| macOS arm64 (Apple Silicon, 13.3+) | Xcode command line tools and macOS SDK | Metal + CPU |
 
 The Vulkan SDK is a build dependency; it is not a substitute for an installed GPU driver on the user's machine. A CPU path does not imply that every model fits in available system memory. CUDA and ROCm builds are not part of this initial matrix. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and [llama.cpp build instructions](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
+
+Windows/Linux Vulkan packages also include a separate CPU executable, so a missing Vulkan runtime library does not prevent CPU inference. Device probing selects it when appropriate and records the reason in Activity. See [GPU compatibility](GPU_COMPATIBILITY.md). Native smoke checks exercise this executable separately.
+
+Apple Silicon packages require macOS 13.3 or newer. The pinned inference runtime uses the modern Accelerate LAPACK/BLAS interface introduced in 13.3; the app and its bundled executable use the same minimum OS version.
 
 On Ubuntu 24.04:
 

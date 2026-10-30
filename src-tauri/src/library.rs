@@ -165,7 +165,7 @@ pub fn scan(settings: &Settings) -> ScanResult {
                 id: model_id(&canonical),
                 name: meta
                     .name
-                    .unwrap_or_else(|| file.trim_end_matches(".gguf").to_string()),
+                    .unwrap_or_else(|| file[..file.len() - 5].to_string()),
                 path,
                 size_bytes,
                 quantization: meta.quantization,
@@ -285,19 +285,21 @@ pub fn model_files(path: &Path) -> Result<Vec<PathBuf>, String> {
         .file_name()
         .ok_or("Invalid split filename")?
         .to_string_lossy();
-    let index = file
-        .to_lowercase()
+    let lower = file.to_ascii_lowercase();
+    let index = lower
         .rfind("-00001-of-")
         .ok_or("Unrecognized split GGUF filename")?;
-    let count = file[index + 10..]
-        .trim_end_matches(".gguf")
+    let count = lower[index + 10..]
+        .strip_suffix(".gguf")
+        .ok_or("Invalid GGUF extension")?
         .parse::<u32>()
         .map_err(|_| "Invalid GGUF shard count")?;
     if count == 0 || count > 1024 {
         return Err("Invalid GGUF shard count".into());
     }
+    // Preserve the original case and Unicode bytes on case-sensitive volumes.
     Ok((1..=count)
-        .map(|i| path.with_file_name(format!("{}-{i:05}-of-{count:05}.gguf", &file[..index])))
+        .map(|i| path.with_file_name(format!("{}-{i:05}{}", &file[..index], &file[index + 6..])))
         .collect())
 }
 
@@ -425,25 +427,8 @@ pub fn is_split_gguf(name: &str) -> bool {
 }
 
 fn split_size(path: &Path) -> Result<u64, String> {
-    let file = path
-        .file_name()
-        .ok_or("Invalid split filename")?
-        .to_string_lossy();
-    let index = file
-        .to_lowercase()
-        .rfind("-00001-of-")
-        .ok_or("Unrecognized split GGUF filename")?;
-    let number = &file[index + 10..];
-    let count = number
-        .trim_end_matches(".gguf")
-        .parse::<u32>()
-        .map_err(|_| "Invalid GGUF shard count")?;
-    if count == 0 || count > 1024 {
-        return Err("Invalid GGUF shard count".into());
-    }
     let mut size = 0u64;
-    for i in 1..=count {
-        let shard = path.with_file_name(format!("{}-{i:05}-of-{count:05}.gguf", &file[..index]));
+    for shard in model_files(path)? {
         let metadata = shard.metadata().map_err(|_| {
             format!(
                 "Incomplete split model: missing {}",
@@ -629,6 +614,34 @@ fn validate_profile_file(path: &str, allow_auxiliary: bool) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_models_preserve_uppercase_extensions_and_unicode_prefixes() {
+        let (root, _) = deletion_fixture();
+        let first = root.join("İMODEL-00001-OF-00002.GGUF");
+        let second = root.join("İMODEL-00002-OF-00002.GGUF");
+        let header = std::fs::read(root.join("model.gguf")).unwrap();
+        std::fs::write(&first, &header).unwrap();
+        std::fs::write(&second, &header).unwrap();
+        assert_eq!(
+            model_files(&first).unwrap(),
+            vec![first.clone(), second.clone()]
+        );
+        assert_eq!(split_size(&first).unwrap(), (header.len() * 2) as u64);
+        let scanned = scan(&Settings {
+            model_directories: vec![root.to_string_lossy().into()],
+            ..Default::default()
+        });
+        let model = scanned.models.iter().find(|model| model.split).unwrap();
+        assert!(model.error.is_none(), "{:?}", model.error);
+        assert_eq!(model.name, "İMODEL-00001-OF-00002");
+        {
+            let _staged =
+                StagedDeletion::prepare(model, model.size_bytes, &model.modified_at).unwrap();
+        }
+        assert!(first.exists() && second.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn deletion_fixture() -> (PathBuf, LocalModel) {
         let root = std::env::temp_dir().join(format!("llama-deck-delete-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();

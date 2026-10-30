@@ -129,3 +129,5 @@ See [validation](docs/VALIDATION.md) for what has actually been tested.
 
 Application source: MIT. Bundled components retain their own licenses and notices.
 Model weights retain their publisher's license and are never included in the repository.
+
+Platform coverage and remaining gaps are recorded in the [platform parity audit](docs/PLATFORM_PARITY.md).

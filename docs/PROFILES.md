@@ -125,14 +125,71 @@ The app's stop thresholds are its own configurable policy.
 
 The upper cards contain GPU/CPU utilization, generation rate and active slots.
 System resources contains GPU VRAM and RAM, or a single unified-memory bar.
-Unsupported GPU utilization/temperature/power fields are omitted rather than
-shown as empty placeholders; known zero readings remain visible.
+Unknown GPU utilization and temperature stay unavailable. Power draw remains visible
+as a dash when the driver cannot provide a reading; known zero readings remain valid.
 
 Linux reads device power from hwmon `power1_average`, with `power1_input` as a
 fallback, converting microwatts to watts. Configured caps and rated maximums
-are not consumption readings. AMD APU readings include CPU power and are labelled
-SoC power. These driver measurements need no new administrator permissions.
-The current macOS/Windows providers do not supply power/temperature readings;
-missing fields stay absent. macOS powermetrics requires elevated access, and
-no privileged helper or private sensor API is added solely for Home telemetry.
+are not consumption readings. On an AMD APU the driver's power domain may cover
+more than GPU cores alone; this is not an interchangeable whole-PC reading.
+These driver measurements need no new administrator permissions.
+macOS uses its optional privileged powermetrics helper for GPU power and GPU
+active residency. The latter is the percentage of the sampling interval in which
+the GPU was active, not per-process utilization or shader occupancy. Both values
+come from the same fresh sample; missing, stale or invalid data remains unknown.
+The existing helper authorization is sufficient; no extra sampler is installed.
+
+Windows uses WDDM GPU Engine counters: per-process use is added for each physical
+engine and the busiest engine supplies the adapter percentage, as in Task Manager.
+It does not add parallel engines together. NVIDIA NVML and AMD ADL provide optional
+power and temperature readings from the installed display driver. NVML reports
+GPU/board power in milliwatts. AMD PMLog prefers a supported board-power sensor,
+then ASIC power (both already watts); older Overdrive6 readings use eight
+fractional bits. PMLog edge temperatures are already Celsius; Overdrive6 uses
+millidegrees.
+These are hardware readings, not a whole-PC power estimate. The app loads driver
+DLLs from System32 or the installed NVIDIA NVSMI directory, never the working
+directory or PATH, and uses the PCI address associated with each DXGI adapter.
+Missing functions, unsupported sensors and failed queries stay unknown. No SDK,
+extra monitoring app or administrator access is required for these Windows calls.
+A [read-only Windows AMD diagnostic](../scripts/diagnostics/README.md) can report
+which sensor APIs a local driver provides.
+
+Intel power is not currently supplied by this adapter. AMD uses the bounded
+read-only PMLog query at most every two seconds, with Overdrive6 as fallback.
+Drivers exposing neither query leave power unknown. The current ADL SDK deprecates
+the PMLog query in favor of a persistent shared-memory logging session; this
+adapter deliberately does not create that extra driver session.
+See [WDDM utilization](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/),
+[NVML sensors](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html)
+and [ADL sensor units](https://gpuopen-librariesandsdks.github.io/adl/group__OVERDRIVE6API.html).
+
 See [AMD sensor definitions](https://kernel.org/doc/html/latest/gpu/amdgpu/thermal.html#hwmon-interfaces).
+
+
+### Telemetry coverage by platform
+
+This is the implemented coverage, not a claim that every sensor exists on every
+device. A missing adapter/backend integration is distinct from hardware or driver
+refusal. No unavailable reading is replaced by an assumed zero.
+
+| Platform / driver | GPU utilization | GPU temperature | GPU power | VRAM / unified memory |
+| --- | --- | --- | --- | --- |
+| macOS Apple Silicon | Active-residency busy time from the optional authorized powermetrics helper; unknown without a fresh helper sample | Not implemented | GPU power estimate from that helper; optional administrator authorization once | Metal identifies unified memory; the physical system RAM pool is shown once |
+| Windows WDDM | Busiest-engine utilization from WDDM/PDH where the driver supplies its GPU Engine counters | Optional NVIDIA NVML or AMD ADL sensor | Optional NVML or ADL PMLog/Overdrive6; Intel power is not implemented | DXGI dedicated capacity, D3D12 UMA identity and global WDDM counters when available |
+| Linux AMDGPU | Driver `gpu_busy_percent`, when exported | Device hwmon, when exported | Device hwmon average/input, when exported | AMD kernel memory-kind query and global VRAM counters when available; APU sharing identified |
+| Linux Intel / NVIDIA / other drivers | No additional vendor utilization backend implemented; only the same sysfs busy counter is attempted | Only exported device hwmon sensors are read | Only exported device hwmon sensors are read; no Linux NVML/Intel vendor backend implemented | Only the implemented DRM/sysfs identity/counters apply; unsupported memory topology or counters stay unknown |
+
+The macOS temperature gap, Windows Intel power gap and Linux vendor-specific
+telemetry gaps are current implementation limits, not statements that those OSes
+can never expose such information. Metal's documented performance counters are
+for an app's own command/pass workloads and do not provide this app an automatic
+global adapter-load counter. Unprivileged monitor implementations often read
+undocumented IOAccelerator statistics; this app does not rely on those private
+keys. The existing system powermetrics helper provides the bounded, optional
+busy-time reading used here. See [Apple's counter scope](https://developer.apple.com/documentation/xcode/analyzing-apple-gpu-performance-using-counter-statistics).
+
+GPU driver support for inference and telemetry are independent: a GPU can run the
+Vulkan backend while its utilization, power or VRAM readings remain unavailable.
+These telemetry additions have parser, aggregation and cross-target compile
+coverage; they do not constitute native hardware validation on every vendor.

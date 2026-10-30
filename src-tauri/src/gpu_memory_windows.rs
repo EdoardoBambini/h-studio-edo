@@ -17,11 +17,15 @@ use windows::Win32::Graphics::{
     Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE},
 };
 use windows_sys::Win32::System::Performance::*;
+#[path = "gpu_sensors_windows.rs"]
+mod sensors;
 
 #[derive(Clone)]
 struct Adapter {
     gpu: GpuMemorySnapshot,
     luid: String,
+    vendor: u32,
+    pci: Option<sensors::PciAddress>,
 }
 
 fn inventory() -> Vec<Adapter> {
@@ -71,6 +75,8 @@ fn inventory() -> Vec<Adapter> {
                 .unwrap_or(desc.Description.len());
             result.push(Adapter {
                 luid: luid.clone(),
+                vendor: desc.VendorId,
+                pci: sensors::pci_address(desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart),
                 gpu: GpuMemorySnapshot {
                     id: luid,
                     name: String::from_utf16_lossy(&desc.Description[..end]),
@@ -95,6 +101,8 @@ struct Sampler {
     query: usize,
     adapter_counter: usize,
     process_counter: usize,
+    engine_counter: usize,
+    sensors: sensors::Reader,
     adapters: Vec<Adapter>,
     inventory_at: Instant,
     sampled_at: Option<Instant>,
@@ -112,6 +120,8 @@ impl Sampler {
             query: query as usize,
             adapter_counter: add_counter(query, "\\GPU Adapter Memory(*)\\Dedicated Usage"),
             process_counter: add_counter(query, "\\GPU Process Memory(*)\\Dedicated Usage"),
+            engine_counter: add_counter(query, "\\GPU Engine(*)\\Utilization Percentage"),
+            sensors: sensors::Reader::new(),
             adapters: inventory(),
             inventory_at: Instant::now(),
             sampled_at: None,
@@ -131,18 +141,35 @@ impl Sampler {
             self.adapters = inventory();
             self.inventory_at = Instant::now();
         }
-        if self.query == 0 || unsafe { PdhCollectQueryData(self.query as _) } != 0 {
-            self.gpus = self.adapters.iter().map(|a| a.gpu.clone()).collect();
-            self.owned_instances.clear();
-            return;
-        }
-        let totals = counter_array(self.adapter_counter);
-        let processes = counter_array(self.process_counter);
+        let counters_ready =
+            self.query != 0 && unsafe { PdhCollectQueryData(self.query as _) } == 0;
+        let totals = if counters_ready {
+            counter_array(self.adapter_counter)
+        } else {
+            vec![]
+        };
+        let processes = if counters_ready {
+            counter_array(self.process_counter)
+        } else {
+            vec![]
+        };
+        let engines = if counters_ready {
+            percent_counter_array(self.engine_counter)
+        } else {
+            vec![]
+        };
+        self.sensors
+            .refresh(self.adapters.iter().map(|a| (a.vendor, a.pci)));
         self.gpus = self
             .adapters
             .iter()
             .map(|adapter| {
                 let mut gpu = adapter.gpu.clone();
+                gpu.utilization_percent = windows_engine_utilization(&adapter.luid, &engines);
+                if let Some(reading) = adapter.pci.and_then(|pci| self.sensors.get(pci)) {
+                    gpu.power_watts = reading.power_watts;
+                    gpu.temperature_celsius = reading.temperature_celsius;
+                }
                 if gpu.memory_kind == MemoryKind::Dedicated {
                     // The physical-adapter suffix distinguishes linked nodes. Sum
                     // global nodes once, never the per-process allocations.
@@ -194,6 +221,22 @@ fn add_counter(query: PDH_HQUERY, path: &str) -> usize {
 }
 
 fn counter_array(counter: usize) -> Vec<(String, u64)> {
+    formatted_counter_array(counter, PDH_FMT_LARGE, |value| {
+        let value = unsafe { value.Anonymous.largeValue };
+        (value >= 0).then_some(value as u64)
+    })
+}
+fn percent_counter_array(counter: usize) -> Vec<(String, f64)> {
+    formatted_counter_array(counter, PDH_FMT_DOUBLE, |value| {
+        let value = unsafe { value.Anonymous.doubleValue };
+        (value.is_finite() && value >= 0.0).then_some(value)
+    })
+}
+fn formatted_counter_array<T>(
+    counter: usize,
+    format: u32,
+    read: impl Fn(&PDH_FMT_COUNTERVALUE) -> Option<T>,
+) -> Vec<(String, T)> {
     if counter == 0 {
         return vec![];
     }
@@ -202,7 +245,7 @@ fn counter_array(counter: usize) -> Vec<(String, u64)> {
     let status = unsafe {
         PdhGetFormattedCounterArrayW(
             counter as _,
-            PDH_FMT_LARGE,
+            format,
             &mut bytes,
             &mut count,
             ptr::null_mut(),
@@ -216,7 +259,7 @@ fn counter_array(counter: usize) -> Vec<(String, u64)> {
     let mut storage = vec![0u64; (bytes as usize).div_ceil(size_of::<u64>())];
     let pointer = storage.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
     if unsafe {
-        PdhGetFormattedCounterArrayW(counter as _, PDH_FMT_LARGE, &mut bytes, &mut count, pointer)
+        PdhGetFormattedCounterArrayW(counter as _, format, &mut bytes, &mut count, pointer)
     } != 0
     {
         return vec![];
@@ -235,10 +278,9 @@ fn counter_array(counter: usize) -> Vec<(String, u64)> {
         {
             continue;
         }
-        let value = unsafe { item.FmtValue.Anonymous.largeValue };
-        if value < 0 {
+        let Some(value) = read(&item.FmtValue) else {
             continue;
-        }
+        };
         let address = item.szName as usize;
         if address < start || address >= end || !address.is_multiple_of(2) {
             continue;
@@ -250,11 +292,11 @@ fn counter_array(counter: usize) -> Vec<(String, u64)> {
         };
         result.push((
             String::from_utf16_lossy(&name[..length]).to_ascii_lowercase(),
-            value as u64,
+            value,
         ));
     }
     // Avoid double-counting an instance if a performance provider repeats it.
-    let unique: HashMap<String, u64> = result.into_iter().collect();
+    let unique: HashMap<String, T> = result.into_iter().collect();
     unique.into_iter().collect()
 }
 

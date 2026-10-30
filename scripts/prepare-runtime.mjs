@@ -19,9 +19,13 @@ const source=path.join(cache,'llama.cpp');
 const generator=process.platform==='win32'?null:(spawnSync('ninja',['--version'],{stdio:'ignore'}).status===0?'Ninja':'Unix Makefiles');
 // MSBuild's file tracker still hits MAX_PATH in Vulkan's nested ExternalProject
 // compiler checks. Keep Windows build trees short and separate per checkout.
-const build=process.platform==='win32'
- ? path.join(process.env.LOCALAPPDATA || tmpdir(),'ld-build',createHash('sha256').update(root).digest('hex').slice(0,8),`${process.arch}-${backend}`)
- : path.join(cache,`build-${process.platform}-${process.arch}-${backend}-${generator==='Ninja'?'ninja':'make'}`);
+function buildDirectory(selectedBackend) {
+ return process.platform==='win32'
+  ? path.join(process.env.LOCALAPPDATA || tmpdir(),'ld-build',createHash('sha256').update(root).digest('hex').slice(0,8),`${process.arch}-${selectedBackend}`)
+  : path.join(cache,`build-${process.platform}-${process.arch}-${selectedBackend}-${generator==='Ninja'?'ninja':'make'}`);
+}
+const needsCpuFallback=backend==='vulkan';
+const fallbackRelative=`cpu/${process.platform==='win32'?'llama-server.exe':'llama-server'}`;
 const exe=process.platform==='win32'?'llama-server.exe':'llama-server';
 const output=path.join(target,exe);
 async function exists(p){try{await access(p);return true;}catch{return false;}}
@@ -31,7 +35,7 @@ await mkdir(target,{recursive:true});
 const manifestPath=path.join(target,'runtime-manifest.json');
 if(!process.argv.includes('--force')&&await exists(manifestPath)&&await exists(output)){
  const previous=JSON.parse(await readFile(manifestPath,'utf8'));
- if(previous.recipeVersion===lock.recipeVersion&&previous.commit===lock.commit&&previous.platform===process.platform&&previous.arch===process.arch&&previous.backend===backend&&previous.files?.[exe]===await sha(output)){
+ if(previous.recipeVersion===lock.recipeVersion&&previous.commit===lock.commit&&previous.platform===process.platform&&previous.arch===process.arch&&previous.backend===backend&&previous.files?.[exe]===await sha(output)&&(!needsCpuFallback||(previous.fallback?.executable===fallbackRelative&&await exists(path.join(target,fallbackRelative))&&previous.files?.[fallbackRelative]===await sha(path.join(target,fallbackRelative))))){
   console.log(`Bundled llama.cpp ${lock.tag} (${backend}) already verified.`);process.exit(0);
  }
 }
@@ -43,30 +47,41 @@ if(cmakeCheck.error?.code==='ENOENT')throw new Error(process.platform==='win32'
 if(cmakeCheck.error)throw cmakeCheck.error;
 if(cmakeCheck.status!==0)throw new Error('CMake could not run. Check cmake --version in this terminal before preparing the runtime.');
 await mkdir(cache,{recursive:true});
-console.log(`Runtime build directory: ${build}`);
 if(!await exists(path.join(source,'.git'))){
  await run('git',['clone','--depth','1','--branch',lock.tag,'--recurse-submodules',lock.repository,source]);
 }
 const commit=await run('git',['-C',source,'rev-parse','HEAD'],{capture:true});
 if(commit!==lock.commit)throw new Error(`Runtime source is ${commit}, expected ${lock.commit}. Refusing to replace existing source.`);
 await run('git',['-C',source,'submodule','update','--init','--recursive']);
-const args=['-S',source,'-B',build,'-DCMAKE_BUILD_TYPE=Release','-DBUILD_SHARED_LIBS=OFF','-DGGML_BACKEND_DL=OFF','-DGGML_NATIVE=OFF','-DGGML_OPENMP=OFF','-DLLAMA_BUILD_TESTS=OFF','-DLLAMA_BUILD_EXAMPLES=OFF','-DLLAMA_BUILD_SERVER=ON','-DLLAMA_BUILD_TOOLS=ON','-DLLAMA_BUILD_UI=OFF','-DLLAMA_USE_PREBUILT_UI=OFF','-DLLAMA_OPENSSL=OFF','-DLLAMA_CURL=OFF','-DGGML_METAL='+(backend==='metal'?'ON':'OFF'),'-DGGML_VULKAN='+(backend==='vulkan'?'ON':'OFF')];
-if(backend==='metal')args.push('-DGGML_METAL_EMBED_LIBRARY=ON');
-if(process.platform==='win32')args.push('-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded');
-else args.push('-G',generator);
-if(process.platform==='darwin')args.push('-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0');
-await run('cmake',args);
-await run('cmake',['--build',build,'--config','Release','--target','llama-server','--parallel',String(Math.min(availableParallelism(),12))]);
-const candidates=[path.join(build,'bin',exe),path.join(build,'bin/Release',exe),path.join(build,'Release',exe)];
-const binary=(await Promise.all(candidates.map(async p=>await exists(p)?p:null))).find(Boolean);
-if(!binary)throw new Error('llama-server was not produced by the build');
-await copyFile(binary,output);if(process.platform!=='win32')await chmod(output,0o755);
-for(const directory of [path.dirname(binary),path.join(build,'bin')]){
- if(!await exists(directory))continue;
- for(const item of await readdir(directory,{withFileTypes:true})){
-  if(item.isFile()&&/\.(dll|dylib|metallib)$|\.so(?:\.|$)/.test(item.name))await copyFile(path.join(directory,item.name),path.join(target,item.name));
+async function buildRuntime(selectedBackend,destination) {
+ const build=buildDirectory(selectedBackend);
+ console.log(`Runtime build directory (${selectedBackend}): ${build}`);
+ const args=['-S',source,'-B',build,'-DCMAKE_BUILD_TYPE=Release','-DBUILD_SHARED_LIBS=OFF','-DGGML_BACKEND_DL=OFF','-DGGML_NATIVE=OFF','-DGGML_OPENMP=OFF','-DLLAMA_BUILD_TESTS=OFF','-DLLAMA_BUILD_EXAMPLES=OFF','-DLLAMA_BUILD_SERVER=ON','-DLLAMA_BUILD_TOOLS=ON','-DLLAMA_BUILD_UI=OFF','-DLLAMA_USE_PREBUILT_UI=OFF','-DLLAMA_OPENSSL=OFF','-DLLAMA_CURL=OFF','-DGGML_METAL='+(selectedBackend==='metal'?'ON':'OFF'),'-DGGML_VULKAN='+(selectedBackend==='vulkan'?'ON':'OFF')];
+ if(selectedBackend==='metal')args.push('-DGGML_METAL_EMBED_LIBRARY=ON');
+ // Keep the fallback usable on x64 machines without AVX/AVX2. GPU builds keep
+ // their existing optimized CPU kernels; no host-specific flags enter either.
+ if(selectedBackend==='cpu'&&process.arch==='x64')for(const feature of ['SSE42','AVX','AVX2','AVX_VNNI','AVX512','FMA','F16C','BMI2'])args.push(`-DGGML_${feature}=OFF`);
+ if(process.platform==='win32')args.push('-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded');
+ else args.push('-G',generator);
+ if(process.platform==='darwin')args.push('-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3');
+ await run('cmake',args);
+ await run('cmake',['--build',build,'--config','Release','--target','llama-server','--parallel',String(Math.min(availableParallelism(),12))]);
+ const candidates=[path.join(build,'bin',exe),path.join(build,'bin/Release',exe),path.join(build,'Release',exe)];
+ const binary=(await Promise.all(candidates.map(async p=>await exists(p)?p:null))).find(Boolean);
+ if(!binary)throw new Error(`llama-server (${selectedBackend}) was not produced by the build`);
+ await mkdir(destination,{recursive:true});
+ const installed=path.join(destination,exe);
+ await copyFile(binary,installed);if(process.platform!=='win32')await chmod(installed,0o755);
+ for(const directory of [path.dirname(binary),path.join(build,'bin')]){
+  if(!await exists(directory))continue;
+  for(const item of await readdir(directory,{withFileTypes:true})){
+   if(item.isFile()&&/\.(dll|dylib|metallib)$|\.so(?:\.|$)/.test(item.name))await copyFile(path.join(directory,item.name),path.join(destination,item.name));
+  }
  }
+ return installed;
 }
+await buildRuntime(backend,target);
+if(needsCpuFallback)await buildRuntime('cpu',path.join(target,'cpu'));
 await mkdir(path.join(target,'licenses'),{recursive:true});
 await copyFile(path.join(source,'LICENSE'),path.join(target,'licenses/llama.cpp-LICENSE'));
 const notices=[];
@@ -80,7 +95,9 @@ async function collectLicenses(dir,relative=''){
 }
 await collectLicenses(path.join(source,'vendor'),'vendor');
 await writeFile(path.join(target,'licenses/THIRD-PARTY-NOTICES.txt'),notices.join('\n'));
-const version=await run(output,['--version'],{capture:true});
+// Both executables come from the same pinned revision. Validate the baseline
+// build here so packaging also works on builders without Vulkan or AVX2.
+const version=await run(needsCpuFallback?path.join(target,fallbackRelative):output,['--version'],{capture:true});
 const files={};
 async function inventory(directory,relative=''){
  for(const item of await readdir(directory,{withFileTypes:true})){
@@ -90,7 +107,7 @@ async function inventory(directory,relative=''){
  }
 }
 await inventory(target);
-await writeFile(manifestPath,JSON.stringify({schema:1,recipeVersion:lock.recipeVersion,repository:lock.repository,tag:lock.tag,commit:lock.commit,platform:process.platform,arch:process.arch,backend,version,files},null,2)+'\n');
+await writeFile(manifestPath,JSON.stringify({schema:1,recipeVersion:lock.recipeVersion,repository:lock.repository,tag:lock.tag,commit:lock.commit,platform:process.platform,arch:process.arch,backend,...(needsCpuFallback?{fallback:{backend:'cpu',executable:fallbackRelative}}:{}),version,files},null,2)+'\n');
 console.log(`Bundled ${exe}, ${backend}, SHA256 ${files[exe]}. Runtime files are excluded from Git.`);
 
 } catch (error) {

@@ -57,6 +57,37 @@ fn validated_memory(
     (total, used, available)
 }
 
+/// WDDM GPU Engine counters are per process/engine, not an adapter-wide sum.
+/// Sum clients of each physical engine, then report the busiest engine, matching
+/// Task Manager's interpretation. Parallel engines can each reach 100%.
+#[cfg(any(windows, test))]
+fn windows_engine_utilization(luid: &str, values: &[(String, f64)]) -> Option<f64> {
+    let mut engines = std::collections::HashMap::<String, f64>::new();
+    for (instance, value) in values {
+        if !value.is_finite() || *value < 0.0 {
+            continue;
+        }
+        let Some((_, rest)) = instance.split_once(luid) else {
+            continue;
+        };
+        if !rest.starts_with("_phys_") {
+            continue;
+        }
+        let Some((engine, _)) = rest.split_once("_engtype_") else {
+            continue;
+        };
+        if !engine.contains("_eng_") {
+            continue;
+        }
+        *engines.entry(engine.into()).or_default() += value;
+    }
+    engines
+        .values()
+        .copied()
+        .reduce(f64::max)
+        .map(|v| v.clamp(0.0, 100.0))
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
@@ -396,7 +427,9 @@ mod platform {
         static GPUS: OnceLock<Vec<GpuMemorySnapshot>> = OnceLock::new();
         let mut gpus = GPUS.get_or_init(inventory).clone();
         if let Some(gpu) = gpus.first_mut() {
-            gpu.power_watts = crate::power_access::watts();
+            let sample = crate::power_access::sample();
+            gpu.power_watts = sample.watts;
+            gpu.utilization_percent = sample.utilization_percent;
         }
         gpus
     }
@@ -435,6 +468,39 @@ mod tests {
             temperature_celsius: None,
             power_watts: None,
         }
+    }
+    #[test]
+    fn windows_utilization_uses_busiest_engine_after_adding_processes() {
+        let luid = "luid_0x00000000_0x00001234";
+        let values = vec![
+            (format!("pid_1_{luid}_phys_0_eng_0_engtype_Compute"), 40.0),
+            (format!("pid_2_{luid}_phys_0_eng_0_engtype_Compute"), 35.5),
+            (format!("pid_1_{luid}_phys_0_eng_1_engtype_3D"), 60.0),
+            (
+                "pid_1_luid_0x00000000_0x000012345_phys_0_eng_0_engtype_Compute".into(),
+                99.0,
+            ),
+            (
+                format!("pid_3_{luid}_phys_0_eng_0_engtype_Compute"),
+                f64::NAN,
+            ),
+        ];
+        assert_eq!(windows_engine_utilization(luid, &values), Some(75.5));
+        assert_eq!(windows_engine_utilization(luid, &[]), None);
+        assert_eq!(
+            windows_engine_utilization(
+                luid,
+                &[(format!("pid_1_{luid}_phys_0_eng_0_engtype_Compute"), 0.0)]
+            ),
+            Some(0.0)
+        );
+        assert_eq!(
+            windows_engine_utilization(
+                luid,
+                &[(format!("pid_1_{luid}_phys_0_eng_0_engtype_Compute"), 100.2)]
+            ),
+            Some(100.0)
+        );
     }
     #[test]
     fn topology_never_labels_a_mixed_or_unidentified_machine_as_shared_only() {

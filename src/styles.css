@@ -119,6 +119,7 @@ h3 {
   min-height: 0;
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
   overflow: hidden;
   background: var(--sidebar);
 }
@@ -129,19 +130,16 @@ body,
   overflow: hidden;
 }
 .app-rail {
+  grid-column: 1;
+  grid-row: 2;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   min-height: 0;
-  padding: calc(var(--titlebar-height) + 8px) 10px 14px;
+  padding: 8px 10px 14px;
   background: var(--sidebar);
   z-index: 20;
-}
-.rail-drag-region {
-  position: absolute;
-  inset: 0 0 auto;
-  height: var(--titlebar-height);
 }
 .rail-nav {
   display: flex;
@@ -201,15 +199,17 @@ body,
 .main {
   position: relative;
   grid-column: 2;
+  grid-row: 2;
   min-width: 0;
   min-height: 0;
-  height: 100vh;
-  height: 100dvh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 .topbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
   height: var(--titlebar-height);
   min-height: var(--titlebar-height);
   display: grid;
@@ -229,10 +229,10 @@ body,
 }
 .app[data-platform="mac"] .section-controls {
   /* Native traffic lights end at x=76; leave 16px before navigation.
-     Reserve space inside the left grid cell so the runner stays centered. */
+     Other platforms start at the window edge, without this reserved space. */
   padding-left: max(
     0px,
-    calc(92px - var(--sidebar-width) - var(--titlebar-controls-inset))
+    calc(92px - var(--titlebar-controls-inset))
   );
 }
 .section-sidebar-toggle {
@@ -2618,7 +2618,7 @@ html:has(.settings-save-bar) {
 
 .critical-notices {
   position: absolute;
-  top: calc(var(--titlebar-height) + 16px);
+  top: 16px;
   left: var(--content-inset);
   right: var(--content-inset);
   z-index: 90;
