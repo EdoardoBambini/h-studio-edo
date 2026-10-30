@@ -59,6 +59,7 @@ pub struct Runner {
     pub endpoint: Option<String>,
     memory_guard: Option<memory_guard::MemoryGuard>,
     acknowledged_memory_failure: Option<String>,
+    api_server: Option<crate::model_api::ApiServer>,
 }
 impl Default for Runner {
     fn default() -> Self {
@@ -70,6 +71,7 @@ impl Default for Runner {
             endpoint: None,
             memory_guard: None,
             acknowledged_memory_failure: None,
+            api_server: None,
         }
     }
 }
@@ -119,6 +121,7 @@ impl Runner {
             }
         }
         self.child = None;
+        self.api_server = None;
         if let Some(guard) = &self.memory_guard {
             guard.cancel();
         }
@@ -166,6 +169,13 @@ impl Runner {
         // The app never adopts another process that happens to use the API port.
         let listener=TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port)).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?;
         let binary = resolve_binary(settings, resources)?;
+        let backend_listener =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+        let backend_port = backend_listener
+            .local_addr()
+            .map_err(|e| e.to_string())?
+            .port();
+        let catalog = crate::model_api::catalog(settings);
         let memory_policy = memory_guard::MemoryPolicy::for_current_system(settings)?;
         let ini = library::generate_preset(settings)?;
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
@@ -179,7 +189,7 @@ impl Runner {
                 "--host",
                 "127.0.0.1",
                 "--port",
-                &settings.api_port.to_string(),
+                &backend_port.to_string(),
                 "--models-preset",
             ])
             .arg(&preset)
@@ -249,7 +259,12 @@ impl Runner {
                 );
             }
         }
-        drop(listener);
+        let api_server = crate::model_api::ApiServer::start(
+            listener,
+            format!("http://127.0.0.1:{backend_port}"),
+            catalog,
+        )?;
+        drop(backend_listener);
         let mut child = command
             .spawn()
             .map_err(|e| format!("Cannot launch bundled llama.cpp: {e}"))?;
@@ -297,6 +312,7 @@ impl Runner {
             ),
         );
         self.child = Some(child);
+        self.api_server = Some(api_server);
         self.started = Some(Instant::now());
         self.last_error = None;
         self.endpoint = Some(format!("http://127.0.0.1:{}", settings.api_port));
@@ -313,6 +329,7 @@ impl Runner {
         let mut child = match self.child.take() {
             Some(c) => c,
             None => {
+                self.api_server = None;
                 self.memory_guard.take();
                 return Ok(());
             }
@@ -381,6 +398,7 @@ impl Runner {
         }
         self.started = None;
         self.endpoint = None;
+        self.api_server = None;
         self.push("info", "Managed runner stopped".into());
         Ok(())
     }

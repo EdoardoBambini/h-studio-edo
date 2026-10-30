@@ -214,6 +214,15 @@ export interface AgentExternalModel {
   reasoningEffortLevels: string[];
   hasApiKey: boolean;
   headerNames: string[];
+  metadata?: {
+    contextTokens: number | null;
+    modelContextTokens: number | null;
+    capabilities: import("./types").ScannedModel["capabilities"];
+    defaults: import("./types").ScannedModel["modelDefaults"];
+    architecture: string | null;
+    quantization: string | null;
+    parameterCount: number | null;
+  } | null;
 }
 export interface AgentExternalModelInput {
   id?: string;

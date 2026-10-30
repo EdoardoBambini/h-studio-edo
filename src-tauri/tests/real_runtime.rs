@@ -201,6 +201,14 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+    let catalog: Value = state.client.get(format!("{base}/v1/models"))
+        .send().await.unwrap().json().await.unwrap();
+    let advertised = catalog["data"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+    assert_eq!(advertised["context_length"], 2048);
+    assert_eq!(advertised["llama_deck"]["schema_version"], 1);
+    assert!(!catalog.to_string().contains(model.to_str().unwrap()));
+    let sleeping: Value = state.client.get(format!("{base}/models")).send().await.unwrap().json().await.unwrap();
+    assert!(sleeping["data"].as_array().unwrap().iter().all(|entry| entry["status"]["value"] != "loaded"), "Reading metadata loaded a model");
     let started = Instant::now();
     let response = state.client.post(format!("{base}/v1/chat/completions"))
         .json(&json!({"model":id,"messages":[{"role":"user","content":"Say hello in a short sentence."}],"max_tokens":32,"temperature":0,"stream":false}))

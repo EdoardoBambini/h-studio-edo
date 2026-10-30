@@ -1,6 +1,12 @@
 //! User-configured OpenAI-compatible chat connections. Secrets never enter a
 //! session, model response, diagnostics, or the public connection summaries.
 use crate::agent::AgentTarget;
+use crate::model_api::ModelDetails;
+#[path = "model_discovery.rs"]
+mod discovery;
+#[cfg(test)]
+#[path = "model_metadata_tests.rs"]
+mod metadata_tests;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -32,6 +38,10 @@ struct SavedModel {
     context_tokens: Option<u32>,
     #[serde(default)]
     reasoning_effort_levels: Vec<String>,
+    #[serde(default)]
+    metadata: Option<ModelDetails>,
+    #[serde(default)]
+    context_source: Option<String>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +56,7 @@ pub struct ExternalModel {
     pub reasoning_effort_levels: Vec<String>,
     pub has_api_key: bool,
     pub header_names: Vec<String>,
+    pub metadata: Option<ModelDetails>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +88,7 @@ impl SavedModel {
             reasoning_effort_levels: self.reasoning_effort_levels.clone(),
             has_api_key: !self.api_key.is_empty(),
             header_names: self.headers.keys().cloned().collect(),
+            metadata: self.metadata.clone(),
         }
     }
     fn request_headers(&self) -> Result<HeaderMap, String> {
@@ -207,11 +219,22 @@ impl ExternalModelStore {
                 "Provider ID may contain letters, numbers, hyphens, periods and underscores".into(),
             );
         }
+        let base_url = normalize_base_url(&input.base_url)?;
+        let changed_identity =
+            previous.is_some_and(|p| p.base_url != base_url || p.model_id != input.model_id.trim());
+        let same_context = previous.is_some_and(|p| p.context_tokens == input.context_tokens);
+        let was_automatic =
+            previous.is_some_and(|p| p.context_source.as_deref() == Some("provider"));
+        let context_tokens = if changed_identity && same_context && was_automatic {
+            None
+        } else {
+            input.context_tokens
+        };
         let model = SavedModel {
             id: previous.map_or_else(|| Uuid::new_v4().to_string(), |p| p.id.clone()),
             provider_id,
             provider_name: text(input.provider_name, "provider name", 160)?,
-            base_url: normalize_base_url(&input.base_url)?,
+            base_url,
             model_id: text(input.model_id, "model ID", 512)?,
             display_name: text(input.display_name, "model display name", 160)?,
             api_key: input
@@ -220,8 +243,23 @@ impl ExternalModelStore {
             headers: input
                 .headers
                 .unwrap_or_else(|| previous.map(|p| p.headers.clone()).unwrap_or_default()),
-            context_tokens: input.context_tokens,
-            reasoning_effort_levels: input.reasoning_effort_levels,
+            context_tokens,
+            context_source: context_tokens.map(|_| {
+                if same_context && was_automatic {
+                    "provider"
+                } else {
+                    "manual"
+                }
+                .into()
+            }),
+            reasoning_effort_levels: if changed_identity {
+                vec![]
+            } else {
+                input.reasoning_effort_levels
+            },
+            metadata: previous
+                .filter(|_| !changed_identity)
+                .and_then(|p| p.metadata.clone()),
         };
         if model.api_key.len() > 16 * 1024
             || model.headers.len() > 32
@@ -264,6 +302,50 @@ impl ExternalModelStore {
         self.persist(&next)?;
         *models = next;
         Ok(model.public())
+    }
+    pub async fn refresh_metadata(&self, id: &str) -> Result<ExternalModel, String> {
+        let snapshot = self
+            .models
+            .lock()
+            .map_err(|_| "Provider storage unavailable")?
+            .iter()
+            .find(|model| model.id == id)
+            .cloned()
+            .ok_or("External model not found")?;
+        let Some(details) = discovery::discover(&snapshot).await else {
+            return self.get(id);
+        };
+        let mut models = self
+            .models
+            .lock()
+            .map_err(|_| "Provider storage unavailable")?;
+        let mut next = models.clone();
+        let current = next
+            .iter_mut()
+            .find(|model| model.id == id)
+            .ok_or("External model was removed")?;
+        if current.base_url != snapshot.base_url
+            || current.model_id != snapshot.model_id
+            || current.api_key != snapshot.api_key
+            || current.headers != snapshot.headers
+        {
+            return Ok(current.public());
+        }
+        if current.context_tokens.is_none() || current.context_source.as_deref() == Some("provider")
+        {
+            current.context_tokens = details.context_tokens;
+            current.context_source = current.context_tokens.map(|_| "provider".into());
+        }
+        current.reasoning_effort_levels = details
+            .capabilities
+            .reasoning_effort_levels
+            .clone()
+            .unwrap_or_default();
+        current.metadata = Some(details);
+        let public = current.public();
+        self.persist(&next)?;
+        *models = next;
+        Ok(public)
     }
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let mut models = self

@@ -97,7 +97,8 @@ pub async fn agent_save_external_model(
     manager: State<'_, Arc<AgentManager>>,
     model: ExternalModelInput,
 ) -> Result<ExternalModel, String> {
-    task(&manager, move |manager| manager.providers.save(model)).await
+    let saved = task(&manager, move |manager| manager.providers.save(model)).await?;
+    manager.providers.refresh_metadata(&saved.id).await
 }
 #[tauri::command]
 pub async fn agent_delete_external_model(
@@ -122,7 +123,11 @@ pub async fn agent_estimate(
             draft.ok_or("No chat to estimate")?
         };
         let context = if let Some(external) = session.external_model_id.as_deref() {
-            manager.providers.get(external).ok().and_then(|model| model.context_tokens)
+            manager
+                .providers
+                .get(external)
+                .ok()
+                .and_then(|model| model.context_tokens)
         } else {
             settings
                 .effective_profiles()

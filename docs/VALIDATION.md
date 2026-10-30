@@ -1099,3 +1099,40 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
 - The fixed save bar is horizontally centered in the content area, including
   wide windows. Production build passes; Chromium/WebKit at 980/1440/2000 px
   verify centering, unchanged scroll anchoring, viewport bounds and Cancel.
+
+## Runner metadata and single-model external discovery, 30 October 2026
+
+- The Rust-owned runner API publishes enabled profiles at GET /v1/models using
+  GGUF headers and profile settings, before weight loading. It includes configured
+  and model-limit contexts, verified reasoning domains/defaults and tool/thinking
+  support, sampling defaults, architecture, quantization and parameters when known.
+  Disabled profiles, filesystem paths and credentials are excluded. Unknown
+  capabilities are not guessed. The versioned extension is documented in MODEL_API.
+- The configured public endpoint is unchanged. An owned loopback facade serves
+  the passive catalogue and forwards other requests to the owned native engine
+  on an internal loopback port. SSE is streamed; upstream failures and request
+  cancellation are preserved. Full Stop/process exit releases the public listener.
+- Add/Save metadata discovery matches only the explicitly entered Model ID,
+  authenticates with current or preserved credentials, and may use native /models
+  as a fallback. It never imports catalogue neighbours or calls props, tokenizers,
+  completion/load routes. Manual context wins; automatic data is reset when the
+  endpoint/model identity changes. Unsupported/unreachable metadata keeps the
+  manual connection usable. Redirects are disabled and responses/time are bounded.
+- Detected context is used by the chat and context ring. Verified effort choices
+  are available in the model's edit form and sent explicitly when selected. Other
+  defaults stay with the provider. Public metadata never contains saved secrets.
+- Production build, 150 frontend tests and 200 native tests pass (8 native cases
+  ignored); all-target Clippy passes. Seven new native tests cover exact IDs,
+  unknown/malformed/contradictory capabilities, offline profile metadata,
+  round-trip parsing, credentials/manual overrides, persistence, fallback routes,
+  changed identities, no imported neighbours, no credential-following redirects,
+  passive catalogue reads, SSE/error forwarding and port release.
+- Four opt-in real bundled-runtime tests pass on macOS with the existing tiny
+  SmolLM2 model and isolated scratch settings: inference/context/metrics/Stop,
+  active-work idle protection, HTTPS authentication/CA plus metadata, and headless
+  service profile swaps/watchdog recovery. Catalogue reads before inference leave
+  all model children unloaded. No user's runner/settings/chats/services changed.
+- Chromium/WebKit verify single-model discovery in the UI, detected context and
+  default effort, editing the effort and no inference/start or chat creation.
+  Existing add/edit/delete, credential/history retention, Discover navigation,
+  passive tools and external-chat checks pass at 980/1440 px. No release.

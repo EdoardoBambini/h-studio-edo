@@ -880,6 +880,7 @@ export function Harness({
                                   label: item.displayName,
                                   source: "external" as const,
                                   efforts: item.reasoningEffortLevels || [],
+                                  defaultEffort: item.metadata?.capabilities?.reasoningEffortDefault,
                                 })),
                               ]}
                               value={
@@ -1326,6 +1327,7 @@ export function Harness({
       {modelDialogOpen && (
         <AgentModelDialog
           initial={editingModel}
+          initialEffort={session?.externalModelId === editingModel?.id ? session?.config.reasoningEffort : null}
           onRemove={async (id) => {
             await api.agentDeleteExternalModel(id);
             await refreshModels();
@@ -1336,12 +1338,12 @@ export function Harness({
             setModelDialogOpen(false);
             setEditingModel(null);
           }}
-          onSave={async (input: AgentExternalModelInput) => {
+          onSave={async (input: AgentExternalModelInput, effort?: string | null) => {
             const saved = await api.agentSaveExternalModel(input);
             await refreshModels();
             if (session && !isWorking) {
               const selected = await configure(
-                { reasoningEffort: session.externalModelId === saved.id ? session.config.reasoningEffort : null },
+                { reasoningEffort: supportedReasoningEffort(saved.reasoningEffortLevels, effort === undefined && session.externalModelId === saved.id ? session.config.reasoningEffort : effort) },
                 session.profileAlias,
                 undefined,
                 saved.id

@@ -9,7 +9,7 @@ Llama Deck is a local model runner with a desktop control room. Each release inc
 | Desktop shell | Tauri 2 | Native window, file selection, tray and login startup integration. |
 | Interface | React, TypeScript, Vite | Status, model library, discovery, and connection instructions. |
 | Core | Rust | Settings, filesystem scanning, GGUF headers, HTTP, downloads, process ownership and telemetry. |
-| Inference | Bundled, pinned `llama-server` executable | Model execution and the OpenAI-compatible API on loopback port 8082. |
+| Inference | Bundled, pinned `llama-server` executable | Model execution behind the Rust-owned API on loopback port 8082. |
 
 The same Rust core and interface sources are built for Linux x64, Windows x64 and macOS on Apple Silicon (arm64). These are the three release targets; Intel Macs are outside the release matrix. Platform-specific adapters handle the small parts that differ, rather than maintaining separate applications. Tauri uses the operating system WebView; it does not bundle Chromium. See the [Tauri architecture](https://v2.tauri.app/concept/architecture/).
 
@@ -176,12 +176,14 @@ API keys and custom header values live separately from session history in
 `agent/connections/models.json`, protected with Unix `0700`/`0600` permissions or
 a Windows owner/System DACL. They are not included in public list responses or
 application error messages. This store uses OS permissions rather than an
-encrypted keychain. Saving a connection does not contact its provider; sending a
-chat request does.
+encrypted keychain. Saving a connection performs a bounded metadata lookup for
+its exact model ID. It never imports neighbouring entries, loads a model or sends
+a completion. Sending a chat request initiates inference.
 
 The outbound protocol is OpenAI-compatible Chat Completions, including SSE,
 structured tools and optional reported usage. Native Anthropic/Gemini formats
-are not adapted. Missing model context/reasoning metadata stays unknown.
+are not adapted. Missing context/reasoning metadata stays unknown; see
+[model metadata](MODEL_API.md) for discovery fields and precedence.
 Remote connections require certificate-verified HTTPS. Clients merge the bundled
 webPKI roots with native OS trust (macOS Keychain, Windows current-user Root,
 Linux system CA locations), so trusting another installation's managed CA uses

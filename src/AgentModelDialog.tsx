@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { AgentExternalModel, AgentExternalModelInput } from "./lib/agent";
-import { Button, Field, Modal, Notice } from "./ui";
+import { Button, Field, Modal, Notice, Select } from "./ui";
 import { Disclosure } from "./Disclosure";
 
 export function AgentModelDialog({
@@ -8,9 +8,11 @@ export function AgentModelDialog({
   onSave,
   initial,
   onRemove,
+  initialEffort,
 }: {
   onClose: () => void;
-  onSave: (model: AgentExternalModelInput) => Promise<AgentExternalModel>;
+  onSave: (model: AgentExternalModelInput, effort?: string | null) => Promise<AgentExternalModel>;
+  initialEffort?: string | null;
   initial?: AgentExternalModel | null;
   onRemove?: (id: string) => Promise<void>;
 }) {
@@ -28,7 +30,14 @@ export function AgentModelDialog({
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [headers, setHeaders] = useState<{ name: string; value: string }[]>([]);
   const [busy, setBusy] = useState(false);
+  const [effort, setEffort] = useState(initialEffort || "");
   const [error, setError] = useState<string | null>(null);
+  const metadataSummary = initial?.metadata ? [
+    initial.metadata.architecture,
+    initial.metadata.quantization,
+    initial.metadata.capabilities?.toolCalls === true ? "Tool calls supported" : initial.metadata.capabilities?.toolCalls === false ? "Tool calls not supported" : null,
+    initial.metadata.capabilities?.reasoning === true ? "Reasoning supported" : initial.metadata.capabilities?.reasoning === false ? "Reasoning not supported" : null,
+  ].filter(Boolean).join(" · ") : "";
   const save = async () => {
     if (busy) return;
     setError(null);
@@ -79,7 +88,7 @@ export function AgentModelDialog({
         contextTokens,
         headers: replaceHeaders ? customHeaders : undefined,
         reasoningEffortLevels: initial?.reasoningEffortLevels,
-      });
+      }, effort || null);
       setApiKey("");
       setHeaders([]);
       onClose();
@@ -236,6 +245,16 @@ export function AgentModelDialog({
             onChange={(event) => setDisplayName(event.target.value)}
           />
         </Field>
+        {!!initial?.reasoningEffortLevels.length && (
+          <Field label="Reasoning" help="Used by this chat from the next message.">
+            <Select aria-label="External model reasoning" value={effort} disabled={busy}
+              onChange={event => setEffort(event.target.value)}>
+              <option value="">Model default</option>
+              {initial.reasoningEffortLevels.map(level => <option key={level} value={level}>{level}</option>)}
+            </Select>
+          </Field>
+        )}
+        {metadataSummary && <p className="form-help">{metadataSummary}</p>}
         <Disclosure
           summary="Connection options"
           className="agent-model-options"
@@ -266,7 +285,7 @@ export function AgentModelDialog({
           </Field>
           <Field
             label="Context tokens"
-            help="Optional. Leave empty if the provider’s context limit is unknown."
+            help="Detected on save when available. Set a value to override the provider’s limit."
           >
             <input
               className="text-input"

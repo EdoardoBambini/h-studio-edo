@@ -38,6 +38,14 @@ endpoint if offered by the provider. Tool calls must arrive as structured API
 function calls. Unknown context limits and reasoning capabilities remain
 unknown, rather than being inferred from a model's display name.
 
+Add model and Save model query the provider's model catalogue using the configured
+credentials and import metadata only for the exact Model ID. This fills the
+context and verified reasoning choices when exposed. A manual context override
+wins. Other listed models are never added. The edit form exposes the detected
+reasoning levels for that chat. Providers without metadata remain usable manually;
+discovery never calls a completion, props or model-load endpoint. See
+[model metadata](MODEL_API.md) for the field contract.
+
 Provider credentials are saved separately in `agent/connections/models.json`
 under the app's per-user data folder. Unix files use mode `0600` inside a `0700`
 directory; Windows uses a protected owner/System ACL. This is permission-protected

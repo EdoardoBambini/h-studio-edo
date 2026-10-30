@@ -8,6 +8,7 @@ mod gpu_memory;
 mod gpu_name;
 mod library;
 mod monitor;
+mod model_api;
 mod power_access;
 pub mod remote;
 mod runner;

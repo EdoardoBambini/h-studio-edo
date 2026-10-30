@@ -156,6 +156,11 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
             .status(),
         StatusCode::NOT_FOUND
     );
+    let advertised: serde_json::Value = client.get(format!("{base}/v1/models"))
+        .bearer_auth(&key).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(advertised["data"][0]["context_length"], 2048);
+    assert_eq!(advertised["data"][0]["llama_deck"]["schema_version"], 1);
+    assert!(!advertised.to_string().contains(model.to_str().unwrap()));
     // The first inference request also cold-loads weights. Keep the short
     // control-request timeout above, but allow model startup on shared CI CPUs.
     let completion: serde_json::Value = client.post(format!("{base}/v1/chat/completions")).bearer_auth(&key)
