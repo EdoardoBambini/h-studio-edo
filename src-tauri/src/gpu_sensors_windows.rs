@@ -97,7 +97,7 @@ impl Library {
         let wide: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
         let handle =
             unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-        (!handle.is_null()).then_some(Self(handle as usize))
+        (!handle.is_null()).then(|| Self(handle as usize))
     }
     fn installed(path: &Path) -> Option<Self> {
         use std::os::windows::ffi::OsStrExt;
@@ -112,7 +112,7 @@ impl Library {
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
             )
         };
-        (!handle.is_null()).then_some(Self(handle as usize))
+        (!handle.is_null()).then(|| Self(handle as usize))
     }
     // Only fixed, documented function pointer types are requested below.
     unsafe fn symbol<T: Copy>(&self, name: &CStr) -> Option<T> {

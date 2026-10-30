@@ -28,7 +28,9 @@ struct Library(usize);
 impl Library {
     fn new(name: &CStr) -> Option<Self> {
         let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        (!handle.is_null()).then_some(Self(handle as usize))
+        // Construct an owning handle only after dlopen succeeds. then_some eagerly
+        // constructs and drops its argument on failure, invoking dlclose(NULL).
+        (!handle.is_null()).then(|| Self(handle as usize))
     }
     unsafe fn symbol<T: Copy>(&self, name: &CStr) -> Option<T> {
         let symbol = unsafe { libc::dlsym(self.0 as _, name.as_ptr()) };
@@ -381,6 +383,11 @@ impl Drop for Nvidia {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_optional_driver_library_is_unavailable_without_crashing() {
+        assert!(super::Library::new(c"libllama_deck_missing_driver_test.so").is_none());
+    }
+
     use super::*;
     #[test]
     fn nvml_layout_and_pci_identity_are_exact() {
