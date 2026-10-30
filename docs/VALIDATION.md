@@ -1073,3 +1073,12 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   cancellation, errors and interrupted work. Completed-answer spacing is unchanged.
 - Production build and 151 frontend tests pass. Chromium/WebKit geometry checks
   cover cancelled/error/interrupted turns and unchanged completed turns.
+
+## User interruption in the transcript, 30 October 2026
+
+- Cancelled turns show “Conversazione interrotta dall'utente” below their work
+  disclosure, using the existing error-row spacing/entry animation with neutral
+  text and a stop icon. The row is a status rather than an error alert and remains
+  with its saved turn after follow-ups. Actual failures retain their error styling.
+- Production build and 152 frontend tests pass. Chromium/WebKit confirm neutral
+  color, placement outside collapsed work and retention after a follow-up.

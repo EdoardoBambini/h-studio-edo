@@ -1154,3 +1154,4 @@
 }
 .agent-turn-error > svg { flex: 0 0 16px; width: 16px; height: 16px; margin-top: 2px; }
 .agent-turn-error > div { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-turn-error.is-neutral { color: var(--muted); }

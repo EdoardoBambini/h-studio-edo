@@ -271,4 +271,19 @@ describe("chat failures in the transcript", () => {
     const cancelled = session("cancelled"); cancelled.lastError = "Cancelled";
     expect(render(cancelled)).not.toContain('class="agent-turn-error"');
   });
+  it("keeps user interruption as a neutral status in the turn after a follow-up", () => {
+    const chat = session("cancelled");
+    const notice = "Conversazione interrotta dall&#x27;utente";
+    const current = render(chat);
+    expect(current).toContain('class="agent-turn-error is-neutral" role="status"');
+    expect(current).toContain(notice);
+    expect(current).not.toContain('role="alert"');
+    chat.messages[0].turnStatus = "cancelled";
+    chat.messages.push({id:"next", role:"user", content:"Continue"}, {id:"done", role:"assistant", content:"Completed"});
+    chat.status = "idle";
+    const history = render(chat);
+    expect(history.match(/Conversazione interrotta/g)).toHaveLength(1);
+    expect(history.indexOf(notice)).toBeLessThan(history.indexOf("Continue"));
+    expect(history).toContain("Completed");
+  });
 });

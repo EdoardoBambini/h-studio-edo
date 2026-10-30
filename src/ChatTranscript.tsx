@@ -222,7 +222,9 @@ function Turn({
           <Message message={final} onCopy={onCopy} />
         </div>
       )}
-      {failure && <TurnError text={failure} />}
+      {status === "cancelled" ? (
+        <TurnError neutral text="Conversazione interrotta dall'utente" />
+      ) : failure && <TurnError text={failure} />}
     </div>
   );
 }
@@ -239,9 +241,9 @@ function CompactionStep({message, active, onCopy}: {message: AgentMessage; activ
     {failed ? <p>{message.content}</p> : <ChatMarkdown text={message.content} onCopy={onCopy} />}
   </Disclosure>;
 }
-function TurnError({text}: {text: string}) {
-  return <div className="agent-turn-error" role="alert">
-    <Icon name="alert" />
+function TurnError({text, neutral = false}: {text: string; neutral?: boolean}) {
+  return <div className={`agent-turn-error${neutral ? " is-neutral" : ""}`} role={neutral ? "status" : "alert"}>
+    <Icon name={neutral ? "stop" : "alert"} />
     <div>{text}</div>
   </div>;
 }
