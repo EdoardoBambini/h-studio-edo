@@ -82,9 +82,26 @@ export default function RemoteChat() {
   }, [refresh]);
   useEffect(() => {
     const viewport = window.visualViewport;
-    const resize = () => document.documentElement.style.setProperty("--remote-chat-height", `${viewport?.height || window.innerHeight}px`);
-    resize(); viewport?.addEventListener("resize", resize);
-    return () => { viewport?.removeEventListener("resize", resize); document.documentElement.style.removeProperty("--remote-chat-height"); };
+    const root = document.documentElement;
+    root.classList.add("remote-chat-document");
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      root.style.setProperty("--remote-chat-height", `${viewport?.height || window.innerHeight}px`);
+      root.style.setProperty("--remote-chat-width", `${viewport?.width || window.innerWidth}px`);
+      root.style.setProperty("--remote-chat-top", `${viewport?.offsetTop || 0}px`);
+      root.style.setProperty("--remote-chat-left", `${viewport?.offsetLeft || 0}px`);
+    };
+    const resize = () => { if (!frame) frame = requestAnimationFrame(update); };
+    update(); viewport?.addEventListener("resize", resize); viewport?.addEventListener("scroll", resize);
+    window.addEventListener("resize", resize);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport?.removeEventListener("resize", resize); viewport?.removeEventListener("scroll", resize);
+      window.removeEventListener("resize", resize);
+      root.classList.remove("remote-chat-document");
+      for (const key of ["height", "width", "top", "left"]) root.style.removeProperty(`--remote-chat-${key}`);
+    };
   }, []);
   const pair = async () => {
     if (pairing) return;
@@ -113,7 +130,7 @@ export default function RemoteChat() {
       <header className="remote-chat-header"><Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/><span>{bootstrap.hostName || "Llama Deck"}</span><small role="status"><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small></header>
       <main className="remote-chat-main" onClickCapture={(event) => { if (window.innerWidth <= 760 && (event.target as HTMLElement).closest(".agent-session-item,.agent-sessions > .button")) setSidebar(false); }}>
         {sidebar && <button className="remote-chat-sidebar-backdrop" aria-label="Close chats" onClick={() => setSidebar(false)}/>}
-        <Harness remote hostName={bootstrap.hostName} externalModelsSnapshot={bootstrap.externalModels} native settings={settings} library={bootstrap.snapshot.library || []} running={running} runner={runner} runnerBusy={starting || runner?.state === "starting" || runner?.state === "stopping"} runnerOperation={starting ? "starting" : null} onStartRunner={() => void start()} onNotify={notify} sidebarOpen={sidebar}/>
+        <Harness remote externalModelsSnapshot={bootstrap.externalModels} native settings={settings} library={bootstrap.snapshot.library || []} running={running} runner={runner} runnerBusy={starting || runner?.state === "starting" || runner?.state === "stopping"} runnerOperation={starting ? "starting" : null} onStartRunner={() => void start()} onNotify={notify} sidebarOpen={sidebar}/>
       </main>
     </> : <main className="remote-chat-pair-screen"><form className="remote-chat-pair-form" onSubmit={(event) => { event.preventDefault(); void pair(); }}>
       <div className="remote-chat-pair-icon"><Icon name="message" style={{width: 28, height: 28}}/></div><h1>Llama Deck</h1><p>{checked ? "Enter the pairing code from Chat remotely in the desktop app." : "Connecting to chat…"}</p>

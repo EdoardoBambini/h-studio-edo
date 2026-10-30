@@ -998,7 +998,10 @@ async fn dispatch(owner: &Arc<ChatRemote>, command: &str, args: Value) -> Result
             blocking(move || json_value(manager.get(&id)?)).await
         }
         "agent_create" => {
-            let project = field(&args, "projectDirectory")?;
+            let project = field::<String>(&args, "projectDirectory")?;
+            if !project.is_empty() {
+                return Err("Projects can only be added or changed in the desktop app".into());
+            }
             let alias = field(&args, "profileAlias")?;
             let external = optional(&args, "externalModelId")?;
             blocking(move || json_value(manager.create_selection(project, alias, external)?)).await
@@ -1007,10 +1010,17 @@ async fn dispatch(owner: &Arc<ChatRemote>, command: &str, args: Value) -> Result
             let id = field::<String>(&args, "id")?;
             let alias = field(&args, "profileAlias")?;
             let config: AgentConfig = field(&args, "config")?;
-            let project = optional(&args, "projectDirectory")?;
+            let project = optional::<String>(&args, "projectDirectory")?;
             let external = optional(&args, "externalModelId")?;
             blocking(move || {
-                json_value(manager.configure_selection(&id, alias, config, project, external)?)
+                let current = manager.get(&id)?;
+                if project
+                    .as_ref()
+                    .is_some_and(|path| *path != current.project_directory)
+                {
+                    return Err("Projects can only be added or changed in the desktop app".into());
+                }
+                json_value(manager.configure_selection(&id, alias, config, None, external)?)
             })
             .await
         }
@@ -1551,6 +1561,54 @@ mod tests {
         let created: Value = created.json().await.unwrap();
         assert_eq!(created["config"]["permissionMode"], "ask");
         let session_id = created["id"].as_str().unwrap();
+        let host_project = owner.core.data_dir.to_string_lossy().to_string();
+        let forbidden_create = client
+            .post(format!("{base}/api/agent_create"))
+            .header(header::ORIGIN, &origin)
+            .header(header::COOKIE, &cookie)
+            .json(&json!({"projectDirectory":host_project,"profileAlias":"test"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forbidden_create.status(), 400);
+        let config = owner.manager.get(session_id).unwrap().config;
+        let forbidden_change = client.post(format!("{base}/api/agent_configure"))
+            .header(header::ORIGIN, &origin).header(header::COOKIE, &cookie)
+            .json(&json!({"id":session_id,"profileAlias":"test","config":config,"projectDirectory":host_project}))
+            .send().await.unwrap();
+        assert_eq!(forbidden_change.status(), 400);
+        assert!(owner
+            .manager
+            .get(session_id)
+            .unwrap()
+            .project_directory
+            .is_empty());
+        // Only the desktop can assign scope. The remote client may preserve it,
+        // including when changing a model, but cannot remove it.
+        let host_session = owner
+            .manager
+            .configure_selection(
+                session_id,
+                "test".into(),
+                config.clone(),
+                Some(host_project),
+                None,
+            )
+            .unwrap();
+        for (project, expected) in [
+            ("".to_string(), 400),
+            (host_session.project_directory.clone(), 200),
+        ] {
+            let response = client.post(format!("{base}/api/agent_configure"))
+                .header(header::ORIGIN, &origin).header(header::COOKIE, &cookie)
+                .json(&json!({"id":session_id,"profileAlias":"test","config":config,"projectDirectory":project}))
+                .send().await.unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        assert_eq!(
+            owner.manager.get(session_id).unwrap().project_directory,
+            host_session.project_directory
+        );
         // Reconnecting always requests a durable snapshot; no generated tokens
         // or tools are tied to an EventSource connection's lifetime.
         let response = client

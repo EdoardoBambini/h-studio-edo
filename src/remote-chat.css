@@ -19,7 +19,11 @@
 .remote-chat-device > div { display: grid; gap: 4px; font-size: 12px; }
 .remote-chat-device small { color: var(--muted); font-size: 10px; }
 
-.remote-chat-app { --window-gutter: 0px; --window-radius: 0px; --page-radius: 0px; position: fixed; inset: 0; height: var(--remote-chat-height, 100dvh); min-width: 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; }
+html.remote-chat-document, .remote-chat-document body, .remote-chat-document #root { width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
+.remote-chat-document body { position: fixed; inset: 0; }
+.remote-chat-app { --window-gutter: 0px; --window-radius: 0px; --page-radius: 0px; position: fixed; top: var(--remote-chat-top, 0px); left: var(--remote-chat-left, 0px); width: var(--remote-chat-width, 100%); height: var(--remote-chat-height, 100dvh); min-width: 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; }
+.agent-project-readonly { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; max-width: 180px; }
+.agent-project-readonly > svg { width: 14px; height: 14px; flex-shrink: 0; }
 .remote-chat-header { height: 54px; min-height: 54px; display: flex; align-items: center; gap: 12px; padding: 0 max(18px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); border-bottom: 1px solid var(--line); background: var(--sidebar); }
 .remote-chat-header > span { font-size: 12px; font-weight: 500; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .remote-chat-header > small { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; font-size: 10px; color: var(--muted); white-space: nowrap; }
@@ -53,7 +57,7 @@
   .remote-chat-main .agent-transcript-content { padding: 24px 18px 16px; }
   .remote-chat-main .agent-composer-wrap { padding: 8px 10px max(10px, env(safe-area-inset-bottom)); }
   .remote-chat-main .agent-composer { border-radius: 20px; padding: 10px 12px; }
-  .remote-chat-main .agent-composer textarea { font-size: 16px; min-height: 56px; }
+  .remote-chat-main .agent-composer textarea { font-size: 16px; min-height: 56px; max-height: min(180px, calc(var(--remote-chat-height, 100dvh) * .3)); }
   .remote-chat-main .agent-composer-model-row { gap: 5px; flex-wrap: wrap; }
   .remote-chat-main .agent-composer-model-row .button { font-size: 10px; padding-inline: 7px; }
   .remote-chat-main .agent-composer-controls { gap: 5px; }

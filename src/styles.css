@@ -2026,6 +2026,7 @@ select {
   outline-offset: 3px;
   border-radius: 5px;
 }
+.control-hint > :disabled { pointer-events: none; }
 .floating-tooltip {
   position: fixed;
   z-index: 1000;

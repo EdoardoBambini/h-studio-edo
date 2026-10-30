@@ -4,7 +4,7 @@ Keep Llama Deck open on the host computer. In **Agent**, choose **Chat remotely*
 
 Sharing is off by default. You can also toggle it in Settings. The switch applies immediately; it does not save or discard other pending settings. Chat has its own listener, normally port 8084. A port conflict leaves sharing in its previous state and explains which port is occupied. Some operating systems may ask whether to allow the app through their local-network firewall.
 
-The browser uses the host's conversations, internal/external model choices and agent engine. Models and tools execute on the host. A project path is a folder on that computer. The browser can start the provider for an internal model, or use an external model while the provider is stopped. Changing the selection does not load a model; sending a message does.
+The browser uses the host's conversations, internal/external model choices and agent engine. Models and tools execute on the host. The project assigned on the desktop is shown read-only. Projects cannot be added, changed or removed from a remote browser; the server rejects those operations as well. New remote conversations start without a project. The browser can start the provider for an internal model, or use an external model while the provider is stopped. Changing the selection does not load a model; sending a message does.
 
 ## Permissions and pairing
 
@@ -15,6 +15,8 @@ Codes last five minutes, work once and stop accepting guesses after ten failed a
 LAN chat uses HTTP. Pairing restricts access, but does not encrypt traffic on the network. Use a trusted private network. Do not forward this port on a router or place it behind an internet-facing reverse proxy. The listener rejects public peers, unrelated subnets, foreign origins and arbitrary DNS hostnames. It is separate from the HTTPS/model API connections in **Connect** and is never attached to their public gateway.
 
 Remote chat exposes a fixed set of chat operations. It cannot change app settings, install services, grant OS administration privileges, manage model downloads or stop the provider.
+
+On touch devices, tap context usage or a disabled control’s explanation to open its tooltip; tap again or elsewhere to close it. The chat tracks the visual viewport, including keyboard resizing and panning, while keeping document scrolling disabled.
 
 ## Disconnecting and closing the app
 

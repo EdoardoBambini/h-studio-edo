@@ -28,6 +28,7 @@ export function Tooltip({
   const floating = useRef<HTMLDivElement>(null);
   const delay = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [open, setOpen] = useState(false);
+  const pointer = useRef({type: "mouse", x: 0, y: 0});
   const position = useOverlayPosition(anchor, floating, open, side);
   const cancelDelay = () => {
     clearTimeout(delay.current);
@@ -46,6 +47,15 @@ export function Tooltip({
     setOpen(false);
   };
   useEffect(() => () => clearTimeout(delay.current), []);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!anchor.current?.contains(target) && !floating.current?.contains(target)) dismiss();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const dismiss = (event: KeyboardEvent) => {
@@ -76,11 +86,29 @@ export function Tooltip({
         tabIndex={focusable ? 0 : undefined}
         aria-description={focusable ? content : undefined}
         aria-describedby={focusable && open ? id : undefined}
-        onPointerEnter={show}
-        onPointerLeave={hide}
-        onPointerDownCapture={dismiss}
+        onPointerEnter={(event) => { if (event.pointerType === "mouse") show(); }}
+        onPointerLeave={(event) => { if (event.pointerType === "mouse") hide(); }}
+        onPointerDownCapture={(event) => {
+          pointer.current = {type: event.pointerType, x: event.clientX, y: event.clientY};
+          cancelDelay();
+          if (event.pointerType === "mouse") dismiss();
+        }}
+        onPointerUpCapture={(event) => {
+          if (!["touch", "pen"].includes(event.pointerType)) return;
+          const target = anchor.current;
+          const information = focusable || target?.querySelector(":disabled,[aria-disabled='true']") || !target?.querySelector("button,a,input,select,textarea,[role='button']");
+          if (!information || Math.hypot(event.clientX - pointer.current.x, event.clientY - pointer.current.y) > 8) return;
+          event.preventDefault();
+          cancelDelay();
+          setOpen(value => !value);
+        }}
         onPointerCancel={dismiss}
-        onClickCapture={dismiss}
+        onClickCapture={() => { if (pointer.current.type === "mouse") dismiss(); }}
+        onKeyDown={event => {
+          if (focusable && ["Enter", " "].includes(event.key)) {
+            event.preventDefault(); cancelDelay(); setOpen(value => !value);
+          }
+        }}
       >
         {described}
       </span>

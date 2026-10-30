@@ -2,6 +2,7 @@ import { supportedReasoningEffort } from "./lib/modelReasoning";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, listenAgentEvents } from "./lib/bridge";
 import { copyText } from "./lib/remoteChatTransport";
+import { Tooltip } from "./Tooltip";
 import type { Settings, ScannedModel } from "./lib/types";
 import type {
   AgentApproval,
@@ -80,13 +81,11 @@ export function Harness({
   onDiscover,
   onChatRemotely,
   remote = false,
-  hostName,
   externalModelsSnapshot,
 }: {
   onDiscover?: () => void;
   onChatRemotely?: () => void;
   remote?: boolean;
-  hostName?: string;
   externalModelsSnapshot?: AgentExternalModel[];
   sidebarOpen?: boolean;
   native: boolean;
@@ -445,8 +444,8 @@ export function Harness({
     return () => observer.disconnect();
   }, [session?.id]);
   useEffect(() => {
-    if (session?.id) messageInput.current?.focus();
-  }, [session?.id]);
+    if (session?.id && !remote) messageInput.current?.focus({preventScroll: true});
+  }, [session?.id, remote]);
   useEffect(() => {
     const input = messageInput.current;
     if (!input) return;
@@ -501,7 +500,7 @@ export function Harness({
     textRef.current = "";
     setSendError(null);
     setToolsOpen(false);
-    requestAnimationFrame(() => messageInput.current?.focus());
+    if (!remote) requestAnimationFrame(() => messageInput.current?.focus({preventScroll: true}));
   };
   const configure = (
     patch: Partial<AgentConfig>,
@@ -797,7 +796,7 @@ export function Harness({
                     <div className="agent-composer-wrap">
                       <div className="agent-composer">
                         <div className="agent-composer-model-row">
-                          <Button
+                          {!remote ? <Button
                             small
                             icon="folder"
                             title={session.projectDirectory || "Choose a project folder."}
@@ -811,7 +810,9 @@ export function Harness({
                             <span className="agent-project-label">
                               {session.projectDirectory ? sessionLabel(session) : "Add project"}
                             </span>
-                          </Button>
+                          </Button> : session.projectDirectory ? <Tooltip content={session.projectDirectory} focusable>
+                            <span className="agent-project-readonly"><Icon name="folder"/><span className="agent-project-label">{sessionLabel(session)}</span></span>
+                          </Tooltip> : null}
                           <Button
                             small
                             icon="settings"
@@ -1461,10 +1462,10 @@ export function Harness({
           </Field>
         </Modal>
       )}
-      {projectOpen && session && (
+      {!remote && projectOpen && session && (
         <Modal
           title={session.projectDirectory ? "Change project" : "Add a project"}
-          description={remote ? `Choose a folder on ${hostName || "the host computer"}.` : "Choose the working folder for this chat."}
+          description="Choose the working folder for this chat."
           onClose={() => {
             if (!busy) setProjectOpen(false);
           }}
@@ -1490,7 +1491,7 @@ export function Harness({
                 className="text-input"
                 value={project}
                 placeholder="No project selected"
-                readOnly={!remote}
+                readOnly
                 onChange={(event) => setProject(event.target.value)}
               />
               {!remote && <Button
