@@ -43,6 +43,7 @@ export interface LanAccessSettings {
 }
 export interface RemoteChatSettings {
   enabled: boolean;
+  tailscaleEnabled?: boolean;
   port: number;
 }
 export interface RemoteChatDevice {
@@ -53,6 +54,7 @@ export interface RemoteChatDevice {
 }
 export interface RemoteChatStatus {
   enabled: boolean;
+  tailscaleEnabled: boolean;
   running: boolean;
   port: number;
   urls: string[];
@@ -307,3 +309,7 @@ export interface AppSnapshot {
   library: ScannedModel[];
   logs: LogEntry[];
 }
+
+export interface NetworkApiKey { id: string; name: string; prefix: string; createdAt: string; rotatedAt: string | null }
+export interface IssuedApiKey { key: NetworkApiKey; secret: string }
+export interface ConnectionSetupStatus { sshListening: boolean; sshInstalled: boolean; platform: string; tailscaleInstalled: boolean; tailscaleState: string; tailscaleIp: string | null; tailscaleAuthUrl: string | null; tailscaleError: string | null }

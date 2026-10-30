@@ -69,6 +69,7 @@ pub struct RemoteHealthCheck {
 #[derive(Clone)]
 struct Gateway {
     backend: String,
+    data_dir: PathBuf,
     token: Arc<RwLock<String>>,
     client: reqwest::Client,
 }
@@ -111,7 +112,7 @@ fn remote_dir(data: &Path) -> PathBuf {
     data.join("remote-access")
 }
 
-fn secure_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn secure_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -145,7 +146,8 @@ fn secret(data: &Path, replace: bool) -> Result<String, String> {
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
     }
-    let path = directory.join("api-key");
+    crate::api_keys::list(data)?;
+    let path = directory.join("self-check-key");
     if path.exists() && !replace {
         let value = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         if value.len() != 67
@@ -549,10 +551,19 @@ async fn lan_proxy(
 async fn sync_lan(state: &CoreState) -> Result<(), String> {
     let settings = state.settings_snapshot()?;
     let endpoint = state.endpoint().ok();
-    let bind = if settings.lan_access.bind_address == "0.0.0.0" {
-        let addresses = tokio::task::spawn_blocking(network_addresses)
-            .await
-            .unwrap_or_default();
+    let addresses = tokio::task::spawn_blocking(network_addresses)
+        .await
+        .unwrap_or_default();
+    if settings.lan_access.enabled
+        && endpoint.is_some()
+        && !settings.lan_access.advertised_host.is_empty()
+        && !addresses.contains(&settings.lan_access.advertised_host)
+    {
+        return Err("The LAN address must belong to this computer".into());
+    }
+    let bind = if !settings.lan_access.advertised_host.is_empty() {
+        settings.lan_access.advertised_host.clone()
+    } else if settings.lan_access.bind_address == "0.0.0.0" {
         preferred_network_address(&addresses, route_address()).unwrap_or_default()
     } else {
         settings.lan_access.bind_address.clone()
@@ -598,6 +609,7 @@ async fn sync_lan(state: &CoreState) -> Result<(), String> {
         .map_err(|e| e.to_string())??;
     let token = Arc::new(RwLock::new(key));
     let app = Router::new().fallback(any(lan_proxy)).with_state(Gateway {
+        data_dir: state.data_dir.clone(),
         backend: endpoint.unwrap(),
         token: token.clone(),
         client: reqwest::Client::builder()
@@ -698,7 +710,16 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
             .bind_address
             .unwrap_or(settings.remote_access.bind_address),
         status.port.unwrap_or(settings.remote_access.port),
-        settings.remote_access.advertised_host,
+        if settings.remote_access.advertised_host.is_empty() {
+            status
+                .url
+                .as_ref()
+                .and_then(|url| url::Url::parse(url).ok())
+                .and_then(|url| url.host_str().map(String::from))
+                .unwrap_or_default()
+        } else {
+            settings.remote_access.advertised_host
+        },
     );
     if !running {
         result.error = Some(
@@ -817,7 +838,13 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
 }
 
 async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
-    let settings = state.settings_snapshot()?;
+    let mut settings = state.settings_snapshot()?;
+    if settings.remote_access.enabled
+        && settings.remote_access.advertised_host.is_empty()
+        && state.endpoint().is_ok()
+    {
+        settings.remote_access.advertised_host = crate::connection_setup::public_ip().await?;
+    }
     let endpoint = state.endpoint().ok();
     let addresses = tokio::task::spawn_blocking(network_addresses)
         .await
@@ -930,6 +957,7 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let token = Arc::new(RwLock::new(key));
     let data = Gateway {
+        data_dir: state.data_dir.clone(),
         backend: endpoint.unwrap(),
         token: token.clone(),
         client: reqwest::Client::builder()
@@ -1026,7 +1054,15 @@ async fn proxy(State(state): State<Gateway>, request: Request<Body>) -> Response
         .unwrap_or("");
     let supplied_hash = Sha256::digest(supplied.as_bytes());
     let expected_hash = Sha256::digest(state.token.read().await.as_bytes());
-    if !bool::from(supplied_hash.ct_eq(&expected_hash)) {
+    let supplied_owned = supplied.to_string();
+    let data = state.data_dir.clone();
+    let registered =
+        tokio::task::spawn_blocking(move || crate::api_keys::accepts(&data, &supplied_owned))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false);
+    if !bool::from(supplied_hash.ct_eq(&expected_hash)) && !registered {
         return response(
             StatusCode::UNAUTHORIZED,
             r#"{"error":{"message":"Valid Bearer API key required","type":"authentication_error"}}"#,
@@ -1185,6 +1221,54 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let url = format!("http://127.0.0.1:{port}");
         let key = reveal_key(&state).await.unwrap();
+        let issued = crate::api_keys::issue(&state.data_dir, "Harness".into(), None).unwrap();
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .bearer_auth(&issued.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let rotated = crate::api_keys::issue(
+            &state.data_dir,
+            "Harness".into(),
+            Some(issued.key.id.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .bearer_auth(&issued.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .bearer_auth(&rotated.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        crate::api_keys::revoke(&state.data_dir, &rotated.key.id).unwrap();
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .bearer_auth(&rotated.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
         assert_eq!(
             client
                 .get(format!("{url}/v1/models"))
@@ -1412,7 +1496,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
-                fs::metadata(remote_dir(&directory).join("api-key"))
+                fs::metadata(remote_dir(&directory).join("self-check-key"))
                     .unwrap()
                     .permissions()
                     .mode()
@@ -1675,6 +1759,7 @@ mod tests {
             tokio::spawn(async move { axum::serve(backend_listener, backend).await.unwrap() });
         let token = Arc::new(RwLock::new(key.clone()));
         let data = Gateway {
+            data_dir: directory.clone(),
             backend: format!("http://{backend_address}"),
             token: token.clone(),
             client: reqwest::Client::new(),

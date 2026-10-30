@@ -1548,14 +1548,6 @@ export default function App() {
               onSaveRemote={remoteAccess => saveConnections({ remoteAccess })}
               onSaveLocalPort={apiPort => saveConnections({ apiPort })}
               onSaveConnection={saveConnections}
-              onRevealKey={() => api.revealRemoteKey()}
-              onRotateKey={async () => {
-                const key = await api.rotateRemoteKey();
-                ++healthEpoch.current;
-                setAccessHealth({});
-                void refreshServices();
-                return key;
-              }}
               onCopy={(text) => void copy(text)}
               health={accessHealth.https}
               onCheckAccess={() => checkAccess("https")}

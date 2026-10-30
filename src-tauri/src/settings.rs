@@ -176,6 +176,7 @@ impl Default for LanAccessSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct RemoteChatSettings {
     pub enabled: bool,
+    pub tailscale_enabled: bool,
     pub port: u16,
 }
 impl Default for RemoteChatSettings {
@@ -183,6 +184,7 @@ impl Default for RemoteChatSettings {
         Self {
             enabled: false,
             port: 8084,
+            tailscale_enabled: false,
         }
     }
 }
@@ -487,7 +489,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
     let lan = &settings.lan_access;
     let chat = &settings.remote_chat;
     if chat.port < 1024
-        || (chat.enabled
+        || ((chat.enabled || chat.tailscale_enabled)
             && (chat.port == settings.api_port
                 || chat.port == remote.port
                 || chat.port == lan.port))

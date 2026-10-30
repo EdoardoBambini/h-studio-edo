@@ -263,7 +263,13 @@ impl NetworkPolicy {
             .values()
             .flat_map(|n| n.ip_networks())
             .filter_map(|n| match n.addr {
-                IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => Some((ip, n.prefix)),
+                IpAddr::V4(ip)
+                    if ip.is_private()
+                        || ip.is_link_local()
+                        || crate::connection_setup::is_tail_ip(&ip.to_string()) =>
+                {
+                    Some((ip, n.prefix))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -302,10 +308,34 @@ impl NetworkPolicy {
                 .parse::<Ipv4Addr>()
                 .is_ok_and(|ip| self.addresses.iter().any(|(local, _)| *local == ip))
     }
+    fn permits(
+        &self,
+        peer: IpAddr,
+        host: &str,
+        port: u16,
+        lan_enabled: bool,
+        tailscale_enabled: bool,
+    ) -> bool {
+        let overlay = crate::connection_setup::is_tail_ip(&peer.to_string())
+            && self
+                .addresses
+                .iter()
+                .any(|(ip, _)| crate::connection_setup::is_tail_ip(&ip.to_string()));
+        let tail_host = host
+            .split(':')
+            .next()
+            .is_some_and(crate::connection_setup::is_tail_ip);
+        ((lan_enabled && self.accepts_peer(peer))
+            || peer.is_loopback()
+            || (tailscale_enabled && overlay))
+            && self.accepts_host(host, port)
+            && (tailscale_enabled || !tail_host)
+    }
     fn urls(&self, port: u16) -> Vec<String> {
         let addresses = self
             .addresses
             .iter()
+            .filter(|(ip, _)| !crate::connection_setup::is_tail_ip(&ip.to_string()))
             .map(|(ip, _)| ip.to_string())
             .collect::<Vec<_>>();
         let preferred =
@@ -326,6 +356,8 @@ impl NetworkPolicy {
 }
 struct Running {
     port: u16,
+    lan_enabled: bool,
+    tailscale_enabled: bool,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
     network_task: JoinHandle<()>,
@@ -334,6 +366,7 @@ struct Running {
 #[serde(rename_all = "camelCase")]
 pub struct ChatRemoteStatus {
     enabled: bool,
+    tailscale_enabled: bool,
     running: bool,
     port: u16,
     urls: Vec<String>,
@@ -400,6 +433,7 @@ impl ChatRemote {
         let port = live.map(|r| r.port).unwrap_or(settings.remote_chat.port);
         Ok(ChatRemoteStatus {
             enabled: settings.remote_chat.enabled,
+            tailscale_enabled: settings.remote_chat.tailscale_enabled,
             running: live.is_some(),
             port,
             urls: if live.is_some() {
@@ -424,10 +458,13 @@ impl ChatRemote {
         let _operation = self.operation.lock().await;
         let config = self.core.settings_snapshot()?.remote_chat;
         let mut running = self.running.lock().await;
-        if config.enabled
-            && running
-                .as_ref()
-                .is_some_and(|r| r.port == config.port && !r.task.is_finished())
+        if (config.enabled || config.tailscale_enabled)
+            && running.as_ref().is_some_and(|r| {
+                r.port == config.port
+                    && r.lan_enabled == config.enabled
+                    && r.tailscale_enabled == config.tailscale_enabled
+                    && !r.task.is_finished()
+            })
         {
             return Ok(());
         }
@@ -436,13 +473,15 @@ impl ChatRemote {
         if let Ok(mut credentials) = self.credentials.lock() {
             credentials.pairing = None;
         }
-        if !config.enabled {
+        if !config.enabled && !config.tailscale_enabled {
             return Ok(());
         }
         if let Some(error) = &self.credential_error {
             return Err(error.clone());
         }
-        let result = self.start(config.port).await;
+        let result = self
+            .start(config.port, config.enabled, config.tailscale_enabled)
+            .await;
         match result {
             Ok(next) => {
                 *running = Some(next);
@@ -455,7 +494,12 @@ impl ChatRemote {
             }
         }
     }
-    async fn start(self: &Arc<Self>, port: u16) -> Result<Running, String> {
+    async fn start(
+        self: &Arc<Self>,
+        port: u16,
+        lan_enabled: bool,
+        tailscale_enabled: bool,
+    ) -> Result<Running, String> {
         let assets = assets_root(&self.core.resources)?;
         let policy = tokio::task::spawn_blocking(NetworkPolicy::discover)
             .await
@@ -521,6 +565,8 @@ impl ChatRemote {
         });
         Ok(Running {
             port,
+            lan_enabled,
+            tailscale_enabled,
             stop: Some(stop),
             task,
             network_task,
@@ -586,15 +632,38 @@ impl ChatRemote {
         self.core.adopt_settings(saved)?;
         Ok(())
     }
+    #[cfg(test)]
     async fn pairing(&self) -> Result<PairingLink, String> {
+        self.pairing_for(false).await
+    }
+    async fn pairing_for(&self, remote: bool) -> Result<PairingLink, String> {
         let status = self.status().await?;
         if !status.running {
             return Err("Enable remote chat before pairing a device".into());
         }
+        let remote_address = if remote {
+            if !status.tailscale_enabled {
+                return Err("Enable Tailscale chat first".into());
+            }
+            let (_, state, ip, _, _) = crate::connection_setup::tailscale_status().await;
+            if state != "Running" {
+                return Err("Connect Tailscale first".into());
+            }
+            Some(format!(
+                "http://{}:{}/chat/",
+                ip.ok_or("No Tailscale address available")?,
+                status.port
+            ))
+        } else {
+            None
+        };
         let code = pairing_code()?;
         let url = format!(
             "{}#pair={code}",
-            status.urls.first().ok_or("No chat address available")?
+            remote_address
+                .as_ref()
+                .or(status.urls.first())
+                .ok_or("No chat address available")?
         );
         let qr =
             qrcode::QrCode::new(url.as_bytes()).map_err(|_| "Cannot create the pairing QR code")?;
@@ -672,8 +741,39 @@ pub async fn set_chat_remote_enabled(
 #[tauri::command]
 pub async fn chat_remote_pairing(
     remote: TauriState<'_, Arc<ChatRemote>>,
+    transport: Option<String>,
 ) -> Result<PairingLink, String> {
-    remote.pairing().await
+    remote
+        .pairing_for(transport.as_deref() == Some("tailscale"))
+        .await
+}
+#[tauri::command]
+pub async fn set_chat_tailscale_enabled(
+    remote: TauriState<'_, Arc<ChatRemote>>,
+    enabled: bool,
+) -> Result<ChatRemoteStatus, String> {
+    let _save = remote.core.gui_save_gate.lock().await;
+    let mut next =
+        match crate::service::forward::<Value>(&remote.core.data_dir, "get_settings", json!({}))
+            .await
+        {
+            Some(result) => crate::service::settings_for_write(result?)?,
+            None => remote.core.settings_snapshot()?,
+        };
+    let previous = next.remote_chat.clone();
+    next.remote_chat.tailscale_enabled = enabled;
+    if enabled {
+        assets_root(&remote.core.resources)?;
+        next.validate()?;
+    }
+    remote.persist(next).await?;
+    if let Err(error) = remote.inner().reconcile().await {
+        let mut rollback = remote.core.settings_snapshot()?;
+        rollback.remote_chat = previous;
+        remote.persist(rollback).await?;
+        return Err(error);
+    }
+    remote.status().await
 }
 #[tauri::command]
 pub async fn chat_remote_revoke(
@@ -776,16 +876,28 @@ async fn guard(
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
+    let lan_enabled = server
+        .controller
+        .core
+        .settings_snapshot()
+        .map(|s| s.remote_chat.enabled)
+        .unwrap_or(false);
+    let tail_enabled = server
+        .controller
+        .core
+        .settings_snapshot()
+        .map(|s| s.remote_chat.tailscale_enabled)
+        .unwrap_or(false);
     let allowed = server
         .controller
         .network
         .lock()
-        .map(|p| p.accepts_peer(peer.ip()) && p.accepts_host(host, server.port))
+        .map(|p| p.permits(peer.ip(), host, server.port, lan_enabled, tail_enabled))
         .unwrap_or(false);
     if !allowed {
         return ApiError(
             StatusCode::FORBIDDEN,
-            "Remote chat is available only on this computer and its local network".into(),
+            "This connection is not allowed by chat sharing settings".into(),
         )
         .into_response();
     }
@@ -1245,6 +1357,61 @@ mod tests {
             assert!(!policy.accepts_host(host, 8084));
         }
     }
+    #[test]
+    fn tailnet_chat_requires_opt_in_assigned_host_and_an_allowed_peer() {
+        let policy = NetworkPolicy {
+            addresses: vec![
+                (Ipv4Addr::new(192, 168, 1, 42), 24),
+                (Ipv4Addr::new(100, 80, 0, 1), 32),
+            ],
+        };
+        assert!(!policy.permits(
+            "100.90.0.2".parse().unwrap(),
+            "100.80.0.1:8084",
+            8084,
+            true,
+            false
+        ));
+        assert!(policy.permits(
+            "100.90.0.2".parse().unwrap(),
+            "100.80.0.1:8084",
+            8084,
+            false,
+            true
+        ));
+        assert!(!policy.permits(
+            "192.168.1.20".parse().unwrap(),
+            "192.168.1.42:8084",
+            8084,
+            false,
+            true
+        ));
+        assert!(!policy.permits(
+            "8.8.8.8".parse().unwrap(),
+            "100.80.0.1:8084",
+            8084,
+            true,
+            true
+        ));
+        assert!(!policy.permits(
+            "100.90.0.2".parse().unwrap(),
+            "100.90.0.99:8084",
+            8084,
+            true,
+            true
+        ));
+        assert!(!policy.permits(
+            "100.90.0.2".parse().unwrap(),
+            "100.80.0.1:8085",
+            8084,
+            true,
+            true
+        ));
+        assert!(policy
+            .urls(8084)
+            .iter()
+            .all(|url| !url.contains("100.80.0.1")));
+    }
     /// Exercise the actual network stack and middleware, not only auth helpers.
     #[tokio::test]
     async fn sharing_is_independent_of_provider_and_busy_port_does_not_enable_it() {
@@ -1338,11 +1505,13 @@ mod tests {
                 .status(),
             200
         );
-        assert!(tokio::time::timeout(Duration::from_secs(7), events.chunk())
-            .await
-            .unwrap()
-            .unwrap()
-            .is_none());
+        // The transport can still deliver a chunk buffered before shutdown.
+        // Require the old stream to close, including after a quick restart.
+        tokio::time::timeout(Duration::from_secs(7), async {
+            while events.chunk().await.unwrap().is_some() {}
+        })
+        .await
+        .unwrap();
         owner.enable(false).await.unwrap();
         tokio::task::yield_now().await;
         assert!(tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))

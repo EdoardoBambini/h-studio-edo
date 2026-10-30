@@ -4,20 +4,19 @@ The simplest connection depends on where the client runs:
 
 - On the same computer, use Llama Deck's loopback URL. No network setup is needed.
 - On a trusted LAN, choose **LAN** for HTTP with an API key and no certificate setup.
-- Outside the LAN, use that HTTPS endpoint through a **private VPN**. This avoids publishing the runner or opening a router port.
+- For browser chat outside the LAN, use **Chat remotely → Remote · Tailscale**. Inference harness public access remains a separate setup.
 - An existing **SSH connection** can carry encrypted forwarding to a client-side loopback URL instead.
 
-For a trusted LAN, Connect offers separate HTTP sharing on a private IPv4 interface (default port 8083). It requires the installation API key, accepts private source addresses, and exposes inference routes only. HTTP does not encrypt prompts or credentials. Keep this port out of router forwarding. VPN and internet use HTTPS; certificate trust instructions apply to those routes. The private engine remains bound to loopback.
+For a trusted LAN, Connect offers separate HTTP sharing on a private IPv4 interface (default port 8083). It requires a named API key, accepts private source addresses, and exposes inference routes only. HTTP does not encrypt prompts or credentials. Keep this port out of router forwarding. Public inference uses HTTPS; certificate trust instructions apply to that route. The private engine remains bound to loopback.
 
 ## Set up HTTPS
 
-1. Open **Connect → VPN** or **Connect → Internet**. Enter the runner’s VPN address or enter and save the public IP or domain in the Public internet route.
-2. Turn on **Allow HTTPS connections** and start the runner. VPN and internet share this listener, its certificate and key. Its default port is `8443`.
-3. Follow the shared HTTPS setup: verify the listener, then configure client certificate trust. The running certificate must cover the selected address.
-4. Export the **public CA certificate** and use **Copy API key** directly in Connect. Transfer them privately to the intended client. The public CA establishes trust; the API key is a secret. Never transfer server or CA private keys.
-5. On the client, complete the certificate instructions shown in Connect, then copy the client-specific fields or generated configuration. Select an exposed API profile and send a short message.
+1. Open **Connect → Public internet** and turn on **Allow HTTPS connections**. The public address may be left empty to follow the detected WAN IPv4, or set to an explicit public IP/domain. The port defaults to `8443`.
+2. Start the provider, and verify the HTTPS listener. Router forwarding and client reachability still need to be arranged separately.
+3. Export the public CA when using the managed certificate. Never transfer a server or CA private key.
+4. Create a named key under **API keys**, copy it once into the harness, and complete the harness instructions. Rotate a key to obtain a new secret, or delete it to revoke it. Existing installation keys migrate as **Existing harnesses**.
 
-**Advanced connection options** in Connect contain DNS/public hostname, HTTPS bind address and port, custom PEM paths, the LAN HTTP port, and the local API port. Ordinary LAN setup does not require editing them. The local API port can change only while the runner is stopped. Settings does not duplicate these controls. Cancelling the advanced dialog with edits offers save, discard or return to editing.
+**Connection settings**, in the Connect panel heading, contains the local API port and HTTPS listen interface on one row, with custom TLS certificate paths below. LAN and HTTPS address cards contain their own ports. Disabled LAN/HTTPS sharing hides its setup and harness instructions. The local API port changes only while the provider is stopped.
 
 Changing the managed certificate's host/address set issues a new server certificate under the same CA, so clients keep the same trusted CA. A new interface discovered after the listener starts requires restarting the runner to capture its certificate coverage. Managed server certificates last a year and renew at gateway startup when fewer than 30 days remain; restart a continuously running listener periodically. The managed CA lasts ten years. Custom certificate renewal belongs to the user. Replacing custom files at the same paths requires a runner restart. Status reports the identity and bind address currently being served, not replacements pending on disk.
 
@@ -36,15 +35,13 @@ A custom publicly trusted certificate generally requires no additional import. B
 
 ## Outside the LAN
 
-The recommended route is a private VPN on both computers. [Tailscale's install guide](https://tailscale.com/kb/1017/install) provides a guided option. [WireGuard](https://www.wireguard.com/quickstart/) and [Headscale](https://headscale.net/stable/) support user-managed infrastructure. The app does not require or install a paid relay, configure a VPN, or alter the router. Review the chosen VPN's account and access policies separately.
-
-Choose **Private VPN** and enter the runner's VPN name/address; detected supported VPN addresses are prefilled when available. For a VPN DNS name, add it under **Advanced connection options → DNS or public address** so the certificate covers it. Permit the HTTPS port in the host firewall. Keep HTTPS and API-key authentication enabled over the VPN. Encryption in a VPN does not make a remote HTTP URL an accepted Llama Deck endpoint.
+The dedicated private-VPN route has been removed from Connect. Chat remotely has a separate Tailscale setup for browser chat; see [CHAT_REMOTE.md](CHAT_REMOTE.md). It does not expose inference APIs through Tailscale automatically.
 
 Direct internet HTTPS is an advanced alternative. It needs a reachable public address or DDNS hostname, TCP forwarding of the chosen HTTPS port to the runner, and a matching host-firewall rule. Do not forward the private engine port (`8082` by default), expose administrative endpoints, or use a DMZ. With upstream NAT or carrier-grade NAT, configuring your own router alone may not create inbound reachability; use a VPN instead. Router menus vary by firmware, so use the router vendor's current port-forwarding documentation.
 
 ## SSH alternative
 
-Choose **SSH tunnel** in Connect. The runner's detected LAN IP and signed-in desktop username are filled in when available. Edit them if SSH uses a different account/address. Copy the complete command, for example:
+Choose **SSH tunnel** in Connect. The first step checks and can enable the OS SSH server. Empty address and username fields then use the detected LAN IP and signed-in desktop username. Edit them if SSH uses a different account/address. Copy the complete command, for example:
 
 ```sh
 ssh -N -L 127.0.0.1:18082:127.0.0.1:8082 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- 'alice@server.local'

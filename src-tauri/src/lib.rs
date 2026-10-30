@@ -1,7 +1,9 @@
 mod agent;
 mod agent_commands;
 mod agent_providers;
+mod api_keys;
 mod chat_remote;
+mod connection_setup;
 mod downloads;
 mod gguf;
 mod gpu_memory;
@@ -1163,18 +1165,46 @@ async fn inspect_repository_file(
     downloads::inspect_repository_file(&state.client, &repo, &file, &revision).await
 }
 #[tauri::command]
-async fn reveal_remote_key(state: State<'_, CoreState>) -> Result<String, String> {
-    if let Some(result) = service::forward(&state.data_dir, "reveal_remote_key", json!({})).await {
+async fn list_api_keys(state: State<'_, CoreState>) -> Result<Vec<api_keys::ApiKey>, String> {
+    if let Some(result) = service::forward(&state.data_dir, "list_api_keys", json!({})).await {
         return result;
     }
-    remote::reveal_key(&state).await
+    let data = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || api_keys::list(&data))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn rotate_remote_key(state: State<'_, CoreState>) -> Result<String, String> {
-    if let Some(result) = service::forward(&state.data_dir, "rotate_remote_key", json!({})).await {
+async fn issue_api_key(
+    state: State<'_, CoreState>,
+    name: String,
+    id: Option<String>,
+) -> Result<api_keys::IssuedKey, String> {
+    if let Some(result) = service::forward(
+        &state.data_dir,
+        "issue_api_key",
+        json!({"name":name,"id":id}),
+    )
+    .await
+    {
         return result;
     }
-    remote::rotate_key(&state).await
+    let data = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || api_keys::issue(&data, name, id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn revoke_api_key(state: State<'_, CoreState>, id: String) -> Result<(), String> {
+    if let Some(result) =
+        service::forward(&state.data_dir, "revoke_api_key", json!({"id":id})).await
+    {
+        return result;
+    }
+    let data = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || api_keys::revoke(&data, &id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn system_service_status(
@@ -1634,8 +1664,15 @@ pub fn run() {
             get_lan_access,
             check_remote_access,
             inspect_repository_file,
-            reveal_remote_key,
-            rotate_remote_key,
+            list_api_keys,
+            issue_api_key,
+            revoke_api_key,
+            connection_setup::public_ip,
+            connection_setup::connection_setup_status,
+            connection_setup::enable_ssh_server,
+            connection_setup::tailscale_connect,
+            connection_setup::install_tailscale,
+            connection_setup::open_tailscale_download,
             system_service_status,
             uninstall_runner_service,
             install_system_service,
@@ -1659,6 +1696,7 @@ pub fn run() {
             chat_remote::chat_remote_status,
             chat_remote::set_chat_remote_enabled,
             chat_remote::chat_remote_pairing,
+            chat_remote::set_chat_tailscale_enabled,
             chat_remote::chat_remote_revoke,
             agent_commands::choose_agent_directory,
             agent_commands::export_remote_ca

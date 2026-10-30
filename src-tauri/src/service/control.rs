@@ -223,8 +223,23 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             )
             .await
         }
-        "reveal_remote_key" => crate::remote::reveal_key(&state).await.map(Value::String),
-        "rotate_remote_key" => crate::remote::rotate_key(&state).await.map(Value::String),
+        "list_api_keys" => {
+            serde_json::to_value(crate::api_keys::list(&state.data_dir)?).map_err(|e| e.to_string())
+        }
+        "issue_api_key" => serde_json::to_value(crate::api_keys::issue(
+            &state.data_dir,
+            string_param(&request.params, "name")?.to_string(),
+            request
+                .params
+                .get("id")
+                .and_then(Value::as_str)
+                .map(String::from),
+        )?)
+        .map_err(|e| e.to_string()),
+        "revoke_api_key" => {
+            crate::api_keys::revoke(&state.data_dir, string_param(&request.params, "id")?)?;
+            Ok(Value::Null)
+        }
         "search_models" => {
             crate::downloads::search(
                 &state.client,

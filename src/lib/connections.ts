@@ -1,7 +1,7 @@
 import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
 import { resolveModelContext } from "./modelContext";
 export type ConnectionMode = "local" | "ssh" | "direct" | "lan";
-export type NetworkRoute = "lan" | "vpn" | "public";
+export type NetworkRoute = "lan" | "public";
 /** Interface addresses are candidates, not a promise of reachability from a client. */
 export function isVpnAddress(address: string): boolean {
   const parts = address.split(".").map(Number);

@@ -1,10 +1,18 @@
 # Chat from another device
 
-Keep Llama Deck open on the host computer. In **Agent**, choose **Chat remotely**, enable sharing and create a pairing code. Scan the QR code on your phone, or open the displayed network address in a browser and enter the code. Both devices must be on the same local network. No model API configuration or SSH tunnel is needed.
+Keep Llama Deck open on the host computer. In **Agent**, choose **Chat remotely**, enable sharing and create a pairing code. Scan the QR code on your phone, or open the displayed network address in a browser and enter the code. Choose **LAN** for devices on the same network, or **Remote · Tailscale** for devices elsewhere. No model API configuration or SSH tunnel is needed.
 
-Sharing is off by default. You can also toggle it in Settings. The switch applies immediately; it does not save or discard other pending settings. Chat has its own listener, normally port 8084. A port conflict leaves sharing in its previous state and explains which port is occupied. Some operating systems may ask whether to allow the app through their local-network firewall.
+LAN and Tailscale sharing are independently off by default. You can also toggle it in Settings. The switch applies immediately; it does not save or discard other pending settings. Chat has its own listener, normally port 8084. A port conflict leaves sharing in its previous state and explains which port is occupied. Some operating systems may ask whether to allow the app through their local-network firewall.
 
 The browser uses the host's conversations, internal/external model choices and agent engine. Models and tools execute on the host. The project assigned on the desktop is shown read-only. Projects cannot be added, changed or removed from a remote browser; the server rejects those operations as well. New remote conversations start without a project. The browser can start the provider for an internal model, or use an external model while the provider is stopped. Changing the selection does not load a model; sending a message does.
+
+## Remote with Tailscale
+
+The Remote tab checks the installed Tailscale client, backend state and assigned IPv4 address. Install Tailscale on this computer and the other device, sign in to the same tailnet, and connect. The app can install signed Tailscale packages from its official repository on Ubuntu/Debian/Fedora or the Arch package manager, and use the official WinGet package on Windows. System installation requests administrator permission. On macOS the button opens the official installer; approve its network extension and sign in. If WinGet is unavailable, Windows opens the official download page as well. The app polls setup state and opens the login URL when the CLI provides it. Linux setup can request elevation for the fixed `tailscale up` operation when required; it does not grant ongoing administrative rights to Llama Deck.
+
+Enable remote chat, then create a pairing link. Its QR/address uses the host's Tailscale IPv4 and chat port. The phone must have Tailscale connected before opening the link. HTTP runs inside Tailscale's encrypted private network; there is no public listener, domain, certificate import or router forwarding. Public peers remain rejected, and tailnet peers are accepted only while Tailscale chat is enabled and the host has an assigned overlay address. Pairing and device revocation are unchanged. Disabling either route restarts the chat listener to disconnect existing streams; the other enabled route remains available.
+
+The app does not enable Tailscale SSH, advertise subnet routes, choose an exit node, reset existing Tailscale preferences or alter tailnet access policies. A policy or host firewall can still block the connection. See [Tailscale installation](https://tailscale.com/docs/install) and [the up command](https://tailscale.com/docs/reference/tailscale-cli/up).
 
 ## Permissions and pairing
 
@@ -20,7 +28,7 @@ On touch devices, tap context usage or a disabled control’s explanation to ope
 
 ## Disconnecting and closing the app
 
-Closing a browser does not cancel work. Reconnect to recover the saved conversation and live updates, including pending approvals. Turning sharing off disconnects browser access and invalidates unused pairing links; paired-device registrations remain available when you turn it back on.
+Closing a browser does not cancel work. Reconnect to recover the saved conversation and live updates, including pending approvals. Changing a sharing route disconnects current streams and invalidates unused pairing links; paired-device registrations remain available when you turn it back on.
 
 The desktop app owns sharing. It continues while the app is kept in the system tray, and stops when you quit the app. **Provider before login** does not start remote chat. Browser access therefore does not expose desktop tools from a service account or require a separate background chat service.
 

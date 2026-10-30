@@ -346,9 +346,7 @@
 
 .connection-security-heading { margin: 22px 0 12px; font-size: 12px; }
 .connection-client-setup {
-  border-top: 1px solid var(--line);
-  margin-top: 22px;
-  padding-top: 6px;
+  margin-top: 20px;
 }
 .connection-client-heading {
   margin: 26px 0 14px;
@@ -380,3 +378,83 @@
 .connection-key { flex-basis: 100%; order: 2; }
 .connection-troubleshooting .disclosure-content { padding-top: 16px; }
 .connection-key-options > .disclosure-trigger { min-height: 30px; padding: 5px 8px; gap: 6px; font-size: 11px; }
+
+.connection-address-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px;
+  gap: 14px;
+}
+.connection-address-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.connection-keys {
+  display: grid;
+  gap: 14px;
+  margin: 20px 0;
+}
+.connection-keys h3,
+.connection-certificate-fields h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+}
+.connection-key-create,
+.connection-key-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.connection-key-create input,
+.connection-key-row > div {
+  flex: 1;
+  min-width: 0;
+}
+.connection-key-row {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.connection-key-row > div {
+  display: grid;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+.connection-key-row strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.connection-key-row small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.connection-issued-secret {
+  display: grid;
+  gap: 16px;
+  justify-items: start;
+}
+.connection-issued-secret code {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.connection-certificate-fields {
+  display: grid;
+  gap: 14px;
+}
+.ssh-readiness {
+  margin-bottom: 12px;
+}
+@media (max-width: 600px) {
+  .connection-address-fields {
+    grid-template-columns: minmax(0, 1fr) 90px;
+  }
+  .connection-key-create {
+    flex-wrap: wrap;
+  }
+  .connection-key-create input {
+    flex-basis: 100%;
+  }
+}
+.connection-address-fields > .form-field { margin:0; min-width:0; }
+.connection-address-footer { margin-top:0; }

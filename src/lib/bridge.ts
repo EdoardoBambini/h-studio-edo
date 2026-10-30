@@ -16,6 +16,7 @@ import type {
   SystemServiceStatus,
   RemoteChatStatus,
   RemoteChatPairing,
+  NetworkApiKey, IssuedApiKey, ConnectionSetupStatus,
 } from "./types";
 export const isNative = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -42,7 +43,17 @@ export async function listenAgentEvents(handler: (event: AgentEvent) => void): P
 export const api = {
   chatRemoteStatus: () => call<RemoteChatStatus>("chat_remote_status"),
   setChatRemoteEnabled: (enabled: boolean) => call<RemoteChatStatus>("set_chat_remote_enabled", {enabled}),
-  chatRemotePairing: () => call<RemoteChatPairing>("chat_remote_pairing"),
+  chatRemotePairing: (transport: "lan" | "tailscale" = "lan") => call<RemoteChatPairing>("chat_remote_pairing", {transport}),
+  setChatTailscaleEnabled: (enabled: boolean) => call<RemoteChatStatus>("set_chat_tailscale_enabled", {enabled}),
+  connectionSetupStatus: () => call<ConnectionSetupStatus>("connection_setup_status"),
+  enableSshServer: () => call<ConnectionSetupStatus>("enable_ssh_server"),
+  tailscaleConnect: () => call<ConnectionSetupStatus>("tailscale_connect"),
+  installTailscale: () => call<ConnectionSetupStatus>("install_tailscale"),
+  openTailscaleDownload: () => call<void>("open_tailscale_download"),
+  publicIp: () => call<string>("public_ip"),
+  listApiKeys: () => call<NetworkApiKey[]>("list_api_keys"),
+  issueApiKey: (name: string, id: string | null = null) => call<IssuedApiKey>("issue_api_key", {name,id}),
+  revokeApiKey: (id: string) => call<void>("revoke_api_key", {id}),
   chatRemoteRevoke: (deviceId: string) => call<RemoteChatStatus>("chat_remote_revoke", {deviceId}),
   dismissRunnerError: (expected: string) => call<void>("dismiss_runner_error", {expected}),
   setPowerAccess: (enabled: boolean) => call<void>("set_power_access", {enabled}),
@@ -101,8 +112,6 @@ export const api = {
   getLanAccess: () => call<LanAccessStatus>("get_lan_access"),
   checkRemoteAccess: (transport: "https" | "lan") =>
     call<RemoteHealthCheck>("check_remote_access", { transport }),
-  revealRemoteKey: () => call<string>("reveal_remote_key"),
-  rotateRemoteKey: () => call<string>("rotate_remote_key"),
   getSystemServiceStatus: () =>
     call<SystemServiceStatus>("system_service_status"),
   uninstallRunnerService: () =>
