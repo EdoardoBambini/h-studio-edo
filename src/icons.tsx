@@ -245,6 +245,7 @@ export function Icon({
 }) {
   return (
     <svg
+      data-icon={name}
       className={className}
       style={style}
       width="18"

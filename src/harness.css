@@ -1070,7 +1070,8 @@
   font-weight: 400;
   color: var(--muted);
 }
-.agent-work-detail > .disclosure-trigger > .disclosure-label { overflow: hidden; }
+.agent-work-detail > .disclosure-trigger .disclosure-label { overflow: hidden; }
+.agent-work-detail > .disclosure-trigger > .disclosure-shine { flex: 1; min-width: 0; }
 .agent-work-detail .disclosure-label > svg { opacity: .75; }
 .agent-tool-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-tool-target { color: inherit; }
@@ -1112,3 +1113,30 @@
 .agent-turn-final.has-work { border-top: 0; }
 .agent-turn-work > .disclosure-region > .disclosure-clip > .disclosure-content { padding: 12px 0 0; }
 .agent-turn-final.has-work { padding-top: 14px; }
+
+.agent-page svg[data-icon="stop"],
+.agent-page svg[data-icon="play"] {
+  fill: currentColor;
+  stroke: none;
+}
+.agent-session-item, .agent-message.user, .agent-turn-work, .agent-work-detail {
+  animation: content-item-in 180ms var(--ease-out);
+}
+.agent-sessions {
+  --sidebar-hide-delay: 0s;
+  visibility: visible;
+  transition: width 220ms var(--ease-out), flex-basis 220ms var(--ease-out), padding 220ms var(--ease-out), opacity 160ms ease, border-width 220ms var(--ease-out), visibility 0s var(--sidebar-hide-delay);
+}
+.agent-sessions.is-collapsed {
+  --sidebar-hide-delay: 220ms;
+  width: 0;
+  flex-basis: 0;
+  padding-left: 0;
+  padding-right: 0;
+  border-right-width: 0;
+  opacity: 0;
+  visibility: hidden;
+  overflow: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) { .agent-sessions { transition: none; } }

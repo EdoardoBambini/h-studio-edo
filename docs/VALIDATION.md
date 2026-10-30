@@ -907,3 +907,35 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
 - Production build and 130 frontend tests pass. A pre-existing memory-settings
   test was updated to assert the RAM/VRAM controls rather than wording that
   the user had explicitly requested removing.
+
+## Work indicators and motion review, 30 October 2026
+
+- The stopped runner retains its hover/focus styling without rolling an identical
+  Start runner label. Different status/action labels keep the existing roll.
+  Chat stop/play SVGs use solid current-color fills; navigation icons retain
+  their stroke treatment.
+- Reasoning and tool events identify the current work row. Only that row shines;
+  pending siblings and completed tools do not. Approval pauses shine; resuming
+  work clears the stale Waiting for approval label. Concise native approval
+  descriptions include external-file wording for writes/edits. Permission
+  requirements and tool execution remain unchanged.
+- New motion inventory: notifications, important notices and approvals fade in
+  and out (180 ms) with 5 px vertical travel (220 ms) and measured-height changes
+  (240 ms). The toast origin follows the important-notice layer. Chat sidebar
+  width/padding changes take 220 ms and opacity 160 ms. Page changes fade 180 ms.
+  New user messages, work headings/rows, chat-list entries, Discover results,
+  downloads, activity, slots, empty states, profile-catalog rows and file options
+  fade with 4 px travel over 180 ms. Model/profile table rows, inline form notices
+  and connection-health results fade over 180 ms. Mini progress/utilization bars
+  interpolate width over 240 ms; status badge colors/borders over 180 ms.
+- Production build, 132 frontend tests and native macOS tests (169 pass / 8
+  ignored) pass; all-target Clippy passes. Existing transcript tests were kept
+  and extended for current-row shine and approval/completion pausing. Native
+  approval tests require explanatory text and external-file wording.
+- Chromium and WebKit at 980/1440 px verify stopped/running hover behavior, solid
+  stop fill, reasoning-to-response-to-tool shine, approval waiting/resuming,
+  notification enter/exit, measured important-notice offset and dismissal,
+  sidebar collapse/restore, reduced motion, no overflow or browser errors.
+  WebKit screenshot inspected. Existing chat/external-provider and streamed-text
+  regressions pass, including draft/session actions and append-only fades.
+- No release, service/configuration changes or model operations are performed.

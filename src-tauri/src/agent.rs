@@ -1591,15 +1591,21 @@ impl AgentManager {
                         .unwrap_or_else(|| "configured endpoint".into())
                 )
             };
-            format!("This sends the shown query to {provider}. The provider sees the query and your public IP, not the full conversation. Review the query for private information before allowing.")
+            format!(
+                "Send this query to {provider}. Your query and public IP address will be shared."
+            )
         } else if tool == "shell" {
             let reason = arguments["sandboxUnavailable"]
                 .as_str()
                 .map(|reason| format!(" {reason}"))
                 .unwrap_or_default();
-            format!("This command runs outside the project sandbox with your OS account's filesystem and network access.{reason} Review the command and working directory before allowing.")
+            format!("Run this command with your account's file and network access.{reason}")
         } else if tool == "fetch_url" {
-            "This requests the shown URL from an external website. Review it for private information before allowing.".into()
+            "Request this page from the website.".into()
+        } else if tool == "write_file" {
+            "Write to this external file.".into()
+        } else if tool == "edit_file" {
+            "Edit this external file.".into()
         } else {
             String::new()
         };
@@ -4248,6 +4254,10 @@ mod tests {
             });
             let approval = await_test_approval(&manager, &session.id).await;
             assert_eq!(approval.tool_name, tool);
+            assert!(!approval.explanation.is_empty());
+            if tool == "write_file" {
+                assert!(approval.explanation.contains("external file"));
+            }
             assert!(!outside.0.join("new.txt").exists());
             if tool == "write_file" {
                 assert_eq!(

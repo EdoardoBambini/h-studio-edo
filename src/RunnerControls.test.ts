@@ -54,6 +54,8 @@ describe("runner header", () => {
     expect(controls("running", true)).toContain("Runner online");
     expect(controls("running", true)).toContain("is-online");
     expect(controls("stopped")).not.toContain("is-online");
+    expect(controls("stopped")).not.toContain("has-action-roll");
+    expect(controls("running", true)).toContain("has-action-roll");
   });
 
   it("reports model lifecycle without disabling stop or treating sleeping as loaded", () => {

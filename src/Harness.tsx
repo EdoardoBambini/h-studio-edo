@@ -8,6 +8,7 @@ import type {
   AgentConfig,
   AgentEstimate,
   AgentEvent,
+  ActiveWork,
   AgentSession,
   AgentSkill,
 } from "./lib/agent";
@@ -37,6 +38,7 @@ import { ContextUsage } from "./ContextUsage";
 import { Disclosure } from "./Disclosure";
 import { ChatTranscript } from "./ChatTranscript";
 import { AgentModelDialog } from "./AgentModelDialog";
+import { Presence } from "./Presence";
 import { RunnerControls } from "./RunnerControls";
 import { ChatSessionMenu } from "./ChatSessionMenu";
 import type { AgentExternalModel, AgentExternalModelInput } from "./lib/agent";
@@ -124,6 +126,7 @@ export function Harness({
   const draftSession = useRef<string | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
+  const [activeWork, setActiveWork] = useState<ActiveWork | null>(null);
   const [workingLabel, setWorkingLabel] = useState("Working");
   const [toolsOpen, setToolsOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
@@ -237,6 +240,8 @@ export function Harness({
     setText(selected ? drafts.current.get(selected) || "" : "");
     ++refreshEpoch.current;
     setSession(null);
+    setActiveWork(null);
+    setWorkingLabel("Working");
     setApproval(null);
     setEstimate(null);
     setSkills([]);
@@ -290,6 +295,7 @@ export function Harness({
             streamTimer = undefined;
             void refreshSession(event.sessionId, false).catch(report);
           }, 120);
+        setActiveWork({kind: event.kind === "reasoning" ? "reasoning" : event.kind === "tool_delta" ? "tool" : "response"});
         setWorkingLabel(
           event.kind === "reasoning"
             ? "Thinking"
@@ -316,11 +322,18 @@ export function Harness({
         ) {
           clearTimeout(streamTimer);
           streamTimer = undefined;
-          if (event.kind === "tool_start")
+          if (event.kind === "tool_start") {
             setWorkingLabel(toolEventLabel(event.text));
+            let callId: string | undefined;
+            try { const value = JSON.parse(event.text || "{}"); if (typeof value.id === "string") callId = value.id; } catch { /* Older event payload. */ }
+            setActiveWork({kind: "tool", callId});
+          }
+          if (event.kind === "tool_result" || event.kind === "usage") setActiveWork({kind: "idle"});
           const finished =
             event.kind === "status" &&
             ["finished", "cancelled"].includes(event.text || "");
+          if (finished) setActiveWork(null);
+          if (event.kind === "status" && event.text === "running") setWorkingLabel("Working");
           queueRefresh(
             event.sessionId,
             finished || ["compaction", "usage", "tool_result"].includes(event.kind)
@@ -523,9 +536,10 @@ export function Harness({
     <div className="agent-page">
       {
         <div className={`agent-workspace ${sidebarOpen ? "with-sidebar" : ""}`}>
-          {sidebarOpen && (
             <aside
-              className="agent-sessions"
+              className={`agent-sessions${sidebarOpen ? "" : " is-collapsed"}`}
+              aria-hidden={!sidebarOpen}
+              inert={!sidebarOpen}
               id="agent-session-sidebar"
               aria-label="Chats"
             >
@@ -593,7 +607,6 @@ export function Harness({
                 </p>
               )}
             </aside>
-          )}
           <section className="agent-main" aria-label="Agent conversation">
             {!session ? (
               selected ? (
@@ -642,8 +655,10 @@ export function Harness({
                         <ChatTranscript
                           session={session}
                           workingLabel={workingLabel}
+                          activeWork={activeWork}
                           onCopy={copyMessage}
                         >
+                          <Presence show={!!approval}>
                           {approval && (
                             <section
                               className="agent-approval"
@@ -669,6 +684,7 @@ export function Harness({
                                         false
                                       );
                                       setApproval(null);
+                                      setWorkingLabel("Working");
                                       await refreshSession(session.id, false);
                                     })
                                   }
@@ -686,6 +702,7 @@ export function Harness({
                                         true
                                       );
                                       setApproval(null);
+                                      setWorkingLabel("Working");
                                       await refreshSession(session.id, false);
                                     })
                                   }
@@ -695,6 +712,7 @@ export function Harness({
                               </div>
                             </section>
                           )}
+                          </Presence>
                         </ChatTranscript>
                       </div>
                     </div>

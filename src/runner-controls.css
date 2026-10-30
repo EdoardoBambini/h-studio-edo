@@ -66,12 +66,12 @@
   opacity: 0;
   transform: translateY(4px);
 }
-.runner-status-button:not(:disabled):is(:hover, :focus-visible)
+.runner-status-button.has-action-roll:not(:disabled):is(:hover, :focus-visible)
   .runner-tag-state {
   opacity: 0;
   transform: translateY(-4px);
 }
-.runner-status-button:not(:disabled):is(:hover, :focus-visible)
+.runner-status-button.has-action-roll:not(:disabled):is(:hover, :focus-visible)
   .runner-tag-action {
   opacity: 1;
   transform: translateY(0);

@@ -269,8 +269,9 @@ memory uses one physical pool without a second VRAM total.
 
 Streaming Markdown fades only newly appended text; settled text remains unchanged.
 Reasoning disclosures show a one-line content preview when collapsed and Reasoning
-when expanded. The active work heading and its chevron share a moving shine; both
-animations respect reduced motion. Empty tooltip content produces no tooltip or
+when expanded. The active turn heading and currently streaming reasoning or
+executing tool heading share a moving shine with their chevrons. Completed and
+approval-waiting rows do not shine. Animations respect reduced motion. Empty tooltip content produces no tooltip or
 focus wrapper; disabled controls use a single explanation.
 
 Power draw remains visible when unavailable. On macOS, the eye control opens an
@@ -289,3 +290,10 @@ inside their dialogs.
 Internal controls use the default arrow cursor in enabled and disabled states.
 Enabled text-entry fields and editable text areas use the text cursor. Native
 window resize edges retain their directional resize cursors.
+
+A shared Presence component retains toast, important-notice and approval content
+for its exit transition; keyed updates do not replay entry. Height transitions
+move neighboring content. Important-notice height updates the toast CSS origin
+directly, avoiding whole-app React renders on every animation frame. Collapsed
+chat sidebars stay mounted but inert/hidden and keep their scroll position.
+The runner's hover roll applies only when the status and action labels differ.

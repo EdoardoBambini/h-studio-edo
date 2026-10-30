@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ChatTranscript } from "./ChatTranscript";
-import type { AgentSession } from "./lib/agent";
+import type { ActiveWork, AgentSession } from "./lib/agent";
 const session = (status: string): AgentSession =>
   ({
     id: "chat",
@@ -126,5 +126,37 @@ describe("compact work transcript", () => {
       })
     );
     expect(undated).not.toContain("agent-message-time");
+  });
+});
+
+function renderWork(status: string, work: ActiveWork, complete = false) {
+  const session = {
+    id: "chat", status,
+    messages: [
+      {id: "user", role: "user", content: "Work"},
+      {id: "assistant", role: "assistant", content: "", reasoning: "Inspect the file", toolCalls: [
+        {id: "first", name: "write_file", arguments: '{"path":"first.txt"}'},
+        {id: "second", name: "shell", arguments: '{"command":"test"}'},
+      ]},
+      ...(complete ? [{id: "result", role: "tool", toolCallId: "first", content: "Done"}] : []),
+    ],
+  } as AgentSession;
+  return renderToStaticMarkup(createElement(ChatTranscript, {session, workingLabel: "Working", activeWork: work, onCopy: () => {}}));
+}
+const shines = (html: string) => html.match(/class="disclosure-shine"/g)?.length || 0;
+
+describe("active work shine", () => {
+  it("highlights the running tool alone rather than every pending call", () => {
+    const html = renderWork("running", {kind: "tool", callId: "first"});
+    expect(shines(html)).toBe(2); // turn heading and the executing tool
+    const first = html.indexOf("Writing");
+    expect(html.slice(0, first).lastIndexOf('class="disclosure-shine"')).toBeGreaterThan(html.indexOf("Inspect the file"));
+    expect(shines(renderWork("running", {kind: "tool", callId: "first"}, true))).toBe(1);
+  });
+  it("moves from reasoning to response and pauses during approvals or completion", () => {
+    expect(shines(renderWork("running", {kind: "reasoning"}))).toBe(2);
+    expect(shines(renderWork("running", {kind: "response"}))).toBe(1);
+    expect(shines(renderWork("approval", {kind: "tool", callId: "first"}))).toBe(0);
+    expect(shines(renderWork("idle", {kind: "reasoning"}))).toBe(0);
   });
 });

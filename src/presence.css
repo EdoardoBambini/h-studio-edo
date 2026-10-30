@@ -1,0 +1,16 @@
+.motion-presence {
+  min-width: 0;
+  opacity: 0;
+  transform: translateY(-5px);
+  pointer-events: none;
+  transition: height 240ms var(--ease-out), opacity 180ms ease, transform 220ms var(--ease-out);
+}
+.motion-presence[data-visible="true"] {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.motion-presence-content { display: flow-root; min-width: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .motion-presence { transition: none; transform: none; }
+}

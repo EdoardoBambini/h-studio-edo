@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AgentMessage, AgentSession, AgentToolCall } from "./lib/agent";
+import type { AgentMessage, AgentSession, AgentToolCall, ActiveWork } from "./lib/agent";
 import { agentIsWorking, humanTool } from "./lib/agent";
 import {
   finalTurnMessage,
@@ -15,11 +15,13 @@ import { Button } from "./ui";
 export function ChatTranscript({
   session,
   workingLabel,
+  activeWork,
   onCopy,
   children,
 }: {
   session: AgentSession;
   workingLabel: string;
+  activeWork?: ActiveWork | null;
   onCopy: (text: string) => void;
   children?: ReactNode;
 }) {
@@ -40,6 +42,7 @@ export function ChatTranscript({
             turn={turn}
             status={status}
             workingLabel={workingLabel}
+            activeWork={latest ? activeWork : null}
             onCopy={onCopy}
             baseline={baseline.current.messages}
           >
@@ -54,6 +57,7 @@ function Turn({
   turn,
   status,
   workingLabel,
+  activeWork,
   onCopy,
   children,
   baseline,
@@ -61,6 +65,7 @@ function Turn({
   turn: ChatTurn;
   status: string;
   workingLabel: string;
+  activeWork?: ActiveWork | null;
   onCopy: (text: string) => void;
   children?: ReactNode;
   baseline: ReadonlyMap<string, {content: boolean; reasoning: boolean}>;
@@ -110,6 +115,11 @@ function Turn({
       (message) => message.toolCalls?.map((call) => call.id) || []
     )
   );
+  const pendingCalls = turn.messages.flatMap(message => message.toolCalls || []).filter(call => !results.has(call.id));
+  const workingCallId = status === "running" && (!activeWork || activeWork.kind === "tool")
+    ? activeWork?.callId || (workingLabel === "Preparing a tool call" ? pendingCalls.at(-1)?.id : pendingCalls[0]?.id)
+    : undefined;
+  const reasoningWorking = status === "running" && (activeWork?.kind === "reasoning" || (!activeWork && !pendingCalls.length && !!liveMessage?.reasoning && !liveMessage.content));
   return (
     <div className="agent-turn">
       {turn.user && <Message message={turn.user} onCopy={onCopy} />}
@@ -158,6 +168,7 @@ function Turn({
                   {message.reasoning && (
                     <Disclosure
                       className="agent-reasoning agent-work-detail"
+                      shimmer={reasoningWorking && message === liveMessage}
                       summary={
                         <span className="agent-reasoning-summary">
                           <span className="agent-reasoning-preview">{reasoningSummary(message.reasoning)}</span>
@@ -179,6 +190,7 @@ function Turn({
                       call={call}
                       result={results.get(call.id)}
                       active={active}
+                      working={call.id === workingCallId}
                     />
                   ))}
                 </div>
@@ -206,10 +218,12 @@ function ToolStep({
   call,
   result,
   active,
+  working,
 }: {
   call: AgentToolCall;
   result?: AgentMessage;
   active: boolean;
+  working: boolean;
 }) {
   let args: Record<string, unknown> = {};
   try {
@@ -267,6 +281,7 @@ function ToolStep({
   return (
     <Disclosure
       className={`agent-work-detail agent-tool-step${error ? " is-error" : ""}`}
+      shimmer={!result && working}
       summary={
         <>
           <Icon name={icons[call.name] || "bolt"} />
@@ -281,7 +296,7 @@ function ToolStep({
               </span>
             )}
           </span>
-          {!result && active && <i className="agent-pulse" />}
+          {!result && working && <i className="agent-pulse" />}
         </>
       }
     >

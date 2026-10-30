@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, DEFAULT_SETTINGS, isNative } from "./lib/bridge";
 import type {
   AppSnapshot,
@@ -45,6 +45,7 @@ import {
 } from "./lib/runnerControls";
 import { serviceRemovalAllowsDesktopRunner } from "./lib/serviceRemoval";
 import { memoryPresentation } from "./lib/memory";
+import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 import "./styles.css";
 import "./runner-controls.css";
@@ -82,7 +83,6 @@ export default function App() {
   const platform = desktopPlatform(typeof navigator === "undefined" ? "" : navigator.userAgent);
   const contentRef = useRef<HTMLDivElement>(null);
   const criticalNoticesRef = useRef<HTMLDivElement>(null);
-  const [toastTop, setToastTop] = useState<number | null>(null);
   const [powerModal, setPowerModal] = useState(false);
   const [powerBusy, setPowerBusy] = useState(false);
   const [powerError, setPowerError] = useState<string | null>(null);
@@ -372,17 +372,21 @@ export default function App() {
   const runner = snapshot?.runner;
   const memorySafetyReason = runner?.safetyStopped ? runner.error || null : null;
   const importantRunnerError = runner?.error || null;
-  const hasImportantNotice = !!(importantRunnerError || error || desktopNeedsRestart);
   useLayoutEffect(() => {
     const element = criticalNoticesRef.current;
-    if (!hasImportantNotice || !element) { setToastTop(null); return; }
-    const measure = () => setToastTop(element.getBoundingClientRect().bottom + 12);
+    if (!element) return;
+    const root = element.closest<HTMLElement>(".app");
+    const measure = () => {
+      const bounds = element.getBoundingClientRect();
+      if (bounds.height > 0) root?.style.setProperty("--toast-top", `${bounds.bottom + 2}px`);
+      else root?.style.removeProperty("--toast-top");
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     window.addEventListener("resize", measure);
-    return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
-  }, [hasImportantNotice]);
+    return () => { observer.disconnect(); window.removeEventListener("resize", measure); root?.style.removeProperty("--toast-top"); };
+  }, []);
   useEffect(() => {
     const stopped = !!runner?.safetyStopped;
     if (stopped && !safetyStopNotified.current && memorySafetyReason)
@@ -752,7 +756,7 @@ export default function App() {
     (m.name + " " + m.path).toLowerCase().includes(filter.toLowerCase()),
   );
   return (
-    <div className="app" data-platform={platform} style={toastTop != null ? {"--toast-top": `${toastTop}px`} as CSSProperties : undefined}>
+    <div className="app" data-platform={platform}>
       <DesktopSurface native={native} platform={platform} />
       <aside className="app-rail" aria-label="Application navigation">
         <div className="rail-drag-region" data-tauri-drag-region />
@@ -807,10 +811,10 @@ export default function App() {
           />
           <div className="window-controls-slot" data-tauri-drag-region><WindowControls native={native} platform={platform} onError={text => notify(text, true)} /></div>
         </header>
-        {hasImportantNotice && <div ref={criticalNoticesRef} className="critical-notices" aria-label="Important notices">
-          {desktopNeedsRestart && <div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart Llama Deck.</div></div>}
-          {error && <div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>{error}</div><button className="icon-button" aria-label="Dismiss connection error" onClick={() => setError(null)}><Icon name="close" /></button></div>}
-          {importantRunnerError && <div className="notice warning critical-notice" role="alert">
+        <div ref={criticalNoticesRef} className="critical-notices" aria-label="Important notices">
+          <Presence show={desktopNeedsRestart} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart Llama Deck.</div></div></Presence>
+          <Presence show={!!error} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>{error}</div><button className="icon-button" aria-label="Dismiss connection error" onClick={() => setError(null)}><Icon name="close" /></button></div></Presence>
+          <Presence show={!!importantRunnerError} gap={10}><div className="notice warning critical-notice" role="alert">
             <Icon name={runner?.safetyStopped ? "shield" : "alert"} />
             <div className="memory-safety-content">
               <span>{importantRunnerError}</span>
@@ -818,14 +822,15 @@ export default function App() {
             </div>
             <button className="icon-button" aria-label="Dismiss runner error" disabled={!!busy.dismissRunnerError} aria-busy={!!busy.dismissRunnerError}
               onClick={() => void action("dismissRunnerError", async () => {
+                if (!importantRunnerError) return;
                 await api.dismissRunnerError(importantRunnerError);
                 setSnapshot(current => current && current.runner.error === importantRunnerError
                   ? {...current, runner: {...current.runner, error: null, state: current.runner.state === "error" ? "stopped" : current.runner.state}}
                   : current);
               })}><Icon name="close" /></button>
-          </div>}
-        </div>}
-        <div ref={contentRef} className={`content ${page === "agent" ? "content-agent" : ""}`}>
+          </div></Presence>
+        </div>
+        <div key={page} ref={contentRef} className={`content ${page === "agent" ? "content-agent" : ""}`}>
           {!native && (
             <Notice>
               Browser preview. Runtime controls, local files and telemetry
@@ -1960,7 +1965,7 @@ export default function App() {
         </div>
       </main>
       <div className="toast-stack" aria-live="polite">
-        {toasts.map((t) => (
+        <PresenceList items={toasts} gap={9}>{(t) => (
           <div key={t.id} className={`toast ${t.error ? "error" : ""}`}>
             <Icon name={t.error ? "alert" : "check"} />
             <span>{t.text}</span>
@@ -1971,7 +1976,7 @@ export default function App() {
               <Icon name="close" style={{ width: 12, height: 12 }} />
             </button>
           </div>
-        ))}
+        )}</PresenceList>
       </div>
       {confirmServiceRemoval && (
         <div className={`service-removal-modal ${serviceRemoving ? "is-busy" : ""}`}>

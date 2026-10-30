@@ -78,10 +78,11 @@ export function RunnerControls({
     : running
     ? "Stop runner"
     : "Start runner";
+  const canRoll = status !== (changing ? status : action);
   const control = (
     <button
       type="button"
-      className={`runner-status-button ${
+      className={`runner-status-button ${canRoll ? "has-action-roll" : ""} ${
         runnerReady && !changing ? "is-online" : ""
       } ${changing || modelTransition ? "is-transitioning" : ""} ${
         state === "error" ? "is-error" : ""

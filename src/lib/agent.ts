@@ -18,6 +18,7 @@ export interface AgentToolCall {
   name: string;
   arguments: string;
 }
+export type ActiveWork = { kind: "reasoning" | "response" | "tool" | "idle"; callId?: string };
 export interface AgentMessage {
   createdAtMs?: number;
   turnStartedAtMs?: number;
