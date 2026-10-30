@@ -115,6 +115,8 @@ pub struct AgentMessage {
     pub turn_duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_error: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,6 +139,7 @@ impl AgentMessage {
             turn_started_at_ms: None,
             turn_duration_ms: None,
             turn_status: None,
+            turn_error: None,
             reasoning: String::new(),
             tool_name: None,
             tool_call_id: None,
@@ -217,12 +220,38 @@ pub struct AgentSession {
     pub updated_at: String,
     pub usage: AgentUsage,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_error: Option<String>,
     #[serde(default)]
     pub context_start: usize,
     #[serde(default)]
     pub context_summary: String,
     #[serde(default)]
     pub project_revision: u64,
+}
+impl AgentSession {
+    /// An unsaved composer: no session file, model load or execution.
+    pub fn draft() -> Self {
+        let now = chrono::Utc::now().to_rfc3339();
+        Self {
+            id: String::new(),
+            title: "New session".into(),
+            project_directory: String::new(),
+            profile_alias: String::new(),
+            external_model_id: None,
+            config: AgentConfig::default(),
+            messages: vec![],
+            status: "idle".into(),
+            created_at: now.clone(),
+            updated_at: now,
+            usage: AgentUsage::default(),
+            last_error: None,
+            send_error: None,
+            context_start: 0,
+            context_summary: String::new(),
+            project_revision: 0,
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -392,6 +421,17 @@ impl AgentManager {
                     user.turn_status = Some("interrupted".into());
                 }
                 session.last_error = Some("The app closed during this turn. Send a message to continue; no commands are replayed automatically.".into());
+                if let Some(user) = session.messages.iter_mut().rev().find(|m| m.role == "user") {
+                    user.turn_error = session.last_error.clone();
+                }
+            }
+            // Retain older session-level failures on their turn before a retry clears last_error.
+            if matches!(session.status.as_str(), "error" | "interrupted") {
+                if let Some(user) = session.messages.iter_mut().rev().find(|m| m.role == "user") {
+                    if user.turn_error.is_none() {
+                        user.turn_error = session.last_error.clone();
+                    }
+                }
             }
             // A crash can leave a tool call without its matching result. Do not
             // replay the operation: explicitly mark its outcome as unknown.
@@ -443,24 +483,11 @@ impl AgentManager {
             self.providers.get(id)?;
         }
         let project = canonical_project(&project_directory)?;
-        let now = chrono::Utc::now().to_rfc3339();
-        let session = AgentSession {
-            id: Uuid::new_v4().to_string(),
-            title: "New session".into(),
-            project_directory: project,
-            profile_alias,
-            external_model_id,
-            config: AgentConfig::default(),
-            messages: vec![],
-            status: "idle".into(),
-            created_at: now.clone(),
-            updated_at: now,
-            usage: AgentUsage::default(),
-            last_error: None,
-            context_start: 0,
-            context_summary: String::new(),
-            project_revision: 0,
-        };
+        let mut session = AgentSession::draft();
+        session.id = Uuid::new_v4().to_string();
+        session.project_directory = project;
+        session.profile_alias = profile_alias;
+        session.external_model_id = external_model_id;
         let mut all = self
             .sessions
             .lock()
@@ -822,6 +849,15 @@ impl AgentManager {
         tx.send(allow)
             .map_err(|_| "This approval has expired".into())
     }
+    /// A rejected send stays visible without injecting an unsent message into history.
+    pub fn record_send_error(&self, id: &str, error: String) -> Result<(), String> {
+        let runs = self.active.lock().map_err(|_| "Agent state unavailable")?;
+        if runs.contains_key(id) {
+            return Ok(());
+        }
+        self.update(id, |session| session.send_error = Some(error))
+            .map(|_| ())
+    }
     pub fn send(
         self: &Arc<Self>,
         app: AppHandle,
@@ -866,6 +902,7 @@ impl AgentManager {
             s.messages.push(AgentMessage::start_turn(text));
             s.status = "running".into();
             s.last_error = None;
+            s.send_error = None;
         })?;
         runs.insert(
             id.clone(),
@@ -888,6 +925,7 @@ impl AgentManager {
                 s.last_error = error.clone();
                 if let Some(user) = s.messages.iter_mut().rev().find(|m| m.role == "user") {
                     user.finish_turn(started.elapsed(), &s.status);
+                    user.turn_error = error.clone().filter(|_| !cancelled);
                 }
             });
             if let Ok(mut runs) = this.active.lock() {
@@ -3197,6 +3235,67 @@ mod tests {
         }
     }
     #[test]
+    fn composer_drafts_use_native_defaults_without_creating_a_saved_chat() {
+        let temp = Temp::new();
+        let manager = AgentManager::new(&temp.0).unwrap();
+        let draft = AgentSession::draft();
+        assert!(draft.id.is_empty() && draft.messages.is_empty());
+        assert_eq!(draft.config.system_prompt, CORE_PROMPT);
+        assert!(manager.list().unwrap().is_empty());
+        assert!(std::fs::read_dir(&manager.directory)
+            .unwrap()
+            .next()
+            .is_none());
+        let saved = manager.create(String::new(), "test".into()).unwrap();
+        assert!(Uuid::parse_str(&saved.id).is_ok());
+        assert_eq!(manager.list().unwrap().len(), 1);
+    }
+    #[test]
+    fn turn_errors_survive_retry_reload_and_stay_out_of_model_input() {
+        let temp = Temp::new();
+        let manager = AgentManager::new(&temp.0).unwrap();
+        let chat = manager.create(String::new(), "test".into()).unwrap();
+        manager
+            .update(&chat.id, |s| {
+                let mut user = AgentMessage::start_turn("Run the check".into());
+                user.finish_turn(Duration::from_secs(2), "error");
+                s.messages.push(user);
+                s.status = "error".into();
+                s.last_error = Some("Provider disconnected".into());
+            })
+            .unwrap();
+        let manager = AgentManager::new(&temp.0).unwrap();
+        let restored = manager.get(&chat.id).unwrap();
+        assert_eq!(
+            restored.messages[0].turn_error.as_deref(),
+            Some("Provider disconnected")
+        );
+        assert_eq!(
+            restored.messages[0].wire(),
+            json!({"role":"user","content":"Run the check"})
+        );
+        manager
+            .update(&chat.id, |s| {
+                s.last_error = None;
+                s.status = "idle".into();
+                s.messages
+                    .push(AgentMessage::start_turn("Try again".into()));
+            })
+            .unwrap();
+        let restored = AgentManager::new(&temp.0).unwrap().get(&chat.id).unwrap();
+        assert_eq!(
+            restored.messages[0].turn_error.as_deref(),
+            Some("Provider disconnected")
+        );
+        assert!(restored.messages[1].turn_error.is_none());
+        manager
+            .record_send_error(&chat.id, "Model is unavailable".into())
+            .unwrap();
+        let restored = AgentManager::new(&temp.0).unwrap().get(&chat.id).unwrap();
+        assert_eq!(restored.send_error.as_deref(), Some("Model is unavailable"));
+        assert_eq!(restored.messages.len(), 2);
+    }
+    #[test]
     fn external_selection_and_chat_names_persist_without_credentials_and_delete_has_no_recovery_copy(
     ) {
         let temp = Temp::new();
@@ -4533,6 +4632,7 @@ mod tests {
         let last = restored.messages.last().unwrap();
         assert_eq!(last.turn_status.as_deref(), Some("interrupted"));
         assert_eq!(last.turn_duration_ms, None);
+        assert!(last.turn_error.as_ref().unwrap().contains("app closed"));
     }
 
     #[test]

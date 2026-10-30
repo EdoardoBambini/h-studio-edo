@@ -34,6 +34,10 @@ pub async fn agent_session(
     task(&manager, move |manager| manager.get(&id)).await
 }
 #[tauri::command]
+pub fn agent_draft() -> AgentSession {
+    AgentSession::draft()
+}
+#[tauri::command]
 pub async fn agent_create(
     manager: State<'_, Arc<AgentManager>>,
     project_directory: String,
@@ -175,6 +179,26 @@ fn validate_reasoning(
 
 #[tauri::command]
 pub async fn agent_send(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    manager: State<'_, Arc<AgentManager>>,
+    id: String,
+    text: String,
+) -> Result<String, String> {
+    let recorder = manager.inner().clone();
+    let failed_id = id.clone();
+    let result = send_request(app, state, manager, id, text).await;
+    if let Err(error) = &result {
+        let error = error.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            recorder.record_send_error(&failed_id, error)
+        })
+        .await;
+    }
+    result
+}
+
+async fn send_request(
     app: tauri::AppHandle,
     state: State<'_, CoreState>,
     manager: State<'_, Arc<AgentManager>>,

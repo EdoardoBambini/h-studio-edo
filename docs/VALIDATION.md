@@ -954,3 +954,28 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   keyframe checks, history, same-page selection, settings discard navigation,
   fixed save-bar/dialog positioning, final scrollbar alignment, reduced motion,
   no horizontal overflow and no browser errors. No release or system changes.
+
+## Empty-chat composer and visible failures, 30 October 2026
+
+- The composer is available with no selected/saved chat. New chat opens an
+  unsaved draft; model/reasoning, project, permission mode and tools/instructions
+  stay configurable before sending. Native defaults come from `agent_draft`.
+  The first send creates and selects exactly one sidebar entry. Failures retain
+  text and retries reuse that entry. Switching to New chat preserves the older
+  chat's unsent text; pending drafts survive in-app page navigation.
+- Run errors/interruption reasons render in the conversation outside collapsible
+  work, with the app's existing fade/slide entry treatment. Per-turn reasons are
+  saved and survive follow-ups/reopening. Older session errors migrate onto the
+  relevant turn. Rejected sends are persisted separately without inserting an
+  unsent user message, cleared on accepted send, and never overwrite an active
+  run's outcome. UI-only metadata is omitted from model requests.
+- Production build, 135 frontend tests, 171 native tests (8 ignored) pass.
+  Native checks cover unsaved defaults, persisted/migrated turn/send failures,
+  interrupted turns and metadata exclusion from inference input. Transcript
+  tests cover visible latest/historical failures, empty failed sends and normal
+  cancellation. Chromium/WebKit at 980/1440 px pass the no-chat composer,
+  draft configuration, in-app navigation, first send, failed-send persistence,
+  retry without duplicate creation, retained text and follow-up error history.
+  Existing chat/provider checks pass, including external-only first send with
+  no local profiles and the local runner stopped. WebKit screenshot inspected.
+- No release, Linux installation/service, model or tunnel changes.

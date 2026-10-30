@@ -24,6 +24,7 @@ export interface AgentMessage {
   turnStartedAtMs?: number;
   turnDurationMs?: number;
   turnStatus?: string;
+  turnError?: string;
   id: string;
   role: string;
   content: string;
@@ -59,6 +60,7 @@ export interface AgentSession {
   updatedAt: string;
   usage: AgentUsage;
   lastError: string | null;
+  sendError?: string | null;
   contextStart: number;
   contextSummary: string;
 }

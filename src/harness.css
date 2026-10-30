@@ -1140,3 +1140,16 @@
   pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) { .agent-sessions { transition: none; } }
+
+.agent-turn-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 14px 0 4px;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
+  animation: content-item-in 180ms var(--ease-out);
+}
+.agent-turn-error > svg { flex: 0 0 16px; width: 16px; height: 16px; margin-top: 2px; }
+.agent-turn-error > div { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

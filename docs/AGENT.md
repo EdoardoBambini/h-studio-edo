@@ -301,3 +301,18 @@ Page changes fade and travel 8 px along the rail order over 220 ms. Direction is
 set only when navigation commits, including history and settings save/discard.
 Relative positioning keeps fixed controls viewport-anchored; captured scrollbar
 geometry follows the moving page. Reduced motion disables the page transition.
+
+The Agent composer also renders without a saved chat. Native `agent_draft`
+provides canonical defaults without persisting a session or loading a model.
+Model, project, permissions and instructions can be configured on that draft;
+the first send creates/selects the saved chat and applies its configuration.
+New chat opens a draft, rather than adding an empty sidebar entry. Draft text
+and configuration survive page changes within the app, and send retries reuse
+the created chat while retaining unsent text on failure.
+
+Turn failures remain visible after the work flow, outside its disclosure.
+`turnError` persists with each user turn, including interrupted turns and older
+session-level errors migrated on load. Rejected sends persist separately as
+`sendError`, without adding an unsent message to model history or changing an
+active turn. An accepted send clears that error. These UI metadata fields stay
+out of inference requests; cancellation is not shown as an error. Toasts remain.

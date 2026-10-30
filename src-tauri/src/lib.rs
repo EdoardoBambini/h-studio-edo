@@ -1548,6 +1548,7 @@ pub fn run() {
             agent_commands::get_connection_identity,
             agent_commands::agent_sessions,
             agent_commands::agent_session,
+            agent_commands::agent_draft,
             agent_commands::agent_create,
             agent_commands::agent_configure,
             agent_commands::agent_delete,

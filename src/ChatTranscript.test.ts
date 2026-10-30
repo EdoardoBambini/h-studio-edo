@@ -160,3 +160,34 @@ describe("active work shine", () => {
     expect(shines(renderWork("idle", {kind: "reasoning"}))).toBe(0);
   });
 });
+
+
+describe("chat failures in the transcript", () => {
+  const render = (chat: AgentSession, failure?: string) => renderToStaticMarkup(
+    createElement(ChatTranscript, {session: chat, failure, workingLabel: "Working", onCopy: () => {}}));
+  it("keeps the latest failure visible outside collapsible work, including old sessions", () => {
+    const chat = session("error"); chat.lastError = "Provider disconnected";
+    const html = render(chat);
+    expect(html).toContain('class="agent-turn-error" role="alert"');
+    expect(html).toContain("Provider disconnected");
+    expect(html.indexOf("Provider disconnected")).toBeGreaterThan(html.indexOf("Final answer"));
+  });
+  it("retains a previous turn's error after a successful follow-up", () => {
+    const chat = session("idle");
+    chat.messages[0].turnStatus = "error";
+    chat.messages[0].turnError = "Earlier provider failure";
+    chat.messages.push({id:"next", role:"user", content:"Try again"}, {id:"done", role:"assistant", content:"Success"});
+    const html = render(chat);
+    expect(html).toContain("Earlier provider failure");
+    expect(html.indexOf("Earlier provider failure")).toBeLessThan(html.indexOf("Try again"));
+    expect(html).toContain("Success");
+  });
+  it("shows send failures with no messages and does not treat cancellation as an error", () => {
+    const empty = session("idle"); empty.messages = [];
+    expect(render(empty, "Unable to send")).toContain("Unable to send");
+    empty.sendError = "Saved send failure";
+    expect(render(empty)).toContain("Saved send failure");
+    const cancelled = session("cancelled"); cancelled.lastError = "Cancelled";
+    expect(render(cancelled)).not.toContain('class="agent-turn-error"');
+  });
+});

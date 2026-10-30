@@ -16,16 +16,20 @@ export function ChatTranscript({
   session,
   workingLabel,
   activeWork,
+  failure,
   onCopy,
   children,
 }: {
   session: AgentSession;
   workingLabel: string;
   activeWork?: ActiveWork | null;
+  failure?: string | null;
   onCopy: (text: string) => void;
   children?: ReactNode;
 }) {
   const turns = groupChatTurns(session.messages);
+  const currentFailure = ["error", "interrupted"].includes(session.status) ? session.lastError : null;
+  const sendFailure = failure || session.sendError;
   const baseline = useRef({id: session.id, messages: new Map(session.messages.map(message => [message.id, {content: !!message.content, reasoning: !!message.reasoning}]))});
   if (baseline.current.id !== session.id)
     baseline.current = {id: session.id, messages: new Map(session.messages.map(message => [message.id, {content: !!message.content, reasoning: !!message.reasoning}]))};
@@ -43,6 +47,7 @@ export function ChatTranscript({
             status={status}
             workingLabel={workingLabel}
             activeWork={latest ? activeWork : null}
+            failure={(latest ? currentFailure : null) || turn.user?.turnError}
             onCopy={onCopy}
             baseline={baseline.current.messages}
           >
@@ -50,6 +55,8 @@ export function ChatTranscript({
           </Turn>
         );
       })}
+      {!turns.length && currentFailure && <TurnError text={currentFailure} />}
+      {sendFailure && <TurnError text={sendFailure} />}
     </>
   );
 }
@@ -58,6 +65,7 @@ function Turn({
   status,
   workingLabel,
   activeWork,
+  failure,
   onCopy,
   children,
   baseline,
@@ -66,6 +74,7 @@ function Turn({
   status: string;
   workingLabel: string;
   activeWork?: ActiveWork | null;
+  failure?: string | null;
   onCopy: (text: string) => void;
   children?: ReactNode;
   baseline: ReadonlyMap<string, {content: boolean; reasoning: boolean}>;
@@ -211,8 +220,15 @@ function Turn({
           <Message message={final} onCopy={onCopy} />
         </div>
       )}
+      {failure && <TurnError text={failure} />}
     </div>
   );
+}
+function TurnError({text}: {text: string}) {
+  return <div className="agent-turn-error" role="alert">
+    <Icon name="alert" />
+    <div>{text}</div>
+  </div>;
 }
 function ToolStep({
   call,

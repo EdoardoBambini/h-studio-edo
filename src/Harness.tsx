@@ -49,6 +49,9 @@ const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 // Keep unsent session drafts when moving to another page in the desktop app.
 const SESSION_DRAFTS = new Map<string, string>();
+const NEW_CHAT_KEY = "__new_chat__";
+let pendingChatDraft: AgentSession | null = null;
+let preferDraft = false;
 const FEATURES = [
   {
     key: "skills",
@@ -113,7 +116,17 @@ export function Harness({
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
-  const [session, setSession] = useState<AgentSession | null>(null);
+  const [savedSession, setSession] = useState<AgentSession | null>(null);
+  const [pendingChat, setPendingChat] = useState<AgentSession | null>(pendingChatDraft);
+  useEffect(() => { pendingChatDraft = pendingChat; }, [pendingChat]);
+  const draftTemplate = useRef<AgentSession | null>(null);
+  const draftMode = useRef(preferDraft);
+  const session = selected ? savedSession : pendingChat && {
+    ...pendingChat,
+    profileAlias: pendingChat.profileAlias || profiles[0]?.apiAlias || "",
+    externalModelId: pendingChat.externalModelId || (!profiles.length ? externalModels[0]?.id || null : null),
+  };
+  const [sendError, setSendError] = useState<string | null>(null);
   const [estimate, setEstimate] = useState<AgentEstimate | null>(null);
   const [skills, setSkills] = useState<AgentSkill[]>([]);
   const [approval, setApproval] = useState<AgentApproval | null>(null);
@@ -184,7 +197,7 @@ export function Harness({
     setSessions(list);
     setLoaded(true);
     setSelected((current) =>
-      current && list.some((item) => item.id === current)
+      draftMode.current ? null : current && list.some((item) => item.id === current)
         ? current
         : list[0]?.id || null
     );
@@ -231,15 +244,20 @@ export function Harness({
     if (native) {
       void refreshList().catch(report);
       void refreshModels().catch(report);
+      void api.agentDraft().then(draft => {
+        draftTemplate.current = draft;
+        setPendingChat(current => current || draft);
+      }).catch(report);
     }
   }, [native, refreshList, refreshModels, report]);
   useEffect(() => {
     if (draftSession.current)
       drafts.current.set(draftSession.current, textRef.current);
-    draftSession.current = selected;
-    setText(selected ? drafts.current.get(selected) || "" : "");
+    draftSession.current = selected || NEW_CHAT_KEY;
+    setText(drafts.current.get(selected || NEW_CHAT_KEY) || "");
     ++refreshEpoch.current;
-    setSession(null);
+    setSession(current => current?.id === selected ? current : null);
+    setSendError(null);
     setActiveWork(null);
     setWorkingLabel("Working");
     setApproval(null);
@@ -412,20 +430,25 @@ export function Harness({
       setBusy(false);
     }
   };
-  const create = () =>
-    void operation(async () => {
-      const created = await api.agentCreate(
-        "",
-        session?.profileAlias && profile
-          ? session.profileAlias
-          : profiles[0]?.apiAlias || "",
-        session?.externalModelId ||
-          (!profiles.length ? externalModels[0]?.id || null : null)
-      );
-      setSessions((current) => [created, ...current]);
-      setSelected(created.id);
-      setToolsOpen(false);
+  const create = () => {
+    if (busy || !draftTemplate.current) return;
+    draftMode.current = preferDraft = true;
+    if (draftSession.current) drafts.current.set(draftSession.current, textRef.current);
+    drafts.current.delete(NEW_CHAT_KEY);
+    draftSession.current = NEW_CHAT_KEY;
+    setPendingChat({
+      ...draftTemplate.current,
+      profileAlias: profile?.apiAlias || profiles[0]?.apiAlias || "",
+      externalModelId: session?.externalModelId || (!profiles.length ? externalModels[0]?.id || null : null),
     });
+    setSelected(null);
+    setSession(null);
+    setText("");
+    textRef.current = "";
+    setSendError(null);
+    setToolsOpen(false);
+    requestAnimationFrame(() => messageInput.current?.focus());
+  };
   const configure = (
     patch: Partial<AgentConfig>,
     alias = session?.profileAlias,
@@ -443,19 +466,21 @@ export function Harness({
             profiles.find((profile) => profile.apiAlias === alias)?.modelPath
         )?.capabilities?.reasoningEffortLevels;
     return operation(async () => {
+      const config = {
+        ...session.config,
+        ...patch,
+        reasoningEffort: supportedReasoningEffort(levels,
+          patch.reasoningEffort === undefined ? session.config.reasoningEffort : patch.reasoningEffort),
+      };
+      if (!selected) {
+        setPendingChat({...session, profileAlias: alias || "", externalModelId,
+          config, projectDirectory: projectDirectory ?? session.projectDirectory});
+        return;
+      }
       const saved = await api.agentConfigure(
         id,
         alias || "",
-        {
-          ...session.config,
-          ...patch,
-          reasoningEffort: supportedReasoningEffort(
-            levels,
-            patch.reasoningEffort === undefined
-              ? session.config.reasoningEffort
-              : patch.reasoningEffort
-          ),
-        },
+        config,
         projectDirectory,
         externalModelId
       );
@@ -479,35 +504,46 @@ export function Harness({
   };
   const applyProject = () => {
     if (!session || isWorking) return;
-    const id = session.id;
-    void operation(async () => {
-      const saved = await api.agentConfigure(
-        id,
-        session.profileAlias,
-        session.config,
-        project,
-        session.externalModelId || null
-      );
-      if (selectedRef.current === id) setSession(saved);
-      setProjectOpen(false);
-      await refreshSession(id);
+    void configure({}, session.profileAlias, project).then(saved => {
+      if (saved) setProjectOpen(false);
     });
   };
   const send = () => {
-    if (!session || !text.trim() || isWorking || busy || !canInfer) return;
+    if (!session || !loaded || !text.trim() || isWorking || busy || !canInfer) return;
     const submitted = text;
-    const id = session.id;
     autoScroll.current = true;
+    setSendError(null);
     void operation(async () => {
-      await api.agentSend(id, submitted);
-      drafts.current.set(id, "");
-      textRef.current = "";
-      if (selectedRef.current === id) {
-        setText("");
-        setApproval(null);
-        setWorkingLabel("Working");
+      let target = session;
+      try {
+        if (!selected) {
+          target = await api.agentCreate(session.projectDirectory, session.profileAlias, session.externalModelId || null);
+          drafts.current.set(target.id, submitted);
+          draftMode.current = preferDraft = false;
+          selectedRef.current = target.id;
+          setSelected(target.id);
+          setSession(target);
+          setSessions(current => [target, ...current.filter(item => item.id !== target.id)]);
+          target = await api.agentConfigure(target.id, session.profileAlias, session.config,
+            session.projectDirectory, session.externalModelId || null);
+          if (selectedRef.current === target.id) setSession(target);
+        }
+        await api.agentSend(target.id, submitted);
+        if (!selected && draftTemplate.current) setPendingChat(draftTemplate.current);
+        drafts.current.set(target.id, "");
+        drafts.current.delete(NEW_CHAT_KEY);
+        if (selectedRef.current === target.id) {
+          textRef.current = "";
+          setText("");
+          setApproval(null);
+          setWorkingLabel("Working");
+        }
+        await refreshSession(target.id, false);
+        await refreshList();
+      } catch (error) {
+        if (selectedRef.current === target.id || !selectedRef.current) setSendError(errorText(error));
+        throw error;
       }
-      await refreshSession(id, false);
     });
   };
   const importText = async (file: File) => {
@@ -545,7 +581,7 @@ export function Harness({
             >
               <Button
                 icon="plus"
-                disabled={!native || busy}
+                disabled={!native || busy || !loaded || !draftTemplate.current}
                 disabledReason={
                   !native
                     ? "Open the desktop app to chat."
@@ -565,7 +601,7 @@ export function Harness({
                     className={`agent-session-item ${
                       selected === item.id ? "selected" : ""
                     }`}
-                    onClick={() => setSelected(item.id)}
+                    onClick={() => { draftMode.current = preferDraft = false; setSelected(item.id); }}
                     onContextMenu={(event) => {
                       event.preventDefault();
                       setChatMenu({
@@ -635,10 +671,10 @@ export function Harness({
                     >
                       <div
                         className={`agent-transcript-content${
-                          !session.messages.length ? " is-empty" : ""
+                          !session.messages.length && !sendError && !session.sendError && !session.lastError ? " is-empty" : ""
                         }`}
                       >
-                        {!session.messages.length && <ChatWelcome />}
+                        {!session.messages.length && !sendError && !session.sendError && !session.lastError && <ChatWelcome />}
                         {session.contextSummary && (
                           <Disclosure
                             className="agent-compaction"
@@ -656,6 +692,7 @@ export function Harness({
                           session={session}
                           workingLabel={workingLabel}
                           activeWork={activeWork}
+                          failure={sendError}
                           onCopy={copyMessage}
                         >
                           <Presence show={!!approval}>
@@ -907,7 +944,7 @@ export function Harness({
                               icon="arrowUp"
                               ariaLabel="Send message"
                               disabled={
-                                busy || !text.trim() || !native || !canInfer
+                                busy || !loaded || !text.trim() || !native || !canInfer
                               }
                               disabledReason={
                                 !usesExternal && !inferenceReady
@@ -933,7 +970,7 @@ export function Harness({
                       title="Tools & instructions"
                       description="Tools, skills and instructions for this chat."
                       onClose={() => setToolsOpen(false)}
-                      footer={
+                      footer={selected ?
                         <Button
                           icon="trash"
                           variant="danger"
@@ -945,7 +982,7 @@ export function Harness({
                           }}
                         >
                           Delete chat
-                        </Button>
+                        </Button> : undefined
                       }
                     >
                       <div className="agent-tools">
@@ -1187,14 +1224,12 @@ export function Harness({
                                           ]),
                                         ],
                                       };
-                                      await api.agentConfigure(
-                                        session.id,
-                                        session.profileAlias,
-                                        config,
-                                        undefined,
-                                        session.externalModelId || null
-                                      );
-                                      await refreshSession(session.id);
+                                      if (!selected) setPendingChat({...session, config});
+                                      else {
+                                        await api.agentConfigure(session.id, session.profileAlias, config,
+                                          undefined, session.externalModelId || null);
+                                        await refreshSession(session.id);
+                                      }
                                     }
                                   })
                                 }
@@ -1499,6 +1534,7 @@ export function Harness({
                       setText("");
                     }
                     if (selectedRef.current === id) {
+                      draftMode.current = preferDraft = true;
                       selectedRef.current = null;
                       ++refreshEpoch.current;
                       setSelected(null);
