@@ -1,7 +1,7 @@
 import { supportedReasoningEffort } from "./lib/modelReasoning";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { api } from "./lib/bridge";
+import { api, listenAgentEvents } from "./lib/bridge";
+import { copyText } from "./lib/remoteChatTransport";
 import type { Settings, ScannedModel } from "./lib/types";
 import type {
   AgentApproval,
@@ -78,8 +78,16 @@ export function Harness({
   onNotify,
   sidebarOpen = true,
   onDiscover,
+  onChatRemotely,
+  remote = false,
+  hostName,
+  externalModelsSnapshot,
 }: {
-  onDiscover: () => void;
+  onDiscover?: () => void;
+  onChatRemotely?: () => void;
+  remote?: boolean;
+  hostName?: string;
+  externalModelsSnapshot?: AgentExternalModel[];
   sidebarOpen?: boolean;
   native: boolean;
   settings: Settings;
@@ -107,6 +115,9 @@ export function Harness({
   const [externalModels, setExternalModels] = useState<AgentExternalModel[]>(
     []
   );
+  useEffect(() => {
+    if (externalModelsSnapshot) setExternalModels(externalModelsSnapshot);
+  }, [externalModelsSnapshot]);
   const [modelDialogOpen, setModelDialogOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<AgentExternalModel | null>(
     null
@@ -150,6 +161,7 @@ export function Harness({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
   const [project, setProject] = useState("");
+  const [remoteSkillDirectory, setRemoteSkillDirectory] = useState("");
   const [systemPromptDraft, setSystemPromptDraft] = useState("");
   useEffect(() => {
     setSystemPromptDraft(session?.config.systemPrompt || "");
@@ -207,6 +219,7 @@ export function Harness({
         ? current
         : list[0]?.id || null
     );
+    return list;
   }, [native]);
   const refreshSession = useCallback(
     async (id: string, includeEstimates = true) => {
@@ -312,7 +325,15 @@ export function Harness({
         if (full) void refreshList().catch(report);
       }, 70);
     };
-    void listen<AgentEvent>("agent-event", ({ payload: event }) => {
+    void listenAgentEvents((event: AgentEvent) => {
+      if (event.kind === "session_changed") {
+        void refreshModels().catch(report);
+        void refreshList().then((items) => {
+          if (event.sessionId === selectedRef.current && items?.some((item) => item.id === event.sessionId))
+            void refreshSession(event.sessionId, true).catch(report);
+        }).catch(report);
+        return;
+      }
       if (selectedRef.current !== event.sessionId) {
         if (event.kind === "status" || event.kind === "error")
           void refreshList().catch(report);
@@ -399,7 +420,17 @@ export function Harness({
       clearTimeout(timer);
       clearTimeout(streamTimer);
     };
-  }, [native, refreshList, refreshSession, report, onNotify]);
+  }, [native, refreshList, refreshModels, refreshSession, report, onNotify]);
+  useEffect(() => {
+    if (!remote) return;
+    const sync = () => {
+      void refreshList().catch(report);
+      void refreshModels().catch(report);
+      if (selectedRef.current) void refreshSession(selectedRef.current, true).catch(report);
+    };
+    window.addEventListener("llama-deck-chat-resync", sync);
+    return () => window.removeEventListener("llama-deck-chat-resync", sync);
+  }, [remote, refreshList, refreshModels, refreshSession, report]);
   useEffect(() => {
     const scroller = transcript.current;
     if (!scroller) return;
@@ -432,9 +463,7 @@ export function Harness({
 
   const copyMessage = useCallback(
     (value: string) => {
-      void navigator.clipboard
-        .writeText(value)
-        .catch((error) => onNotify(errorText(error), true));
+      void copyText(value).catch((error) => onNotify(errorText(error), true));
     },
     [onNotify]
   );
@@ -794,8 +823,10 @@ export function Harness({
                               {estimate?.tools.length || ""}
                             </span>
                           </Button>
-                          {!running && (
+                          {(!running || onChatRemotely) && (
                             <div className="agent-composer-runner">
+                            {onChatRemotely && <Button small icon="globe" onClick={onChatRemotely}>Chat remotely</Button>}
+                            {!running &&
                               <RunnerControls
                                 runner={
                                   runner ||
@@ -809,7 +840,7 @@ export function Harness({
                                 busy={runnerBusy}
                                 operation={runnerOperation}
                                 onToggle={onStartRunner}
-                              />
+                              />}
                             </div>
                           )}
                         </div>
@@ -1224,7 +1255,7 @@ export function Harness({
                           <div className="agent-skills">
                             <div className="agent-tools-title">
                               <h3>Available skills</h3>
-                              <Button
+                              {!remote && <Button
                                 small
                                 icon="plus"
                                 ariaLabel="Add skills folder"
@@ -1252,8 +1283,9 @@ export function Harness({
                                     }
                                   })
                                 }
-                              />
+                              />}
                             </div>
+                            {remote && <div className="form-row remote-chat-host-folder"><input className="text-input" aria-label="Skills folder on the host computer" placeholder="Skills folder on the host computer" value={remoteSkillDirectory} onChange={(event) => setRemoteSkillDirectory(event.target.value)} disabled={busy || isWorking}/><Button small disabled={busy || isWorking || !remoteSkillDirectory.trim()} onClick={() => void configure({skillDirectories: [...new Set([...session.config.skillDirectories, remoteSkillDirectory.trim()])]}).then((saved) => { if (saved) setRemoteSkillDirectory(""); })}>Add folder</Button></div>}
                             {skills.map((skill) => (
                               <div className="agent-skill" key={skill.id}>
                                 <strong>
@@ -1432,7 +1464,7 @@ export function Harness({
       {projectOpen && session && (
         <Modal
           title={session.projectDirectory ? "Change project" : "Add a project"}
-          description="Choose the working folder for this chat."
+          description={remote ? `Choose a folder on ${hostName || "the host computer"}.` : "Choose the working folder for this chat."}
           onClose={() => {
             if (!busy) setProjectOpen(false);
           }}
@@ -1458,9 +1490,10 @@ export function Harness({
                 className="text-input"
                 value={project}
                 placeholder="No project selected"
-                readOnly
+                readOnly={!remote}
+                onChange={(event) => setProject(event.target.value)}
               />
-              <Button
+              {!remote && <Button
                 icon="folder"
                 disabled={busy}
                 onClick={() =>
@@ -1471,7 +1504,7 @@ export function Harness({
                 }
               >
                 Browse
-              </Button>
+              </Button>}
               {project && (
                 <Button
                   icon="close"

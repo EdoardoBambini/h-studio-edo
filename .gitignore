@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-chat/
 src-tauri/target/
 src-tauri/resources/runtimes/*
 !src-tauri/resources/runtimes/.gitkeep

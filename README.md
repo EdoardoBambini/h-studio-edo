@@ -120,6 +120,7 @@ See [validation](docs/VALIDATION.md) for what has actually been tested.
 - [Architecture and trust boundaries](docs/ARCHITECTURE.md)
 - [Models, profiles and defaults](docs/PROFILES.md)
 - [Harness connections](docs/CONNECTIONS.md)
+- [Chat from another device](docs/CHAT_REMOTE.md)
 - [Secure network access](docs/REMOTE_ACCESS.md)
 - [Linux source setup](docs/LINUX_SOURCE.md)
 - [Discovery estimates](docs/DISCOVERY.md)

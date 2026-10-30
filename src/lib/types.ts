@@ -41,6 +41,36 @@ export interface LanAccessSettings {
   port: number;
   advertisedHost: string;
 }
+export interface RemoteChatSettings {
+  enabled: boolean;
+  port: number;
+}
+export interface RemoteChatDevice {
+  id: string;
+  label: string;
+  pairedAt: string;
+  lastSeenAt: string;
+}
+export interface RemoteChatStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  urls: string[];
+  error: string | null;
+  devices: RemoteChatDevice[];
+}
+export interface RemoteChatPairing {
+  code: string;
+  url: string;
+  qrSvg: string;
+  expiresAt: string;
+}
+export interface RemoteChatBootstrap {
+  settings: Settings;
+  snapshot: AppSnapshot;
+  externalModels: import("./agent").AgentExternalModel[];
+  hostName: string;
+}
 export interface Settings {
   apiPort: number;
   runnerPath: string;
@@ -63,6 +93,7 @@ export interface Settings {
   modelProfiles: ModelProfile[];
   remoteAccess: RemoteAccessSettings;
   lanAccess: LanAccessSettings;
+  remoteChat: RemoteChatSettings;
   runnerBeforeLogin: boolean;
   bootDesktopStartup?: Pick<Settings, "appAutostart" | "startMinimized" | "runnerAutostart" | "closeToTray"> | null;
 }

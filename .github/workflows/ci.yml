@@ -119,7 +119,9 @@ jobs:
             .runtime-build
             src-tauri/resources/runtimes
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
-      - name: Rust tests
+      - name: Build bundled chat interface for native validation
+        run: npm run build:chat
+      - name: Native Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Verify pinned download resume and no-overwrite behavior
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib verified_network_download_resumes_and_never_overwrites -- --ignored

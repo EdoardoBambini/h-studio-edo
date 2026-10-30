@@ -456,7 +456,7 @@ pub fn normalize_base_url(value: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-fn private_directory(path: &Path) -> Result<(), String> {
+pub(crate) fn private_directory(path: &Path) -> Result<(), String> {
     if path.exists()
         && fs::symlink_metadata(path)
             .map_err(|_| "Cannot inspect provider directory")?
@@ -468,7 +468,7 @@ fn private_directory(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|_| "Cannot create private provider storage")?;
     protect_path(path, true)
 }
-fn protect_path(path: &Path, directory: bool) -> Result<(), String> {
+pub(crate) fn protect_path(path: &Path, directory: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

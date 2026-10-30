@@ -9,9 +9,9 @@ Llama Deck has a private loopback API, optional LAN HTTP sharing, and an optiona
 | Outside the LAN                 | The same HTTPS endpoint over a private VPN | Install and configure the VPN on both computers, set the runner's VPN address in the **VPN** address field, and allow the HTTPS port through the host firewall. |
 | Client with existing SSH access | `http://127.0.0.1:18082/v1` on the client  | Forward the runner's loopback API through SSH; the network segment is encrypted and authenticated by SSH.                                                                                     |
 
-The Connect page owns all connection settings, keys, trust and client instructions; these controls are not duplicated in Settings. Its order is: connection, client setup, profile selection. A private VPN is the recommended off-LAN path because it avoids public port forwarding. [Tailscale's guided setup](https://tailscale.com/kb/1017/install), [WireGuard](https://www.wireguard.com/quickstart/), and [Headscale](https://headscale.net/stable/) are options; none is installed or configured by Llama Deck. A paid relay is not required by the app. HTTPS and the API key remain required over a VPN.
+The Connect page owns all connection settings, keys, trust and client instructions; these controls are not duplicated in Settings. One panel combines the selected route, its setup, a single base URL/API key area, and client instructions. The catalog stays beside it. A private VPN is the recommended off-LAN path because it avoids public port forwarding. [Tailscale's guided setup](https://tailscale.com/kb/1017/install), [WireGuard](https://www.wireguard.com/quickstart/), and [Headscale](https://headscale.net/stable/) are options; none is installed or configured by Llama Deck. A paid relay is not required by the app. HTTPS and the API key remain required over a VPN.
 
-Direct public HTTPS remains an advanced option. The user must arrange a reachable hostname/address, router forwarding and firewall rules themselves. Llama Deck does not imply that a green local self-check proves internet reachability.
+Direct public HTTPS accepts either a reachable public IP or a DNS name. A domain is optional. The address field is in the main route flow, and private LAN addresses are identified instead of being presented as internet addresses. The user must arrange router forwarding and firewall rules themselves. Llama Deck does not imply that a green local self-check proves internet reachability.
 
 ## Shared HTTPS setup for VPN and internet
 
@@ -23,7 +23,7 @@ The health action checks the listener, issuing CA, advertised name, rejection of
 
 ## Client setup and exports
 
-Clients request **API profile IDs**, not GGUF filenames. All enabled profiles are exported together; profiles retain separate limits and capabilities. Model-default context resolves to each model's declared maximum. An unknown maximum remains unknown and numeric context/output limits are omitted. The generic output budget in exports is a client allocation policy, not an output maximum claimed from GGUF metadata.
+Clients request **API profile IDs**, not GGUF filenames. All enabled profiles are exported together; profiles retain separate limits and capabilities. Profiles inherit the app context by default (32K initially); selecting Model limit resolves to the model's declared maximum. An unknown maximum remains unknown and numeric context/output limits are omitted. The generic output budget in exports is a client allocation policy, not an output maximum claimed from GGUF metadata.
 
 [OpenCode stable 1.x](https://opencode.ai/docs/providers/#custom-provider) uses `provider.llama-deck`, `@ai-sdk/openai-compatible` and `options.baseURL`. The primary export uses a key saved through the provider form or `/connect` → Other → `llama-deck`; it does not force an environment variable. The advanced export uses `{env:LLAMA_DECK_API_KEY}` instead. The guide explains that connecting credentials alone does not register models and selecting a provider does not switch an existing conversation. Preview OpenCode schemas can differ from stable 1.x.
 
@@ -36,3 +36,17 @@ Generic OpenAI-compatible clients get field-by-field instructions for the base U
 Both network gateways accept authenticated inference only. Runner settings, model loading controls, file operations, downloads and administration remain loopback-only. Browser origins are rejected. API keys are compared using constant-time hashes, do not appear in status/configuration exports, and are not forwarded to the inference engine. Rotation invalidates old credentials immediately.
 
 The SSH guide shows a complete `ssh -N -L ... username@detected-host` command. It prefills the desktop login and default LAN IP when available, allows editing SSH and client ports and an optional client key path, and keeps exported harness URLs synchronized with the tunnel port. SSH forwarding explicitly binds the client listener to `127.0.0.1`, fails if its port is occupied, and has liveness checks. SSH must already be configured; verify the runner's SSH host key before accepting a first connection. The app does not create or update tunnels automatically.
+
+## Public IP, domain, and certificates
+
+A public router IP is sufficient with Llama Deck's managed private CA. The client imports that CA and connects using exactly the configured IP. A domain is more convenient when the ISP changes the IP: dynamic DNS can keep the name pointing to the router, while clients retain the same URL. Neither choice bypasses CGNAT, router forwarding, or a host firewall. Test from another network; a host self-check deliberately does not claim public reachability.
+
+For clients that should not import a private CA, supply a publicly trusted PEM certificate and key under Advanced connection options. The app does not run an ACME client or renew those certificates. Publicly trusted IP certificates are now possible: [Let's Encrypt's January 2026 announcement](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/) specifies IPv4/IPv6 and 160-hour certificates, so reliable automated renewal is essential. [Certbot IP support](https://letsencrypt.org/2026/03/11/shorter-certs-certbot/) also requires deployment hooks to reload the serving process. A domain is therefore convenient, rather than an absolute TLS requirement.
+
+The default recommendation outside home remains a private VPN, or SSH forwarding when SSH is already available. These choices avoid exposing an inference port to the public internet. A VPN still has its own setup, account/control-plane or peer configuration; Llama Deck does not silently create it.
+
+References checked against provider documentation: [LM Studio LAN serving](https://lmstudio.ai/docs/developer/core/server/serve-on-network) and [server settings](https://lmstudio.ai/docs/developer/core/server/settings) provide LAN binding and API-token controls. [Ollama's FAQ](https://docs.ollama.com/faq) documents network binding, reverse proxies, and third-party tunnels; [its authentication documentation](https://docs.ollama.com/api/authentication) distinguishes its unauthenticated local API from authenticated hosted services. These are separate from making a home router reachable.
+
+## Chat remotely
+
+Chat remotely shares the desktop chat application and agent, independently of inference API sharing. Its switch is in Settings and its pairing/device modal opens from the chat composer, including while sharing is disabled. Connect remains exclusively for external clients using the inference APIs. See the remote-chat documentation for pairing and lifecycle details.

@@ -1319,3 +1319,35 @@ retained. Windows source hashes were compared with the validated local files.
 
 No release was created. Native results came from local Windows and macOS
 tests. Hosted CI provided no additional results.
+
+## Paired chat, connections and native updates — 2026-10-30
+
+The final source passed TypeScript, 158 frontend tests, five release-pipeline
+tests, the desktop/chat production builds, and native Rust library suites on
+macOS (228 passed, ten intentionally ignored) and Windows (204 passed, ten
+intentionally ignored). Windows used an isolated audit checkout;
+the user's checkout, models and installed services were not changed.
+
+Real HTTP tests cover pairing, cookies, authentication, Origin/Host checks,
+the chat-only RPC allowlist, SSE reconnection/revocation, incomplete requests
+finishing after sharing is disabled, occupied ports and immediate same-port
+restart with an active browser stream. Sharing leaves the inference provider
+stopped until it is explicitly started. Independent review found and closed a
+post-disable request-body race before the final tests.
+
+Chromium and WebKit checked the mobile chat pairing/send/approval/reconnect/
+revocation flow, all Connect routes and the updater UI across the three OS
+layouts. Update installation calls were mocked in browser tests. A real temporary
+artifact was signed and verified against the app's embedded public key, including
+its signed version. The native installer replacement/relaunch still requires two
+actual signed packaged versions; no fabricated app release was installed.
+
+The new native dialog dependency exposed a Windows test-harness issue:
+library test executables lacked Tauri's embedded Common Controls v6 manifest.
+Windows MSVC builds now generate a sidecar for those executables. A native
+fixture verified that this fixes the loader while preserving the application's
+existing embedded manifest; no extra OS component was installed.
+
+Chat resources are built before native CI tests and bundled independently of
+the development Vite server. Native Linux validation remains pending while the
+shared PC is running Windows. No release or tag was created.

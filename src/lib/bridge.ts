@@ -1,5 +1,7 @@
-import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput } from "./agent";
+import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput, AgentEvent } from "./agent";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { remoteChatCall, isRemoteChat } from "./remoteChatTransport";
 import type {
   AppSnapshot,
   Settings,
@@ -12,6 +14,8 @@ import type {
   LanAccessStatus,
   RemoteHealthCheck,
   SystemServiceStatus,
+  RemoteChatStatus,
+  RemoteChatPairing,
 } from "./types";
 export const isNative = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -19,10 +23,27 @@ async function call<T>(
   command: string,
   args: Record<string, unknown> = {},
 ): Promise<T> {
+  if (isRemoteChat()) return remoteChatCall<T>(command, args);
   if (!isNative()) throw new Error("This operation requires the desktop app.");
   return invoke<T>(command, args);
 }
+export async function listenAgentEvents(handler: (event: AgentEvent) => void): Promise<() => void> {
+  if (!isRemoteChat()) return listen<AgentEvent>("agent-event", ({payload}) => handler(payload));
+  const stream = new EventSource("/chat/events", {withCredentials: true});
+  const receive = (event: MessageEvent) => {
+    try { handler(JSON.parse(event.data) as AgentEvent); } catch { /* A reconnect fetches durable session state. */ }
+  };
+  stream.addEventListener("agent-event", receive as EventListener);
+  stream.addEventListener("resync", () => window.dispatchEvent(new Event("llama-deck-chat-resync")));
+  stream.onopen = () => window.dispatchEvent(new Event("llama-deck-chat-resync"));
+  stream.onerror = () => window.dispatchEvent(new Event("llama-deck-chat-stream-error"));
+  return () => stream.close();
+}
 export const api = {
+  chatRemoteStatus: () => call<RemoteChatStatus>("chat_remote_status"),
+  setChatRemoteEnabled: (enabled: boolean) => call<RemoteChatStatus>("set_chat_remote_enabled", {enabled}),
+  chatRemotePairing: () => call<RemoteChatPairing>("chat_remote_pairing"),
+  chatRemoteRevoke: (deviceId: string) => call<RemoteChatStatus>("chat_remote_revoke", {deviceId}),
   dismissRunnerError: (expected: string) => call<void>("dismiss_runner_error", {expected}),
   setPowerAccess: (enabled: boolean) => call<void>("set_power_access", {enabled}),
   agentSessions: () => call<AgentSession[]>("agent_sessions"),
@@ -123,5 +144,6 @@ export const DEFAULT_SETTINGS: Settings = {
     port: 8083,
     advertisedHost: "",
   },
+  remoteChat: {enabled: false, port: 8084},
   runnerBeforeLogin: false,
 };

@@ -47,6 +47,8 @@ import { serviceRemovalAllowsDesktopRunner } from "./lib/serviceRemoval";
 import { memoryPresentation } from "./lib/memory";
 import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
+import { RemoteChatDialog } from "./RemoteChatDialog";
+import { UpdaterButton, UpdateSettings } from "./UpdaterButton";
 import "./styles.css";
 import "./runner-controls.css";
 
@@ -77,6 +79,7 @@ function normalizedSettings(value: Settings): Settings {
     modelProfiles: value.modelProfiles || [],
     remoteAccess: { ...DEFAULT_SETTINGS.remoteAccess, ...value.remoteAccess },
     lanAccess: { ...DEFAULT_SETTINGS.lanAccess, ...value.lanAccess },
+    remoteChat: { ...DEFAULT_SETTINGS.remoteChat, ...value.remoteChat },
   };
 }
 export default function App() {
@@ -89,6 +92,8 @@ export default function App() {
   const [powerError, setPowerError] = useState<string | null>(null);
   const [powerEnabled, setPowerEnabled] = useState<boolean | null>(null);
   const [agentSidebarOpen, setAgentSidebarOpen] = useState(true);
+  const [chatRemoteOpen, setChatRemoteOpen] = useState(false);
+  const [chatRemoteBusy, setChatRemoteBusy] = useState(false);
   const [serverAddresses, setServerAddresses] = useState<string[]>([]);
   const [serverUsername, setServerUsername] = useState<string | undefined>();
   const [preferredAddress, setPreferredAddress] = useState<string | undefined>();
@@ -169,6 +174,20 @@ export default function App() {
       snapshotPending.current = false;
     }
   }, [native]);
+  const setChatSharing = async (enabled: boolean) => {
+    if (pending.current.has("settings") || pending.current.has("chat-sharing")) throw new Error("Wait for the settings update to finish.");
+    pending.current.add("chat-sharing");
+    setChatRemoteBusy(true);
+    try {
+      const status = await api.setChatRemoteEnabled(enabled);
+      const remoteChat = {enabled: status.enabled, port: status.port};
+      // Sharing applies immediately without saving or discarding other settings edits.
+      settingsRef.current = {...settingsRef.current, remoteChat};
+      setSettings((current) => ({...current, remoteChat}));
+      setSettingsDraft((current) => ({...current, remoteChat}));
+      return status;
+    } finally { pending.current.delete("chat-sharing"); setChatRemoteBusy(false); }
+  };
   const [lanStatus, setLanStatus] = useState<import("./lib/types").LanAccessStatus | null>(null);
   const [desktopNeedsRestart, setDesktopNeedsRestart] = useState(false);
   const refreshServices = useCallback(async () => {
@@ -509,6 +528,7 @@ export default function App() {
   }, [memorySettingsRequested, page, settingsReady, settingsDirty]);
   const saveSettings = async (destination?: Page) => {
     if (pending.current.has("settings")) return;
+    if (pending.current.has("chat-sharing")) { setSettingsSaveError("Wait for chat sharing to finish updating before saving settings."); return; }
     if (pending.current.has("service")) {
       setSettingsSaveError(
         "Wait for the boot startup update to finish before saving settings.",
@@ -518,6 +538,7 @@ export default function App() {
     const submitted = {
       ...structuredClone(settingsDraftRef.current),
       runnerBeforeLogin: settingsRef.current.runnerBeforeLogin,
+      remoteChat: settingsRef.current.remoteChat,
     };
     const previous = settingsRef.current;
     pending.current.add("settings");
@@ -805,6 +826,7 @@ export default function App() {
           ))}
         </nav>
         <div className="rail-bottom">
+          <UpdaterButton />
           <Tooltip content="Settings" side="right">
             <button className={`rail-button ${page === "settings" ? "active" : ""}`}
               onClick={() => navigate("settings")} aria-label="Settings"
@@ -1489,7 +1511,7 @@ export default function App() {
             <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
             <Harness sidebarOpen={agentSidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
               onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Provider started.")}
-              runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("discover")} />
+              runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("discover")} onChatRemotely={native ? () => setChatRemoteOpen(true) : undefined} />
             </Suspense>
           )}
           {page === "sessions" && (
@@ -1787,6 +1809,11 @@ export default function App() {
                     </div>
                   )}
                 </Panel>
+                <Panel title="Remote chat" icon="globe">
+                  <Setting title="Share chat on the local network" description="Use your chats from a paired browser on another device. Models and tools run on this computer.">
+                    <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => setChatRemoteOpen(true)}>Connection details</Button><Switch label="Share chat on the local network" checked={settings.remoteChat.enabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!settings.remoteChat.enabled).catch((e) => notify(message(e), true))}/></div>
+                  </Setting>
+                </Panel>
                 <LockedSection {...lockProps}>
                   <Panel title="Inference defaults" icon="cpu">
                     <div className="panel-body">
@@ -1942,6 +1969,7 @@ export default function App() {
                     </Field>
                   </div>
                 </Panel>
+                <UpdateSettings />
                 {native && serviceStatus?.installed && (
                   <Panel title="Danger zone" icon="alert" className="danger-zone">
                     <Setting
@@ -2136,6 +2164,7 @@ export default function App() {
           onClose={() => setEditingProfile(null)}
         />
       )}{" "}
+      {chatRemoteOpen && <RemoteChatDialog onClose={() => setChatRemoteOpen(false)} onEnabledChange={setChatSharing} onNotify={notify}/>}
       {detail && (
         <Modal
           title={detail.name}

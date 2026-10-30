@@ -29,7 +29,7 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev \
   ninja-build libvulkan-dev glslc spirv-headers
 ```
 
-Linux release builds produce a Debian package, which keeps the runner executable and resources at persistent paths required by its service. Temporary AppImage mounts are not a supported first-install service path. The packages are built on Ubuntu 24.04; compatibility with older distributions is not guaranteed.
+Linux release builds produce a Debian package and an optional AppImage. The Debian package keeps the provider executable and resources at persistent paths required by its before-login service. Temporary AppImage mounts are not a supported first-install service path; ordinary desktop inference works in the AppImage. The packages are built on Ubuntu 24.04; compatibility with older distributions is not guaranteed.
 
 On Windows, use a Visual Studio developer terminal with the C++ workload and CMake available. The workflows install the official LunarG Vulkan SDK **1.4.357.0**, validate the installer's Authenticode signature, and add its `Bin` directory to `PATH`. They follow the unattended installation interface in the [LunarG Windows guide](https://vulkan.lunarg.com/doc/view/1.4.313.0/windows/getting_started.html). The current upstream [llama.cpp Vulkan workflow](https://github.com/ggml-org/llama.cpp/blob/master/.github/workflows/build-vulkan.yml) uses the same SDK version.
 
@@ -65,7 +65,7 @@ The compiled runtime and its build tree are cached by operating system, architec
 
 `.github/workflows/release.yml` runs when a `v*` tag is pushed, or when manually dispatched with an existing version tag. It verifies that the tag matches `package.json` and the checked-out commit. Each native job builds installers, creates SHA-256 manifests and uploads temporary workflow artifacts. A final job assembles a **draft** GitHub Release after every platform job succeeds. It refuses to overwrite a published release.
 
-The build jobs have read-only repository access; only the final draft assembly job has `contents: write`. There are no model host keys or signing secrets required. The workflow must exist in the GitHub repository before it can run; writing these YAML files locally does not execute remote CI or publish a repository.
+The build jobs have read-only repository access; only the final draft assembly job has `contents: write`. Signed app updates require the protected updater signing key and public verification key described in [UPDATES.md](UPDATES.md). No model host keys are required. The workflow must exist in the GitHub repository before it can run; writing these YAML files locally does not execute remote CI or publish a repository.
 
 Native jobs avoid cross-architecture confusion between the GUI and its bundled inference executable. Runner labels were checked against [GitHub's supported images](https://github.com/actions/runner-images); availability can change. Intel Macs, Linux ARM64 and Windows ARM64 are not included in this release matrix.
 
@@ -86,5 +86,7 @@ GitHub CI hosts generally do not expose a suitable dedicated GPU. The native run
 The initial workflow produces **unsigned** Windows installers. macOS bundles use **ad-hoc signing** (`signingIdentity: "-"`); they have no Developer ID signature and are **not notarized**. Ad-hoc signing supplies a local code signature, not a trusted publisher identity. Platform trust dialogs may appear. Checksums verify downloaded bytes; they do not supply publisher identity or notarization.
 
 For normal public distribution, configure Developer ID signing and Apple notarization on macOS, and an appropriate Authenticode signing process on Windows. Keep certificates and passwords in protected repository/environment secrets, never in source or build logs. No signing identities have been provisioned by this repository. See [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/) and [Windows signing](https://v2.tauri.app/distribute/sign/windows/).
+
+The dedicated updater signing key is provisioned separately; it authenticates update packages and their versions, and does not substitute for those OS publisher identities. See [native app updates and private repository access](UPDATES.md).
 
 The pipeline is designed to create installable assets from one source tree. It does not promise bit-for-bit reproducible binaries: hosted runner images, stable Rust, SDKs and packaging tools evolve. Preserve build logs, exact toolchain versions and checksums for each released artifact. For a reinstall without Internet, archive the installers, complete model files and platform prerequisites described in [OFFLINE.md](OFFLINE.md).

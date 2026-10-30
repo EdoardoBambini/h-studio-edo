@@ -354,3 +354,31 @@
 
 
 .connection-security-heading { margin: 22px 0 12px; font-size: 12px; }
+.connection-client-setup {
+  border-top: 1px solid var(--line);
+  margin-top: 22px;
+  padding-top: 6px;
+}
+.connection-client-heading {
+  margin: 26px 0 14px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.connection-address-input {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.connection-address-input > .form-field { flex: 1; min-width: 0; margin-bottom: 0; }
+.connection-public-steps {
+  margin: 0;
+  padding-left: 19px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.connection-public-steps li + li { margin-top: 12px; }
+.connection-client-setup > .connection-credentials { margin: 16px 0; }
+@media (max-width: 600px) {
+  .connection-address-input { flex-direction: column; align-items: stretch; }
+}

@@ -1,0 +1,39 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { chatResponse, copyText, remoteChatCall } from "./remoteChatTransport";
+
+afterEach(() => vi.unstubAllGlobals());
+describe("remote chat transport", () => {
+  it("rejects desktop administration before making an HTTP request", async () => {
+    const fetch = vi.fn(); vi.stubGlobal("fetch", fetch);
+    for (const command of ["save_settings", "install_system_service", "stop_runner", "choose_agent_directory", "chat_remote_pairing"])
+      await expect(remoteChatCall(command)).rejects.toThrow("desktop app");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("sends chat arguments using only the same-origin paired cookie", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({id: "chat-1"})));
+    vi.stubGlobal("fetch", fetch);
+    expect(await remoteChatCall("agent_session", {id: "chat-1"})).toEqual({id: "chat-1"});
+    expect(fetch).toHaveBeenCalledWith("/chat/api/agent_session", {
+      method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: '{"id":"chat-1"}',
+    });
+  });
+  it("requests pairing again after revocation instead of exposing an HTML or JSON error", async () => {
+    const dispatchEvent = vi.fn(); vi.stubGlobal("window", {dispatchEvent});
+    await expect(chatResponse(new Response('{"error":"Unauthorized"}', {status: 401}))).rejects.toThrow("Pair this device again");
+    expect(dispatchEvent.mock.calls[0][0].type).toBe("llama-deck-chat-auth-required");
+  });
+  it("preserves a host tool or validation error, and handles successful void commands", async () => {
+    await expect(chatResponse(new Response('{"error":"Project folder does not exist"}', {status: 400}))).rejects.toThrow("Project folder does not exist");
+    await expect(chatResponse(new Response(null, {status: 204}))).resolves.toBeUndefined();
+    await expect(chatResponse(new Response("null"))).resolves.toBeNull();
+  });
+  it("can copy from an HTTP LAN page without the secure clipboard API", async () => {
+    vi.stubGlobal("navigator", {});
+    const field = {value: "", style: {cssText: ""}, select: vi.fn(), remove: vi.fn()};
+    const appendChild = vi.fn(), execCommand = vi.fn().mockReturnValue(true);
+    vi.stubGlobal("document", {createElement: () => field, body: {appendChild}, execCommand});
+    await copyText("http://192.168.1.42:8084/chat");
+    expect(field.value).toBe("http://192.168.1.42:8084/chat");
+    expect(field.select).toHaveBeenCalledOnce(); expect(execCommand).toHaveBeenCalledWith("copy"); expect(field.remove).toHaveBeenCalledOnce();
+  });
+});

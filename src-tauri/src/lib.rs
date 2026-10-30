@@ -1,14 +1,15 @@
 mod agent;
 mod agent_commands;
 mod agent_providers;
+mod chat_remote;
 mod downloads;
 mod gguf;
 mod gpu_memory;
 #[cfg(any(target_os = "linux", test))]
 mod gpu_name;
 mod library;
-mod monitor;
 mod model_api;
+mod monitor;
 mod power_access;
 pub mod remote;
 mod runner;
@@ -17,6 +18,7 @@ pub mod service;
 pub mod settings;
 mod template;
 mod tray;
+mod updates;
 
 use downloads::{DownloadJob, Downloads};
 use library::LocalModel;
@@ -146,7 +148,10 @@ impl CoreState {
         Ok(())
     }
     pub fn endpoint(&self) -> Result<String, String> {
-        let mut runner = self.runner.lock().map_err(|_| "Provider state unavailable")?;
+        let mut runner = self
+            .runner
+            .lock()
+            .map_err(|_| "Provider state unavailable")?;
         if !runner.running() {
             return Err("Start the Llama Deck provider first".into());
         }
@@ -196,15 +201,35 @@ impl CoreState {
                     .await
                 {
                     Ok(response) if response.status().is_success() => {
-                        let loaded = match self.client.get(format!("{endpoint}/models"))
-                            .timeout(Duration::from_secs(1)).send().await {
-                            Ok(response) => response.json::<serde_json::Value>().await.ok().is_some_and(|catalog|
-                                catalog["data"].as_array().is_some_and(|models| models.iter().any(|model|
-                                    matches!(model["status"]["value"].as_str(), Some("loaded" | "running"))))),
+                        let loaded = match self
+                            .client
+                            .get(format!("{endpoint}/models"))
+                            .timeout(Duration::from_secs(1))
+                            .send()
+                            .await
+                        {
+                            Ok(response) => {
+                                response.json::<serde_json::Value>().await.ok().is_some_and(
+                                    |catalog| {
+                                        catalog["data"].as_array().is_some_and(|models| {
+                                            models.iter().any(|model| {
+                                                matches!(
+                                                    model["status"]["value"].as_str(),
+                                                    Some("loaded" | "running")
+                                                )
+                                            })
+                                        })
+                                    },
+                                )
+                            }
                             Err(_) => false,
                         };
-                        if loaded { Phase::Loaded } else { Phase::Ready }
-                    },
+                        if loaded {
+                            Phase::Loaded
+                        } else {
+                            Phase::Ready
+                        }
+                    }
                     Ok(response) if response.status().as_u16() != 503 => Phase::Error,
                     _ => Phase::Starting,
                 },
@@ -244,7 +269,10 @@ impl CoreState {
         // action toast. It must not become a persistent provider failure.
         library::enabled_profiles(&settings)?;
         let mut owned = {
-            let mut stored = self.runner.lock().map_err(|_| "Provider state unavailable")?;
+            let mut stored = self
+                .runner
+                .lock()
+                .map_err(|_| "Provider state unavailable")?;
             if stored.running() {
                 return Err("The managed provider is already running".into());
             }
@@ -259,7 +287,10 @@ impl CoreState {
             owned.last_error = Some(error.clone());
             owned.push("error", error.clone());
         }
-        *self.runner.lock().map_err(|_| "Provider state unavailable")? = owned;
+        *self
+            .runner
+            .lock()
+            .map_err(|_| "Provider state unavailable")? = owned;
         self.runner_transition
             .store(0, std::sync::atomic::Ordering::Release);
         result
@@ -270,7 +301,10 @@ impl CoreState {
             .lock()
             .map_err(|_| "Provider operation unavailable")?;
         let mut owned = {
-            let mut stored = self.runner.lock().map_err(|_| "Provider state unavailable")?;
+            let mut stored = self
+                .runner
+                .lock()
+                .map_err(|_| "Provider state unavailable")?;
             let owned = std::mem::take(&mut *stored);
             stored.logs = owned.logs.clone();
             owned
@@ -278,7 +312,10 @@ impl CoreState {
         self.runner_transition
             .store(2, std::sync::atomic::Ordering::Release);
         let result = owned.stop();
-        *self.runner.lock().map_err(|_| "Provider state unavailable")? = owned;
+        *self
+            .runner
+            .lock()
+            .map_err(|_| "Provider state unavailable")? = owned;
         self.runner_transition
             .store(0, std::sync::atomic::Ordering::Release);
         result
@@ -457,7 +494,10 @@ impl CoreState {
     pub async fn snapshot(&self) -> Result<Value, String> {
         let settings = self.settings_snapshot()?;
         let (running, safety_stopped, pid, endpoint, error, logs, active_runtime) = {
-            let mut r = self.runner.lock().map_err(|_| "Provider state unavailable")?;
+            let mut r = self
+                .runner
+                .lock()
+                .map_err(|_| "Provider state unavailable")?;
             let running = r.running();
             (
                 running,
@@ -494,7 +534,10 @@ impl CoreState {
                     health = r.status().is_success();
                     latency = Some(before.elapsed().as_millis() as u64);
                     if !health {
-                        error = Some(format!("Provider HTTP {} (may still be loading)", r.status()));
+                        error = Some(format!(
+                            "Provider HTTP {} (may still be loading)",
+                            r.status()
+                        ));
                     }
                 }
                 Err(e) => {
@@ -666,8 +709,14 @@ impl CoreState {
             .ok()
             .and_then(|error| error.clone()));
         snapshot["library"] = json!(library);
-        let runner = self.runner.lock().map_err(|_| "Provider state unavailable")?;
-        let local_logs = runner.logs.lock().map_err(|_| "Provider logs unavailable")?;
+        let runner = self
+            .runner
+            .lock()
+            .map_err(|_| "Provider state unavailable")?;
+        let local_logs = runner
+            .logs
+            .lock()
+            .map_err(|_| "Provider logs unavailable")?;
         if let Some(logs) = snapshot["logs"].as_array_mut() {
             logs.extend(local_logs.iter().map(|entry| json!(entry)));
             logs.sort_by(|left, right| {
@@ -759,7 +808,11 @@ fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
         let result = async {
             agent_commands::prepare_close(&app).await?;
             state.downloads.prepare_close().await?;
-            stop_owned_runner(state.clone()).await
+            stop_owned_runner(state.clone()).await?;
+            if let Some(remote) = app.try_state::<Arc<chat_remote::ChatRemote>>() {
+                remote.shutdown().await;
+            }
+            Ok::<_, String>(())
         }
         .await;
         match result {
@@ -860,6 +913,9 @@ async fn save_settings(
     // saving an unrelated draft captured before that transaction completed.
     settings.runner_before_login = previous.runner_before_login;
     settings.boot_desktop_startup = previous.boot_desktop_startup.clone();
+    // Chat sharing is an immediate action. An older unsaved settings draft
+    // cannot silently enable it again or disconnect already paired devices.
+    settings.remote_chat = previous.remote_chat.clone();
     apply_startup_policy(&mut settings);
     let startup_change = login_startup_change(&previous, &settings, cfg!(debug_assertions))?;
     if let Some(enable) = startup_change {
@@ -911,6 +967,13 @@ async fn save_settings(
     if local && result.is_ok() {
         if let Err(error) = remote::sync(&state).await {
             state.log("error", error);
+        }
+    }
+    if result.is_ok() {
+        if let Some(remote) = app.try_state::<Arc<chat_remote::ChatRemote>>() {
+            if let Err(error) = remote.reconcile().await {
+                state.log("error", error);
+            }
         }
     }
     result
@@ -1364,6 +1427,8 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .args(["--autostart"])
@@ -1406,9 +1471,19 @@ pub fn run() {
                 }
             });
             let settings = state.settings_snapshot().map_err(std::io::Error::other)?;
-            app.manage(Arc::new(
-                agent::AgentManager::new(&state.data_dir).map_err(std::io::Error::other)?,
-            ));
+            let agent_manager =
+                Arc::new(agent::AgentManager::new(&state.data_dir).map_err(std::io::Error::other)?);
+            app.manage(agent_manager.clone());
+            let chat_remote =
+                chat_remote::ChatRemote::new(state.clone(), agent_manager, app.handle().clone())
+                    .map_err(std::io::Error::other)?;
+            app.manage(chat_remote.clone());
+            let chat_state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = chat_remote.reconcile().await {
+                    chat_state.log("error", error);
+                }
+            });
             app.manage(state.clone());
             let startup_state = state.clone();
             let login = std::env::args().any(|a| a == "--autostart");
@@ -1533,6 +1608,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            updates::app_update_status,
+            updates::check_app_update,
+            updates::download_app_update,
+            updates::install_app_update,
+            updates::set_app_update_credential,
             power_access::set_power_access,
             get_settings,
             save_settings,
@@ -1576,6 +1656,10 @@ pub fn run() {
             agent_commands::agent_cancel,
             agent_commands::agent_approve,
             agent_commands::agent_send,
+            chat_remote::chat_remote_status,
+            chat_remote::set_chat_remote_enabled,
+            chat_remote::chat_remote_pairing,
+            chat_remote::chat_remote_revoke,
             agent_commands::choose_agent_directory,
             agent_commands::export_remote_ca
         ]);
@@ -1617,14 +1701,15 @@ mod core_tests {
         assert!(!runner.running());
         assert!(runner.last_error.is_none());
         assert_eq!(
-            state.runner_transition.load(std::sync::atomic::Ordering::Acquire),
+            state
+                .runner_transition
+                .load(std::sync::atomic::Ordering::Acquire),
             0
         );
         assert!(runner.logs.lock().unwrap().is_empty());
         drop(runner);
         std::fs::remove_dir_all(root).unwrap();
     }
-
 
     #[test]
     fn service_removal_preserves_latest_data_and_restores_desktop_startup_choices() {

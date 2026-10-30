@@ -29,6 +29,7 @@ pub struct Settings {
     pub model_profiles: Vec<ModelProfile>,
     pub remote_access: RemoteAccessSettings,
     pub lan_access: LanAccessSettings,
+    pub remote_chat: RemoteChatSettings,
     pub runner_before_login: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boot_desktop_startup: Option<DesktopStartup>,
@@ -170,6 +171,21 @@ impl Default for LanAccessSettings {
         }
     }
 }
+/// The signed-in desktop owns chat sharing; the inference service never starts it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemoteChatSettings {
+    pub enabled: bool,
+    pub port: u16,
+}
+impl Default for RemoteChatSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 8084,
+        }
+    }
+}
 impl Default for Settings {
     fn default() -> Self {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -208,6 +224,7 @@ impl Default for Settings {
             model_profiles: vec![],
             remote_access: RemoteAccessSettings::default(),
             lan_access: LanAccessSettings::default(),
+            remote_chat: RemoteChatSettings::default(),
             runner_before_login: false,
             boot_desktop_startup: None,
         }
@@ -468,6 +485,18 @@ fn validate(settings: &Settings) -> Result<(), String> {
         }
     }
     let lan = &settings.lan_access;
+    let chat = &settings.remote_chat;
+    if chat.port < 1024
+        || (chat.enabled
+            && (chat.port == settings.api_port
+                || chat.port == remote.port
+                || chat.port == lan.port))
+    {
+        return Err(
+            "Remote chat needs a port between 1024 and 65535, different from the provider ports"
+                .into(),
+        );
+    }
     if lan.enabled {
         let address: std::net::Ipv4Addr = lan
             .bind_address

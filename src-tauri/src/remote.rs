@@ -459,7 +459,7 @@ fn discovered_address(address: IpAddr) -> bool {
         || matches!(address, IpAddr::V4(ip) if ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
 }
 
-fn route_address() -> Option<IpAddr> {
+pub(crate) fn route_address() -> Option<IpAddr> {
     // UDP connect asks the OS to select a local route and address. No datagram,
     // DNS query or application data is sent to this numeric route target.
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
@@ -467,7 +467,10 @@ fn route_address() -> Option<IpAddr> {
     socket.local_addr().ok().map(|address| address.ip())
 }
 
-fn preferred_network_address(addresses: &[String], route: Option<IpAddr>) -> Option<String> {
+pub(crate) fn preferred_network_address(
+    addresses: &[String],
+    route: Option<IpAddr>,
+) -> Option<String> {
     let mut candidates = addresses
         .iter()
         .filter_map(|value| {

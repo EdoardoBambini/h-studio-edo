@@ -11,7 +11,7 @@ For a trusted LAN, Connect offers separate HTTP sharing on a private IPv4 interf
 
 ## Set up HTTPS
 
-1. Open **Connect → VPN** or **Connect → Internet**. Enter the runner’s VPN address or configure the public hostname in Advanced connection options.
+1. Open **Connect → VPN** or **Connect → Internet**. Enter the runner’s VPN address or enter and save the public IP or domain in the Public internet route.
 2. Turn on **Allow HTTPS connections** and start the runner. VPN and internet share this listener, its certificate and key. Its default port is `8443`.
 3. Follow the shared HTTPS setup: verify the listener, then configure client certificate trust. The running certificate must cover the selected address.
 4. Export the **public CA certificate** and use **Copy API key** directly in Connect. Transfer them privately to the intended client. The public CA establishes trust; the API key is a secret. Never transfer server or CA private keys.
@@ -38,7 +38,7 @@ A custom publicly trusted certificate generally requires no additional import. B
 
 The recommended route is a private VPN on both computers. [Tailscale's install guide](https://tailscale.com/kb/1017/install) provides a guided option. [WireGuard](https://www.wireguard.com/quickstart/) and [Headscale](https://headscale.net/stable/) support user-managed infrastructure. The app does not require or install a paid relay, configure a VPN, or alter the router. Review the chosen VPN's account and access policies separately.
 
-Choose **Away · private VPN** and enter the runner's VPN name/address; detected supported VPN addresses are prefilled when available. For a VPN DNS name, add it under **Advanced connection options → DNS or public address** so the certificate covers it. Permit the HTTPS port in the host firewall. Keep HTTPS and API-key authentication enabled over the VPN. Encryption in a VPN does not make a remote HTTP URL an accepted Llama Deck endpoint.
+Choose **Private VPN** and enter the runner's VPN name/address; detected supported VPN addresses are prefilled when available. For a VPN DNS name, add it under **Advanced connection options → DNS or public address** so the certificate covers it. Permit the HTTPS port in the host firewall. Keep HTTPS and API-key authentication enabled over the VPN. Encryption in a VPN does not make a remote HTTP URL an accepted Llama Deck endpoint.
 
 Direct internet HTTPS is an advanced alternative. It needs a reachable public address or DDNS hostname, TCP forwarding of the chosen HTTPS port to the runner, and a matching host-firewall rule. Do not forward the private engine port (`8082` by default), expose administrative endpoints, or use a DMZ. With upstream NAT or carrier-grade NAT, configuring your own router alone may not create inbound reachability; use a VPN instead. Router menus vary by firmware, so use the router vendor's current port-forwarding documentation.
 

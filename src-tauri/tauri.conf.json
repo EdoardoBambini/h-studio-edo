@@ -4,7 +4,7 @@
   "version": "0.1.2",
   "identifier": "io.llamadeck.desktop",
   "build": {
-    "beforeDevCommand": "npm run runtime:verify && npm run dev",
+    "beforeDevCommand": "npm run runtime:verify && npm run build:chat && npm run dev",
     "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "npm run runtime:verify && npm run build",
     "frontendDist": "../dist"
@@ -32,6 +32,7 @@
     "active": true,
     "targets": "all",
     "resources": {
+      "../dist-chat/": "chat/",
       "resources/runtimes/": "runtimes/",
       "resources/licenses/": "licenses/"
     },
@@ -61,6 +62,20 @@
     "macOS": {
       "minimumSystemVersion": "13.3",
       "signingIdentity": "-"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIwMTRBMzMxMDVCQjA2QjgKUldTNEJyc0ZNYU1VSU9IbURMYlNpUU1NZ2ZwS0dFNzJDd1hNdWdIU01OZ0ErUjdCbFI1ZytqUUcK",
+      "endpoints": [],
+      "requireSignedVersion": true,
+      "allowDowngrades": false,
+      "windows": {
+        "installMode": "passive"
+      }
+    },
+    "appUpdates": {
+      "repository": "hammon5tl/llama-deck"
     }
   }
 }

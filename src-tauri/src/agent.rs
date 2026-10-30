@@ -22,8 +22,8 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     path::{Component, Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, OnceLock,
     },
     time::Duration,
 };
@@ -277,6 +277,23 @@ pub struct AgentEvent {
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<AgentApproval>,
+}
+/// Desktop IPC and paired browsers observe the same execution, never separate agents.
+#[derive(Debug, Clone)]
+pub struct AgentBroadcast {
+    pub sequence: u64,
+    pub event: AgentEvent,
+}
+static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static EVENT_ORDER: Mutex<()> = Mutex::new(());
+static EVENTS: OnceLock<tokio::sync::broadcast::Sender<AgentBroadcast>> = OnceLock::new();
+pub fn subscribe_events() -> tokio::sync::broadcast::Receiver<AgentBroadcast> {
+    EVENTS
+        .get_or_init(|| tokio::sync::broadcast::channel(512).0)
+        .subscribe()
+}
+pub fn event_sequence() -> u64 {
+    EVENT_SEQUENCE.load(Ordering::Acquire)
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -557,6 +574,14 @@ impl AgentManager {
         }
         self.save(&session)?;
         all.insert(session.id.clone(), session.clone());
+        emit(
+            None,
+            &session.id,
+            "",
+            "session_changed",
+            Some("created".into()),
+            None,
+        );
         Ok(session)
     }
     pub fn configure(
@@ -599,7 +624,7 @@ impl AgentManager {
             .as_deref()
             .map(canonical_project)
             .transpose()?;
-        self.update(id, |s| {
+        let updated = self.update(id, |s| {
             if s.profile_alias != profile_alias || s.external_model_id != external_model_id {
                 s.usage.context_usage_current = false;
                 s.usage.current_context_tokens = None;
@@ -613,14 +638,32 @@ impl AgentManager {
                 }
                 s.project_directory = project;
             }
-        })
+        })?;
+        emit(
+            None,
+            id,
+            "",
+            "session_changed",
+            Some("updated".into()),
+            None,
+        );
+        Ok(updated)
     }
     pub fn rename(&self, id: &str, title: String) -> Result<AgentSession, String> {
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 160 || title.chars().any(char::is_control) {
             return Err("Enter a chat name between 1 and 160 characters".into());
         }
-        self.update(id, |s| s.title = title.to_owned())
+        let updated = self.update(id, |s| s.title = title.to_owned())?;
+        emit(
+            None,
+            id,
+            "",
+            "session_changed",
+            Some("updated".into()),
+            None,
+        );
+        Ok(updated)
     }
     pub fn delete_external_model(&self, id: &str) -> Result<(), String> {
         let active = self.active.lock().map_err(|_| "Agent state unavailable")?;
@@ -659,6 +702,14 @@ impl AgentManager {
                 Err(error) => return Err(error.to_string()),
             }
             sessions.remove(id);
+            emit(
+                None,
+                id,
+                "",
+                "session_changed",
+                Some("deleted".into()),
+                None,
+            );
         }
         Ok(())
     }
@@ -694,10 +745,22 @@ impl AgentManager {
             set(&mut disabled.config, false);
             let cost = |session: &AgentSession| {
                 let tools = tool_schemas(&session.config, !session.project_directory.is_empty());
-                prompt_token_estimate(session) + if session.config.skills { token_estimate(&available_index) } else { 0 }
-                    + if tools.is_empty() { 0 } else { token_estimate(&json!({"tools":tools}).to_string()) }
+                prompt_token_estimate(session)
+                    + if session.config.skills {
+                        token_estimate(&available_index)
+                    } else {
+                        0
+                    }
+                    + if tools.is_empty() {
+                        0
+                    } else {
+                        token_estimate(&json!({"tools":tools}).to_string())
+                    }
             };
-            feature_tokens.insert(feature.into(), cost(&enabled).saturating_sub(cost(&disabled)));
+            feature_tokens.insert(
+                feature.into(),
+                cost(&enabled).saturating_sub(cost(&disabled)),
+            );
         }
         let conversation_tokens = token_estimate(
             &json!(self
@@ -1149,17 +1212,25 @@ fn emit(
     text: Option<String>,
     approval: Option<AgentApproval>,
 ) {
+    let _ordered = EVENT_ORDER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let event = AgentEvent {
+        session_id: session.into(),
+        run_id: run.into(),
+        kind: kind.into(),
+        text,
+        approval,
+    };
+    let sequence = EVENT_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1;
+    if let Some(sender) = EVENTS.get() {
+        let _ = sender.send(AgentBroadcast {
+            sequence,
+            event: event.clone(),
+        });
+    }
     if let Some(app) = app {
-        let _ = app.emit(
-            "agent-event",
-            AgentEvent {
-                session_id: session.into(),
-                run_id: run.into(),
-                kind: kind.into(),
-                text,
-                approval,
-            },
-        );
+        let _ = app.emit("agent-event", event);
     }
 }
 fn close_unresolved_tools(messages: &mut Vec<AgentMessage>, explanation: &str) {
@@ -1216,13 +1287,15 @@ fn tool_schemas(config: &AgentConfig, _has_project: bool) -> Vec<Value> {
             &["name"],
         ));
     }
-    tools.retain(|tool| match tool["function"]["name"].as_str().unwrap_or("") {
-        "list_files" | "read_file" | "search_files" => config.project_files,
-        "write_file" | "edit_file" => config.edit_files,
-        "shell" => config.shell,
-        "fetch_url" | "search_web" => config.internet,
-        _ => true,
-    });
+    tools.retain(
+        |tool| match tool["function"]["name"].as_str().unwrap_or("") {
+            "list_files" | "read_file" | "search_files" => config.project_files,
+            "write_file" | "edit_file" => config.edit_files,
+            "shell" => config.shell,
+            "fetch_url" | "search_web" => config.internet,
+            _ => true,
+        },
+    );
     tools
 }
 
@@ -2626,7 +2699,13 @@ async fn run_shell_scoped(
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if scoped {
-        return sandbox::windows::run(root, command.to_owned(), Duration::from_secs(timeout), cancel).await;
+        return sandbox::windows::run(
+            root,
+            command.to_owned(),
+            Duration::from_secs(timeout),
+            cancel,
+        )
+        .await;
     }
     #[cfg(windows)]
     let unscoped_process = || {
@@ -2644,7 +2723,10 @@ async fn run_shell_scoped(
             "-Command",
             &bootstrap,
         ]);
-        p.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        p.creation_flags(
+            windows_sys::Win32::System::Threading::CREATE_NO_WINDOW
+                | windows_sys::Win32::System::Threading::CREATE_SUSPENDED,
+        );
         p
     };
     #[cfg(not(windows))]
@@ -2825,7 +2907,10 @@ impl WindowsJob {
         use windows_sys::Win32::{
             Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
             System::{
-                Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, THREADENTRY32, TH32CS_SNAPTHREAD},
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                    THREADENTRY32,
+                },
                 Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
             },
         };
@@ -2833,7 +2918,10 @@ impl WindowsJob {
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
             if snapshot == INVALID_HANDLE_VALUE {
-                return Err(format!("Cannot inspect suspended command: {}", std::io::Error::last_os_error()));
+                return Err(format!(
+                    "Cannot inspect suspended command: {}",
+                    std::io::Error::last_os_error()
+                ));
             }
             let mut entry: THREADENTRY32 = std::mem::zeroed();
             entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
@@ -2854,12 +2942,15 @@ impl WindowsJob {
                 }
                 found = Thread32Next(snapshot, &mut entry) != 0;
             }
-            let result = if resumed_startup_thread {Ok(())} else {Err("Cannot safely resume the grouped command".to_owned())};
+            let result = if resumed_startup_thread {
+                Ok(())
+            } else {
+                Err("Cannot safely resume the grouped command".to_owned())
+            };
             CloseHandle(snapshot);
             result
         }
     }
-
 }
 #[cfg(windows)]
 impl Drop for WindowsJob {
@@ -3415,8 +3506,7 @@ impl AgentManager {
         Ok(self.skills_for_session(&self.get(id)?))
     }
     pub fn skills_for_session(&self, session: &AgentSession) -> Vec<AgentSkill> {
-        self
-            .skill_files(session)
+        self.skill_files(session)
             .into_iter()
             .map(|s| s.info)
             .collect()
@@ -3721,21 +3811,38 @@ mod tests {
         assert!(manager.list().unwrap().is_empty());
         draft.config = serde_json::from_value(json!({
             "projectFiles":false,"editFiles":false,"shell":false,"internet":false
-        })).unwrap();
+        }))
+        .unwrap();
         let disabled = manager.estimate_session(&draft).unwrap();
         assert!(disabled.tools.is_empty());
         assert_eq!(disabled.tool_tokens, 0);
         assert!(disabled.total_overhead_tokens < base.total_overhead_tokens);
         let session = manager.create(String::new(), "test".into()).unwrap();
-        manager.configure(&session.id, "test".into(), draft.config).unwrap();
-        let restored = AgentManager::new(&temp.0).unwrap().get(&session.id).unwrap();
-        assert!(!restored.config.project_files && !restored.config.edit_files
-            && !restored.config.shell && !restored.config.internet);
+        manager
+            .configure(&session.id, "test".into(), draft.config)
+            .unwrap();
+        let restored = AgentManager::new(&temp.0)
+            .unwrap()
+            .get(&session.id)
+            .unwrap();
+        assert!(
+            !restored.config.project_files
+                && !restored.config.edit_files
+                && !restored.config.shell
+                && !restored.config.internet
+        );
         assert_eq!(restored.config.permission_mode, AgentPermissionMode::Ask);
         // Reading and editing are separate capabilities, even without a project.
-        let config = AgentConfig {project_files:false, shell:false, internet:false, ..Default::default()};
-        let names: Vec<_> = tool_schemas(&config, false).iter()
-            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned()).collect();
+        let config = AgentConfig {
+            project_files: false,
+            shell: false,
+            internet: false,
+            ..Default::default()
+        };
+        let names: Vec<_> = tool_schemas(&config, false)
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+            .collect();
         assert_eq!(names, ["write_file", "edit_file"]);
     }
     #[tokio::test]
@@ -3743,13 +3850,31 @@ mod tests {
         let temp = Temp::new();
         let manager = AgentManager::new(&temp.0).unwrap();
         let mut draft = AgentSession::draft();
-        draft.config = AgentConfig {project_files:false, edit_files:false, shell:false,
-            internet:false, skills:false, permission_mode:AgentPermissionMode::FullAccess,
-            ..Default::default()};
+        draft.config = AgentConfig {
+            project_files: false,
+            edit_files: false,
+            shell: false,
+            internet: false,
+            skills: false,
+            permission_mode: AgentPermissionMode::FullAccess,
+            ..Default::default()
+        };
         let (_tx, mut cancel) = watch::channel(false);
-        for name in ["list_files", "read_file", "search_files", "write_file", "edit_file",
-            "shell", "fetch_url", "search_web", "load_skill"] {
-            let error = manager.execute(None, "draft", "run", &draft, (name, json!({})), &mut cancel).await.unwrap_err();
+        for name in [
+            "list_files",
+            "read_file",
+            "search_files",
+            "write_file",
+            "edit_file",
+            "shell",
+            "fetch_url",
+            "search_web",
+            "load_skill",
+        ] {
+            let error = manager
+                .execute(None, "draft", "run", &draft, (name, json!({})), &mut cancel)
+                .await
+                .unwrap_err();
             assert!(error.contains("not enabled"), "{name}: {error}");
         }
     }
@@ -4426,7 +4551,10 @@ mod tests {
         .unwrap();
         let output: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(output["exitCode"], 0);
-        assert!(output["stdout"].as_str().unwrap().contains("Microsoft Windows"));
+        assert!(output["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("Microsoft Windows"));
     }
 
     #[test]

@@ -114,6 +114,14 @@ pub async fn agent_estimate(
     id: Option<String>,
     draft: Option<AgentSession>,
 ) -> Result<AgentEstimate, String> {
+    estimate_for_client(&state, &manager, id, draft).await
+}
+pub async fn estimate_for_client(
+    state: &CoreState,
+    manager: &Arc<AgentManager>,
+    id: Option<String>,
+    draft: Option<AgentSession>,
+) -> Result<AgentEstimate, String> {
     // Settings/header reads only: model endpoints can wake sleeping children.
     let settings = state.settings_snapshot()?;
     task(&manager, move |manager| {
@@ -204,7 +212,16 @@ pub async fn agent_send(
     id: String,
     text: String,
 ) -> Result<String, String> {
-    let recorder = manager.inner().clone();
+    send_from_client(app, &state, &manager, id, text).await
+}
+pub async fn send_from_client(
+    app: tauri::AppHandle,
+    state: &CoreState,
+    manager: &Arc<AgentManager>,
+    id: String,
+    text: String,
+) -> Result<String, String> {
+    let recorder = manager.clone();
     let failed_id = id.clone();
     let result = send_request(app, state, manager, id, text).await;
     if let Err(error) = &result {
@@ -219,8 +236,8 @@ pub async fn agent_send(
 
 async fn send_request(
     app: tauri::AppHandle,
-    state: State<'_, CoreState>,
-    manager: State<'_, Arc<AgentManager>>,
+    state: &CoreState,
+    manager: &Arc<AgentManager>,
     id: String,
     text: String,
 ) -> Result<String, String> {
@@ -244,9 +261,9 @@ async fn send_request(
             }
         }
         let target = manager.providers.target(external_id)?;
-        return manager.inner().send(app, id, text, target);
+        return manager.send(app, id, text, target);
     }
-    let owner = state.inner().clone();
+    let owner = state.clone();
     let alias = session.profile_alias.clone();
     let config = session.config.clone();
     // Header reads and validation stay outside the UI thread. Request targets
@@ -273,7 +290,7 @@ async fn send_request(
     if !response.status().is_success() {
         return Err("The provider is not ready. Wait for startup to finish.".into());
     }
-    manager.inner().send(
+    manager.send(
         app,
         id,
         text,

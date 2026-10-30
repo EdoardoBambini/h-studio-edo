@@ -38,6 +38,10 @@ import "./connections.css";
 
 type Harness = "opencode" | "pi" | "other" | "curl";
 type ClientOs = "mac" | "windows" | "linux";
+const isLocalHost = (value: string) => {
+  const host = value.toLowerCase().replace(/^\[|\]$/g, "");
+  return !!connectionAddresses([host]).length || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "0.0.0.0" || host.startsWith("127.") || host === "::" || host === "::1" || /^(fc|fd|fe[89ab])[0-9a-f:]*:/i.test(host);
+};
 const origin = (host: string, port: number) =>
   `https://${
     host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
@@ -102,6 +106,8 @@ export function Connections({
   const [apiKey, setApiKey] = useState("");
   const [rotateConfirm, setRotateConfirm] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  const [publicHost, setPublicHost] = useState(settings.remoteAccess.advertisedHost);
+  useEffect(() => setPublicHost(settings.remoteAccess.advertisedHost), [settings.remoteAccess.advertisedHost]);
   const [preferences, setPreferences] = useState(readConnectionPreferences);
   const updatePreference = (key: keyof ConnectionPreferences, value: string) =>
     setPreferences((previous) => ({ ...previous, [key]: value }));
@@ -153,6 +159,9 @@ export function Connections({
   const managedCa = remoteStatus?.running
     ? !!remoteStatus.caCertificate
     : !settings.remoteAccess.certificatePath;
+  const secureHostCandidate = route === "public"
+    ? publicHost.trim()
+    : preferences.vpnHost.trim() || vpnAddresses[0] || settings.remoteAccess.advertisedHost || selectedLan || localHostname;
   let targetUrl: string | null = null;
   let targetError = "";
   if (lan) {
@@ -177,7 +186,7 @@ export function Connections({
         route === "lan"
           ? "No LAN address was detected. Check the provider’s network connection, or use SSH with a known hostname."
           : route === "public"
-          ? "Set the public hostname in Advanced connection options."
+          ? "Enter and save the provider’s public IP or domain."
           : "Enter the provider’s VPN address or hostname.";
     else {
       try {
@@ -189,6 +198,8 @@ export function Connections({
             : "Enter a valid client address.";
       }
     }
+    if (route === "public" && networkHost && isLocalHost(networkHost))
+      targetError = "This is a private address. Enter your router’s public IP or a domain pointing to it, or choose LAN / Private VPN.";
     if (!targetError && !remoteStatus?.running)
       targetError =
         "Enable secure access here and start the provider to verify the address and certificate.";
@@ -277,11 +288,15 @@ export function Connections({
   const toggleSecure = () =>
     void perform("secure", async () => {
       if (!onSaveRemote) return;
+      const host = secureHostCandidate;
+      if (!settings.remoteAccess.enabled && route === "public" && isLocalHost(host))
+        throw new Error("Use your router’s public IP or a domain pointing to it. For a private address, choose LAN or Private VPN.");
+      if (!settings.remoteAccess.enabled) networkEndpoint(host, settings.remoteAccess.port || 8443);
       await onSaveRemote({
         ...settings.remoteAccess,
         enabled: !settings.remoteAccess.enabled,
         advertisedHost:
-          settings.remoteAccess.advertisedHost || selectedLan || localHostname,
+          host,
         bindAddress: settings.remoteAccess.bindAddress || "0.0.0.0",
         port: settings.remoteAccess.port || 8443,
       });
@@ -290,7 +305,7 @@ export function Connections({
   const contextFor = (profile: typeof profiles[number]) =>
     profileContext(profile, settings.contextSize, library);
   const keyHelp = network
-    ? "Use Copy API key above. Store it in the client, never in a project repository."
+    ? "Paste the API key copied above."
     : "Enter local if a key is required. The endpoint stays on this computer; SSH authenticates the encrypted tunnel separately.";
   const selectedFields = (
     <>
@@ -307,11 +322,11 @@ export function Connections({
     <>
       <PageHeading
         title="Connect"
-        description="Choose where the client runs, then copy its connection settings."
+        description="Connect another app to your API profiles."
       />
       <div className="connections-layout">
         <div className="stack">
-          <Panel title="1. Choose a connection" icon="plug">
+          <Panel title="Connect an app" icon="plug">
             <div className="panel-body">
               <div
                 className="connection-choice-grid"
@@ -322,8 +337,8 @@ export function Connections({
                   [
                     ["local", "This computer", "Local endpoint"],
                     ["lan", "LAN", "HTTP · same network"],
-                    ["vpn", "VPN", "HTTPS · private VPN"],
-                    ["public", "Internet", "HTTPS · public address"],
+                    ["vpn", "Private VPN", "Remote · private network"],
+                    ["public", "Public internet", "Remote · router setup"],
                     ["ssh", "SSH tunnel", "Encrypted forwarding"],
                   ] as const
                 ).map(([id, label, description]) => {
@@ -373,7 +388,7 @@ export function Connections({
                       <p>
                         {lan
                           ? "Share inference on this network over HTTP with an API key. Traffic is unencrypted; use a trusted network."
-                          : "VPN and internet connections share this HTTPS listener, certificate and API key."}
+                          : "Encrypted inference with an API key. Enable this once for VPN and public HTTPS connections."}
                       </p>
                     </div>
                     <Switch
@@ -405,9 +420,7 @@ export function Connections({
                         (lan ? !onSaveConnection : !onSaveRemote) ||
                         (!lan &&
                           !settings.remoteAccess.enabled &&
-                          !settings.remoteAccess.advertisedHost &&
-                          !selectedLan &&
-                          !localHostname)
+                          !secureHostCandidate)
                       }
                       disabledReason={
                         !native
@@ -480,112 +493,39 @@ export function Connections({
                       ) : (
                         <>
                           <div className="connection-address-heading">
-                            <strong>Configured public address</strong>
-                            <Badge tone="warning">Advanced setup</Badge>
+                            <strong>Public address</strong>
                           </div>
-                          <CopyField
-                            label="Address clients will use"
-                            value={advertisedHost || "Not configured"}
-                            onCopy={onCopy}
-                            disabled={!advertisedHost}
-                          />
+                          <div className="connection-address-input">
+                            <div className="form-field">
+                              <label htmlFor="public-host">Public IP or domain</label>
+                              <input id="public-host" className="text-input" value={publicHost}
+                                placeholder="203.0.113.10 or provider.example.net"
+                                onChange={(event) => setPublicHost(event.target.value)} />
+                            </div>
+                            <Button small busy={operation === "public-address"}
+                              disabled={!native || busySaving || !!operation || !onSaveRemote || publicHost.trim() === settings.remoteAccess.advertisedHost}
+                              onClick={() => void perform("public-address", async () => {
+                                networkEndpoint(publicHost.trim(), settings.remoteAccess.port);
+                                if (isLocalHost(publicHost.trim())) throw new Error("Use your router’s public IP or a domain pointing to it. For a private address, choose LAN or Private VPN.");
+                                await onSaveRemote?.({...settings.remoteAccess, advertisedHost: publicHost.trim()});
+                              })}>Save address</Button>
+                          </div>
                           <p className="form-help">
-                            Public access needs working DNS, router TCP
-                            forwarding of only the HTTPS port, and a host
-                            firewall rule. A private VPN is usually simpler. The
-                            server check cannot prove internet reachability.
+                            A reachable public IP works without a domain. A domain or dynamic DNS name is more convenient if your router’s IP changes.
                           </p>
+                          <Disclosure className="connection-details" summary="Router and public access setup">
+                            <ol className="connection-public-steps">
+                              <li>Find the internet/WAN address in your router. If your ISP uses CGNAT, request a public IP or use a private VPN instead.</li>
+                              <li>Reserve this computer’s LAN address{selectedLan ? <> (<code>{selectedLan}</code>)</> : ""}. Forward TCP port <code>{remotePort}</code> on the router to port <code>{remotePort}</code> on this computer. Allow that port in the computer’s firewall.</li>
+                              <li>Enter the public IP above, or a domain that points to it. For a changing public IP, configure dynamic DNS on your router or computer.</li>
+                              <li>Complete certificate trust below, then test from a different network, such as a phone’s mobile connection. A check on this computer cannot verify your router’s forwarding.</li>
+                            </ol>
+                            <p className="form-help">Forward only the HTTPS port. Keep the LAN HTTP and local provider ports private. A VPN avoids public port forwarding and usually works behind CGNAT.</p>
+                          </Disclosure>
                         </>
                       )}
                     </div>
                   )}
-                  <CopyField
-                    label="Base URL · include /v1"
-                    value={
-                      network
-                        ? targetUrl || "Choose an address above"
-                        : config.api
-                    }
-                    onCopy={onCopy}
-                    disabled={!connectionReady}
-                    disabledReason={connectionError}
-                    prominent
-                  />
-                  <div className="connection-credentials">
-                    <h3>API key</h3>
-                    <div className="connection-step-body">
-                      Store this secret in the client’s provider credentials. It
-                      grants inference access to all exposed API profiles and is
-                      shared by LAN, VPN and internet.
-                      <div className="inline-actions connection-actions">
-                        <Button
-                          small
-                          icon="copy"
-                          busy={operation === "copy-key"}
-                          disabled={
-                            !native ||
-                            !accessEnabled ||
-                            !onRevealKey ||
-                            !!operation ||
-                            busySaving
-                          }
-                          disabledReason="Enable this connection first."
-                          onClick={() =>
-                            void perform("copy-key", async () => {
-                              if (onRevealKey) onCopy(await onRevealKey());
-                            })
-                          }
-                        >
-                          Copy API key
-                        </Button>
-                        <Button
-                          small
-                          busy={operation === "reveal-key"}
-                          disabled={
-                            !native ||
-                            !accessEnabled ||
-                            !onRevealKey ||
-                            !!operation ||
-                            busySaving
-                          }
-                          disabledReason="Enable this connection first."
-                          onClick={() =>
-                            apiKey
-                              ? setApiKey("")
-                              : void perform("reveal-key", async () => {
-                                  if (onRevealKey)
-                                    setApiKey(await onRevealKey());
-                                })
-                          }
-                        >
-                          {apiKey ? "Hide key" : "Reveal key"}
-                        </Button>
-                        <Button
-                          small
-                          disabled={
-                            !native ||
-                            !accessEnabled ||
-                            !onRotateKey ||
-                            !!operation ||
-                            busySaving
-                          }
-                          disabledReason="Enable this connection first."
-                          onClick={() => setRotateConfirm(true)}
-                        >
-                          Rotate key
-                        </Button>
-                      </div>
-                      {apiKey && (
-                        <div className="connection-key">
-                          <CopyField
-                            label="API key · keep private"
-                            value={apiKey}
-                            onCopy={onCopy}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
                   <div className="connection-security-state">
                     <Icon name={lan ? "plug" : "shield"} />
                     <span>
@@ -615,10 +555,7 @@ export function Connections({
                     </p>
                   )}
                   {secure && (
-                    <>
-                      <h3 className="connection-security-heading">
-                        HTTPS setup · VPN and internet
-                      </h3>
+                    <Disclosure key={route} className="connection-details" summary="Certificate and connection check" defaultOpen={!connectionReady}>
                       <div className="step-list connection-setup-steps">
                         <Step n={1} title="Verify HTTPS">
                           Start the provider with HTTPS enabled. The check
@@ -679,8 +616,7 @@ export function Connections({
                               Export this installation’s public CA certificate,
                               transfer it to the client over a trusted channel,
                               and save it as <code>llama-deck-ca.crt</code>.
-                              Only the public CA is needed for trust. The
-                              separate API key is available above.
+                              Your client must trust this CA as well as send the API key.
                               <div className="inline-actions connection-actions">
                                 {onExportCa && (
                                   <Button
@@ -711,6 +647,9 @@ export function Connections({
                                 setOs={setClientOs}
                                 onCopy={onCopy}
                               />
+                              {route === "public" && <p className="form-help">
+                                This works with either a public IP or a domain. To avoid importing a CA on each client, use a publicly trusted certificate in Advanced connection options. The app does not obtain or renew public certificates.
+                              </p>}
                             </>
                           ) : (
                             <>
@@ -722,7 +661,7 @@ export function Connections({
                           )}
                         </Step>
                       </div>
-                    </>
+                    </Disclosure>
                   )}
                   {remoteStatus?.error && secure && (
                     <Notice tone="warning">{remoteStatus.error}</Notice>
@@ -862,31 +801,97 @@ export function Connections({
                   </Step>
                 </div>
               )}
-              {!network && (
+              <div className="connection-client-setup">
                 <CopyField
                   label="Base URL · include /v1"
-                  value={
-                    secure ? targetUrl || "Choose an address above" : config.api
-                  }
+                  value={network ? targetUrl || "Complete the connection setup above" : config.api}
                   onCopy={onCopy}
                   disabled={!connectionReady}
                   disabledReason={connectionError}
                   prominent
                 />
+              {network && (
+                  <div className="connection-credentials">
+                    <h3>API key</h3>
+                    <div className="connection-step-body">
+                      Store this secret in the client’s provider credentials. It
+                        grants inference access to all exposed API profiles.
+                      <div className="inline-actions connection-actions">
+                        <Button
+                          small
+                          icon="copy"
+                          busy={operation === "copy-key"}
+                          disabled={
+                            !native ||
+                            !accessEnabled ||
+                            !onRevealKey ||
+                            !!operation ||
+                            busySaving
+                          }
+                          disabledReason="Enable this connection first."
+                          onClick={() =>
+                            void perform("copy-key", async () => {
+                              if (onRevealKey) onCopy(await onRevealKey());
+                            })
+                          }
+                        >
+                          Copy API key
+                        </Button>
+                        <Button
+                          small
+                          busy={operation === "reveal-key"}
+                          disabled={
+                            !native ||
+                            !accessEnabled ||
+                            !onRevealKey ||
+                            !!operation ||
+                            busySaving
+                          }
+                          disabledReason="Enable this connection first."
+                          onClick={() =>
+                            apiKey
+                              ? setApiKey("")
+                              : void perform("reveal-key", async () => {
+                                  if (onRevealKey)
+                                    setApiKey(await onRevealKey());
+                                })
+                          }
+                        >
+                          {apiKey ? "Hide key" : "Reveal key"}
+                        </Button>
+                        <Button
+                          small
+                          disabled={
+                            !native ||
+                            !accessEnabled ||
+                            !onRotateKey ||
+                            !!operation ||
+                            busySaving
+                          }
+                          disabledReason="Enable this connection first."
+                          onClick={() => setRotateConfirm(true)}
+                        >
+                          Rotate key
+                        </Button>
+                      </div>
+                      {apiKey && (
+                        <div className="connection-key">
+                          <CopyField
+                            label="API key · keep private"
+                            value={apiKey}
+                            onCopy={onCopy}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
               )}
               {(mode !== "direct" || lan) && (
                 <Button small icon="settings" onClick={() => setAdvanced(true)}>
                   Advanced connection options
                 </Button>
               )}
-            </div>
-          </Panel>
-          <Panel
-            title="2. Connect your client"
-            icon="terminal"
-            subtitle="Client setup and configuration."
-          >
-            <div className="panel-body">
+              <h3 className="connection-client-heading">Client instructions</h3>
               <div className="tabs connection-modes" aria-label="Client">
                 {(
                   [
@@ -906,9 +911,7 @@ export function Connections({
                 ))}
               </div>
               {!connectionReady ? (
-                <Empty icon="plug" title="Complete the connection setup first">
-                  {connectionError}
-                </Empty>
+                <p className="form-help">Complete the connection setup above to get the client instructions.</p>
               ) : !profiles.length ? (
                 <Empty
                   icon="layers"
@@ -952,11 +955,6 @@ export function Connections({
                             <CopyField
                               label="Provider name"
                               value="Llama Deck"
-                              onCopy={onCopy}
-                            />
-                            <CopyField
-                              label="Base URL"
-                              value={config.api}
                               onCopy={onCopy}
                             />
                             {selectedFields}
@@ -1040,7 +1038,7 @@ export function Connections({
                         />
                       </Step>
                       <Step n={2} title="Set the credential">
-                        {secure ? (
+                        {network ? (
                           <>
                             Set an environment variable named{" "}
                             <code>LLAMA_DECK_API_KEY</code> to your API key in
@@ -1081,11 +1079,6 @@ export function Connections({
                         when they expose a custom provider form; exact labels
                         depend on the client version.
                         <FieldList>
-                          <CopyField
-                            label="Base URL"
-                            value={config.api}
-                            onCopy={onCopy}
-                          />
                           {selectedFields}
                         </FieldList>
                         <p className="form-help">
@@ -1165,6 +1158,7 @@ export function Connections({
                   )}
                 </>
               )}
+              </div>
             </div>
           </Panel>
         </div>
@@ -1231,7 +1225,7 @@ export function Connections({
                 client’s catalog, then select one in the conversation.
               </p>
               <p>
-                Only inference routes are shared over HTTPS. Files, downloads,
+                Only inference requests are shared through this connection. Files, downloads,
                 settings and provider administration stay private.
               </p>
             </div>

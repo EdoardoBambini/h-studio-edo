@@ -1,0 +1,1692 @@
+//! A paired browser is another view of the signed-in desktop's agent.
+//! This listener is deliberately independent of inference/LAN/public gateways.
+use crate::{
+    agent::{self, AgentConfig, AgentManager, AgentSession},
+    agent_commands,
+    agent_providers::{self, ExternalModelInput},
+    settings, CoreState,
+};
+use axum::{
+    body::Body,
+    extract::{ConnectInfo, DefaultBodyLimit, Path as RoutePath, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{
+        sse::{Event, KeepAlive},
+        IntoResponse, Response, Sse,
+    },
+    routing::{get, post},
+    Json, Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    convert::Infallible,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use subtle::ConstantTimeEq;
+use tauri::{AppHandle, Emitter, State as TauriState};
+use tokio::{
+    sync::{oneshot, Mutex as AsyncMutex},
+    task::JoinHandle,
+};
+
+const COOKIE: &str = "llama_deck_chat";
+const PAIR_LIFETIME: Duration = Duration::from_secs(5 * 60);
+const SESSION_LIFETIME_DAYS: i64 = 90;
+const MAX_DEVICES: usize = 32;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: String,
+    pub label: String,
+    pub paired_at: String,
+    pub last_seen_at: String,
+    #[serde(skip_serializing)]
+    token_hash: String,
+}
+// Persist hashes separately: the public Device serialization never contains credentials.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedDevice {
+    id: String,
+    label: String,
+    paired_at: String,
+    last_seen_at: String,
+    token_hash: String,
+}
+impl From<&Device> for SavedDevice {
+    fn from(d: &Device) -> Self {
+        Self {
+            id: d.id.clone(),
+            label: d.label.clone(),
+            paired_at: d.paired_at.clone(),
+            last_seen_at: d.last_seen_at.clone(),
+            token_hash: d.token_hash.clone(),
+        }
+    }
+}
+impl From<SavedDevice> for Device {
+    fn from(d: SavedDevice) -> Self {
+        Self {
+            id: d.id,
+            label: d.label,
+            paired_at: d.paired_at,
+            last_seen_at: d.last_seen_at,
+            token_hash: d.token_hash,
+        }
+    }
+}
+struct Pairing {
+    hash: String,
+    expires: Instant,
+    failed: u8,
+}
+struct Credentials {
+    directory: PathBuf,
+    devices: Vec<Device>,
+    pairing: Option<Pairing>,
+}
+impl Credentials {
+    fn load(data: &Path) -> Result<Self, String> {
+        let directory = data.join("agent/remote-chat");
+        agent_providers::private_directory(&directory)?;
+        let path = directory.join("devices.json");
+        let devices = if path.exists() {
+            let metadata =
+                std::fs::symlink_metadata(&path).map_err(|_| "Cannot inspect paired devices")?;
+            if !metadata.is_file()
+                || metadata.file_type().is_symlink()
+                || metadata.len() > 64 * 1024
+            {
+                return Err("Invalid paired device storage".into());
+            }
+            agent_providers::protect_path(&path, false)?;
+            let stored: Vec<SavedDevice> = serde_json::from_slice(
+                &std::fs::read(&path).map_err(|_| "Cannot read paired devices")?,
+            )
+            .map_err(|_| "Cannot read paired devices")?;
+            if stored.len() > MAX_DEVICES {
+                return Err("Too many paired devices".into());
+            }
+            stored
+                .into_iter()
+                .filter(|d| {
+                    uuid::Uuid::parse_str(&d.id).is_ok()
+                        && d.token_hash.len() == 64
+                        && d.token_hash.bytes().all(|v| v.is_ascii_hexdigit())
+                        && !expired(&d.paired_at)
+                })
+                .map(Device::from)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            directory,
+            devices,
+            pairing: None,
+        })
+    }
+    fn save(&self) -> Result<(), String> {
+        use std::io::Write;
+        let temp = self.directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let saved: Vec<_> = self.devices.iter().map(SavedDevice::from).collect();
+        let result = (|| {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options
+                .open(&temp)
+                .map_err(|_| "Cannot save paired devices")?;
+            agent_providers::protect_path(&temp, false)?;
+            file.write_all(&serde_json::to_vec(&saved).map_err(|_| "Cannot save paired devices")?)
+                .and_then(|_| file.sync_all())
+                .map_err(|_| "Cannot save paired devices")?;
+            std::fs::rename(&temp, self.directory.join("devices.json"))
+                .map_err(|_| "Cannot replace paired devices".to_string())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(temp);
+        }
+        result
+    }
+    fn authenticate(&mut self, token: &str) -> Option<String> {
+        if token.len() != 43 {
+            return None;
+        }
+        let hash = hash(token);
+        let device = self
+            .devices
+            .iter_mut()
+            .find(|d| d.token_hash.as_bytes().ct_eq(hash.as_bytes()).into())?;
+        if expired(&device.paired_at) {
+            return None;
+        }
+        device.last_seen_at = chrono::Utc::now().to_rfc3339();
+        Some(device.id.clone())
+    }
+    fn pair(&mut self, code: &str, label: &str) -> Result<String, String> {
+        let pairing = self
+            .pairing
+            .as_mut()
+            .ok_or("Create a new pairing link in Llama Deck on the host computer")?;
+        if pairing.expires <= Instant::now() || pairing.failed >= 10 {
+            self.pairing = None;
+            return Err(
+                "This pairing link has expired. Create another on the host computer.".into(),
+            );
+        }
+        let code = code
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .flat_map(char::to_uppercase)
+            .collect::<String>();
+        if code.len() != 10 || !bool::from(pairing.hash.as_bytes().ct_eq(hash(&code).as_bytes())) {
+            pairing.failed += 1;
+            return Err("The pairing code is invalid".into());
+        }
+        if self.devices.len() >= MAX_DEVICES {
+            return Err("Remove a paired device in Llama Deck before pairing another".into());
+        }
+        let token = secret()?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let label = label
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect::<String>();
+        self.devices.push(Device {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: if label.is_empty() {
+                "Browser".into()
+            } else {
+                label
+            },
+            paired_at: now.clone(),
+            last_seen_at: now,
+            token_hash: hash(&token),
+        });
+        if let Err(error) = self.save() {
+            self.devices.pop();
+            return Err(error);
+        }
+        self.pairing = None; // A link can pair exactly one browser.
+        Ok(token)
+    }
+}
+fn expired(paired_at: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(paired_at).map_or(true, |time| {
+        chrono::Utc::now().signed_duration_since(time).num_days() >= SESSION_LIFETIME_DAYS
+    })
+}
+fn secret() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| "Cannot create a secure pairing code")?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+fn pairing_code() -> Result<String, String> {
+    const LETTERS: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let mut bytes = [0u8; 10];
+    getrandom::fill(&mut bytes).map_err(|_| "Cannot create a secure pairing code")?;
+    Ok(bytes
+        .iter()
+        .map(|b| LETTERS[usize::from(b & 31)] as char)
+        .collect())
+}
+fn hash(value: &str) -> String {
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+#[derive(Clone, Default)]
+struct NetworkPolicy {
+    addresses: Vec<(Ipv4Addr, u8)>,
+}
+impl NetworkPolicy {
+    fn discover() -> Self {
+        let networks = sysinfo::Networks::new_with_refreshed_list();
+        let mut addresses = networks
+            .values()
+            .flat_map(|n| n.ip_networks())
+            .filter_map(|n| match n.addr {
+                IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => Some((ip, n.prefix)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        addresses.sort();
+        addresses.dedup();
+        Self { addresses }
+    }
+    fn accepts_peer(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(ip) if ip.is_loopback() => true,
+            IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => {
+                self.addresses.iter().any(|(local, prefix)| {
+                    let mask = u32::MAX
+                        .checked_shl(32 - u32::from((*prefix).min(32)))
+                        .unwrap_or(0);
+                    u32::from(ip) & mask == u32::from(*local) & mask
+                })
+            }
+            _ => false,
+        }
+    }
+    fn accepts_host(&self, host: &str, port: u16) -> bool {
+        if host.contains('@') {
+            return false;
+        }
+        let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+            return false;
+        };
+        if authority.port_u16() != Some(port) {
+            return false;
+        }
+        authority.host() == "localhost"
+            || authority.host() == "127.0.0.1"
+            || authority
+                .host()
+                .parse::<Ipv4Addr>()
+                .is_ok_and(|ip| self.addresses.iter().any(|(local, _)| *local == ip))
+    }
+    fn urls(&self, port: u16) -> Vec<String> {
+        let addresses = self
+            .addresses
+            .iter()
+            .map(|(ip, _)| ip.to_string())
+            .collect::<Vec<_>>();
+        let preferred =
+            crate::remote::preferred_network_address(&addresses, crate::remote::route_address());
+        let mut urls = addresses
+            .iter()
+            .map(|ip| format!("http://{ip}:{port}/chat/"))
+            .collect::<Vec<_>>();
+        if let Some(preferred) = preferred {
+            let preferred = format!("http://{preferred}:{port}/chat/");
+            if let Some(position) = urls.iter().position(|u| *u == preferred) {
+                urls.swap(0, position);
+            }
+        }
+        urls.push(format!("http://127.0.0.1:{port}/chat/"));
+        urls
+    }
+}
+struct Running {
+    port: u16,
+    stop: Option<oneshot::Sender<()>>,
+    task: JoinHandle<()>,
+    network_task: JoinHandle<()>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatRemoteStatus {
+    enabled: bool,
+    running: bool,
+    port: u16,
+    urls: Vec<String>,
+    error: Option<String>,
+    devices: Vec<Device>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingLink {
+    code: String,
+    url: String,
+    qr_svg: String,
+    expires_at: String,
+}
+
+pub struct ChatRemote {
+    core: CoreState,
+    manager: Arc<AgentManager>,
+    app: Option<AppHandle>,
+    credentials: Mutex<Credentials>,
+    credential_error: Option<String>,
+    server_epoch: AtomicU64,
+    network: Mutex<NetworkPolicy>,
+    running: AsyncMutex<Option<Running>>,
+    operation: AsyncMutex<()>,
+    error: Mutex<Option<String>>,
+}
+impl ChatRemote {
+    pub fn new(
+        core: CoreState,
+        manager: Arc<AgentManager>,
+        app: AppHandle,
+    ) -> Result<Arc<Self>, String> {
+        let (credentials, credential_error) = match Credentials::load(&core.data_dir) {
+            Ok(credentials) => (credentials, None),
+            Err(error) => (
+                Credentials {
+                    directory: core.data_dir.join("agent/remote-chat"),
+                    devices: Vec::new(),
+                    pairing: None,
+                },
+                Some(error),
+            ),
+        };
+        // A damaged optional pairing store must not prevent local chat or
+        // inference from opening. Refuse sharing until its storage is repaired.
+        Ok(Arc::new(Self {
+            credentials: Mutex::new(credentials),
+            error: Mutex::new(credential_error.clone()),
+            credential_error,
+            server_epoch: AtomicU64::new(0),
+            core,
+            manager,
+            app: Some(app),
+            network: Mutex::new(NetworkPolicy::default()),
+            running: AsyncMutex::new(None),
+            operation: AsyncMutex::new(()),
+        }))
+    }
+    pub async fn status(&self) -> Result<ChatRemoteStatus, String> {
+        let settings = self.core.settings_snapshot()?;
+        let running = self.running.lock().await;
+        let live = running.as_ref().filter(|r| !r.task.is_finished());
+        let port = live.map(|r| r.port).unwrap_or(settings.remote_chat.port);
+        Ok(ChatRemoteStatus {
+            enabled: settings.remote_chat.enabled,
+            running: live.is_some(),
+            port,
+            urls: if live.is_some() {
+                self.network
+                    .lock()
+                    .map_err(|_| "Chat network unavailable")?
+                    .urls(port)
+            } else {
+                vec![]
+            },
+            error: self.error.lock().ok().and_then(|e| e.clone()),
+            devices: self
+                .credentials
+                .lock()
+                .map_err(|_| "Paired devices unavailable")?
+                .devices
+                .clone(),
+        })
+    }
+    /// Called only by interactive GUI startup, never CoreState/service initialization.
+    pub async fn reconcile(self: &Arc<Self>) -> Result<(), String> {
+        let _operation = self.operation.lock().await;
+        let config = self.core.settings_snapshot()?.remote_chat;
+        let mut running = self.running.lock().await;
+        if config.enabled
+            && running
+                .as_ref()
+                .is_some_and(|r| r.port == config.port && !r.task.is_finished())
+        {
+            return Ok(());
+        }
+        stop_running(&mut running);
+        self.server_epoch.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut credentials) = self.credentials.lock() {
+            credentials.pairing = None;
+        }
+        if !config.enabled {
+            return Ok(());
+        }
+        if let Some(error) = &self.credential_error {
+            return Err(error.clone());
+        }
+        let result = self.start(config.port).await;
+        match result {
+            Ok(next) => {
+                *running = Some(next);
+                *self.error.lock().map_err(|_| "Chat status unavailable")? = None;
+                Ok(())
+            }
+            Err(error) => {
+                *self.error.lock().map_err(|_| "Chat status unavailable")? = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+    async fn start(self: &Arc<Self>, port: u16) -> Result<Running, String> {
+        let assets = assets_root(&self.core.resources)?;
+        let policy = tokio::task::spawn_blocking(NetworkPolicy::discover)
+            .await
+            .map_err(|e| e.to_string())?;
+        let addresses = std::iter::once(Ipv4Addr::LOCALHOST)
+            .chain(policy.addresses.iter().map(|(ip, _)| *ip))
+            .collect::<Vec<_>>();
+        let connections =
+            futures_util::future::join_all(addresses.into_iter().map(|ip| async move {
+                tokio::time::timeout(
+                    Duration::from_millis(150),
+                    tokio::net::TcpStream::connect((ip, port)),
+                )
+                .await
+            }))
+            .await;
+        if connections
+            .into_iter()
+            .any(|result| matches!(result, Ok(Ok(_))))
+        {
+            return Err(format!("Cannot open remote chat on port {port}: another app is using this port. Close it, then try again."));
+        }
+        *self
+            .network
+            .lock()
+            .map_err(|_| "Chat network unavailable")? = policy;
+        // Keep OS restart semantics (SO_REUSEADDR on Unix). The probes above
+        // catch specific-address listeners a wildcard bind could coexist with.
+        let listener=tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED,port)).await
+            .map_err(|error|format!("Cannot open remote chat on port {port}: {error}. Close the other app using this port, then try again."))?;
+        let server = HttpState {
+            controller: self.clone(),
+            port,
+            assets,
+            epoch: self.server_epoch.fetch_add(1, Ordering::AcqRel) + 1,
+        };
+        let router = router(server);
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await;
+        });
+        let controller = Arc::downgrade(self);
+        let network_task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                interval.tick().await;
+                let Some(owner) = controller.upgrade() else {
+                    break;
+                };
+                if let Ok(policy) = tokio::task::spawn_blocking(NetworkPolicy::discover).await {
+                    if let Ok(mut stored) = owner.network.lock() {
+                        *stored = policy;
+                    }
+                }
+            }
+        });
+        Ok(Running {
+            port,
+            stop: Some(stop),
+            task,
+            network_task,
+        })
+    }
+    pub async fn shutdown(&self) {
+        let _operation = self.operation.lock().await;
+        self.server_epoch.fetch_add(1, Ordering::AcqRel);
+        stop_running(&mut *self.running.lock().await);
+        if let Ok(mut credentials) = self.credentials.lock() {
+            credentials.pairing = None;
+        }
+    }
+    async fn enable(self: &Arc<Self>, enabled: bool) -> Result<ChatRemoteStatus, String> {
+        let _save = self.core.gui_save_gate.lock().await;
+        let mut next =
+            match crate::service::forward::<Value>(&self.core.data_dir, "get_settings", json!({}))
+                .await
+            {
+                Some(result) => crate::service::settings_for_write(result?)?,
+                None => self.core.settings_snapshot()?,
+            };
+        let previous = next.remote_chat.clone();
+        next.remote_chat.enabled = enabled;
+        // Missing web assets are a build error, not a working sharing preference.
+        if enabled {
+            if let Some(error) = &self.credential_error {
+                return Err(error.clone());
+            }
+            assets_root(&self.core.resources)?;
+            next.validate()?;
+        }
+        self.persist(next).await?;
+        if let Err(error) = self.reconcile().await {
+            // A busy port must leave the switch in its previous state. Do not
+            // roll back another setting or leave a partly enabled listener.
+            let mut rollback = self.core.settings_snapshot()?;
+            rollback.remote_chat = previous;
+            if let Err(rollback_error) = self.persist(rollback).await {
+                return Err(format!(
+                    "{error} Could not restore chat sharing settings: {rollback_error}"
+                ));
+            }
+            return Err(error);
+        }
+        self.status().await
+    }
+    async fn persist(&self, next: settings::Settings) -> Result<(), String> {
+        let saved = if let Some(result) = crate::service::forward::<settings::Settings>(
+            &self.core.data_dir,
+            "save_settings",
+            json!({"settings":next}),
+        )
+        .await
+        {
+            result?
+        } else {
+            let core = self.core.clone();
+            tokio::task::spawn_blocking(move || core.persist_settings(next))
+                .await
+                .map_err(|e| e.to_string())??
+        };
+        self.core.adopt_settings(saved)?;
+        Ok(())
+    }
+    async fn pairing(&self) -> Result<PairingLink, String> {
+        let status = self.status().await?;
+        if !status.running {
+            return Err("Enable remote chat before pairing a device".into());
+        }
+        let code = pairing_code()?;
+        let url = format!(
+            "{}#pair={code}",
+            status.urls.first().ok_or("No chat address available")?
+        );
+        let qr =
+            qrcode::QrCode::new(url.as_bytes()).map_err(|_| "Cannot create the pairing QR code")?;
+        let qr_svg = qr
+            .render::<qrcode::render::svg::Color>()
+            .min_dimensions(220, 220)
+            .dark_color(qrcode::render::svg::Color("#111111"))
+            .light_color(qrcode::render::svg::Color("#ffffff"))
+            .build();
+        self.credentials
+            .lock()
+            .map_err(|_| "Paired devices unavailable")?
+            .pairing = Some(Pairing {
+            hash: hash(&code),
+            expires: Instant::now() + PAIR_LIFETIME,
+            failed: 0,
+        });
+        Ok(PairingLink {
+            code,
+            url,
+            qr_svg,
+            expires_at: (chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339(),
+        })
+    }
+    fn revoke(&self, id: &str) -> Result<(), String> {
+        let mut credentials = self
+            .credentials
+            .lock()
+            .map_err(|_| "Paired devices unavailable")?;
+        let previous = credentials.devices.clone();
+        credentials.devices.retain(|d| d.id != id);
+        if let Err(error) = credentials.save() {
+            credentials.devices = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+fn stop_running(running: &mut Option<Running>) {
+    if let Some(mut running) = running.take() {
+        if let Some(stop) = running.stop.take() {
+            let _ = stop.send(());
+        }
+        running.task.abort();
+        running.network_task.abort();
+    }
+}
+fn assets_root(resources: &Path) -> Result<PathBuf, String> {
+    let bundled = resources.join("chat");
+    if bundled.join("index.html").is_file() {
+        return Ok(bundled);
+    }
+    if cfg!(debug_assertions) {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist-chat");
+        if source.join("index.html").is_file() {
+            return Ok(source);
+        }
+    }
+    Err("The remote chat interface is missing from this build. Rebuild the app with its chat assets.".into())
+}
+
+#[tauri::command]
+pub async fn chat_remote_status(
+    remote: TauriState<'_, Arc<ChatRemote>>,
+) -> Result<ChatRemoteStatus, String> {
+    remote.status().await
+}
+#[tauri::command]
+pub async fn set_chat_remote_enabled(
+    remote: TauriState<'_, Arc<ChatRemote>>,
+    enabled: bool,
+) -> Result<ChatRemoteStatus, String> {
+    remote.inner().enable(enabled).await
+}
+#[tauri::command]
+pub async fn chat_remote_pairing(
+    remote: TauriState<'_, Arc<ChatRemote>>,
+) -> Result<PairingLink, String> {
+    remote.pairing().await
+}
+#[tauri::command]
+pub async fn chat_remote_revoke(
+    remote: TauriState<'_, Arc<ChatRemote>>,
+    device_id: String,
+) -> Result<ChatRemoteStatus, String> {
+    remote.revoke(&device_id)?;
+    remote.status().await
+}
+
+#[derive(Clone)]
+struct HttpState {
+    controller: Arc<ChatRemote>,
+    port: u16,
+    assets: PathBuf,
+    epoch: u64,
+}
+fn router(server: HttpState) -> Router {
+    Router::new()
+        .route(
+            "/chat",
+            get(|| async { axum::response::Redirect::temporary("/chat/") }),
+        )
+        .route("/chat/", get(index))
+        .route("/chat/assets/{*path}", get(asset))
+        .route("/chat/pair", post(pair))
+        .route("/chat/api/bootstrap", get(bootstrap))
+        .route("/chat/api/{command}", post(rpc))
+        .route("/chat/events", get(events))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(server.clone(), guard))
+        .with_state(server)
+}
+type HttpResult = Result<Json<Value>, ApiError>;
+struct ApiError(StatusCode, String);
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error":self.1}))).into_response()
+    }
+}
+impl From<String> for ApiError {
+    fn from(error: String) -> Self {
+        Self(StatusCode::BAD_REQUEST, error)
+    }
+}
+fn unauthorized() -> ApiError {
+    ApiError(
+        StatusCode::UNAUTHORIZED,
+        "Pair this browser with Llama Deck on the host computer".into(),
+    )
+}
+fn cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix(&format!("{COOKIE}=")))
+}
+fn authenticate(server: &HttpState, headers: &HeaderMap) -> Result<String, ApiError> {
+    check_listener(server)?;
+    let token = cookie(headers).ok_or_else(unauthorized)?;
+    server
+        .controller
+        .credentials
+        .lock()
+        .map_err(|_| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Paired devices unavailable".into(),
+            )
+        })?
+        .authenticate(token)
+        .ok_or_else(unauthorized)
+}
+fn check_listener(server: &HttpState) -> Result<(), ApiError> {
+    if server.controller.server_epoch.load(Ordering::Acquire) != server.epoch {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Chat sharing is turned off".into(),
+        ));
+    }
+    Ok(())
+}
+async fn guard(
+    State(server): State<HttpState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if server.controller.server_epoch.load(Ordering::Acquire) != server.epoch {
+        return ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Chat sharing is turned off".into(),
+        )
+        .into_response();
+    }
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let allowed = server
+        .controller
+        .network
+        .lock()
+        .map(|p| p.accepts_peer(peer.ip()) && p.accepts_host(host, server.port))
+        .unwrap_or(false);
+    if !allowed {
+        return ApiError(
+            StatusCode::FORBIDDEN,
+            "Remote chat is available only on this computer and its local network".into(),
+        )
+        .into_response();
+    }
+    let expected = format!("http://{host}");
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|h| h.to_str().ok());
+    let fetch_site = request
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|h| h.to_str().ok());
+    if origin.is_some_and(|value| value != expected)
+        || (request.method() != Method::GET && origin != Some(expected.as_str()))
+        || fetch_site == Some("cross-site")
+    {
+        return ApiError(
+            StatusCode::FORBIDDEN,
+            "Open remote chat directly in this browser".into(),
+        )
+        .into_response();
+    }
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"));
+    response
+}
+async fn index(State(server): State<HttpState>) -> Response {
+    serve_asset(&server.assets, "index.html").await
+}
+async fn asset(State(server): State<HttpState>, RoutePath(path): RoutePath<String>) -> Response {
+    serve_asset(&server.assets, &format!("assets/{path}")).await
+}
+async fn serve_asset(root: &Path, path: &str) -> Response {
+    if path
+        .split('/')
+        .any(|p| p == ".." || p == "." || p.contains('\\'))
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let target = root.join(path);
+    let Ok(canonical) = tokio::fs::canonicalize(&target).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(root) = tokio::fs::canonicalize(root).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !canonical.starts_with(root) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(bytes) = tokio::fs::read(&canonical).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = match canonical.extension().and_then(|s| s.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "woff2" => "font/woff2",
+        "png" => "image/png",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, mime)], Body::from(bytes)).into_response()
+}
+#[derive(Deserialize)]
+struct PairRequest {
+    code: String,
+    #[serde(default)]
+    label: String,
+}
+async fn pair(
+    State(server): State<HttpState>,
+    Json(input): Json<PairRequest>,
+) -> Result<Response, ApiError> {
+    check_listener(&server)?;
+    let owner = server.controller.clone();
+    let epoch = server.epoch;
+    let token = blocking(move || {
+        if owner.server_epoch.load(Ordering::Acquire) != epoch {
+            return Err("Chat sharing is turned off".into());
+        }
+        owner
+            .credentials
+            .lock()
+            .map_err(|_| "Paired devices unavailable".to_string())?
+            .pair(&input.code, &input.label)
+    })
+    .await?;
+    let mut response = Json(json!({"paired":true})).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&format!(
+            "{COOKIE}={token}; Path=/chat; HttpOnly; SameSite=Strict; Max-Age={}",
+            SESSION_LIFETIME_DAYS * 24 * 60 * 60
+        ))
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot pair this browser".into(),
+            )
+        })?,
+    );
+    Ok(response)
+}
+async fn bootstrap(State(server): State<HttpState>, headers: HeaderMap) -> HttpResult {
+    authenticate(&server, &headers)?;
+    let core = &server.controller.core;
+    let mut settings = core.settings_snapshot()?;
+    // The browser needs model capabilities; it gets no connection secrets or admin configuration.
+    settings.runner_path.clear();
+    settings.model_directories.clear();
+    settings.download_directory.clear();
+    settings.remote_access = settings::RemoteAccessSettings::default();
+    settings.lan_access = settings::LanAccessSettings::default();
+    settings.boot_desktop_startup = None;
+    let mut snapshot: Value = if let Some(result) =
+        crate::service::forward(&core.data_dir, "get_snapshot", json!({})).await
+    {
+        result?
+    } else {
+        core.snapshot().await?
+    };
+    core.merge_desktop_files(&mut snapshot)?;
+    snapshot["downloads"] = json!([]);
+    snapshot["logs"] = json!([]);
+    snapshot["slots"] = json!([]);
+    snapshot["runner"]["pid"] = Value::Null;
+    snapshot["runner"]["runtimePath"] = Value::Null;
+    let external = server.controller.manager.providers.list()?;
+    let host = snapshot["system"]["hostname"].clone();
+    Ok(Json(
+        json!({"settings":settings,"snapshot":snapshot,"externalModels":external,"hostName":host}),
+    ))
+}
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|error| error.to_string())?
+}
+fn field<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Result<T, String> {
+    serde_json::from_value(value.get(key).cloned().unwrap_or(Value::Null))
+        .map_err(|_| format!("Invalid {key}"))
+}
+fn optional<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Result<Option<T>, String> {
+    field(value, key)
+}
+fn json_value<T: Serialize>(value: T) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+async fn rpc(
+    State(server): State<HttpState>,
+    RoutePath(command): RoutePath<String>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> HttpResult {
+    authenticate(&server, &headers)?;
+    if !args.is_object() {
+        return Err("Expected command arguments".to_string().into());
+    }
+    let changed_id = args["id"].as_str().unwrap_or_default().to_owned();
+    let value = dispatch(&server.controller, &command, args).await?;
+    if [
+        "agent_create",
+        "agent_configure",
+        "agent_rename",
+        "agent_delete",
+    ]
+    .contains(&command.as_str())
+    {
+        if let Some(app) = &server.controller.app {
+            let id = value["id"].as_str().unwrap_or(&changed_id);
+            let _ = app.emit(
+                "agent-event",
+                agent::AgentEvent {
+                    session_id: id.into(),
+                    run_id: String::new(),
+                    kind: "session_changed".into(),
+                    text: Some(
+                        if command == "agent_delete" {
+                            "deleted"
+                        } else {
+                            "updated"
+                        }
+                        .into(),
+                    ),
+                    approval: None,
+                },
+            );
+        }
+    }
+    Ok(Json(value))
+}
+/// Explicit chat-only surface. Never dispatch arbitrary Tauri commands.
+async fn dispatch(owner: &Arc<ChatRemote>, command: &str, args: Value) -> Result<Value, String> {
+    let manager = owner.manager.clone();
+    match command {
+        "agent_draft" => json_value(AgentSession::draft()),
+        "agent_sessions" => blocking(move || json_value(manager.list()?)).await,
+        "agent_session" => {
+            let id = field::<String>(&args, "id")?;
+            blocking(move || json_value(manager.get(&id)?)).await
+        }
+        "agent_create" => {
+            let project = field(&args, "projectDirectory")?;
+            let alias = field(&args, "profileAlias")?;
+            let external = optional(&args, "externalModelId")?;
+            blocking(move || json_value(manager.create_selection(project, alias, external)?)).await
+        }
+        "agent_configure" => {
+            let id = field::<String>(&args, "id")?;
+            let alias = field(&args, "profileAlias")?;
+            let config: AgentConfig = field(&args, "config")?;
+            let project = optional(&args, "projectDirectory")?;
+            let external = optional(&args, "externalModelId")?;
+            blocking(move || {
+                json_value(manager.configure_selection(&id, alias, config, project, external)?)
+            })
+            .await
+        }
+        "agent_delete" => {
+            let id = field::<String>(&args, "id")?;
+            blocking(move || manager.delete(&id)).await?;
+            Ok(Value::Null)
+        }
+        "agent_rename" => {
+            let id = field::<String>(&args, "id")?;
+            let title = field(&args, "title")?;
+            blocking(move || json_value(manager.rename(&id, title)?)).await
+        }
+        "agent_external_models" => blocking(move || json_value(manager.providers.list()?)).await,
+        "agent_save_external_model" => {
+            let model: ExternalModelInput = field(&args, "model")?;
+            let for_save = manager.clone();
+            let saved = blocking(move || for_save.providers.save(model)).await?;
+            json_value(manager.providers.refresh_metadata(&saved.id).await?)
+        }
+        "agent_delete_external_model" => {
+            let id = field::<String>(&args, "id")?;
+            blocking(move || manager.delete_external_model(&id)).await?;
+            Ok(Value::Null)
+        }
+        "agent_estimate" => json_value(
+            agent_commands::estimate_for_client(
+                &owner.core,
+                &manager,
+                optional(&args, "id")?,
+                optional(&args, "draft")?,
+            )
+            .await?,
+        ),
+        "agent_skills" => {
+            let id = optional::<String>(&args, "id")?;
+            let draft = optional::<AgentSession>(&args, "draft")?;
+            blocking(move || {
+                let session = if let Some(id) = id {
+                    manager.get(&id)?
+                } else {
+                    draft.ok_or("No chat to inspect")?
+                };
+                json_value(manager.skills_for_session(&session))
+            })
+            .await
+        }
+        "agent_pending_approval" => {
+            json_value(manager.pending_approval(&field::<String>(&args, "id")?)?)
+        }
+        "agent_cancel" => {
+            manager.cancel(&field::<String>(&args, "id")?)?;
+            Ok(Value::Null)
+        }
+        "agent_approve" => {
+            manager.approve(
+                &field::<String>(&args, "id")?,
+                &field::<String>(&args, "approvalId")?,
+                field(&args, "allow")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "agent_send" => json_value(
+            agent_commands::send_from_client(
+                owner.app.clone().ok_or("The host desktop is unavailable")?,
+                &owner.core,
+                &manager,
+                field(&args, "id")?,
+                field(&args, "text")?,
+            )
+            .await?,
+        ),
+        // Paired devices may start inference for chat, but cannot install services,
+        // authorize elevation, change startup, or manage the provider otherwise.
+        "start_runner" => {
+            crate::change_runner(owner.core.clone(), true).await?;
+            Ok(Value::Null)
+        }
+        _ => Err("This operation is unavailable in remote chat".into()),
+    }
+}
+async fn events(State(server): State<HttpState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    let device = authenticate(&server, &headers)?;
+    let receiver = agent::subscribe_events();
+    let initial = Event::default()
+        .event("resync")
+        .data(json!({"sequence":agent::event_sequence()}).to_string());
+    let owner = server.controller.clone();
+    let stream = futures_util::stream::unfold(
+        (
+            receiver,
+            Some(initial),
+            owner,
+            device,
+            tokio::time::interval(Duration::from_secs(5)),
+            server.epoch,
+        ),
+        |(mut rx, initial, owner, device, mut tick, epoch)| async move {
+            if !device_live(&owner, &device, epoch) {
+                return None;
+            }
+            if let Some(initial) = initial {
+                return Some((
+                    Ok::<_, Infallible>(initial),
+                    (rx, None, owner, device, tick, epoch),
+                ));
+            }
+            loop {
+                if !device_live(&owner, &device, epoch) {
+                    return None;
+                }
+                let next = tokio::select! {
+                    event=rx.recv()=>match event {
+                        Ok(event)=>Event::default().event("agent-event").id(event.sequence.to_string()).data(serde_json::to_string(&event.event).unwrap_or_default()),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{rx=agent::subscribe_events();Event::default().event("resync").data(json!({"sequence":agent::event_sequence()}).to_string())},
+                        Err(_)=>return None,
+                    },
+                    _=tick.tick()=>continue,
+                };
+                // The device may have been revoked while waiting for a token.
+                if !device_live(&owner, &device, epoch) {
+                    return None;
+                }
+                return Some((Ok(next), (rx, None, owner, device, tick, epoch)));
+            }
+        },
+    );
+    Ok(Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response())
+}
+fn device_live(owner: &ChatRemote, device: &str, epoch: u64) -> bool {
+    owner.server_epoch.load(Ordering::Acquire) == epoch
+        && owner
+            .credentials
+            .lock()
+            .map(|credentials| {
+                credentials
+                    .devices
+                    .iter()
+                    .any(|d| d.id == device && !expired(&d.paired_at))
+            })
+            .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn temporary() -> PathBuf {
+        std::env::temp_dir().join(format!("llama-deck-chat-test-{}", uuid::Uuid::new_v4()))
+    }
+    #[test]
+    fn pairing_is_one_use_revocable_and_never_serializes_credentials() {
+        let dir = temporary();
+        let mut credentials = Credentials::load(&dir).unwrap();
+        let code = pairing_code().unwrap();
+        credentials.pairing = Some(Pairing {
+            hash: hash(&code),
+            expires: Instant::now() + PAIR_LIFETIME,
+            failed: 0,
+        });
+        let token = credentials.pair(&code, "Phone").unwrap();
+        assert!(credentials.pair(&code, "Other").is_err());
+        assert!(credentials.authenticate(&token).is_some());
+        assert!(credentials.authenticate(&secret().unwrap()).is_none());
+        assert!(!serde_json::to_string(&credentials.devices)
+            .unwrap()
+            .contains("token"));
+        let mut reloaded = Credentials::load(&dir).unwrap();
+        assert!(reloaded.authenticate(&token).is_some());
+        reloaded.devices.clear();
+        reloaded.save().unwrap();
+        assert!(Credentials::load(&dir)
+            .unwrap()
+            .authenticate(&token)
+            .is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn expired_and_repeated_invalid_pairing_codes_cannot_pair() {
+        let dir = temporary();
+        let mut credentials = Credentials::load(&dir).unwrap();
+        let code = pairing_code().unwrap();
+        credentials.pairing = Some(Pairing {
+            hash: hash(&code),
+            expires: Instant::now() - Duration::from_secs(1),
+            failed: 0,
+        });
+        assert!(credentials.pair(&code, "Phone").is_err());
+        credentials.pairing = Some(Pairing {
+            hash: hash(&code),
+            expires: Instant::now() + PAIR_LIFETIME,
+            failed: 0,
+        });
+        for _ in 0..10 {
+            assert!(credentials.pair("wrong", "Phone").is_err());
+        }
+        assert!(credentials.pair(&code, "Phone").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn network_policy_rejects_public_peers_dns_hosts_and_foreign_subnets() {
+        let policy = NetworkPolicy {
+            addresses: vec![(Ipv4Addr::new(192, 168, 1, 42), 24)],
+        };
+        for ip in ["127.0.0.1", "192.168.1.29"] {
+            assert!(policy.accepts_peer(ip.parse().unwrap()));
+        }
+        for ip in ["8.8.8.8", "192.168.2.29", "100.64.1.1", "::1"] {
+            assert!(!policy.accepts_peer(ip.parse().unwrap()));
+        }
+        for host in ["localhost:8084", "127.0.0.1:8084", "192.168.1.42:8084"] {
+            assert!(policy.accepts_host(host, 8084));
+        }
+        for host in [
+            "attacker.example:8084",
+            "192.168.1.42:8082",
+            "192.168.1.18:8084",
+            "192.168.1.42",
+            "user@192.168.1.42:8084",
+        ] {
+            assert!(!policy.accepts_host(host, 8084));
+        }
+    }
+    /// Exercise the actual network stack and middleware, not only auth helpers.
+    #[tokio::test]
+    async fn sharing_is_independent_of_provider_and_busy_port_does_not_enable_it() {
+        let directory = temporary();
+        let resources = directory.join("resources");
+        std::fs::create_dir_all(resources.join("chat")).unwrap();
+        std::fs::write(
+            resources.join("chat/index.html"),
+            "<!doctype html><title>Chat</title>",
+        )
+        .unwrap();
+        let core = CoreState::new(directory.join("data"), resources).unwrap();
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        let mut settings = core.settings_snapshot().unwrap();
+        settings.remote_chat.port = port;
+        core.persist_settings(settings.clone()).unwrap();
+        let owner = Arc::new(ChatRemote {
+            credentials: Mutex::new(Credentials::load(&core.data_dir).unwrap()),
+            credential_error: None,
+            server_epoch: AtomicU64::new(0),
+            manager: Arc::new(AgentManager::new(&core.data_dir).unwrap()),
+            core,
+            app: None,
+            network: Mutex::new(NetworkPolicy::default()),
+            running: AsyncMutex::new(None),
+            operation: AsyncMutex::new(()),
+            error: Mutex::new(None),
+        });
+        assert!(owner
+            .enable(true)
+            .await
+            .err()
+            .unwrap()
+            .contains("Cannot open remote chat"));
+        assert_eq!(owner.core.settings_snapshot().unwrap(), settings);
+        assert!(!owner.status().await.unwrap().running);
+        drop(occupied);
+        let status = owner.enable(true).await.unwrap();
+        assert!(status.enabled && status.running);
+        assert!(!owner.core.is_runner_running());
+        let pairing = owner.pairing().await.unwrap();
+        assert_eq!(pairing.code.len(), 10);
+        assert!(pairing.url.contains("#pair="));
+        assert!(pairing.qr_svg.contains("<svg"));
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+        let paired = client
+            .post(format!("{origin}/chat/pair"))
+            .header(header::ORIGIN, &origin)
+            .json(&json!({"code":pairing.code,"label":"Phone"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paired.status(), 200);
+        let cookie = paired
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let mut events = client
+            .get(format!("{origin}/chat/events"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&events.chunk().await.unwrap().unwrap()).contains("resync")
+        );
+        let off = owner.enable(false).await.unwrap();
+        assert!(!off.enabled && !off.running);
+        assert!(owner.credentials.lock().unwrap().pairing.is_none());
+        tokio::task::yield_now().await;
+        let restarted = owner.enable(true).await.unwrap();
+        assert!(restarted.running);
+        assert_eq!(
+            client
+                .get(format!("{origin}/chat/api/bootstrap"))
+                .header(header::COOKIE, &cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert!(tokio::time::timeout(Duration::from_secs(7), events.chunk())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none());
+        owner.enable(false).await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_err());
+        drop(owner);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[tokio::test]
+    async fn http_pairing_csrf_rpc_allowlist_reconnect_and_revocation() {
+        use futures_util::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let directory = temporary();
+        let assets = directory.join("resources/chat");
+        std::fs::create_dir_all(assets.join("assets")).unwrap();
+        std::fs::write(
+            assets.join("index.html"),
+            "<!doctype html><title>Chat only</title>",
+        )
+        .unwrap();
+        std::fs::write(assets.join("assets/chat.js"), "console.log('chat');").unwrap();
+        let core = CoreState::new(directory.join("data"), directory.join("resources")).unwrap();
+        let manager = Arc::new(AgentManager::new(&core.data_dir).unwrap());
+        let owner = Arc::new(ChatRemote {
+            credentials: Mutex::new(Credentials::load(&core.data_dir).unwrap()),
+            credential_error: None,
+            server_epoch: AtomicU64::new(0),
+            core,
+            manager,
+            app: None,
+            network: Mutex::new(NetworkPolicy::default()),
+            running: AsyncMutex::new(None),
+            operation: AsyncMutex::new(()),
+            error: Mutex::new(None),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = HttpState {
+            controller: owner.clone(),
+            port,
+            assets,
+            epoch: 0,
+        };
+        let service = router(server).into_make_service_with_connect_info::<SocketAddr>();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, service).await.unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+        let base = format!("{origin}/chat");
+        let page = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(page.status(), 200);
+        assert!(page
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'"));
+        assert_eq!(
+            client
+                .get(format!("{base}/api/bootstrap"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/assets/chat.js"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/assets/missing.js"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/"))
+                .header(header::HOST, format!("attacker.example:{port}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let code = pairing_code().unwrap();
+        owner.credentials.lock().unwrap().pairing = Some(Pairing {
+            hash: hash(&code),
+            expires: Instant::now() + PAIR_LIFETIME,
+            failed: 0,
+        });
+        for wrong_origin in [None, Some("http://attacker.example")] {
+            let request = client
+                .post(format!("{base}/pair"))
+                .json(&json!({"code":code,"label":"Phone"}));
+            let request = if let Some(value) = wrong_origin {
+                request.header(header::ORIGIN, value)
+            } else {
+                request
+            };
+            assert_eq!(request.send().await.unwrap().status(), 403);
+        }
+        assert_eq!(
+            client
+                .post(format!("{base}/pair"))
+                .header(header::ORIGIN, &origin)
+                .header("sec-fetch-site", "cross-site")
+                .json(&json!({"code":code}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let paired = client
+            .post(format!("{base}/pair"))
+            .header(header::ORIGIN, &origin)
+            .json(&json!({"code":code.to_lowercase(),"label":"Phone"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paired.status(), 200);
+        let set_cookie = paired
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(
+            set_cookie.contains("HttpOnly")
+                && set_cookie.contains("SameSite=Strict")
+                && set_cookie.contains("Path=/chat")
+        );
+        let cookie = set_cookie.split(';').next().unwrap().to_string();
+        assert_eq!(
+            client
+                .post(format!("{base}/pair"))
+                .header(header::ORIGIN, &origin)
+                .json(&json!({"code":code}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        let bootstrap = client
+            .get(format!("{base}/api/bootstrap"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bootstrap.status(), 200);
+        let bootstrap: Value = bootstrap.json().await.unwrap();
+        assert_eq!(bootstrap["settings"]["remoteAccess"]["privateKeyPath"], "");
+        assert_eq!(bootstrap["snapshot"]["logs"], json!([]));
+        for command in [
+            "save_settings",
+            "stop_runner",
+            "start_download",
+            "delete_model",
+            "install_system_service",
+            "set_power_access",
+            "chat_remote_pairing",
+            "choose_agent_directory",
+        ] {
+            let response = client
+                .post(format!("{base}/api/{command}"))
+                .header(header::ORIGIN, &origin)
+                .header(header::COOKIE, &cookie)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 400, "command {command}");
+            assert!(response
+                .text()
+                .await
+                .unwrap()
+                .contains("unavailable in remote chat"));
+        }
+        assert_eq!(
+            client
+                .post(format!("{base}/api/agent_draft"))
+                .header(header::COOKIE, &cookie)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let created = client
+            .post(format!("{base}/api/agent_create"))
+            .header(header::ORIGIN, &origin)
+            .header(header::COOKIE, &cookie)
+            .json(&json!({"projectDirectory":"","profileAlias":"test"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), 200);
+        let created: Value = created.json().await.unwrap();
+        assert_eq!(created["config"]["permissionMode"], "ask");
+        let session_id = created["id"].as_str().unwrap();
+        // Reconnecting always requests a durable snapshot; no generated tokens
+        // or tools are tied to an EventSource connection's lifetime.
+        let response = client
+            .get(format!("{base}/events"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let mut events = response.bytes_stream();
+        let first = events.next().await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&first).contains("event: resync"));
+        owner
+            .manager
+            .rename(session_id, "Renamed on desktop".into())
+            .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(2), events.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&event).contains("session_changed"));
+        drop(events);
+        let response = client
+            .get(format!("{base}/events"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        let mut events = response.bytes_stream();
+        assert!(String::from_utf8_lossy(&events.next().await.unwrap().unwrap()).contains("resync"));
+        let recovered = client
+            .post(format!("{base}/api/agent_session"))
+            .header(header::ORIGIN, &origin)
+            .header(header::COOKIE, &cookie)
+            .json(&json!({"id":session_id}))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(recovered["title"], "Renamed on desktop");
+        let device = owner.credentials.lock().unwrap().devices[0].id.clone();
+        owner.revoke(&device).unwrap();
+        owner
+            .manager
+            .rename(session_id, "Private after revocation".into())
+            .unwrap();
+        assert_eq!(
+            client
+                .post(format!("{base}/api/agent_sessions"))
+                .header(header::ORIGIN, &origin)
+                .header(header::COOKIE, &cookie)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert!(tokio::time::timeout(Duration::from_secs(7), events.next())
+            .await
+            .unwrap()
+            .is_none());
+        // Headers may pass the middleware while a JSON body is still arriving.
+        // Completing that body after switching sharing off must not dispatch it.
+        let new_code = pairing_code().unwrap();
+        owner.credentials.lock().unwrap().pairing = Some(Pairing {
+            hash: hash(&new_code),
+            expires: Instant::now() + PAIR_LIFETIME,
+            failed: 0,
+        });
+        let new_cookie = client
+            .post(format!("{base}/pair"))
+            .header(header::ORIGIN, &origin)
+            .json(&json!({"code":new_code}))
+            .send()
+            .await
+            .unwrap()
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let delayed_code = pairing_code().unwrap();
+        owner.credentials.lock().unwrap().pairing = Some(Pairing {
+            hash: hash(&delayed_code),
+            expires: Instant::now() + PAIR_LIFETIME,
+            failed: 0,
+        });
+        let mut delayed = Vec::new();
+        for (path, body) in [
+            (
+                "api/agent_create",
+                json!({"projectDirectory":"","profileAlias":"must-not-create"}).to_string(),
+            ),
+            ("pair", json!({"code":delayed_code}).to_string()),
+        ] {
+            let mut stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap();
+            let headers=format!("POST /chat/{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nCookie: {new_cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len());
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            stream.write_all(&body.as_bytes()[..1]).await.unwrap();
+            delayed.push((stream, body));
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        owner.shutdown().await;
+        for (mut stream, body) in delayed {
+            stream.write_all(&body.as_bytes()[1..]).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 503"));
+        }
+        assert_eq!(owner.manager.list().unwrap().len(), 1);
+        // A keep-alive connection cannot bypass turning sharing off, even
+        // while the OS is still closing an older listener or SSE connection.
+        assert_eq!(
+            client
+                .get(format!("{base}/"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            503
+        );
+        task.abort();
+        drop(owner);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

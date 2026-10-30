@@ -1,0 +1,125 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Harness } from "./Harness";
+import { api, DEFAULT_SETTINGS } from "./lib/bridge";
+import { chatResponse } from "./lib/remoteChatTransport";
+import type { RemoteChatBootstrap } from "./lib/types";
+import { Button, Field, Notice } from "./ui";
+import { Icon } from "./icons";
+import { PresenceList } from "./Presence";
+import "./styles.css";
+import "./runner-controls.css";
+import "./remote-chat.css";
+
+function initialCode() {
+  const code = new URLSearchParams(window.location.hash.slice(1)).get("pair") || "";
+  // Pairing secrets never remain in the address bar or browser history.
+  if (window.location.hash) window.history.replaceState(null, "", window.location.pathname);
+  return code;
+}
+const pairingCode = initialCode();
+function browserLabel() {
+  const agent = navigator.userAgent;
+  if (/iPhone|iPad/.test(agent)) return /iPad/.test(agent) ? "iPad" : "iPhone";
+  if (/Android/.test(agent)) return "Android browser";
+  if (/Mac/.test(agent)) return "Mac browser";
+  if (/Windows/.test(agent)) return "Windows browser";
+  return "Browser";
+}
+
+export default function RemoteChat() {
+  const [bootstrap, setBootstrap] = useState<RemoteChatBootstrap | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [code, setCode] = useState(pairingCode);
+  const [label, setLabel] = useState(browserLabel);
+  const [pairing, setPairing] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [connected, setConnected] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [sidebar, setSidebar] = useState(() => window.innerWidth > 760);
+  const [toasts, setToasts] = useState<{id: number; text: string; error: boolean}[]>([]);
+  const request = useRef(false);
+  const active = useRef(true);
+  const generation = useRef(0);
+  const notify = useCallback((text: string, error = false) => {
+    const id = Date.now() + Math.random();
+    setToasts((items) => [...items.slice(-2), {id, text, error}]);
+    setTimeout(() => setToasts((items) => items.filter((item) => item.id !== id)), 6500);
+  }, []);
+  const refresh = useCallback(async () => {
+    if (request.current) return;
+    request.current = true;
+    const epoch = generation.current;
+    try {
+      const response = await fetch("/chat/api/bootstrap", {credentials: "same-origin", cache: "no-store"});
+      if (response.status === 401 && epoch === generation.current) {
+        if (active.current) { setBootstrap(null); setError(null); }
+        return;
+      }
+      const value = await chatResponse<RemoteChatBootstrap>(response);
+      if (active.current && epoch === generation.current) {
+        setBootstrap(value); setConnected(true); setError(null);
+      }
+    } catch (e) {
+      if (active.current) { setConnected(false); setError(e instanceof Error ? e.message : String(e)); }
+    } finally {
+      request.current = false;
+      if (active.current) setChecked(true);
+    }
+  }, []);
+  useEffect(() => {
+    active.current = true;
+    void refresh();
+    const timer = setInterval(() => void refresh(), 4000);
+    const auth = () => { generation.current++; setBootstrap(null); setError("This device is no longer paired. Enter a new code from the desktop app."); };
+    const disconnected = () => setConnected(false);
+    const sync = () => { setConnected(true); void refresh(); };
+    const visibility = () => { if (!document.hidden) void refresh(); };
+    window.addEventListener("llama-deck-chat-auth-required", auth);
+    window.addEventListener("llama-deck-chat-stream-error", disconnected);
+    window.addEventListener("llama-deck-chat-resync", sync);
+    document.addEventListener("visibilitychange", visibility);
+    return () => { active.current = false; clearInterval(timer); window.removeEventListener("llama-deck-chat-auth-required", auth); window.removeEventListener("llama-deck-chat-stream-error", disconnected); window.removeEventListener("llama-deck-chat-resync", sync); document.removeEventListener("visibilitychange", visibility); };
+  }, [refresh]);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const resize = () => document.documentElement.style.setProperty("--remote-chat-height", `${viewport?.height || window.innerHeight}px`);
+    resize(); viewport?.addEventListener("resize", resize);
+    return () => { viewport?.removeEventListener("resize", resize); document.documentElement.style.removeProperty("--remote-chat-height"); };
+  }, []);
+  const pair = async () => {
+    if (pairing) return;
+    setPairing(true); setError(null);
+    try {
+      await chatResponse(await fetch("/chat/pair", {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code: code.trim(), label: label.trim() || browserLabel()})}));
+      setCode(""); generation.current++;
+      // A previous unauthenticated poll may still be in flight.
+      request.current = false;
+      await refresh();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setPairing(false); }
+  };
+  const start = async () => {
+    if (starting) return;
+    setStarting(true);
+    try { await api.startRunner(); await refresh(); }
+    catch (e) { notify(e instanceof Error ? e.message : String(e), true); }
+    finally { setStarting(false); }
+  };
+  const settings = bootstrap && {...DEFAULT_SETTINGS, ...bootstrap.settings, remoteChat: {...DEFAULT_SETTINGS.remoteChat, ...bootstrap.settings.remoteChat}};
+  const runner = bootstrap?.snapshot.runner;
+  const running = !!runner && (runner.active ?? ["ready", "running"].includes(runner.state));
+  return <div className={`remote-chat-app${sidebar ? " sidebar-open" : ""}`}>
+    {bootstrap && settings ? <>
+      <header className="remote-chat-header"><Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/><span>{bootstrap.hostName || "Llama Deck"}</span><small role="status"><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small></header>
+      <main className="remote-chat-main" onClickCapture={(event) => { if (window.innerWidth <= 760 && (event.target as HTMLElement).closest(".agent-session-item,.agent-sessions > .button")) setSidebar(false); }}>
+        {sidebar && <button className="remote-chat-sidebar-backdrop" aria-label="Close chats" onClick={() => setSidebar(false)}/>}
+        <Harness remote hostName={bootstrap.hostName} externalModelsSnapshot={bootstrap.externalModels} native settings={settings} library={bootstrap.snapshot.library || []} running={running} runner={runner} runnerBusy={starting || runner?.state === "starting" || runner?.state === "stopping"} runnerOperation={starting ? "starting" : null} onStartRunner={() => void start()} onNotify={notify} sidebarOpen={sidebar}/>
+      </main>
+    </> : <main className="remote-chat-pair-screen"><form className="remote-chat-pair-form" onSubmit={(event) => { event.preventDefault(); void pair(); }}>
+      <div className="remote-chat-pair-icon"><Icon name="message" style={{width: 28, height: 28}}/></div><h1>Llama Deck</h1><p>{checked ? "Enter the pairing code from Chat remotely in the desktop app." : "Connecting to chat…"}</p>
+      {error && <Notice tone="error">{error}</Notice>}
+      {checked && <><Field label="Pairing code"><input aria-label="Pairing code" className="text-input remote-chat-code-input" autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Pairing code" autoFocus/></Field><Field label="Device name"><input aria-label="Device name" className="text-input" value={label} maxLength={80} onChange={(event) => setLabel(event.target.value)} autoComplete="off"/></Field><Button type="submit" variant="primary" busy={pairing} disabled={!code.trim()}>Connect</Button></>}
+    </form></main>}
+    <div className="toast-stack" aria-live="polite"><PresenceList items={toasts} gap={9}>{(toast) => <div className={`toast${toast.error ? " error" : ""}`}><Icon name={toast.error ? "alert" : "check"}/><span>{toast.text}</span><button aria-label="Dismiss notification" onClick={() => setToasts((items) => items.filter((item) => item.id !== toast.id))}><Icon name="close" style={{width: 14, height: 14}}/></button></div>}</PresenceList></div>
+  </div>;
+}

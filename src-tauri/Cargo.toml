@@ -19,6 +19,9 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "=2.14.1"
+semver = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream"] }
@@ -40,6 +43,9 @@ getrandom = "0.3"
 subtle = "2"
 base64 = "0.22"
 time = "0.3"
+
+[dev-dependencies]
+minisign-verify = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 mxc-sdk = { version = "=1.0.1", default-features = false }
