@@ -124,23 +124,47 @@ the child uses UTF-8 pipe input/output so Unicode paths and command results are
 preserved. This does not change the encoding chosen by commands when they write
 files, and it does not add permissions or load the user's PowerShell profile.
 
-The project shell sandbox uses macOS Seatbelt (`sandbox-exec`) or Linux
-Landlock with a syscall filter (kernel Landlock ABI 3 or later). On Windows,
-Ask mode currently confirms every terminal command, including commands in the
-project. This is a limitation of this app's current Windows integration, not a
-requirement to run PowerShell as administrator. File tools retain the project
-scope described above; Full access does not request administrator rights.
+The project shell sandbox uses macOS Seatbelt (`sandbox-exec`), Linux
+Landlock with a syscall filter (kernel Landlock ABI 3 or later), or native
+Windows ProcessContainer through the bundled Microsoft MXC Rust SDK. On
+compatible Windows 11 hosts, project commands run with read access to local
+drives under the user's OS permissions, project-only writes, denied network
+and host pipe access, isolated UI resources and no registry writes. Pre-existing
+hard links in a project require approval; newly created link escapes are denied
+by the native filesystem policy. Network-share projects require approval.
 
-Windows has native containment options. [Microsoft MXC](https://github.com/microsoft/mxc)
-provides an embeddable Rust SDK and per-workload filesystem/network policies.
-Its native ProcessContainer backend requires supported Windows 11 updates and
-runtime capability checks; see [OS support](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/os-version-support.md)
+Windows first probes the requested policy and actually starts the isolated
+PowerShell before permitting automatic execution. Unsupported OS builds or
+unusable sessions request approval; a failed sandbox never silently runs the
+command unrestricted. MXC is linked into the app and needs no separately
+installed SDK, service, extra account, administrator setup or host ACL grants.
+Full access also stays within the signed-in account's OS permissions.
+
+Windows PowerShell uses UTF-8 and process-local execution-policy settings;
+no persistent PowerShell policy is changed. Cloud/API-token environment
+variables from the GUI are not inherited. Native ProcessContainer's default
+UI subsystem restriction is adjusted only enough for PowerShell to initialize;
+clipboard, input injection and external UI resource access remain denied.
+
+The SDK is pinned to 1.0.1. Its stable JSON execution contract is used through
+the SDK's in-process raw adapter to explicitly set
+`fallback.allowDaclMutation=false`; the typed request API does not expose this
+control. Only the native `base-container` tier is accepted. No legacy ACL-mutating
+or unrestricted fallback is enabled. The app probes the equivalent typed policy
+and the actual execution request remains fail-closed if native support changes.
+
+Windows background service / SSH session 0 has an upstream limitation for
+USER32-importing workloads: PowerShell can fail during initialization even when
+the API probe advertises support. The actual shell probe detects that failure
+and requires approval there. Normal desktop chat runs in the interactive user
+session. See [MXC issue 1465](https://github.com/microsoft/mxc/issues/1465),
+[Windows support](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/os-version-support.md)
 and [network enforcement](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/networking.md).
-The SDK is not bundled or enabled in Llama Deck today. Integrating it requires
-native tests for PowerShell, child processes, external paths, links, IPC and
-network access. Unsupported or unenforceable policies must continue to require
-approval. A token that only restricts writes, or proxy environment variables,
-does not enforce the full boundary.
+
+Windows unconfined/approved commands are created suspended, assigned to a
+kill-on-close Job Object, then resumed through documented Win32 APIs. This
+prevents a fast descendant from starting before the cancellation group exists.
+The native confined backend establishes its own containment before execution.
 
 Missing or unusable sandbox support on macOS/Linux uses the same approval
 fallback. Linux confines writes with Landlock and blocks network/IPC access and

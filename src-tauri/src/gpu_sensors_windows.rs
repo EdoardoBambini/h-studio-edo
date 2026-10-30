@@ -25,6 +25,9 @@ use windows_sys::{
     },
 };
 
+#[path = "gpu_intel_windows.rs"]
+mod intel;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct PciAddress {
     bus: u32,
@@ -135,6 +138,7 @@ pub(super) struct Reading {
 pub(super) struct Reader {
     nvml: Option<Nvml>,
     amd: Option<Amd>,
+    intel: Option<intel::Intel>,
     sampled_at: Option<Instant>,
     readings: HashMap<PciAddress, Reading>,
 }
@@ -143,6 +147,7 @@ impl Reader {
         Self {
             nvml: Nvml::new(),
             amd: Amd::new(),
+            intel: intel::Intel::new(),
             sampled_at: None,
             readings: HashMap::new(),
         }
@@ -167,6 +172,11 @@ impl Reader {
         if adapters.iter().any(|(vendor, _)| *vendor == 0x1002) {
             if let Some(amd) = &self.amd {
                 self.readings.extend(amd.sample());
+            }
+        }
+        if adapters.iter().any(|(vendor, _)| *vendor == 0x8086) {
+            if let Some(intel) = &mut self.intel {
+                self.readings.extend(intel.sample());
             }
         }
     }

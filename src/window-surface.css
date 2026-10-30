@@ -3,10 +3,20 @@
   --window-radius: 16px;
 }
 
-/* macOS and Windows draw the exterior shadow in the window manager. GTK's
-   undecorated window uses a transparent perimeter for the same visible result. */
+/* Windows owns its exterior border, rounding and shadow through DWM. A second
+   CSS radius on an opaque WebView leaves a visibly nested corner inside it. */
+html[data-desktop-surface="windows"] {
+  --window-radius: 0px;
+}
+html[data-desktop-surface="windows"] .desktop-surface-border {
+  display: none;
+}
+
+/* GTK's undecorated window uses a transparent perimeter for its CSS shadow.
+   Keep the full blur inside that perimeter, including its downward offset;
+   clipping a nonzero alpha at the viewport edge exposes a second square. */
 html[data-desktop-surface="linux"] {
-  --window-gutter: 12px;
+  --window-gutter: 16px;
   background: transparent;
 }
 html[data-desktop-surface="linux"] body {
@@ -25,7 +35,7 @@ html[data-desktop-surface] .main {
 }
 html[data-desktop-surface="linux"] .app {
   box-shadow:
-    0 3px 11px #0008,
+    0 2px 8px #0008,
     0 1px 3px #0005;
 }
 .desktop-surface-border {
@@ -65,16 +75,16 @@ html[data-window-expanded="true"] .desktop-surface-border {
 }
 .resize-north,
 .resize-south {
-  left: 20px;
-  right: 20px;
-  height: 12px;
+  left: calc(var(--window-gutter) + 8px);
+  right: calc(var(--window-gutter) + 8px);
+  height: var(--window-gutter);
   cursor: ns-resize;
 }
 .resize-west,
 .resize-east {
-  top: 20px;
-  bottom: 20px;
-  width: 12px;
+  top: calc(var(--window-gutter) + 8px);
+  bottom: calc(var(--window-gutter) + 8px);
+  width: var(--window-gutter);
   cursor: ew-resize;
 }
 .resize-north {
@@ -93,8 +103,8 @@ html[data-window-expanded="true"] .desktop-surface-border {
 .resize-northeast,
 .resize-southwest,
 .resize-southeast {
-  width: 20px;
-  height: 20px;
+  width: calc(var(--window-gutter) + 8px);
+  height: calc(var(--window-gutter) + 8px);
 }
 .resize-northwest {
   top: 0;

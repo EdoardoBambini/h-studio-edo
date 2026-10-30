@@ -2625,6 +2625,10 @@ async fn run_shell_scoped(
     let timeout = args["timeoutSeconds"].as_u64().unwrap_or(30).clamp(1, 120);
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     #[cfg(windows)]
+    if scoped {
+        return sandbox::windows::run(root, command.to_owned(), Duration::from_secs(timeout), cancel).await;
+    }
+    #[cfg(windows)]
     let unscoped_process = || {
         // The host reads pipe bytes as UTF-8 on every OS. Windows PowerShell
         // otherwise uses legacy console encodings, corrupting paths/output.
@@ -2640,7 +2644,7 @@ async fn run_shell_scoped(
             "-Command",
             &bootstrap,
         ]);
-        p.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        p.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
         p
     };
     #[cfg(not(windows))]
@@ -2685,8 +2689,13 @@ async fn run_shell_scoped(
     let saved_path = std::env::var_os("PATH");
     let mut preserved = vec![];
     for key in [
+        "PATHEXT",
+        "COMSPEC",
+        "SYSTEMDRIVE",
         "HOME",
         "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
         "SYSTEMROOT",
         "WINDIR",
         "TEMP",
@@ -2803,9 +2812,54 @@ impl WindowsJob {
                 CloseHandle(job);
                 return Err(format!("Cannot safely track command descendants: {error}"));
             }
+            // The shell's primary thread is still suspended. Assign the job
+            // before it can spawn a fast child and escape cancellation.
+            if let Err(error) = Self::resume_startup_threads(child) {
+                CloseHandle(job); // Assigned kill-on-close job terminates it.
+                return Err(error);
+            }
             Ok(Self(job))
         }
     }
+    fn resume_startup_threads(child: &tokio::process::Child) -> Result<(), String> {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+            System::{
+                Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, THREADENTRY32, TH32CS_SNAPTHREAD},
+                Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+            },
+        };
+        let pid = child.id().ok_or("Command process exited before launch")?;
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return Err(format!("Cannot inspect suspended command: {}", std::io::Error::last_os_error()));
+            }
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            let mut found = Thread32First(snapshot, &mut entry) != 0;
+            let mut resumed_startup_thread = false;
+            while found {
+                if entry.th32OwnerProcessID == pid {
+                    // ToolHelp order does not identify the primary thread.
+                    // An AV/runtime may have created another startup thread;
+                    // inspect all owned threads after containment is established.
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if !thread.is_null() {
+                        resumed_startup_thread |= ResumeThread(thread) == 1;
+                        CloseHandle(thread);
+                    }
+                    // A vanished auxiliary thread is harmless. An already
+                    // running thread returns zero and is not a launch failure.
+                }
+                found = Thread32Next(snapshot, &mut entry) != 0;
+            }
+            let result = if resumed_startup_thread {Ok(())} else {Err("Cannot safely resume the grouped command".to_owned())};
+            CloseHandle(snapshot);
+            result
+        }
+    }
+
 }
 #[cfg(windows)]
 impl Drop for WindowsJob {
@@ -4356,6 +4410,23 @@ mod tests {
         assert!(shell_name().contains("PowerShell"));
         #[cfg(unix)]
         assert!(shell_name().contains("/bin/sh"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn approved_windows_shell_can_launch_external_commands() {
+        let temp = Temp::new();
+        let (_tx, mut rx) = watch::channel(false);
+        let output = run_shell(
+            &temp.0,
+            &json!({"command":"$ErrorActionPreference='Stop';& cmd.exe /d /c ver;if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}"}),
+            &mut rx,
+        )
+        .await
+        .unwrap();
+        let output: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(output["exitCode"], 0);
+        assert!(output["stdout"].as_str().unwrap().contains("Microsoft Windows"));
     }
 
     #[test]

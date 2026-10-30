@@ -2027,13 +2027,13 @@ export default function App() {
           </Modal>
         </div>
       )}
-      {powerModal && <Modal className="permission-dialog power-access-dialog" title="Power readings" description="macOS requires administrator permission to read GPU power usage." onClose={() => { if (!powerBusy) setPowerModal(false); }} footer={<Button variant="primary" busy={powerBusy} onClick={async () => {
+      {powerModal && <Modal className="permission-dialog power-access-dialog" title="Power readings" description="The standard GPU power reading is unavailable. A fallback sampler requires administrator permission." onClose={() => { if (!powerBusy) setPowerModal(false); }} footer={<Button variant="primary" busy={powerBusy} onClick={async () => {
         setPowerBusy(true); setPowerError(null);
         try { const enabled = !(powerEnabled ?? (gpu?.powerAccess === "enabled")); await api.setPowerAccess(enabled); setPowerEnabled(enabled); setPowerModal(false); }
         catch (e) { setPowerError(message(e)); }
         finally { setPowerBusy(false); }
       }}>{(powerEnabled ?? (gpu?.powerAccess === "enabled")) ? "Remove access" : "Unlock power readings"}</Button>}>
-        <p>A small system sampler reads GPU power and activity every 10 seconds, including after restarting your Mac. Permission is requested once. Your password is handled by macOS and is never saved by Llama Deck.</p>
+        <p>The fallback sampler reads GPU power every 10 seconds and remains available after restarting your Mac. Permission is requested once. Your password is handled by macOS and is never saved by Llama Deck.</p>
         <p>You can remove the sampler here. Power readings are estimates and depend on hardware support.</p>
         {powerError && <Notice tone="danger">{powerError}</Notice>}
       </Modal>}

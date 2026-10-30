@@ -91,6 +91,8 @@ mod tests {
         assert_eq!(names[&(0x10de, 0x2684)], "GeForce RTX 4090");
         assert_eq!(names.len(), 2);
     }
+    // Linux sysfs/udev fixture names contain colons, which NTFS rejects.
+    #[cfg(unix)]
     #[test]
     fn driver_udev_database_and_unknown_fallback_preserve_identity() {
         let base = std::env::temp_dir().join(format!("deck-name-{}", uuid::Uuid::new_v4()));

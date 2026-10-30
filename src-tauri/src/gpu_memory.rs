@@ -40,6 +40,22 @@ pub fn sample() -> Vec<GpuMemorySnapshot> {
     platform::sample()
 }
 
+/// Request elevation only after the standard reader has actually failed to
+/// supply GPU power. Initial counter warmup must not offer unnecessary setup.
+pub fn power_access_state() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        let counters = mac_temperature::counters();
+        optional_power_access(crate::power_access::enabled(),counters.checked,counters.watts)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {"unavailable"}
+}
+#[cfg(any(target_os = "macos",test))]
+fn optional_power_access(helper:bool, checked:bool, watts:Option<f64>) -> &'static str {
+    if helper {"enabled"} else if !checked || watts.is_some() {"unavailable"} else {"required"}
+}
+
 /// Only adapters actually used by the managed process tree are eligible for a
 /// protective stop. An unrelated GPU running another application is excluded.
 pub fn sample_for_tree(tree: &HashSet<u32>) -> Vec<GpuMemorySnapshot> {
@@ -88,6 +104,11 @@ fn windows_engine_utilization(luid: &str, values: &[(String, f64)]) -> Option<f6
         .map(|v| v.clamp(0.0, 100.0))
 }
 
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+#[cfg_attr(all(test, not(target_os = "linux")), allow(dead_code))]
+#[path = "gpu_linux_vendor.rs"]
+mod linux_vendor;
+
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
@@ -104,7 +125,7 @@ mod platform {
     }
 
     pub fn sample() -> Vec<GpuMemorySnapshot> {
-        sample_drm(Path::new("/sys/class/drm"))
+        linux_vendor::merge(sample_drm(Path::new("/sys/class/drm")), linux_vendor::sample())
     }
 
     fn sample_drm(root: &Path) -> Vec<GpuMemorySnapshot> {
@@ -269,9 +290,17 @@ mod platform {
 
     pub fn sample_for_tree(tree: &HashSet<u32>) -> Vec<GpuMemorySnapshot> {
         let devices = owned_devices(Path::new("/proc"), Path::new("/sys/class/drm"), tree);
+        let nvidia = linux_vendor::owned_nvidia_pci(tree);
+        let nvidia_adapters = linux_vendor::nvidia_pci();
         sample()
             .into_iter()
-            .filter(|g| devices.contains(&g.id))
+            .filter(|g| {
+                let pci = Path::new(&g.id).file_name().and_then(|v| v.to_str());
+                let vendor = fs::read_to_string(Path::new(&g.id).join("vendor")).ok()
+                    .and_then(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"),16).ok())
+                    .unwrap_or_else(|| if pci.is_some_and(|pci| nvidia_adapters.contains(pci)) {0x10de} else {0});
+                linux_vendor::owns_gpu(vendor, devices.contains(&g.id), pci.is_some_and(|pci| nvidia.contains(pci)))
+            })
             .collect()
     }
 
@@ -348,6 +377,10 @@ mod platform {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[path = "gpu_temperature_macos.rs"]
+mod mac_temperature;
 
 #[cfg(target_os = "macos")]
 mod platform {
@@ -428,8 +461,10 @@ mod platform {
         let mut gpus = GPUS.get_or_init(inventory).clone();
         if let Some(gpu) = gpus.first_mut() {
             let sample = crate::power_access::sample();
-            gpu.power_watts = sample.watts;
-            gpu.utilization_percent = sample.utilization_percent;
+            let counters = mac_temperature::counters();
+            gpu.power_watts = counters.watts.or(sample.watts);
+            gpu.utilization_percent = counters.utilization.or(sample.utilization_percent);
+            gpu.temperature_celsius = mac_temperature::sample();
         }
         gpus
     }
@@ -468,6 +503,13 @@ mod tests {
             temperature_celsius: None,
             power_watts: None,
         }
+    }
+    #[test]
+    fn power_elevation_is_only_offered_after_a_completed_missing_reading() {
+        assert_eq!(optional_power_access(false,false,None),"unavailable");
+        assert_eq!(optional_power_access(false,true,Some(0.0)),"unavailable");
+        assert_eq!(optional_power_access(false,true,None),"required");
+        assert_eq!(optional_power_access(true,false,None),"enabled");
     }
     #[test]
     fn windows_utilization_uses_busiest_engine_after_adding_processes() {

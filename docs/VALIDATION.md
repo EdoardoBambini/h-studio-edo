@@ -1236,3 +1236,86 @@ was performed. A latest-package clean-OS installation matrix remains unverified.
 
 The post-push native CI run
 did not execute any steps and provides no new native test results.
+
+
+## Native permission and telemetry parity follow-up, 30 October 2026
+
+After the source-only audit, native Windows checks used an isolated copy with a
+separate build directory. The user's source checkout, model files, provider
+startup configuration and GPU driver were not modified.
+
+### Permissions
+
+Microsoft MXC 1.0.1 is now linked into the Windows app. Its exact 1.0.0 JSON
+execution contract disables host-DACL mutation; only native base-container
+support qualifies for automatic project execution. The actual PowerShell probe
+also rejects unusable sessions. Independent source review checked the wire
+schema, downgrade boundary, process cleanup and cancellation budget.
+
+A transient **limited interactive-user** task ran the production Windows
+sandbox module: **11 tests passed**, with one internal worker intentionally
+ignored by the harness and explicitly invoked/asserted by its owning test.
+The test flag required native support, so the security tests could not pass by
+skipping an unavailable sandbox. Coverage includes medium integrity, global
+file reads, project writes, denied external/registry writes, existing/new hard
+links and junction escapes, host named-pipe baseline/denial, mutating host
+process-handle denial, IPv4/IPv6 TCP, actual UDP packet rejection, native
+executables after environment filtering, bounded output/time and cancellation
+only after a child had actually started. A separate controlled LAN TCP/UDP
+fixture on the Mac received only the unconfined baseline messages and no
+contained traffic. The temporary task and listener were removed.
+
+Normal/approved Windows commands now enter their Job Object before any startup
+thread is resumed. Native full-application tests passed for Unicode output,
+external cmd.exe invocation and bounded/cancelled execution. Session 0 has an
+upstream MXC PowerShell initialization limit; it safely requests approval there,
+while the interactive desktop test demonstrates the normal app path.
+
+### Telemetry
+
+- The production Windows sampler returned GPU utilization, dedicated VRAM,
+  temperature and board power. The older
+  ADL query returned zero while supported PMLog board power was available.
+- On macOS, GPU temperature and activity were available without elevation.
+  IOReport also returned GPU-domain power without the optional
+  helper. Only supported sensor types/channels/units and measured counter
+  intervals qualify. This is not total Mac/board consumption.
+- Linux NVIDIA NVML and Intel Sysman, and Windows Intel IGCL, have exact ABI,
+  counter conversion/reset, device identity and ownership tests. Corresponding
+  physical Intel/NVIDIA hardware was unavailable. Windows/Linux GPU modules
+  pass cross-target Clippy with warnings denied; official C headers were also
+  compiled to check IGCL/Sysman structure sizes.
+- NVIDIA protective stops require a positive allocation attributed to a provider
+  PID. Merely opening a GPU node does not implicate that adapter.
+- Unsupported/stale counters remain unknown. Mac initial sampling does not
+  offer an unnecessary administrator prompt; the existing authorized helper is
+  a fallback and was not installed, removed or reconfigured by these changes.
+
+### UI and final checks
+
+Windows delegates its outer border/radius/shadow to DWM rather than layering a
+second CSS corner. Linux's transparent shadow gutter is 16 px, with native/minimum
+sizes adjusted to preserve content dimensions. Chromium/WebKit alpha tests show
+zero alpha at the outer viewport edges (previously 8/255 and 3/255). Platform
+fixtures verify geometry, maximize/restore and resize areas; physical Linux
+window-manager behavior remains untested.
+
+The chat sidebar clips its own backdrop surface to the page radius. All main
+sections and the chat Tools modal were checked in Chromium/WebKit for Windows,
+Linux and Mac fixtures, including viewport bounds and absence of page errors.
+Missing profile exposure now returns validation before a provider failure is
+recorded: backend regression plus browser action checks confirm a toast without
+a persistent error card.
+
+Final project checks: **151 frontend tests**, frontend production build,
+**216 Rust library tests on macOS** (9 intentionally ignored), and **193 Rust
+library tests on Windows** (9 intentionally ignored) passed. The strict native
+interactive sandbox suite above is separate from the non-interactive full
+Windows suite. The Linux udev filesystem fixture is Unix-only because its real
+sysfs names contain colons rejected by NTFS; its portable PCI parser remains
+covered. A timing-sensitive process fixture's readiness allowance was increased
+under parallel native telemetry load; its actual responsiveness assertion was
+retained. Windows source hashes were compared with the validated local files.
+
+No release was created. Native results came from local Windows and macOS
+tests. Hosted CI provided no additional results.

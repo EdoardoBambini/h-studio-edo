@@ -318,6 +318,7 @@ body,
   width: 16px;
 }
 .content {
+  --page-radius: 18px;
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -329,7 +330,7 @@ body,
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   background: var(--bg);
-  border-top-left-radius: 18px;
+  border-top-left-radius: var(--page-radius);
 }
 .content:not(.content-agent) > :not(.settings-save-bar) {
   max-width: 1580px;

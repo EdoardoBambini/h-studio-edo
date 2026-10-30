@@ -133,11 +133,22 @@ fallback, converting microwatts to watts. Configured caps and rated maximums
 are not consumption readings. On an AMD APU the driver's power domain may cover
 more than GPU cores alone; this is not an interchangeable whole-PC reading.
 These driver measurements need no new administrator permissions.
-macOS uses its optional privileged powermetrics helper for GPU power and GPU
-active residency. The latter is the percentage of the sampling interval in which
-the GPU was active, not per-process utilization or shader occupancy. Both values
-come from the same fresh sample; missing, stale or invalid data remains unknown.
-The existing helper authorization is sufficient; no extra sampler is installed.
+macOS reads average GPU thermal sensors through the pinned read-only `macmon`
+SMC adapter. Only GPU-family `Tg` float keys with finite, valid Celsius values
+qualify; CPU or proximity sensors are not substituted. The sampler caches values
+for two seconds and retries unavailable hardware after a cooldown. Adapter-wide
+GPU active residency comes from macmon's IOReport GPU Stats counters, sampled on
+a dedicated worker over a full two-second interval. Missing/invalid residency
+states and stale samples remain unknown. Both temperature and activity work
+without administrator permission. These are compatibility adapters to Apple's
+sensor interfaces; unknown SMC keys or changed driver formats fail closed.
+The same worker reads only identified GPU Energy counters with explicit mJ/uJ/nJ
+units, divided by the measured sampling interval, to supply GPU power in watts.
+This is a GPU energy-model estimate, not whole-system or board consumption.
+Missing, reset, negative or unknown-unit counters stay unavailable. The optional
+privileged powermetrics helper remains a fallback when standard telemetry cannot
+supply a reading; its installation and lifetime are unchanged. Initial sampling
+warmup does not offer administrator setup, and valid zero watts remains a reading.
 
 Windows uses WDDM GPU Engine counters: per-process use is added for each physical
 engine and the busiest engine supplies the adapter percentage, as in Task Manager.
@@ -155,7 +166,14 @@ extra monitoring app or administrator access is required for these Windows calls
 A [read-only Windows AMD diagnostic](../scripts/diagnostics/README.md) can report
 which sensor APIs a local driver provides.
 
-Intel power is not currently supplied by this adapter. AMD uses the bounded
+Windows Intel power and temperature use the driver's optional Intel Graphics
+Control Library (`ControlLib.dll` from System32). Power is calculated from two
+supported, explicitly typed energy/time snapshots, preferring total-card energy
+then GPU-chip energy. Joules divided by seconds yields watts. Counter resets,
+unsupported values, mismatched units and initial warmup stay unknown; reported
+power limits and percentages are never converted into consumption.
+
+AMD uses the bounded
 read-only PMLog query at most every two seconds, with Overdrive6 as fallback.
 Drivers exposing neither query leave power unknown. The current ADL SDK deprecates
 the PMLog query in favor of a persistent shared-memory logging session; this
@@ -169,27 +187,39 @@ See [AMD sensor definitions](https://kernel.org/doc/html/latest/gpu/amdgpu/therm
 
 ### Telemetry coverage by platform
 
-This is the implemented coverage, not a claim that every sensor exists on every
-device. A missing adapter/backend integration is distinct from hardware or driver
-refusal. No unavailable reading is replaced by an assumed zero.
+This is the implemented coverage. Drivers can still deny queries or omit a
+sensor. Missing/unsupported data remains unknown rather than an assumed zero.
 
 | Platform / driver | GPU utilization | GPU temperature | GPU power | VRAM / unified memory |
 | --- | --- | --- | --- | --- |
-| macOS Apple Silicon | Active-residency busy time from the optional authorized powermetrics helper; unknown without a fresh helper sample | Not implemented | GPU power estimate from that helper; optional administrator authorization once | Metal identifies unified memory; the physical system RAM pool is shown once |
-| Windows WDDM | Busiest-engine utilization from WDDM/PDH where the driver supplies its GPU Engine counters | Optional NVIDIA NVML or AMD ADL sensor | Optional NVML or ADL PMLog/Overdrive6; Intel power is not implemented | DXGI dedicated capacity, D3D12 UMA identity and global WDDM counters when available |
-| Linux AMDGPU | Driver `gpu_busy_percent`, when exported | Device hwmon, when exported | Device hwmon average/input, when exported | AMD kernel memory-kind query and global VRAM counters when available; APU sharing identified |
-| Linux Intel / NVIDIA / other drivers | No additional vendor utilization backend implemented; only the same sysfs busy counter is attempted | Only exported device hwmon sensors are read | Only exported device hwmon sensors are read; no Linux NVML/Intel vendor backend implemented | Only the implemented DRM/sysfs identity/counters apply; unsupported memory topology or counters stay unknown |
+| macOS Apple Silicon | Unprivileged IOReport active residency; optional helper fallback | Mean valid GPU thermal SMC float readings | Unprivileged IOReport GPU-energy counters; existing authorized helper fallback | Metal identifies unified memory; system RAM pool shown once |
+| Windows WDDM | Busiest-engine WDDM/PDH reading | Optional NVML, AMD ADL or Intel IGCL | NVML, ADL PMLog/Overdrive6 or IGCL supported energy deltas | DXGI dedicated capacity, D3D12 UMA identity, global WDDM counters |
+| Linux AMDGPU | Driver `gpu_busy_percent` | Device hwmon | Device hwmon average/input | AMD memory-kind query and global VRAM counters |
+| Linux NVIDIA | Installed NVML utilization | NVML GPU temperature | NVML milliwatt consumption | NVML physical framebuffer capacity and allocations on supported x64 devices |
+| Linux Intel | Installed Level Zero Sysman engine activity | Sysman GPU temperature sensors | Sysman card-power energy counter deltas | Verified device flags distinguish unified memory; local-memory module state supplies dedicated capacity |
+| Other Linux drivers | Exported sysfs busy counters | Exported hwmon sensors | Exported hwmon sensors | Available DRM/sysfs topology and counters |
 
-The macOS temperature gap, Windows Intel power gap and Linux vendor-specific
-telemetry gaps are current implementation limits, not statements that those OSes
-can never expose such information. Metal's documented performance counters are
-for an app's own command/pass workloads and do not provide this app an automatic
-global adapter-load counter. Unprivileged monitor implementations often read
-undocumented IOAccelerator statistics; this app does not rely on those private
-keys. The existing system powermetrics helper provides the bounded, optional
-busy-time reading used here. See [Apple's counter scope](https://developer.apple.com/documentation/xcode/analyzing-apple-gpu-performance-using-counter-statistics).
+Linux vendor APIs are dynamically loaded from installed driver libraries. No
+monitoring app, SDK or driver is downloaded/installed by these adapters. A GPU
+can support Vulkan while omitting Sysman/NVML/IGCL telemetry. Root-only or absent
+queries remain unavailable. Intel's card-power domain must be explicitly
+available; package/CPU power, configured caps and board ratings are not used as
+GPU consumption. Two valid counter samples are required before Intel power or
+activity is reported.
 
-GPU driver support for inference and telemetry are independent: a GPU can run the
-Vulkan backend while its utilization, power or VRAM readings remain unavailable.
-These telemetry additions have parser, aggregation and cross-target compile
-coverage; they do not constitute native hardware validation on every vendor.
+NVIDIA data is matched by full PCI domain/bus/device/function. For protective
+stops, NVML compute/graphics process queries must report a positive allocation
+for a PID owned by the provider. A merely open GPU device, zero allocation,
+unavailable-memory sentinel or denied process query cannot implicate an adapter.
+The current release targets Linux x64; future NVIDIA unified-memory/NUMA hosts
+need a separate topology contract before treating framebuffer data as dedicated.
+
+macOS temperature/activity and Windows Radeon utilization/power/temperature
+were exercised on physical devices. Intel and NVIDIA adapters have ABI,
+conversion, ownership and cross-target checks; no Intel/NVIDIA hardware was
+available for this audit. See [validation](VALIDATION.md).
+
+Sources: [macmon sensor implementation](https://github.com/vladkens/macmon),
+[Intel IGCL telemetry](https://intel.github.io/drivers.gpu.control-library/Control/api.html),
+[Level Zero Sysman](https://oneapi-src.github.io/level-zero-spec/level-zero/latest/sysman/api.html),
+[NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html).

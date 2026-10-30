@@ -482,16 +482,23 @@ pub fn read_profile_context_size(profile: &ModelProfile, default_context: u32) -
     profile_context_size(profile, default_context, maximum)
 }
 
-pub fn generate_preset(settings: &Settings) -> Result<String, String> {
-    settings.validate()?;
+/// User configuration preflight, before any provider process or failure state.
+pub fn enabled_profiles(settings: &Settings) -> Result<Vec<ModelProfile>, String> {
     let profiles = settings
         .effective_profiles()
         .into_iter()
         .filter(|p| p.enabled)
         .collect::<Vec<_>>();
     if profiles.is_empty() {
-        return Err("Expose at least one model profile before starting the API provider".into());
+        Err("Expose at least one model profile before starting the API provider".into())
+    } else {
+        Ok(profiles)
     }
+}
+
+pub fn generate_preset(settings: &Settings) -> Result<String, String> {
+    settings.validate()?;
+    let profiles = enabled_profiles(settings)?;
     // Native fit leaves a GPU margin where allocation parameters are automatic;
     // explicit context/layer choices remain explicit. The runner's independent
     // memory guard also applies when a profile disables fit.

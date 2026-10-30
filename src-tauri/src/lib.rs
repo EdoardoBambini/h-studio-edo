@@ -240,6 +240,9 @@ impl CoreState {
         // Check ownership after acquiring the operation lock: a queued desktop
         // start must not outlive a completed switch to the boot service.
         check(&settings)?;
+        // A missing exposure is a user configuration error, returned to the
+        // action toast. It must not become a persistent provider failure.
+        library::enabled_profiles(&settings)?;
         let mut owned = {
             let mut stored = self.runner.lock().map_err(|_| "Provider state unavailable")?;
             if stored.running() {
@@ -617,7 +620,7 @@ impl CoreState {
             "id":gpu["id"], "name":gpu["name"], "memoryKind":gpu["memoryKind"],
             "usagePercent":gpu["utilizationPercent"], "memoryUsedBytes":gpu["memoryUsedBytes"],
             "memoryTotalBytes":gpu["memoryTotalBytes"], "memoryAvailableBytes":gpu["memoryAvailableBytes"],
-            "temperatureC":gpu["temperatureCelsius"], "powerWatts":gpu["powerWatts"], "powerAccess":if cfg!(target_os = "macos") {if power_access::enabled() {"enabled"} else {"required"}} else {"unavailable"}
+            "temperatureC":gpu["temperatureCelsius"], "powerWatts":gpu["powerWatts"], "powerAccess":gpu_memory::power_access_state()
         }));
         let (downloads, library) = self.file_snapshot()?;
         Ok(
@@ -1604,6 +1607,26 @@ mod core_tests {
     use super::*;
 
     #[test]
+    fn missing_exposure_returns_validation_without_recording_provider_failure() {
+        let root =
+            std::env::temp_dir().join(format!("ld-start-validation-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+        let error = state.start_runner().unwrap_err();
+        assert!(error.contains("Expose at least one model profile"));
+        let mut runner = state.runner.lock().unwrap();
+        assert!(!runner.running());
+        assert!(runner.last_error.is_none());
+        assert_eq!(
+            state.runner_transition.load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        assert!(runner.logs.lock().unwrap().is_empty());
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+
+    #[test]
     fn service_removal_preserves_latest_data_and_restores_desktop_startup_choices() {
         let root =
             std::env::temp_dir().join(format!("ld-remove-settings-{}", uuid::Uuid::new_v4()));
@@ -2095,7 +2118,9 @@ mod core_tests {
             {
                 break;
             }
-            assert!(ready.elapsed() < Duration::from_secs(3));
+            // Readiness is setup, not the responsiveness assertion below.
+            // Parallel native telemetry and process tests can delay scheduling.
+            assert!(ready.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(5));
         }
         let worker_state = state.clone();

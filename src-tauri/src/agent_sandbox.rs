@@ -3,6 +3,9 @@
 //! unrestricted retry.
 use std::path::Path;
 use tokio::process::Command;
+#[cfg(windows)]
+#[path = "agent_sandbox_windows.rs"]
+pub(crate) mod windows;
 
 pub(crate) struct SandboxedCommand {
     pub(crate) command: Command,
@@ -13,31 +16,41 @@ pub(crate) struct SandboxedCommand {
 /// confinement even when the required APIs exist.
 pub(crate) async fn project_shell_available(root: &Path) -> Result<(), String> {
     let root = root.to_owned();
-    let mut sandbox = tokio::task::spawn_blocking(move || prepare_project_shell(&root, ":"))
-        .await
-        .map_err(|error| format!("Cannot prepare project command sandbox: {error}"))??;
-    sandbox
-        .command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(3), sandbox.command.output())
-        .await
-        .map_err(|_| "Project command sandbox took too long to start".to_owned())?
-        .map_err(|error| format!("Project command sandbox is unavailable: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let detail: String = String::from_utf8_lossy(&output.stderr)
-            .trim()
-            .chars()
-            .take(512)
-            .collect();
-        if detail.is_empty() {
-            Err("Project command sandbox is unavailable on this system".into())
+    #[cfg(windows)]
+    {
+        return tokio::task::spawn_blocking(move || windows::available(&root))
+            .await
+            .map_err(|e| format!("Windows project isolation check failed: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let mut sandbox = tokio::task::spawn_blocking(move || prepare_project_shell(&root, ":"))
+            .await
+            .map_err(|error| format!("Cannot prepare project command sandbox: {error}"))??;
+        sandbox
+            .command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let output =
+            tokio::time::timeout(std::time::Duration::from_secs(3), sandbox.command.output())
+                .await
+                .map_err(|_| "Project command sandbox took too long to start".to_owned())?
+                .map_err(|error| format!("Project command sandbox is unavailable: {error}"))?;
+        if output.status.success() {
+            Ok(())
         } else {
-            Err(format!("Project command sandbox is unavailable: {detail}"))
+            let detail: String = String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .chars()
+                .take(512)
+                .collect();
+            if detail.is_empty() {
+                Err("Project command sandbox is unavailable on this system".into())
+            } else {
+                Err(format!("Project command sandbox is unavailable: {detail}"))
+            }
         }
     }
 }
