@@ -161,6 +161,52 @@ describe("active work shine", () => {
   });
 });
 
+describe("in-flow context compaction", () => {
+  const render = (status: string, compactionStatus: "running" | "completed" | "failed" | "cancelled", content = "## Work state\nKeep the original task") => {
+    const chat = session(status);
+    chat.messages.splice(3, 0, {id: "compact", role: "compaction", content, compactionStatus});
+    return renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Compacting conversation", onCopy: () => {}}));
+  };
+  it("shows active compaction in the work flow and stops shining when complete", () => {
+    const running = render("running", "running");
+    expect(running).toContain("Compacting conversation");
+    expect(running).toContain('agent-work-detail agent-compaction" data-expanded="false"');
+    expect(shines(running)).toBe(2);
+    const completed = render("idle", "completed");
+    expect(completed).toContain("Conversation compacted");
+    expect(completed).toContain('agent-work-detail agent-compaction" data-expanded="false"');
+    expect(completed).toContain("<h2>Work state</h2>");
+    expect(shines(completed)).toBe(0);
+    expect(completed.indexOf("Conversation compacted")).toBeLessThan(completed.indexOf('class="agent-turn-final'));
+    expect(completed.match(/class="agent-turn-final/g)).toHaveLength(1);
+  });
+  it("opens a failed compaction with escaped error text", () => {
+    const html = render("error", "failed", "Summary failed: <script>alert(1)</script>");
+    expect(html).toContain("Compaction failed");
+    expect(html).toContain('agent-work-detail agent-compaction is-error" data-expanded="true"');
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).not.toContain("<script>");
+    expect(shines(html)).toBe(0);
+  });
+  it("shows a cancelled compaction as stopped without an error or shimmer", () => {
+    const html = render("cancelled", "cancelled", "Compaction was stopped");
+    expect(html).toContain("Compaction stopped");
+    expect(html).toContain('agent-work-detail agent-compaction" data-expanded="false"');
+    expect(html).not.toContain("agent-compaction is-error");
+    expect(html).not.toContain('role="alert"');
+    expect(shines(html)).toBe(0);
+  });
+  it("keeps compaction history within its original turn after resuming", () => {
+    const chat = session("idle");
+    chat.messages.splice(3, 0, {id: "compact", role: "compaction", content: "Saved progress", compactionStatus: "completed"});
+    chat.messages.push({id: "next", role: "user", content: "Next task"}, {id: "done", role: "assistant", content: "Done"});
+    const html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Working", onCopy: () => {}}));
+    expect(html.indexOf("Conversation compacted")).toBeLessThan(html.indexOf("Next task"));
+    expect(html).toContain("Saved progress");
+    expect(html.match(/class="agent-turn-final/g)).toHaveLength(2);
+  });
+});
+
 
 describe("chat failures in the transcript", () => {
   const render = (chat: AgentSession, failure?: string) => renderToStaticMarkup(
@@ -181,6 +227,41 @@ describe("chat failures in the transcript", () => {
     expect(html).toContain("Earlier provider failure");
     expect(html.indexOf("Earlier provider failure")).toBeLessThan(html.indexOf("Try again"));
     expect(html).toContain("Success");
+  });
+  it("shows an output limit after reasoning even when no answer was produced", () => {
+    const error = "The model reached its output token limit while reasoning. This turn is incomplete.";
+    const chat = session("error");
+    chat.lastError = error;
+    chat.messages = [
+      {...chat.messages[0], turnStatus: "error", turnError: error},
+      {id: "limited", role: "assistant", content: "", reasoning: "Inspecting the available files"},
+    ];
+    const html = render(chat);
+    expect(html).toContain("Failed after 12s");
+    expect(html).toContain('agent-turn-work" data-expanded="true"');
+    expect(html).toContain("Inspecting the available files");
+    expect(html).toContain('class="agent-turn-error" role="alert"');
+    expect(html.indexOf(error)).toBeGreaterThan(html.indexOf("Inspecting the available files"));
+    expect(html).not.toContain('class="agent-turn-final');
+    expect(html.match(/This turn is incomplete/g)).toHaveLength(1);
+  });
+  it.each([
+    "The model reached its output token limit. This turn is incomplete.",
+    "This turn exceeds the model context budget. Use a larger context.",
+  ])("keeps a saved limit failure in its turn after a successful follow-up: %s", error => {
+    const chat = session("idle");
+    chat.messages = [
+      {...chat.messages[0], turnStatus: "error", turnError: error},
+      {id: "limited", role: "assistant", content: "A partial response", reasoning: "Initial work"},
+      {id: "next", role: "user", content: "Continue", turnStatus: "idle"},
+      {id: "done", role: "assistant", content: "The completed response"},
+    ];
+    const html = render(chat);
+    expect(html).toContain(error);
+    expect(html.indexOf(error)).toBeLessThan(html.indexOf("Continue"));
+    expect(html.match(/class="agent-turn-final/g)).toHaveLength(1);
+    expect(html).toMatch(/class="agent-turn-final[^]*The completed response/);
+    expect(html).toContain("Failed after 12s");
   });
   it("shows send failures with no messages and does not treat cancellation as an error", () => {
     const empty = session("idle"); empty.messages = [];

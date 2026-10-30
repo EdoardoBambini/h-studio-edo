@@ -8,13 +8,13 @@ export function ContextUsage({
   context: number | null;
   usage: AgentUsage;
 }) {
-  const { tokens, fraction } = contextOccupancy(context, usage);
+  const { tokens, fraction, estimated } = contextOccupancy(context, usage);
   const count = (value: number) => value.toLocaleString();
   const usedFraction = Math.min(1, Math.max(0, fraction ?? 0));
   const details = [
     fraction === null
       ? "Context usage unavailable"
-      : `Context used ${Math.round(fraction * 100)}%`,
+      : `Context used ${estimated ? "~" : ""}${Math.round(fraction * 100)}%`,
     tokens === null
       ? context === null
         ? "Context limit unavailable"
@@ -22,6 +22,7 @@ export function ContextUsage({
       : context === null
       ? `${count(tokens)} tokens · limit unavailable`
       : `${count(tokens)} / ${count(context)} tokens`,
+    ...(estimated ? ["Live estimate"] : []),
     ...(context === null ? [] : ["Compacts automatically"]),
   ].join("\n");
   return (

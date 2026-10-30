@@ -15,6 +15,7 @@ pub(super) struct ResponseAccumulator {
     pub cached_prompt_tokens: u64,
     pub prompt_reported: bool,
     pub completion_reported: bool,
+    completion_snapshot_bytes: usize,
     pub finished: bool,
     pub finish_reason: Option<String>,
 }
@@ -22,6 +23,32 @@ pub(super) struct ResponseAccumulator {
 impl ResponseAccumulator {
     pub fn usage_reported(&self) -> bool {
         self.prompt_reported && self.completion_reported
+    }
+    fn generated_bytes(&self) -> usize {
+        self.tools.values().fold(
+            self.content.len().saturating_add(self.reasoning.len()),
+            |bytes, call| {
+                bytes
+                    .saturating_add(call.name.len())
+                    .saturating_add(call.arguments.len())
+            },
+        )
+    }
+    /// Current generated occupancy and whether any part is estimated. Usage
+    /// snapshots cover output assembled in that event; later output is added
+    /// as an estimate until another completion count arrives.
+    pub fn current_generated_tokens(&self) -> (u64, bool) {
+        let bytes = self.generated_bytes();
+        if self.completion_reported {
+            let unreported_bytes = bytes.saturating_sub(self.completion_snapshot_bytes);
+            (
+                self.completion_tokens
+                    .saturating_add((unreported_bytes as u64).div_ceil(3)),
+                unreported_bytes > 0,
+            )
+        } else {
+            ((bytes as u64).div_ceil(3), true)
+        }
     }
     fn usage(&mut self, data: &Value) {
         let Some(usage) = data.get("usage").filter(|v| v.is_object()) else {
@@ -36,6 +63,7 @@ impl ResponseAccumulator {
         if let Some(value) = usage["completion_tokens"].as_u64() {
             self.completion_tokens = self.completion_tokens.max(value);
             self.completion_reported = true;
+            self.completion_snapshot_bytes = self.generated_bytes();
         }
         if let Some(value) = usage["completion_tokens_details"]["reasoning_tokens"].as_u64() {
             self.reasoning_tokens = self.reasoning_tokens.max(value);
@@ -60,8 +88,13 @@ impl ResponseAccumulator {
         }
     }
     pub fn consume(&mut self, data: &Value) -> Result<(String, String), String> {
-        // Keep any usage that accompanies a failed generation too.
+        let result = self.consume_delta(data);
+        // Measure a snapshot after appending its output, including when the
+        // event fails validation, so reported tokens are never counted twice.
         self.usage(data);
+        result
+    }
+    fn consume_delta(&mut self, data: &Value) -> Result<(String, String), String> {
         Self::check_error(data)?;
         let choices = data["choices"].as_array();
         let Some(choice) = choices.and_then(|values| values.first()) else {
@@ -132,7 +165,11 @@ impl ResponseAccumulator {
         Ok((text, reasoning))
     }
     pub fn consume_full(&mut self, data: &Value) -> Result<(), String> {
+        let result = self.consume_message(data);
         self.usage(data);
+        result
+    }
+    fn consume_message(&mut self, data: &Value) -> Result<(), String> {
         Self::check_error(data)?;
         let choice = &data["choices"][0];
         let message = &choice["message"];
@@ -187,7 +224,7 @@ impl ResponseAccumulator {
             return Err("The provider filtered this response; no pending tool was executed".into());
         }
         if self.finish_reason.as_deref() == Some("length") && !self.tools.is_empty() {
-            return Err("The model reached its output limit while preparing a tool call. No pending tool was executed; increase the output/context limit or send a shorter request.".into());
+            return Err("The model reached its output limit while preparing a tool call. No pending tool was executed; use a shorter request or increase the context.".into());
         }
         let mut ids = HashSet::new();
         for call in self.tools.values() {
@@ -332,6 +369,84 @@ mod tests {
         zero.consume(&json!({"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}))
             .unwrap();
         assert!(zero.usage_reported());
+    }
+    #[test]
+    fn generated_estimate_counts_text_reasoning_and_tool_arguments_once() {
+        let mut response = ResponseAccumulator::default();
+        response
+            .consume(&json!({"choices":[{"delta":{"content":"abc","reasoning_content":"考える"}}]}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (4, true));
+        response
+            .consume(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","function":{"name":"f","arguments":"{}"}}]}}]}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (5, true));
+        assert_eq!(response.completion_tokens, 0);
+        assert!(!response.usage_reported());
+    }
+    #[test]
+    fn early_zero_snapshot_does_not_freeze_later_output_or_spend_estimates() {
+        let mut response = ResponseAccumulator::default();
+        response
+            .consume(&json!({"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":0}}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (0, false));
+        response
+            .consume(&json!({"choices":[{"delta":{"reasoning_content":"考える"}}]}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (3, true));
+        response
+            .consume(&json!({"choices":[{"delta":{"content":"abc"}}]}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (4, true));
+        response
+            .consume(&json!({"choices":[],"usage":{"prompt_tokens":42}}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (4, true));
+        response
+            .consume(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (4, true));
+        assert_eq!(response.completion_tokens, 0);
+        response
+            .consume(&json!({"choices":[],"usage":{"completion_tokens":7}}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (7, false));
+    }
+    #[test]
+    fn usage_attached_to_output_covers_the_same_chunk_before_later_estimates() {
+        let mut response = ResponseAccumulator::default();
+        response
+            .consume(&json!({"choices":[{"delta":{"content":"abc","reasoning_content":"考える","tool_calls":[{"index":0,"id":"call","function":{"name":"f","arguments":"{"}}]}}],"usage":{"prompt_tokens":42,"completion_tokens":8}}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (8, false));
+        response
+            .consume(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (9, true));
+        assert_eq!(response.completion_tokens, 8);
+        assert!(response
+            .consume(&json!({"error":{"message":"Interrupted"}}))
+            .is_err());
+        assert_eq!(response.current_generated_tokens(), (9, true));
+        response
+            .consume(&json!({"choices":[],"usage":{"completion_tokens":9}}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (9, false));
+    }
+    #[test]
+    fn full_json_and_error_usage_snapshots_remain_exact() {
+        let mut response = ResponseAccumulator::default();
+        response
+            .consume_full(&json!({"choices":[{"message":{"content":"abc","reasoning_content":"考える"},"finish_reason":"stop"}],"usage":{"prompt_tokens":42,"completion_tokens":7}}))
+            .unwrap();
+        assert_eq!(response.current_generated_tokens(), (7, false));
+        let mut failure = ResponseAccumulator::default();
+        assert!(failure
+            .consume(&json!({"error":{"message":"Interrupted"},"usage":{"prompt_tokens":42,"completion_tokens":2}}))
+            .is_err());
+        assert!(failure.usage_reported());
+        assert_eq!(failure.current_generated_tokens(), (2, false));
     }
     #[test]
     fn errors_truncation_and_missing_calls_never_execute_tools() {

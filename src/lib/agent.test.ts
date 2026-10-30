@@ -3,6 +3,7 @@ import {
   agentIsWorking,
   toolEventLabel,
   contextOccupancy,
+  contextSummaryText,
   verifyPermissionChange,
   type AgentSession,
   type AgentUsage,
@@ -103,6 +104,26 @@ describe("integrated agent controls", () => {
 });
 
 describe("chat state acknowledgement and context", () => {
+  it("extracts the display summary only from the recognized checkpoint format", () => {
+    expect(contextSummaryText(JSON.stringify({
+      format: "llama-deck-checkpoint-v1",
+      summary: "## Progress\nConfirmed result",
+      latestUserTask: {content: "Original request"},
+      toolState: [{result: "Internal ledger"}],
+    }))).toBe("## Progress\nConfirmed result");
+    expect(contextSummaryText(JSON.stringify({format: "llama-deck-checkpoint-v1", summary: ""}))).toBe("");
+  });
+  it("preserves legacy extracts and malformed or unrelated JSON unchanged", () => {
+    for (const summary of [
+      "user: Finish the task\nassistant: Working",
+      "{incomplete",
+      "null",
+      "[]",
+      JSON.stringify({summary: "Unrelated JSON"}),
+      JSON.stringify({format: "other-format", summary: "Unrecognized"}),
+      JSON.stringify({format: "llama-deck-checkpoint-v1", summary: {text: "Malformed"}}),
+    ]) expect(contextSummaryText(summary)).toBe(summary);
+  });
   it("rejects a native process that ignores the permission change", () => {
     const saved = { config: { permissionMode: "ask" } } as AgentSession;
     expect(() => verifyPermissionChange(saved, "fullAccess")).toThrow(
@@ -110,6 +131,66 @@ describe("chat state acknowledgement and context", () => {
     );
     saved.config.permissionMode = "fullAccess";
     expect(() => verifyPermissionChange(saved, "fullAccess")).not.toThrow();
+  });
+  it("uses live occupancy before the first request finishes and identifies estimates", () => {
+    const usage: AgentUsage = {
+      requests: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      lastPromptTokens: 0,
+      lastUsageReported: false,
+      currentContextTokens: 250,
+      currentContextEstimated: true,
+      contextUsageCurrent: true,
+    };
+    expect(contextOccupancy(1000, usage)).toEqual({
+      tokens: 250,
+      estimated: true,
+      fraction: 0.25,
+    });
+    expect(
+      contextOccupancy(1000, {
+        ...usage,
+        currentContextTokens: 0,
+        currentContextEstimated: false,
+      })
+    ).toEqual({ tokens: 0, estimated: false, fraction: 0 });
+    expect(
+      contextOccupancy(1000, {
+        ...usage,
+        currentContextEstimated: undefined,
+      }).estimated
+    ).toBe(true);
+    expect(
+      contextOccupancy(1000, {
+        ...usage,
+        contextUsageCurrent: false,
+      })
+    ).toEqual({ tokens: null, estimated: false, fraction: null });
+  });
+  it("rejects malformed live occupancy and keeps absent final usage unknown", () => {
+    const usage: AgentUsage = {
+      requests: 1,
+      promptTokens: 0,
+      completionTokens: 0,
+      lastPromptTokens: 0,
+      lastCompletionTokens: 0,
+      lastUsageReported: false,
+    };
+    for (const currentContextTokens of [
+      undefined,
+      NaN,
+      -1,
+      Infinity,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      expect(contextOccupancy(1000, { ...usage, currentContextTokens })).toEqual({
+        tokens: null,
+        estimated: false,
+        fraction: null,
+      });
+    }
   });
   it("uses actual last-request totals without double-counting cache or reasoning", () => {
     const usage = {
@@ -124,23 +205,32 @@ describe("chat state acknowledgement and context", () => {
     } as AgentUsage;
     expect(contextOccupancy(1000, usage)).toEqual({
       tokens: 300,
+      estimated: false,
       fraction: 0.3,
     });
+    expect(
+      contextOccupancy(1000, {
+        ...usage,
+        currentContextTokens: 500,
+        currentContextEstimated: true,
+      })
+    ).toEqual({ tokens: 500, estimated: true, fraction: 0.5 });
     expect(contextOccupancy(null, usage)).toEqual({
       tokens: 300,
+      estimated: false,
       fraction: null,
     });
     expect(
       contextOccupancy(1000, { ...usage, lastUsageReported: false })
-    ).toEqual({ tokens: null, fraction: null });
+    ).toEqual({ tokens: null, estimated: false, fraction: null });
     expect(
       contextOccupancy(1000, { ...usage, contextUsageCurrent: false })
-    ).toEqual({ tokens: null, fraction: null });
+    ).toEqual({ tokens: null, estimated: false, fraction: null });
     expect(contextOccupancy(1000, { ...usage, lastPromptTokens: NaN })).toEqual(
-      { tokens: null, fraction: null }
+      { tokens: null, estimated: false, fraction: null }
     );
     expect(
       contextOccupancy(1000, { ...usage, lastCompletionTokens: -1 })
-    ).toEqual({ tokens: null, fraction: null });
+    ).toEqual({ tokens: null, estimated: false, fraction: null });
   });
 });

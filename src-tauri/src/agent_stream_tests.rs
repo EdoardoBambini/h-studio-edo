@@ -130,6 +130,128 @@ fn legacy_usage_is_preserved_without_inventing_complete_historical_reports() {
     assert!(usage.last_usage_reported);
 }
 #[test]
+fn live_context_tracks_reasoning_and_partial_calls_without_spending_or_double_counting_tokens() {
+    let data = Temp::new();
+    let manager = AgentManager::new(&data.0).unwrap();
+    let session = start(&manager, "A longer task");
+    let assistant = AgentMessage::text("assistant", String::new());
+    let message_id = assistant.id.clone();
+    manager
+        .update(&session.id, |s| s.messages.push(assistant))
+        .unwrap();
+    manager
+        .begin_context_request(&session.id, 1322, false)
+        .unwrap();
+    let mut response = ResponseAccumulator::default();
+    response
+        .consume(&json!({"choices":[{"delta":{"reasoning_content":"考える"}}]}))
+        .unwrap();
+    manager
+        .transient_response(&session.id, &message_id, &response, 1322, false)
+        .unwrap();
+    let first = manager.get(&session.id).unwrap().usage;
+    assert_eq!(first.current_context_tokens, Some(1325));
+    assert!(first.current_context_estimated && first.context_usage_current);
+    assert_eq!(first.requests, 0);
+    assert_eq!(first.completion_tokens, 0);
+    response.consume(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","function":{"name":"read_file","arguments":"{\"path\":\"file.txt\"}"}}]}}]})).unwrap();
+    manager
+        .transient_response(&session.id, &message_id, &response, 1322, false)
+        .unwrap();
+    assert!(
+        manager
+            .get(&session.id)
+            .unwrap()
+            .usage
+            .current_context_tokens
+            > first.current_context_tokens
+    );
+    response.consume(&json!({"choices":[],"usage":{"prompt_tokens":1322,"completion_tokens":2048,"completion_tokens_details":{"reasoning_tokens":2048},"prompt_tokens_details":{"cached_tokens":1067}}})).unwrap();
+    manager
+        .transient_response(&session.id, &message_id, &response, 1322, false)
+        .unwrap();
+    let saved = manager.get(&session.id).unwrap().usage;
+    assert_eq!(saved.current_context_tokens, Some(3370));
+    assert!(!saved.current_context_estimated);
+    assert_eq!(saved.requests, 0);
+}
+
+#[tokio::test]
+async fn generation_uses_remaining_context_and_updates_live_without_extra_requests() {
+    let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let counted = captured.clone();
+    let generated = captured.clone();
+    let router = Router::new()
+            .route("/v1/chat/completions/input_tokens", post(move |Json(request): Json<Value>| {
+                counted.lock().unwrap().push(json!({"kind":"count","request":request}));
+                async { Json(json!({"input_tokens":1322})) }
+            }))
+            .route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+                generated.lock().unwrap().push(json!({"kind":"generate","request":request}));
+                async move {
+                    let events = vec![
+                        json!({"choices":[{"delta":{"reasoning_content":"Consider the constraints before answering."}}]}),
+                        json!({"choices":[{"delta":{"content":"Finished after reasoning."},"finish_reason":"stop"}]}),
+                        json!({"choices":[],"usage":{"prompt_tokens":1322,"completion_tokens":3000}}),
+                    ];
+                    let chunks = events.into_iter().map(|event| format!("data: {event}\n\n")).chain(std::iter::once("data: [DONE]\n\n".into()));
+                    let stream = futures_util::stream::iter(chunks).then(|chunk| async move {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        Ok::<_, std::convert::Infallible>(chunk)
+                    });
+                    axum::response::Response::builder().header("content-type", "text/event-stream")
+                        .body(axum::body::Body::from_stream(stream)).unwrap()
+                }
+            }));
+    let (endpoint, server) = serve(router).await;
+    let data = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = start(&manager, "Test a long reasoning response");
+    let target = AgentTarget::internal(endpoint, "test".into(), 8192);
+    let (_tx, rx) = watch::channel(false);
+    let running = manager.clone();
+    let id = session.id.clone();
+    let run = tokio::spawn(async move { running.run(None, &id, "run", target, rx).await });
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let usage = manager.get(&session.id).unwrap().usage;
+            if usage
+                .current_context_tokens
+                .is_some_and(|tokens| tokens > 1322)
+            {
+                assert_eq!(usage.requests, 0);
+                assert!(usage.current_context_estimated);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let result = run.await.unwrap();
+    result.unwrap();
+    let saved = manager.get(&session.id).unwrap();
+    assert!(saved
+        .messages
+        .last()
+        .unwrap()
+        .reasoning
+        .contains("constraints"));
+    assert_eq!(saved.usage.current_context_tokens, Some(4322));
+    assert!(!saved.usage.current_context_estimated);
+    assert_eq!(saved.usage.completion_tokens, 3000);
+    assert_eq!(saved.usage.requests, 1);
+    let requests = captured.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "one existing tokenizer call and one generation, no polling requests"
+    );
+    assert_eq!(requests[1]["request"]["max_tokens"], 6742);
+    server.abort();
+}
+
+#[test]
 fn folder_listing_discovers_desktop_directories_without_recursing_by_default() {
     let project = Temp::new();
     std::fs::create_dir(project.0.join("Desktop")).unwrap();
@@ -300,10 +422,14 @@ async fn exact_counts_use_current_template_and_never_autoload_a_model() {
         .lock()
         .unwrap()
         .iter()
-        .any(|v| v["messages"][0]["content"]
-            .as_str()
-            .unwrap_or("")
-            .contains("retained extract")));
+        .any(|v| v["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("retained extract"))));
     assert!(
         !manager
             .estimate_for_target(&session.id, None)
@@ -314,31 +440,45 @@ async fn exact_counts_use_current_template_and_never_autoload_a_model() {
     server.abort();
 }
 #[tokio::test]
-async fn native_context_budget_uses_exact_tokens_and_compacts_only_complete_old_turns() {
+async fn native_context_budget_uses_exact_tokens_and_summarizes_working_context() {
     let router = Router::new().route(
         "/v1/chat/completions/input_tokens",
         post(
             |uri: axum::http::Uri, Json(request): Json<Value>| async move {
-                assert_eq!(uri.query(), Some("autoload=true"));
+                let summary = request["messages"][0]["content"]
+                    .as_str()
+                    .is_some_and(|text| text == compaction::SUMMARY_SYSTEM_PROMPT);
+                assert_eq!(
+                    uri.query(),
+                    Some(if summary {
+                        "autoload=false"
+                    } else {
+                        "autoload=true"
+                    })
+                );
                 // A repetitive request can be much smaller in actual model tokens than
                 // in UTF-8 bytes. The compactor must honor the tokenizer, not /3.
                 let is_old = request["messages"][1]["content"]
                     .as_str()
                     .unwrap_or("")
                     .starts_with("older ");
-                Json(json!({"input_tokens":if is_old {1000} else {100}}))
+                Json(json!({"input_tokens":if is_old {4000} else {100}}))
             },
         ),
     );
+    let router = router.route("/v1/chat/completions", post(|| async { Json(json!({"choices":[{"message":{"role":"assistant","content":"## Objective and requirements\nContinue the current request.\n## Decisions and progress\nOlder context is retained here.\n## Tool and execution state\nNo confirmed tools need replay.\n## Next actions\nFinish the task."},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":40}})) }));
     let (endpoint, server) = serve(router).await;
     let data = Temp::new();
     let manager = AgentManager::new(&data.0).unwrap();
-    let session = start(&manager, &"x".repeat(6000));
-    assert!(manager
-        .prepare_context(&session.id, 1024, None, "run")
-        .is_err());
+    let session = start(&manager, &"x".repeat(12000));
+    assert!(
+        request_token_estimate(&manager.inference_request(
+            &session,
+            &AgentTarget::internal(String::new(), "test".into(), 4096)
+        )) > u64::from(context_budget(4096).1)
+    );
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let target = AgentTarget::internal(endpoint, "test".into(), 1024);
+    let target = AgentTarget::internal(endpoint, "test".into(), 4096);
     let (_tx, mut cancel) = watch::channel(false);
     let current = manager
         .prepare_context_for_target(&session.id, &target, &client, None, "run", &mut cancel)
@@ -358,8 +498,8 @@ async fn native_context_budget_uses_exact_tokens_and_compacts_only_complete_old_
         .prepare_context_for_target(&session.id, &target, &client, None, "run", &mut cancel)
         .await
         .unwrap();
-    assert_eq!(compacted.context_start, 2);
-    assert_eq!(compacted.messages.len(), 3);
+    assert_eq!(compacted.context_start, 3);
+    assert_eq!(compacted.messages.len(), 4);
     assert!(!compacted.context_summary.is_empty());
     server.abort();
 }

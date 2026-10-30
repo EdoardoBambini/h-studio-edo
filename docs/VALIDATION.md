@@ -979,3 +979,51 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   Existing chat/provider checks pass, including external-only first send with
   no local profiles and the local runner stopped. WebKit screenshot inspected.
 - No release, Linux installation/service, model or tunnel changes.
+
+
+## Active conversation compaction and live context, 30 October 2026
+
+- Read-only Linux diagnosis of the chat titled autocompact found an 8192-token
+  profile, 1322 reported input and 2048 output, an assistant reasoning-only
+  message, idle status and no saved error. The old quarter-context generation
+  cap caused the stop; finish_reason=length was only a notice. No user chat,
+  model, setting, service or tunnel was modified during diagnosis.
+- Replaced extract-only pre-request pruning with model-written conversation
+  checkpoints and automatic continuation of the same user task. Triggers cover
+  oversized input, streamed output approaching the reserved margin, known-context
+  length finishes, and one HTTP/SSE provider context-overflow recovery. Internal
+  generations can use remaining context instead of the old quarter-context cap.
+- The selected model summarizes without tools. Checkpoints require four nonempty
+  sections, preserve exact latest user text and a deterministic execution ledger,
+  omit incomplete arguments, and remain quoted reference data. Completed tool
+  operations are not replayed; paused partial calls get explicit not-executed
+  results. Input token counts include the checkpoint/continuation exactly once.
+  Before committing, the resumed request must fit below the working budget with
+  continuation room. Failed/truncated/cancelled summaries keep prior state and
+  full transcript. Retries, output compactions and total work steps are bounded.
+- Token accounting includes summarization requests. Streaming occupancy is
+  separate from cumulative spend; initial input counts are reused and generated
+  text/reasoning/arguments update a local estimate until a fresh reported snapshot
+  arrives. Early zero/partial usage does not freeze later progress. UI refreshes
+  use the existing 120 ms batch and never call inference/tokenizer endpoints.
+- Frontend displays compacting/completed/failed/stopped rows using existing
+  disclosure/shine/Markdown styles. Failures remain outside the work disclosure;
+  the ring drops to the new working context and resumes updating after compaction.
+- Production build and 149 frontend tests pass. Native macOS tests: 192 pass,
+  8 ignored; all-target Clippy passes. Added real run-loop tests with mock HTTP/SSE
+  for midstream pause-summary-resume without another user turn, oversized input,
+  bounded context rejection recovery, incomplete tool safety, invalid summaries,
+  cancellation with partial usage, candidate size rejection and archive retention.
+- Chromium and WebKit at 980/1440 px pass live context updates, active-compaction
+  rows, checkpoint Markdown, same-task continuation and collapsed completed work.
+  Visible failure and empty-chat/retry regression checks also pass. WebKit
+  screenshots were inspected for disclosure, message and composer spacing.
+- On Linux, the modified native files were tested in a separate source
+  directory using existing build artifacts: 15 compaction tests and 19 stream
+  tests pass (one real-model smoke test ignored). No runner/service restart or
+  installed-app/source-checkout update. Model behavior itself was simulated by
+  local mock providers without starting extra GPU generation.
+- Reference implementation reviewed: [OpenCode compaction source](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/session/compaction.ts)
+  and [compaction configuration](https://opencode.ai/v2/docs/config#compaction).
+  Local thinking control follows [llama.cpp server parameters](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
+- No release is created.

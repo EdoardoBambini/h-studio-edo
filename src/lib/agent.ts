@@ -28,6 +28,7 @@ export interface AgentMessage {
   id: string;
   role: string;
   content: string;
+  compactionStatus?: "running" | "completed" | "failed" | "cancelled";
   reasoning?: string;
   toolName?: string;
   toolCallId?: string;
@@ -42,6 +43,8 @@ export interface AgentUsage {
   unreportedRequests?: number;
   lastUsageReported?: boolean;
   contextUsageCurrent?: boolean;
+  currentContextTokens?: number;
+  currentContextEstimated?: boolean;
   lastCompletionTokens?: number;
   reasoningTokens?: number;
   cachedPromptTokens?: number;
@@ -111,10 +114,31 @@ export const agentIsWorking = (status?: string) =>
   status === "approval" ||
   status === "awaiting_approval";
 
+export function contextSummaryText(summary: string): string {
+  try {
+    const checkpoint: unknown = JSON.parse(summary);
+    if (
+      checkpoint &&
+      typeof checkpoint === "object" &&
+      "format" in checkpoint &&
+      checkpoint.format === "llama-deck-checkpoint-v1" &&
+      "summary" in checkpoint &&
+      typeof checkpoint.summary === "string"
+    ) return checkpoint.summary;
+  } catch {
+    // Older sessions store the conversation extract as plain text.
+  }
+  return summary;
+}
+
 export function contextOccupancy(context: number | null, usage: AgentUsage) {
-  // Like OpenCode, context fill comes from the latest reported request, not
-  // cumulative session spend. OpenAI-compatible input/output totals already
-  // include cached input and reasoning respectively; do not add them again.
+  // Current request occupancy is supplied passively by the native stream. It
+  // may be an estimate until the provider reports usage. Completed-request
+  // totals already include cached input and reasoning; never add them again.
+  const hasCurrentContext =
+    usage.contextUsageCurrent !== false &&
+    Number.isSafeInteger(usage.currentContextTokens) &&
+    (usage.currentContextTokens ?? -1) >= 0;
   const hasReportedContext =
     usage.requests > 0 &&
     usage.lastUsageReported === true &&
@@ -123,11 +147,14 @@ export function contextOccupancy(context: number | null, usage: AgentUsage) {
     usage.lastPromptTokens >= 0 &&
     Number.isSafeInteger(usage.lastCompletionTokens) &&
     (usage.lastCompletionTokens ?? -1) >= 0;
-  const tokens = hasReportedContext
+  const tokens = hasCurrentContext
+    ? (usage.currentContextTokens as number)
+    : hasReportedContext
     ? usage.lastPromptTokens + (usage.lastCompletionTokens as number)
     : null;
   return {
     tokens,
+    estimated: hasCurrentContext && usage.currentContextEstimated !== false,
     fraction:
       tokens === null || context === null || context <= 0
         ? null

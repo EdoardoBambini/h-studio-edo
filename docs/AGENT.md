@@ -164,7 +164,7 @@ If exact counting is unavailable, including external connections, the interface
 labels an estimate based on actual UTF-8 request bytes divided by three and
 rounded up. Draft text and skill-body load costs remain estimates. The retained
 request includes project instructions, tool schemas/results, current-turn
-reasoning and any earlier-conversation extract. Disabling Skills updates the
+reasoning and the current conversation checkpoint. Disabling Skills updates the
 request and its count; it does not erase messages or tool results already in the
 conversation. Text attachments explicitly become user-message content and
 contribute to context.
@@ -174,14 +174,34 @@ and output, cumulative request input/output and reported reasoning/cache details
 when present. Repeated streaming usage snapshots are not added as token deltas.
 Missing or interrupted usage is marked incomplete rather than presented as an
 exact zero; reasoning/cache details are subsets, not extra tokens added again.
-For known model contexts, the agent reserves output room and compacts earlier
-complete turns into an explicit short extract when its budget fills. Internal
-requests use the native tokenizer for this decision when available; an explicit
-Send may load its selected model, while background UI counts never load models. The full transcript
-stays saved and can be inspected; the extract is not described as a complete
-semantic summary. An oversized current turn is rejected instead of silently
-discarding its instructions. Unknown context is delegated to the provider and has
-no fabricated automatic budget.
+For known model contexts, compaction is automatic before an input request gets
+large and while streamed reasoning, text or tool arguments approach the working
+budget. The current task can span multiple checkpoints without another user Send.
+A stream is paused before the hard limit; the same model writes a tools-free
+checkpoint, then the task resumes from it. A known-context length finish and one
+provider context-overflow rejection can also recover through this path. The
+summary preserves objective, requirements, decisions, execution state and next
+steps. Exact latest user text and a deterministic tool-result ledger accompany
+it. Incomplete tool arguments are never executed; confirmed actions are not
+replayed by the harness.
+
+Input/stream thresholds reserve a quarter of context (256–8192 tokens) plus a
+128-token margin for summarization. This reserve does not cap the internal
+model's response: generation can use remaining context while live compaction
+monitors it. Internal input counts use the native tokenizer when available.
+Summary generation may disable thinking through the local runtime's template
+switch; external providers retain their existing request-output cap. Unknown
+context has no invented automatic budget and must be supplied for compaction.
+
+Checkpoints replace only working input, never the saved transcript. They are
+quoted user-role reference data, not system instructions or authorization. A
+checkpoint is committed only after its four sections are complete and its next
+request leaves room to continue; failure/cancellation keeps the prior checkpoint.
+Summary requests and known usage count toward cumulative spend; estimated tokens
+do not. The workflow has bounded retries/output compactions and the existing
+step limit. Compaction appears as an expandable work row with a shine while it
+runs. Oversized exact user tasks or unusable summaries produce a visible saved
+turn error instead of silently dropping instructions.
 
 ## Internet and trust
 
@@ -243,12 +263,14 @@ loaded models show their profile name; loading/unloading phases show their names
 sleeping/unloaded models leave the control at Runner online. Matching router stop
 logs supplement the pinned catalog, which has no unloading state of its own.
 
-The context ring follows OpenCode's latest-request convention: reported input
-plus completion tokens divided by the model/profile capacity, with cache and
-reasoning subsets counted once. Its tooltip shows only percentage, tokens/capacity
-and automatic compaction. It never uses cumulative spend or draft-byte estimates
-as context occupancy. Missing/stale usage, model changes and compaction keep the
-ring neutral until a fresh report; rich usage details remain in Tools.
+The context ring shows occupancy of the current request, including streamed
+reasoning, text and tool arguments. Existing stream refreshes update it every
+120 ms without extra model/tokenizer requests. Live estimates are marked with ~;
+reported usage replaces them, with input/output cache/reasoning counted once.
+An early usage snapshot does not freeze later progress: only subsequent
+unreported output is estimated. Cumulative spend and draft text do not fill the
+ring. Model changes invalidate stale counts; successful compaction installs the
+smaller working-context count. Rich usage details remain in Tools.
 
 The runner has independent sampled RAM/VRAM protection; see [memory protection](PROFILES.md#memory-protection).
 App context defaults to 32k and new profiles inherit it. The explicit Model limit

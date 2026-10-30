@@ -151,7 +151,9 @@ function Turn({
         >
           <div className="agent-work-flow">
             {turn.messages.map((message) =>
-              message.role === "tool" ? (
+              message.role === "compaction" ? (
+                <CompactionStep key={message.id} message={message} active={active} onCopy={onCopy} />
+              ) : message.role === "tool" ? (
                 callIds.has(message.toolCallId || "") ? null : (
                   <Disclosure
                     key={message.id}
@@ -223,6 +225,19 @@ function Turn({
       {failure && <TurnError text={failure} />}
     </div>
   );
+}
+function CompactionStep({message, active, onCopy}: {message: AgentMessage; active: boolean; onCopy: (text: string) => void}) {
+  const running = message.compactionStatus === "running" && active;
+  const failed = message.compactionStatus === "failed";
+  const label = failed ? "Compaction failed" : message.compactionStatus === "cancelled" ? "Compaction stopped" : message.compactionStatus === "running" ? "Compacting conversation" : "Conversation compacted";
+  return <Disclosure
+    className={`agent-work-detail agent-compaction${failed ? " is-error" : ""}`}
+    shimmer={running}
+    open={failed}
+    summary={<><Icon name={failed ? "alert" : "layers"} /><span>{label}</span></>}
+  >
+    {failed ? <p>{message.content}</p> : <ChatMarkdown text={message.content} onCopy={onCopy} />}
+  </Disclosure>;
 }
 function TurnError({text}: {text: string}) {
   return <div className="agent-turn-error" role="alert">

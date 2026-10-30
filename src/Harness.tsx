@@ -14,6 +14,7 @@ import type {
 } from "./lib/agent";
 import {
   agentIsWorking,
+  contextSummaryText,
   approvalPreview,
   humanTool,
   toolEventLabel,
@@ -37,6 +38,7 @@ import { ChatModelPicker } from "./ChatModelPicker";
 import { ContextUsage } from "./ContextUsage";
 import { Disclosure } from "./Disclosure";
 import { ChatTranscript } from "./ChatTranscript";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { AgentModelDialog } from "./AgentModelDialog";
 import { Presence } from "./Presence";
 import { RunnerControls } from "./RunnerControls";
@@ -306,13 +308,17 @@ export function Harness({
       if (
         event.kind === "delta" ||
         event.kind === "reasoning" ||
-        event.kind === "tool_delta"
+        event.kind === "tool_delta" ||
+        event.kind === "context"
       ) {
         if (!streamTimer)
           streamTimer = setTimeout(() => {
             streamTimer = undefined;
             void refreshSession(event.sessionId, false).catch(report);
           }, 120);
+        // Occupancy arrives independently of content or reasoning; preserve
+        // the current work indicator while sharing the stream refresh batch.
+        if (event.kind === "context") return;
         setActiveWork({kind: event.kind === "reasoning" ? "reasoning" : event.kind === "tool_delta" ? "tool" : "response"});
         setWorkingLabel(
           event.kind === "reasoning"
@@ -335,6 +341,7 @@ export function Harness({
             "tool_result",
             "usage",
             "compaction",
+            "compaction_start",
             "status",
           ].includes(event.kind)
         ) {
@@ -347,6 +354,11 @@ export function Harness({
             setActiveWork({kind: "tool", callId});
           }
           if (event.kind === "tool_result" || event.kind === "usage") setActiveWork({kind: "idle"});
+          if (event.kind === "compaction_start") {
+            setWorkingLabel("Compacting conversation");
+            setActiveWork({kind: "idle"});
+          }
+          if (event.kind === "compaction") setWorkingLabel("Working");
           const finished =
             event.kind === "status" &&
             ["finished", "cancelled"].includes(event.text || "");
@@ -685,7 +697,7 @@ export function Harness({
                               </>
                             }
                           >
-                            <pre>{session.contextSummary}</pre>
+                            <ChatMarkdown text={contextSummaryText(session.contextSummary)} onCopy={copyMessage} />
                           </Disclosure>
                         )}
                         <ChatTranscript

@@ -24,7 +24,7 @@ const render = (
     createElement(ContextUsage, { context: 8192, usage, ...changes })
   );
 
-describe("reported context usage", () => {
+describe("context usage", () => {
   it("fills the ring from the last input plus output and keeps the tooltip concise", () => {
     const html = render();
     expect(html).toContain(
@@ -36,6 +36,42 @@ describe("reported context usage", () => {
     expect(html).not.toContain("20,270");
     expect(html).not.toContain("15,348");
     expect(html).not.toContain("reserve");
+    expect(html).not.toContain("estimate");
+  });
+  it("updates from live reasoning and response occupancy before final usage arrives", () => {
+    const html = render({
+      usage: {
+        ...usage,
+        requests: 0,
+        lastUsageReported: false,
+        currentContextTokens: 1024,
+        currentContextEstimated: true,
+        contextUsageCurrent: true,
+      },
+    });
+    expect(html).toContain("Context used ~13%\n1,024 / 8,192 tokens");
+    expect(html).toContain("Live estimate");
+    expect(html).toContain('stroke-dashoffset="87.5"');
+    expect(html).toContain('aria-valuenow="1024"');
+  });
+  it("distinguishes a reported zero from an unavailable count", () => {
+    const html = render({
+      usage: { ...usage, currentContextTokens: 0, currentContextEstimated: false },
+    });
+    expect(html).toContain("Context used 0%\n0 / 8,192 tokens");
+    expect(html).toContain('aria-valuenow="0"');
+    expect(html).not.toContain("estimate");
+    expect(html).not.toContain("unavailable");
+  });
+  it("uses reported final usage after the live estimate is cleared", () => {
+    const html = render({
+      usage: {
+        ...usage,
+        currentContextTokens: undefined,
+        currentContextEstimated: true,
+      },
+    });
+    expect(html).toContain("Context used 25%\n2,048 / 8,192 tokens");
     expect(html).not.toContain("estimate");
   });
   it("does not substitute unknown provider usage or a new chat with fabricated progress", () => {
