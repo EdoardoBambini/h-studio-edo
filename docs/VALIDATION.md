@@ -1066,3 +1066,10 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   stopped-runner/new-chat arc and tooltip, actual-count precedence and absence
   of runner starts, inference requests or saved-chat creation during estimates.
   No native runtime or service changes; no release.
+
+## Interrupted-turn spacing, 30 October 2026
+
+- Turns without a final answer leave 38 px before the following turn, including
+  cancellation, errors and interrupted work. Completed-answer spacing is unchanged.
+- Production build and 151 frontend tests pass. Chromium/WebKit geometry checks
+  cover cancelled/error/interrupted turns and unchanged completed turns.

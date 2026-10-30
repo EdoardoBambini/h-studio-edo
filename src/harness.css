@@ -1036,6 +1036,7 @@
 
 /* One conversation turn: compact work log followed by its final response. */
 .agent-turn { min-width: 0; }
+.agent-turn.has-no-final + .agent-turn { margin-top: 38px; }
 .agent-turn-work.disclosure,
 .agent-work-detail.disclosure {
   --disclosure-inset: 0px;

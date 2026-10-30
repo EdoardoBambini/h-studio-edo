@@ -130,7 +130,7 @@ function Turn({
     : undefined;
   const reasoningWorking = status === "running" && (activeWork?.kind === "reasoning" || (!activeWork && !pendingCalls.length && !!liveMessage?.reasoning && !liveMessage.content));
   return (
-    <div className="agent-turn">
+    <div className={`agent-turn${final ? "" : " has-no-final"}`}>
       {turn.user && <Message message={turn.user} onCopy={onCopy} />}
       {(active || hasWork || elapsed != null) && (
         <Disclosure
