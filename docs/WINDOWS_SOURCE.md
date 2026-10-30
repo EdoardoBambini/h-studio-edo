@@ -9,6 +9,16 @@ Install Node.js 22.15+, Git and Rust 1.90+ with the MSVC toolchain. Native sourc
 
 See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and [runtime build prerequisites](RELEASES.md).
 
+## Cargo not found
+
+`failed to run cargo metadata: program not found` means Cargo is unavailable. Install Rust with the default MSVC toolchain:
+
+```powershell
+winget install --exact --id Rustlang.Rustup
+```
+
+Close and reopen the terminal, then check `cargo --version` and `rustc --version` (Rust 1.90 or newer) before running `npm start` again. The launcher also searches `%USERPROFILE%\.cargo\bin`, or `%CARGO_HOME%\bin` for a custom installation.
+
 ## CMake not found
 
 `spawn cmake ENOENT` means that the current process cannot find `cmake.exe`; it does not indicate a model or GPU error.
@@ -31,3 +41,9 @@ npm start
 The launcher prepares the pinned runtime when needed and then opens the app. It does not install native system tools or request administrative access implicitly. The first compilation may take several minutes. A packaged release already includes the runtime and does not need these build tools.
 
 An npm warning about the user configuration key `python` is separate from a CMake failure. It is an old npm configuration entry; changing it does not resolve a missing CMake executable.
+
+## MSBuild FTK1011 / VCEnd during Vulkan compilation
+
+The nested Vulkan shader build can exceed the path length supported by MSBuild's file tracker. The underlying `FTK1011` error can be followed by `MSB8066` and a missing batch label `VCEnd`.
+
+The runtime preparation script uses a short build directory under `%LOCALAPPDATA%\ld-build`, separated by checkout, architecture and backend. Run `npm start` again after updating the script; it automatically configures the new directory. The old `.runtime-build/build-win32-*` directory is no longer used. Runtime sources remain in `.runtime-build/llama.cpp`.

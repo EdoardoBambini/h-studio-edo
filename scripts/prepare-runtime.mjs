@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { access, chmod, copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 try {
@@ -17,7 +17,11 @@ const target=path.join(root,'src-tauri/resources/runtimes');
 const cache=path.join(root,'.runtime-build');
 const source=path.join(cache,'llama.cpp');
 const generator=process.platform==='win32'?null:(spawnSync('ninja',['--version'],{stdio:'ignore'}).status===0?'Ninja':'Unix Makefiles');
-const build=path.join(cache,`build-${process.platform}-${process.arch}-${backend}-${generator==='Ninja'?'ninja':generator?'make':'msvc'}`);
+// MSBuild's file tracker still hits MAX_PATH in Vulkan's nested ExternalProject
+// compiler checks. Keep Windows build trees short and separate per checkout.
+const build=process.platform==='win32'
+ ? path.join(process.env.LOCALAPPDATA || tmpdir(),'ld-build',createHash('sha256').update(root).digest('hex').slice(0,8),`${process.arch}-${backend}`)
+ : path.join(cache,`build-${process.platform}-${process.arch}-${backend}-${generator==='Ninja'?'ninja':'make'}`);
 const exe=process.platform==='win32'?'llama-server.exe':'llama-server';
 const output=path.join(target,exe);
 async function exists(p){try{await access(p);return true;}catch{return false;}}
@@ -39,6 +43,7 @@ if(cmakeCheck.error?.code==='ENOENT')throw new Error(process.platform==='win32'
 if(cmakeCheck.error)throw cmakeCheck.error;
 if(cmakeCheck.status!==0)throw new Error('CMake could not run. Check cmake --version in this terminal before preparing the runtime.');
 await mkdir(cache,{recursive:true});
+console.log(`Runtime build directory: ${build}`);
 if(!await exists(path.join(source,'.git'))){
  await run('git',['clone','--depth','1','--branch',lock.tag,'--recurse-submodules',lock.repository,source]);
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Native source launch, including the local prerequisites that npm can manage. */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -12,7 +12,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const env = { ...process.env };
 const inheritedPath = process.env.PATH || process.env.Path || '';
 for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
-env.PATH = [path.dirname(process.execPath), path.join(homedir(), '.cargo', 'bin'), inheritedPath].join(path.delimiter);
+env.PATH = [path.dirname(process.execPath), path.join(env.CARGO_HOME || path.join(homedir(), '.cargo'), 'bin'), inheritedPath].join(path.delimiter);
 let child;
 let interrupted = false;
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
@@ -38,6 +38,12 @@ async function available(file) {
 try {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 15)) throw Error('Node.js 22.15 or newer is required.');
+  const cargo = spawnSync('cargo', ['--version'], { env, encoding: 'utf8', windowsHide: true });
+  if (cargo.error?.code === 'ENOENT') throw Error(process.platform === 'win32'
+    ? 'Cargo was not found. Install Rust 1.90+ with the MSVC toolchain: winget install --exact --id Rustlang.Rustup\nThen close and reopen your terminal, check cargo --version, and run npm start again. See docs/WINDOWS_SOURCE.md.'
+    : 'Cargo was not found. Install Rust 1.90+ with rustup and reopen your terminal before running npm start.');
+  if (cargo.error) throw cargo.error;
+  if (cargo.status !== 0) throw Error(`Cargo could not run. Check your Rust toolchain with cargo --version.\n${cargo.stderr || ''}`);
   // Never stop an existing app/server or spend time compiling behind its port.
   await new Promise((resolve, reject) => {
     const probe = createServer();
