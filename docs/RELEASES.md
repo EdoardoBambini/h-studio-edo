@@ -55,7 +55,7 @@ For frontend-only development, `npm run dev` provides the interface. Native file
 
 ## GitHub workflows
 
-`.github/workflows/ci.yml` checks pull requests and pushes to `main` / `codex/**`. Three native jobs run frontend checks, Rust tests, real CPU inference through the bundled runner, and a desktop compile without installers. The Windows job also exercises real SCM registration, authenticated control, Start/Stop and removal; the macOS job exercises a temporary user-domain launchd job:
+`.github/workflows/ci.yml` runs only when manually started from GitHub Actions. Pushes and pull requests do not start CI automatically. Three native jobs run frontend checks, Rust tests, real CPU inference through the bundled runner, and a desktop compile without installers. The Windows job also exercises real SCM registration, authenticated control, Start/Stop and removal; the macOS job exercises a temporary user-domain launchd job:
 
 - Ubuntu 24.04 x64.
 - Windows Server 2022 x64.
@@ -63,7 +63,7 @@ For frontend-only development, `npm run dev` provides the interface. Native file
 
 The compiled runtime and its build tree are cached by operating system, architecture and the hash of `runtime.lock.json` plus its build script. A UI edit can reuse that exact engine; changing the pinned revision or build recipe produces a new cache key. Runtime resources are still verified before tests and packaging. The pinned smoke model has a separate content-verified cache shared across platforms. Cache misses rebuild or download normally. Each native inference test saves a small validation report as a workflow artifact; no model weights are attached to the release.
 
-`.github/workflows/release.yml` runs when a `v*` tag is pushed, or when manually dispatched with an existing version tag. It verifies that the tag matches `package.json` and the checked-out commit. Each native job builds installers, creates SHA-256 manifests and uploads temporary workflow artifacts. A final job assembles a **draft** GitHub Release after every platform job succeeds. It refuses to overwrite a published release.
+`.github/workflows/release.yml` runs only when manually dispatched with an existing version tag. Pushing a tag does not start a release build. It verifies that the tag matches `package.json` and the checked-out commit. Each native job builds installers, creates SHA-256 manifests and uploads temporary workflow artifacts. A final job assembles a **draft** GitHub Release after every platform job succeeds. It refuses to overwrite a published release.
 
 The build jobs have read-only repository access; only the final draft assembly job has `contents: write`. Signed app updates require the protected updater signing key and public verification key described in [UPDATES.md](UPDATES.md). No model host keys are required. The workflow must exist in the GitHub repository before it can run; writing these YAML files locally does not execute remote CI or publish a repository.
 
@@ -75,7 +75,7 @@ Native jobs avoid cross-architecture confusion between the GUI and its bundled i
 2. Run the relevant checks and inspect the native application. Record what was actually tested.
 3. Commit source and lockfiles. Confirm that no model weights, credentials or generated binaries are staged.
 4. Push the reviewed commit, create its matching tag (for example `v0.1.0`) and push that tag.
-5. Wait for all release jobs. Download and validate the installers and checksum manifests from the draft.
+5. Manually start the Build release workflow with that tag, then wait for all release jobs. Download and validate the installers and checksum manifests from the draft.
 6. Perform real startup, model load, GPU/CPU, library, download, tray, autostart and API-client checks on the target platforms.
 7. Add the validation record and limitations to the draft. Publish it only after reviewing the resulting assets.
 

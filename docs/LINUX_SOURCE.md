@@ -128,3 +128,21 @@ Do not suppress all GTK warnings or force X11 globally to hide it. A complete fi
 belongs in the toolkit/fallback tray backend; the app retains its working tray.
 Primary source: [GTK null-check order](https://github.com/GNOME/gtk/blob/3.24.41/gtk/deprecated/gtkstatusicon.c#L1334-L1343)
 and [Ayatana fallback](https://github.com/AyatanaIndicators/libayatana-appindicator/blob/0.5.93/src/app-indicator.c#L1371-L1459).
+
+### GTK schema crash when starting from a Snap editor
+
+A terminal opened by VS Code Snap can export Snap-specific GTK modules, GSettings
+schemas and desktop-data search paths. A native GTK application then mixes those
+with the host's GTK and may abort with a missing `antialiasing` key.
+
+`npm start` removes only inherited Snap-runtime entries from the child process's
+GTK/schema/library paths. Host paths, ROCm libraries, the Wayland/X11 session,
+accessibility modules and application-data locations are retained. It does not
+modify GNOME settings, schema files or the terminal's own environment, and does
+not force the X11 backend. Windows and macOS environments are unchanged.
+
+On the affected Ubuntu 24.04 machine, a native `gtk_init_check()` probe reproduced
+the fatal error using the VS Code terminal environment and initialized
+successfully with the cleaned environment on Wayland. No window or provider was
+started by that probe. Direct `npm run tauri -- dev` bypasses this source-launcher
+cleanup; use `npm start` from a Snap editor's terminal.

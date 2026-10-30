@@ -7,9 +7,11 @@ import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nativeDesktopEnvironment } from './linux-desktop-env.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const env = { ...process.env };
+const {env, adjusted} = nativeDesktopEnvironment(process.env);
+if (adjusted.length) console.log('Using native Linux desktop libraries instead of inherited Snap paths.');
 const inheritedPath = process.env.PATH || process.env.Path || '';
 for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
 env.PATH = [path.dirname(process.execPath), path.join(env.CARGO_HOME || path.join(homedir(), '.cargo'), 'bin'), inheritedPath].join(path.delimiter);

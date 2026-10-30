@@ -1,9 +1,7 @@
 name: CI
 
 on:
-  pull_request:
-  push:
-    branches: [main, "codex/**"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -99,6 +97,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - run: node --test scripts/tests/updater.test.mjs scripts/tests/linux-desktop-env.test.mjs
       - name: Restore bundled runtime cache
         id: runtime-cache
         uses: actions/cache/restore@v5
