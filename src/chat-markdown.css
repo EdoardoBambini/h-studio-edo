@@ -124,7 +124,7 @@
   margin: 0 7px 0 0;
   accent-color: #a0a0a0;
 }
-.agent-reasoning .disclosure-content > .chat-markdown {
+:is(.agent-reasoning, .agent-compaction) .disclosure-content > .chat-markdown {
   white-space: normal;
   font-size: inherit;
   color: inherit;

@@ -3,7 +3,6 @@ import {
   agentIsWorking,
   toolEventLabel,
   contextOccupancy,
-  contextSummaryText,
   verifyPermissionChange,
   type AgentSession,
   type AgentUsage,
@@ -104,26 +103,6 @@ describe("integrated agent controls", () => {
 });
 
 describe("chat state acknowledgement and context", () => {
-  it("extracts the display summary only from the recognized checkpoint format", () => {
-    expect(contextSummaryText(JSON.stringify({
-      format: "llama-deck-checkpoint-v1",
-      summary: "## Progress\nConfirmed result",
-      latestUserTask: {content: "Original request"},
-      toolState: [{result: "Internal ledger"}],
-    }))).toBe("## Progress\nConfirmed result");
-    expect(contextSummaryText(JSON.stringify({format: "llama-deck-checkpoint-v1", summary: ""}))).toBe("");
-  });
-  it("preserves legacy extracts and malformed or unrelated JSON unchanged", () => {
-    for (const summary of [
-      "user: Finish the task\nassistant: Working",
-      "{incomplete",
-      "null",
-      "[]",
-      JSON.stringify({summary: "Unrelated JSON"}),
-      JSON.stringify({format: "other-format", summary: "Unrecognized"}),
-      JSON.stringify({format: "llama-deck-checkpoint-v1", summary: {text: "Malformed"}}),
-    ]) expect(contextSummaryText(summary)).toBe(summary);
-  });
   it("rejects a native process that ignores the permission change", () => {
     const saved = { config: { permissionMode: "ask" } } as AgentSession;
     expect(() => verifyPermissionChange(saved, "fullAccess")).toThrow(

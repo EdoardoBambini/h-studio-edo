@@ -236,7 +236,7 @@ function CompactionStep({message, active, onCopy}: {message: AgentMessage; activ
     className={`agent-work-detail agent-compaction${failed ? " is-error" : ""}`}
     shimmer={running}
     open={failed}
-    summary={<><Icon name={failed ? "alert" : "layers"} /><span>{label}</span></>}
+    summary={<><Icon name={failed ? "alert" : "layers"} /><span>{label}{running ? " · This could take a few minutes" : ""}</span></>}
   >
     {failed ? <p>{message.content}</p> : <ChatMarkdown text={message.content} onCopy={onCopy} />}
   </Disclosure>;

@@ -113,23 +113,6 @@ export const agentIsWorking = (status?: string) =>
   status === "approval" ||
   status === "awaiting_approval";
 
-export function contextSummaryText(summary: string): string {
-  try {
-    const checkpoint: unknown = JSON.parse(summary);
-    if (
-      checkpoint &&
-      typeof checkpoint === "object" &&
-      "format" in checkpoint &&
-      checkpoint.format === "llama-deck-checkpoint-v1" &&
-      "summary" in checkpoint &&
-      typeof checkpoint.summary === "string"
-    ) return checkpoint.summary;
-  } catch {
-    // Older sessions store the conversation extract as plain text.
-  }
-  return summary;
-}
-
 export function contextOccupancy(context: number | null, usage: AgentUsage, estimatedTokens?: number | null) {
   // Current request occupancy is supplied passively by the native stream. It
   // may be an estimate until the provider reports usage. Completed-request

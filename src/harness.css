@@ -316,17 +316,14 @@
 .agent-tool-call .disclosure {
   flex: 1 1 100%;
 }
-.agent-reasoning {
+:is(.agent-reasoning, .agent-compaction) {
   margin-bottom: 14px;
   color: var(--muted);
   font-size: 12px;
 }
-.agent-reasoning .disclosure-content > div {
+:is(.agent-reasoning, .agent-compaction) .disclosure-content > div {
   white-space: pre-wrap;
   line-height: 1.75;
-}
-.agent-compaction {
-  margin-bottom: 20px;
 }
 .agent-approval {
   border: 1px solid var(--border-strong, #ffffff24);
@@ -1100,7 +1097,7 @@
 .agent-turn-final.has-work { padding-top: 18px; border-top: 1px solid var(--line); }
 .agent-turn-work { margin-bottom: 8px; }
 .agent-work-flow > .agent-approval { margin: 5px 0; }
-.agent-turn .agent-reasoning { margin: 0; }
+.agent-turn :is(.agent-reasoning, .agent-compaction) { margin: 0; }
 .agent-turn-work[data-expanded="true"] > .disclosure-trigger { border-bottom: 1px solid var(--line); }
 .agent-work-detail > .disclosure-trigger > .disclosure-label { flex: 0 1 auto; }
 

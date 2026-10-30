@@ -169,11 +169,12 @@ describe("in-flow context compaction", () => {
   };
   it("shows active compaction in the work flow and stops shining when complete", () => {
     const running = render("running", "running");
-    expect(running).toContain("Compacting conversation");
+    expect(running).toContain("Compacting conversation · This could take a few minutes");
     expect(running).toContain('agent-work-detail agent-compaction" data-expanded="false"');
     expect(shines(running)).toBe(2);
     const completed = render("idle", "completed");
     expect(completed).toContain("Conversation compacted");
+    expect(completed).not.toContain("This could take a few minutes");
     expect(completed).toContain('agent-work-detail agent-compaction" data-expanded="false"');
     expect(completed).toContain("<h2>Work state</h2>");
     expect(shines(completed)).toBe(0);

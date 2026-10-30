@@ -1082,3 +1082,14 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   with its saved turn after follow-ups. Actual failures retain their error styling.
 - Production build and 152 frontend tests pass. Chromium/WebKit confirm neutral
   color, placement outside collapsed work and retention after a follow-up.
+
+## Compaction presentation, 30 October 2026
+
+- Removed the separate Earlier context compacted disclosure above the transcript
+  and its unused checkpoint-display helper. In-flow compaction history remains.
+- An active compaction title adds “This could take a few minutes”; completed,
+  stopped and failed titles omit it. Compaction and reasoning bodies now share
+  font size, muted color, line height, Markdown whitespace and disclosure spacing.
+- Production build and 150 frontend tests pass. Chromium/WebKit at 980/1440 px
+  verify the active hint, removed duplicate disclosure, matching computed body
+  styles, Markdown, shine lifecycle and automatic same-task continuation UI.

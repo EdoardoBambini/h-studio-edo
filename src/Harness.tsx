@@ -14,7 +14,6 @@ import type {
 } from "./lib/agent";
 import {
   agentIsWorking,
-  contextSummaryText,
   approvalPreview,
   humanTool,
   toolEventLabel,
@@ -38,7 +37,6 @@ import { ChatModelPicker } from "./ChatModelPicker";
 import { ContextUsage } from "./ContextUsage";
 import { Disclosure } from "./Disclosure";
 import { ChatTranscript } from "./ChatTranscript";
-import { ChatMarkdown } from "./ChatMarkdown";
 import { AgentModelDialog } from "./AgentModelDialog";
 import { Presence } from "./Presence";
 import { RunnerControls } from "./RunnerControls";
@@ -702,19 +700,6 @@ export function Harness({
                         }`}
                       >
                         {!session.messages.length && !sendError && !session.sendError && !session.lastError && <ChatWelcome />}
-                        {session.contextSummary && (
-                          <Disclosure
-                            className="agent-compaction"
-                            summary={
-                              <>
-                                <Icon name="layers" />
-                                Earlier context compacted
-                              </>
-                            }
-                          >
-                            <ChatMarkdown text={contextSummaryText(session.contextSummary)} onCopy={copyMessage} />
-                          </Disclosure>
-                        )}
                         <ChatTranscript
                           session={session}
                           workingLabel={workingLabel}
