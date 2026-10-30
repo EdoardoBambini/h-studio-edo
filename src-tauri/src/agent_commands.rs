@@ -110,14 +110,19 @@ pub async fn agent_delete_external_model(
 pub async fn agent_estimate(
     state: State<'_, CoreState>,
     manager: State<'_, Arc<AgentManager>>,
-    id: String,
+    id: Option<String>,
+    draft: Option<AgentSession>,
 ) -> Result<AgentEstimate, String> {
     // Settings/header reads only: model endpoints can wake sleeping children.
     let settings = state.settings_snapshot()?;
     task(&manager, move |manager| {
-        let session = manager.get(&id)?;
+        let session = if let Some(id) = id {
+            manager.get(&id)?
+        } else {
+            draft.ok_or("No chat to estimate")?
+        };
         let context = if let Some(external) = session.external_model_id.as_deref() {
-            manager.providers.get(external)?.context_tokens
+            manager.providers.get(external).ok().and_then(|model| model.context_tokens)
         } else {
             settings
                 .effective_profiles()
@@ -127,7 +132,7 @@ pub async fn agent_estimate(
                     library::read_profile_context_size(profile, settings.context_size)
                 })
         };
-        Ok(manager.estimate(&id)?.with_context(context))
+        Ok(manager.estimate_session(&session)?.with_context(context))
     })
     .await
 }
@@ -135,9 +140,18 @@ pub async fn agent_estimate(
 #[tauri::command]
 pub async fn agent_skills(
     manager: State<'_, Arc<AgentManager>>,
-    id: String,
+    id: Option<String>,
+    draft: Option<AgentSession>,
 ) -> Result<Vec<AgentSkill>, String> {
-    task(&manager, move |manager| manager.skills(&id)).await
+    task(&manager, move |manager| {
+        let session = if let Some(id) = id {
+            manager.get(&id)?
+        } else {
+            draft.ok_or("No chat to inspect")?
+        };
+        Ok(manager.skills_for_session(&session))
+    })
+    .await
 }
 #[tauri::command]
 pub async fn agent_pending_approval(

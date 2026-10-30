@@ -1,5 +1,5 @@
-//! Desktop-owned agent. Files, terminal and web tools are always available;
-//! permission mode governs execution. Skill bodies are loaded on demand.
+//! Desktop-owned agent. Tool choices define capabilities; permission mode
+//! governs execution. Skill bodies are loaded on demand.
 #[path = "agent_compaction.rs"]
 mod compaction;
 #[path = "agent_sandbox.rs"]
@@ -84,19 +84,14 @@ impl Default for AgentConfig {
     }
 }
 impl AgentConfig {
-    // Keep old serialized keys compatible without letting legacy opt-out flags
-    // silently change the new, mode-based permission contract.
-    fn normalize_tools(&mut self) {
+    // Preserve explicit tool choices while migrating the original prompt default.
+    fn normalize(&mut self) {
         if self.system_prompt_version == 0 {
             if self.system_prompt.trim().is_empty() {
                 self.system_prompt = CORE_PROMPT.to_owned();
             }
             self.system_prompt_version = 1;
         }
-        self.project_files = true;
-        self.edit_files = true;
-        self.shell = true;
-        self.internet = true;
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -463,7 +458,7 @@ impl AgentManager {
             let Ok(mut session) = serde_json::from_slice::<AgentSession>(&bytes) else {
                 continue;
             };
-            session.config.normalize_tools();
+            session.config.normalize();
             session.usage.normalize_accounting();
             if Uuid::parse_str(&session.id).is_err()
                 || path.file_stem().is_none_or(|s| s != session.id.as_str())
@@ -598,7 +593,7 @@ impl AgentManager {
         if let Some(id) = external_model_id.as_deref() {
             self.providers.get(id)?;
         }
-        config.normalize_tools();
+        config.normalize();
         validate_config(&config)?;
         let project = project_directory
             .as_deref()
@@ -667,11 +662,14 @@ impl AgentManager {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn estimate(&self, id: &str) -> Result<AgentEstimate, String> {
-        let session = self.get(id)?;
+        self.estimate_session(&self.get(id)?)
+    }
+    pub fn estimate_session(&self, session: &AgentSession) -> Result<AgentEstimate, String> {
         let tools = tool_schemas(&session.config, !session.project_directory.is_empty());
-        let index = self.skill_index_for(&session);
-        let core_tokens = prompt_token_estimate(&session);
+        let index = self.skill_index_for(session);
+        let core_tokens = prompt_token_estimate(session);
         let tool_tokens = if tools.is_empty() {
             0
         } else {
@@ -679,30 +677,34 @@ impl AgentManager {
         };
         let skill_index_tokens = token_estimate(&index);
         let mut feature_tokens = BTreeMap::new();
-        // Only Skills changes the tool catalogue. Core file/terminal/web tools
-        // stay present in both permission modes and with or without a project.
-        let mut enabled = session.clone();
-        enabled.config.skills = true;
-        let enabled_tools = tool_schemas(&enabled.config, !enabled.project_directory.is_empty());
-        let enabled_index = self.skill_index_for(&enabled);
-        let enabled_core = prompt_token_estimate(&enabled);
-        enabled.config.skills = false;
-        let disabled_tools = tool_schemas(&enabled.config, !enabled.project_directory.is_empty());
-        let disabled_core = prompt_token_estimate(&enabled);
-        let schemas_cost =
-            |schemas: Vec<Value>| token_estimate(&json!({"tools":schemas}).to_string());
-        feature_tokens.insert(
-            "skills".into(),
-            schemas_cost(enabled_tools).saturating_sub(schemas_cost(disabled_tools))
-                + token_estimate(&enabled_index)
-                + enabled_core.saturating_sub(disabled_core),
-        );
+        let mut with_skills = session.clone();
+        with_skills.config.skills = true;
+        let available_index = self.skill_index_for(&with_skills);
+        for feature in ["projectFiles", "editFiles", "shell", "internet", "skills"] {
+            let mut enabled = session.clone();
+            let set = |config: &mut AgentConfig, value| match feature {
+                "projectFiles" => config.project_files = value,
+                "editFiles" => config.edit_files = value,
+                "shell" => config.shell = value,
+                "internet" => config.internet = value,
+                _ => config.skills = value,
+            };
+            set(&mut enabled.config, true);
+            let mut disabled = enabled.clone();
+            set(&mut disabled.config, false);
+            let cost = |session: &AgentSession| {
+                let tools = tool_schemas(&session.config, !session.project_directory.is_empty());
+                prompt_token_estimate(session) + if session.config.skills { token_estimate(&available_index) } else { 0 }
+                    + if tools.is_empty() { 0 } else { token_estimate(&json!({"tools":tools}).to_string()) }
+            };
+            feature_tokens.insert(feature.into(), cost(&enabled).saturating_sub(cost(&disabled)));
+        }
         let conversation_tokens = token_estimate(
             &json!(self
-                .request_messages(&session)
+                .request_messages(session)
                 .into_iter()
                 .skip(usize::from(
-                    !session_core_prompt(&session).is_empty() || !index.is_empty()
+                    !session_core_prompt(session).is_empty() || !index.is_empty()
                 ))
                 .collect::<Vec<_>>())
             .to_string(),
@@ -1214,6 +1216,13 @@ fn tool_schemas(config: &AgentConfig, _has_project: bool) -> Vec<Value> {
             &["name"],
         ));
     }
+    tools.retain(|tool| match tool["function"]["name"].as_str().unwrap_or("") {
+        "list_files" | "read_file" | "search_files" => config.project_files,
+        "write_file" | "edit_file" => config.edit_files,
+        "shell" => config.shell,
+        "fetch_url" | "search_web" => config.internet,
+        _ => true,
+    });
     tools
 }
 
@@ -3326,13 +3335,16 @@ fn valid_skill_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 impl AgentManager {
+    #[cfg(test)]
     pub fn skills(&self, id: &str) -> Result<Vec<AgentSkill>, String> {
-        let session = self.get(id)?;
-        Ok(self
-            .skill_files(&session)
+        Ok(self.skills_for_session(&self.get(id)?))
+    }
+    pub fn skills_for_session(&self, session: &AgentSession) -> Vec<AgentSkill> {
+        self
+            .skill_files(session)
             .into_iter()
             .map(|s| s.info)
-            .collect())
+            .collect()
     }
     fn skill_files(&self, session: &AgentSession) -> Vec<SkillFile> {
         let mut result = BUILTIN_SKILLS
@@ -3621,69 +3633,50 @@ mod tests {
         );
     }
     #[test]
-    fn mandatory_tools_are_available_without_project_and_ignore_legacy_opt_outs() {
-        let legacy: AgentConfig = serde_json::from_value(
-            json!({"projectFiles":false,"editFiles":false,"shell":false,"internet":false}),
-        )
-        .unwrap();
-        let names = tool_schemas(&legacy, false)
-            .iter()
-            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            [
-                "list_files",
-                "read_file",
-                "search_files",
-                "write_file",
-                "edit_file",
-                "shell",
-                "fetch_url",
-                "search_web"
-            ]
-        );
+    fn tool_choices_persist_and_draft_estimates_cover_every_feature_without_a_model() {
         let temp = Temp::new();
         let manager = AgentManager::new(&temp.0).unwrap();
-        let session = manager.create(String::new(), "test".into()).unwrap();
-        let estimate = manager.estimate(&session.id).unwrap();
-        assert!(estimate.tool_tokens > 0);
-        assert_eq!(estimate.skill_index_tokens, 0);
-        assert_eq!(estimate.tools, names);
-        let updated = manager
-            .configure(&session.id, "test".into(), legacy)
-            .unwrap();
-        assert!(
-            updated.config.project_files
-                && updated.config.edit_files
-                && updated.config.shell
-                && updated.config.internet
-        );
-        let restored = AgentManager::new(&temp.0)
-            .unwrap()
-            .get(&session.id)
-            .unwrap();
-        assert_eq!(restored.config.permission_mode, AgentPermissionMode::Ask);
-        let saved = temp
-            .0
-            .join("agent/sessions")
-            .join(format!("{}.json", session.id));
-        let mut legacy_session = serde_json::to_value(&restored).unwrap();
-        for key in ["projectFiles", "editFiles", "shell", "internet"] {
-            legacy_session["config"][key] = json!(false);
+        let mut draft = AgentSession::draft();
+        let base = manager.estimate_session(&draft).unwrap();
+        assert_eq!(base.tools.len(), 8);
+        assert!(!base.exact);
+        for key in ["projectFiles", "editFiles", "shell", "internet", "skills"] {
+            assert!(base.feature_tokens[key] > 0, "missing estimate for {key}");
         }
-        std::fs::write(saved, serde_json::to_vec(&legacy_session).unwrap()).unwrap();
-        let migrated = AgentManager::new(&temp.0)
-            .unwrap()
-            .get(&session.id)
-            .unwrap();
-        assert!(
-            migrated.config.project_files
-                && migrated.config.edit_files
-                && migrated.config.shell
-                && migrated.config.internet
-        );
-        assert_eq!(migrated.config.permission_mode, AgentPermissionMode::Ask);
+        assert!(manager.list().unwrap().is_empty());
+        draft.config = serde_json::from_value(json!({
+            "projectFiles":false,"editFiles":false,"shell":false,"internet":false
+        })).unwrap();
+        let disabled = manager.estimate_session(&draft).unwrap();
+        assert!(disabled.tools.is_empty());
+        assert_eq!(disabled.tool_tokens, 0);
+        assert!(disabled.total_overhead_tokens < base.total_overhead_tokens);
+        let session = manager.create(String::new(), "test".into()).unwrap();
+        manager.configure(&session.id, "test".into(), draft.config).unwrap();
+        let restored = AgentManager::new(&temp.0).unwrap().get(&session.id).unwrap();
+        assert!(!restored.config.project_files && !restored.config.edit_files
+            && !restored.config.shell && !restored.config.internet);
+        assert_eq!(restored.config.permission_mode, AgentPermissionMode::Ask);
+        // Reading and editing are separate capabilities, even without a project.
+        let config = AgentConfig {project_files:false, shell:false, internet:false, ..Default::default()};
+        let names: Vec<_> = tool_schemas(&config, false).iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(names, ["write_file", "edit_file"]);
+    }
+    #[tokio::test]
+    async fn disabled_tools_cannot_execute_even_in_full_access() {
+        let temp = Temp::new();
+        let manager = AgentManager::new(&temp.0).unwrap();
+        let mut draft = AgentSession::draft();
+        draft.config = AgentConfig {project_files:false, edit_files:false, shell:false,
+            internet:false, skills:false, permission_mode:AgentPermissionMode::FullAccess,
+            ..Default::default()};
+        let (_tx, mut cancel) = watch::channel(false);
+        for name in ["list_files", "read_file", "search_files", "write_file", "edit_file",
+            "shell", "fetch_url", "search_web", "load_skill"] {
+            let error = manager.execute(None, "draft", "run", &draft, (name, json!({})), &mut cancel).await.unwrap_err();
+            assert!(error.contains("not enabled"), "{name}: {error}");
+        }
     }
     #[test]
     fn enabled_tools_match_estimate_and_lazy_skill_index() {
@@ -5022,7 +5015,7 @@ mod tests {
             .system_prompt
             .is_empty());
         let mut legacy: AgentConfig = serde_json::from_value(json!({"systemPrompt":""})).unwrap();
-        legacy.normalize_tools();
+        legacy.normalize();
         assert_eq!(legacy.system_prompt, CORE_PROMPT);
         assert_eq!(legacy.system_prompt_version, 1);
         assert!(validate_config(&AgentConfig {

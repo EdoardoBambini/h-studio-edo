@@ -1027,3 +1027,29 @@ Primary references: [sysinfo Linux task enumeration](https://github.com/Guillaum
   and [compaction configuration](https://opencode.ai/v2/docs/config#compaction).
   Local thinking control follows [llama.cpp server parameters](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
 - No release is created.
+
+## Model picker editing and passive tool estimates, 30 October 2026
+
+- External entries open the existing connection form in Edit model mode, with
+  prefilled public fields, Save model, Cancel and confirmed Delete model actions.
+  Omitted credentials remain saved; edits retain the connection ID. Saving also
+  selects the connection for the current chat. Deletion keeps conversation
+  history and falls back to the internal selection for the current chat.
+- Download model is the last internal menu entry and navigates to Discover.
+  Neither picker action loads a model or starts the runner.
+- Read files, Edit files, Terminal and Internet switches are restored, on by
+  default. Skills keeps its prior opt-in default. Tool choices persist across
+  reopen, filter the actual inference schemas and are enforced at execution
+  even in Full access. Disabling a tool does not disable sending messages.
+- Passive estimates include every capability, core instructions, enabled schemas
+  and skill index for saved and unsaved chats. Draft estimates do not create a
+  session or contact an inference/tokenizer endpoint. They remain approximate
+  when a model is unloaded; exact request budgeting still occurs on Send.
+- Production build and 149 frontend tests pass. Native tests: 193 pass, 8 ignored;
+  all-target Clippy passes. Native coverage verifies default capabilities,
+  persisted opt-outs, per-feature draft estimates without a model/session, and
+  rejection of disabled tools before execution in Full access.
+- Chromium and WebKit at 980/1440 px pass external add/edit/delete and cancellation,
+  credential/history retention, internal download navigation, unloaded draft
+  estimates, tool switches and external sending with the runner stopped.
+  WebKit spacing screenshot inspected. No release or Linux service changes.

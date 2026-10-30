@@ -1489,7 +1489,7 @@ export default function App() {
             <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
             <Harness sidebarOpen={agentSidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
               onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Runner started.")}
-              runnerBusy={!!busy.runner || transitioning} onNotify={notify} />
+              runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("discover")} />
             </Suspense>
           )}
           {page === "sessions" && (

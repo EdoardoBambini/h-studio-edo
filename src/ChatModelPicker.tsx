@@ -27,6 +27,8 @@ export function ChatModelPicker({
   disabled,
   onSelect,
   onAddModel,
+  onEditModel,
+  onDownloadModel,
 }: {
   options: ChatModelOption[];
   value: string;
@@ -34,6 +36,8 @@ export function ChatModelPicker({
   disabled: boolean;
   onSelect: (alias: string, effort: string | null) => void;
   onAddModel?: () => void;
+  onEditModel?: (alias: string) => void;
+  onDownloadModel?: () => void;
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -73,6 +77,11 @@ export function ChatModelPicker({
     );
   };
   const showModel = (option: ChatModelOption) => {
+    if (option.source === "external" && onEditModel) {
+      close();
+      onEditModel(option.alias);
+      return;
+    }
     if (!option.efforts.length) {
       choose(option.alias, null);
       return;
@@ -290,17 +299,17 @@ export function ChatModelPicker({
                             type="button"
                             key={option.alias}
                             role={
-                              option.efforts.length
+                              (option.source === "external" && onEditModel) || option.efforts.length
                                 ? "menuitem"
                                 : "menuitemradio"
                             }
                             aria-checked={
-                              option.efforts.length
+                              (option.source === "external" && onEditModel) || option.efforts.length
                                 ? undefined
                                 : option.alias === value
                             }
                             aria-haspopup={
-                              option.efforts.length ? "menu" : undefined
+                              option.source === "external" && onEditModel ? "dialog" : option.efforts.length ? "menu" : undefined
                             }
                             data-model-alias={option.alias}
                             data-selected={option.alias === value}
@@ -310,6 +319,12 @@ export function ChatModelPicker({
                             {option.alias === value && <Icon name="check" />}
                           </button>
                         ))}
+                      {source === "internal" && onDownloadModel && (
+                        <button type="button" role="menuitem" className="chat-model-add"
+                          onClick={() => { close(); onDownloadModel(); }}>
+                          <Icon name="download" /><span>Download model</span>
+                        </button>
+                      )}
                       {source === "external" && onAddModel && (
                         <button
                           type="button"

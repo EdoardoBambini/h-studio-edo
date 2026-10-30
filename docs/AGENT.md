@@ -75,8 +75,10 @@ current instructions, retained conversation and required tool results to that
 endpoint. File and terminal tools still execute on the computer running the
 desktop app, with that chat's permission mode.
 
-File reading, file editing, terminal and internet tools are always available,
-including chats without a selected project. Skills remain optional. File tools
+File reading, file editing, terminal and internet tools are enabled by default,
+including chats without a selected project, and can be disabled independently
+in Tools. Disabled tools are absent from requests and rejected by execution,
+including Full access mode. Skills remain optional. File tools
 accept absolute paths; relative paths use the selected project or the account's
 home folder. Reads and edits are bounded, existing-file writes require exact
 expected content, and cancellation terminates command descendants.
@@ -146,14 +148,15 @@ user-role context when the system prompt is empty. Existing chats that used the
 old implicit default are migrated once; explicitly cleared prompts stay empty
 after reopening.
 
-The core instruction is deliberately short. Core tool schemas are always
+The core instruction is deliberately short. Only enabled tool schemas are
 included; enabling Skills adds its schema and index. Project content and entire
 skill manuals are not injected at session creation. Completed-turn reasoning remains
 visible in history but is omitted from subsequent user turns; reasoning needed
 by an unfinished tool loop is retained.
 
 The Tools panel estimates the added core instructions, tool definitions and skill
-index, including the incremental cost of Skills and loading each skill. Opening a
+index, including each capability's incremental cost and loading each skill.
+Unsaved chats use the same estimator without creating a stored session. Opening a
 chat, changing its model and viewing estimates never contact a model endpoint.
 The pinned runtime wakes sleeping models even for input-token requests with
 `autoload=false`, so background estimates stay approximate. An explicit Send

@@ -55,6 +55,10 @@ const NEW_CHAT_KEY = "__new_chat__";
 let pendingChatDraft: AgentSession | null = null;
 let preferDraft = false;
 const FEATURES = [
+  { key: "projectFiles", label: "Read files", detail: "List, read and search files on this computer.", icon: "folder" },
+  { key: "editFiles", label: "Edit files", detail: "Create and edit files using the selected permissions.", icon: "edit" },
+  { key: "shell", label: "Terminal", detail: "Run commands using the selected permissions.", icon: "terminal" },
+  { key: "internet", label: "Internet", detail: "Search the web and read pages.", icon: "globe" },
   {
     key: "skills",
     label: "Skills",
@@ -75,7 +79,9 @@ export function Harness({
   runnerOperation,
   onNotify,
   sidebarOpen = true,
+  onDiscover,
 }: {
+  onDiscover: () => void;
   sidebarOpen?: boolean;
   native: boolean;
   settings: Settings;
@@ -182,7 +188,7 @@ export function Harness({
       session.config.editFiles,
       session.config.shell,
       session.config.internet,
-    ].every((value) => value === true);
+    ].every((value) => typeof value === "boolean");
   const inferenceReady = running && !runnerBusy && !runnerOperation && !runner?.safetyStopped && ["ready", "running"].includes(runner?.state || "");
   const canInfer =
     nativeToolsReady && (usesExternal ? !!externalModel : inferenceReady && !!profile);
@@ -272,6 +278,15 @@ export function Harness({
   useEffect(() => {
     setSearchUrl(session?.config.searxngUrl || "");
   }, [session?.id, session?.config.searxngUrl]);
+  useEffect(() => {
+    if (!native || selected || !pendingChat) return;
+    let cancelled = false;
+    const draft = {...pendingChat, profileAlias: session?.profileAlias || "", externalModelId: session?.externalModelId || null};
+    void Promise.all([api.agentEstimate(null, draft), api.agentSkills(null, draft)])
+      .then(([cost, catalog]) => { if (!cancelled) { setEstimate(cost); setSkills(catalog); } })
+      .catch(error => { if (!cancelled) report(error); });
+    return () => { cancelled = true; };
+  }, [native, selected, pendingChat, session?.profileAlias, session?.externalModelId, report]);
   useEffect(() => {
     if (!native || !selected) return;
     let inFlight = false;
@@ -904,6 +919,11 @@ export function Harness({
                                   external?.id || null
                                 );
                               }}
+                              onEditModel={(alias) => {
+                                const model = externalModels.find(item => `external:${item.id}` === alias);
+                                if (model) { setEditingModel(model); setModelDialogOpen(true); }
+                              }}
+                              onDownloadModel={onDiscover}
                             />
                             <span className="agent-permission-select">
                               <Select
@@ -1323,6 +1343,8 @@ export function Harness({
           onRemove={async (id) => {
             await api.agentDeleteExternalModel(id);
             await refreshModels();
+            if (session?.externalModelId === id)
+              await configure({reasoningEffort: null}, session.profileAlias || profiles[0]?.apiAlias || "", undefined, null);
           }}
           onClose={() => {
             setModelDialogOpen(false);
@@ -1333,7 +1355,7 @@ export function Harness({
             await refreshModels();
             if (session && !isWorking) {
               const selected = await configure(
-                { reasoningEffort: null },
+                { reasoningEffort: session.externalModelId === saved.id ? session.config.reasoningEffort : null },
                 session.profileAlias,
                 undefined,
                 saved.id

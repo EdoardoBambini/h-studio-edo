@@ -92,7 +92,7 @@ export function AgentModelDialog({
   if (confirmRemove && initial && onRemove)
     return (
       <Modal
-        title="Remove model connection?"
+        title="Delete model?"
         description="Chats using this model keep their history. Select another model to continue them."
         onClose={() => {
           if (!busy) setConfirmRemove(false);
@@ -121,7 +121,7 @@ export function AgentModelDialog({
                 }
               }}
             >
-              Remove connection
+              Delete model
             </Button>
           </>
         }
@@ -132,7 +132,7 @@ export function AgentModelDialog({
     );
   return (
     <Modal
-      title={initial ? "Model connection" : "Add model"}
+      title={initial ? "Edit model" : "Add model"}
       description="Connect an OpenAI-compatible API."
       onClose={() => {
         if (!busy) onClose();
@@ -145,7 +145,7 @@ export function AgentModelDialog({
               disabled={busy}
               onClick={() => setConfirmRemove(true)}
             >
-              Remove connection
+              Delete model
             </Button>
           )}
           <Button disabled={busy} onClick={onClose}>
@@ -157,7 +157,7 @@ export function AgentModelDialog({
             disabled={busy || !baseUrl.trim() || !modelId.trim()}
             onClick={() => void save()}
           >
-            {initial ? "Save connection" : "Add model"}
+            {initial ? "Save model" : "Add model"}
           </Button>
         </>
       }
