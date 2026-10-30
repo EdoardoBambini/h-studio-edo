@@ -58,7 +58,7 @@ any competing runner before starting Llama Deck. Configure boot startup in Setti
 
 Use Node.js 22.15+ and Rust 1.90+. Install the native prerequisites described in
 [Tauri's documentation](https://v2.tauri.app/start/prerequisites/), plus CMake.
-Linux and Windows Vulkan builds also need Vulkan development tools. The CI
+Linux and Windows Vulkan builds also need Vulkan development tools. Windows setup and CMake troubleshooting are covered in [Windows source setup](docs/WINDOWS_SOURCE.md). The CI
 workflow records the native build dependencies.
 
 ```sh

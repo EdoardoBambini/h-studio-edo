@@ -7,6 +7,7 @@ import { access, chmod, copyFile, mkdir, readFile, readdir, writeFile } from 'no
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+try {
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const lock=JSON.parse(await readFile(path.join(root,'runtime.lock.json'),'utf8'));
 const backend=process.argv.find(a=>a.startsWith('--backend='))?.split('=')[1]??(process.platform==='darwin'?'metal':'vulkan');
@@ -30,6 +31,13 @@ if(!process.argv.includes('--force')&&await exists(manifestPath)&&await exists(o
   console.log(`Bundled llama.cpp ${lock.tag} (${backend}) already verified.`);process.exit(0);
  }
 }
+// Check native prerequisites before cloning or changing build resources.
+const cmakeCheck=spawnSync('cmake',['--version'],{stdio:'ignore'});
+if(cmakeCheck.error?.code==='ENOENT')throw new Error(process.platform==='win32'
+ ? 'CMake was not found in PATH. Install it with: winget install --exact --id Kitware.CMake\nThen close and reopen your terminal and run npm start again. If CMake is already installed, add its bin directory to PATH. Windows source builds also require Visual Studio C++ Build Tools and the Vulkan SDK; see docs/WINDOWS_SOURCE.md.'
+ : 'CMake was not found in PATH. Install CMake and reopen your terminal before preparing the runtime. See docs/RELEASES.md.');
+if(cmakeCheck.error)throw cmakeCheck.error;
+if(cmakeCheck.status!==0)throw new Error('CMake could not run. Check cmake --version in this terminal before preparing the runtime.');
 await mkdir(cache,{recursive:true});
 if(!await exists(path.join(source,'.git'))){
  await run('git',['clone','--depth','1','--branch',lock.tag,'--recurse-submodules',lock.repository,source]);
@@ -79,3 +87,8 @@ async function inventory(directory,relative=''){
 await inventory(target);
 await writeFile(manifestPath,JSON.stringify({schema:1,recipeVersion:lock.recipeVersion,repository:lock.repository,tag:lock.tag,commit:lock.commit,platform:process.platform,arch:process.arch,backend,version,files},null,2)+'\n');
 console.log(`Bundled ${exe}, ${backend}, SHA256 ${files[exe]}. Runtime files are excluded from Git.`);
+
+} catch (error) {
+ console.error(error?.code==='ENOENT' ? `Required build tool was not found: ${error.path ?? error.syscall}. Check your native build prerequisites and PATH (docs/RELEASES.md).` : error instanceof Error ? error.message : String(error));
+ process.exitCode=1;
+}
