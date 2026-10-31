@@ -340,6 +340,9 @@ export function Connections({
         port: settings.remoteAccess.port || 8443,
       });
     });
+  const clientSettingsStep = mode === "ssh" || secure ? 4 : lan ? 3 : undefined;
+  const instructionStep = (number: number) =>
+    clientSettingsStep ? `${clientSettingsStep}.${number}` : number;
   const contextFor = (profile: (typeof profiles)[number]) =>
     profileContext(profile, settings.contextSize, library);
   const keyHelp = network
@@ -524,33 +527,6 @@ export function Connections({
                               below.
                             </p>
                           )}
-                          <div className="connection-security-state">
-                            <Icon name={lan ? "plug" : "shield"} />
-                            <span>
-                              {lan
-                                ? "HTTP · LAN only · API key required"
-                                : "HTTPS · API key required"}
-                            </span>
-                            <Badge
-                              tone={
-                                (
-                                  lan
-                                    ? lanStatus?.running
-                                    : remoteStatus?.running
-                                )
-                                  ? "success"
-                                  : "neutral"
-                              }
-                            >
-                              {(
-                                lan ? lanStatus?.running : remoteStatus?.running
-                              )
-                                ? "Sharing active"
-                                : accessEnabled
-                                  ? "Starts with provider"
-                                  : "Sharing off"}
-                            </Badge>
-                          </div>
                           {lan && (
                             <p className="form-help">
                               Keep the LAN HTTP port out of router
@@ -627,6 +603,8 @@ export function Connections({
                         )}
                         <Step n={lan ? 2 : 3} title="Create or copy an API key">
                           <ApiKeys
+                            key={lan ? "lan" : "https"}
+                            scope={lan ? "lan" : "https"}
                             native={native}
                             onCopy={onCopy}
                             onError={onError}
@@ -845,7 +823,7 @@ export function Connections({
               {(!network || accessEnabled) && (
                 <div className="connection-client-setup">
                   <Step
-                    n={mode === "ssh" || secure ? 4 : undefined}
+                    n={clientSettingsStep}
                     title="Use these settings on the client"
                   >
                     <div className="tabs connection-modes" aria-label="Client">
@@ -909,7 +887,7 @@ export function Connections({
                           <>
                             <div className="step-list">
                               <Step
-                                n={1}
+                                n={instructionStep(1)}
                                 title="Add Llama Deck as a custom provider"
                               >
                                 Choose an OpenAI-compatible custom provider and
@@ -939,7 +917,7 @@ export function Connections({
                                 </p>
                               </Step>
                               <Step
-                                n={2}
+                                n={instructionStep(2)}
                                 title="Include context and reasoning metadata"
                               >
                                 The ready-made configuration below includes the
@@ -963,7 +941,7 @@ export function Connections({
                                 />
                               </Step>
                               <Step
-                                n={3}
+                                n={instructionStep(3)}
                                 title="Select the profile in your conversation"
                               >
                                 Open the model picker or run{" "}
@@ -1005,7 +983,7 @@ export function Connections({
                         {harness === "pi" && (
                           <div className="step-list">
                             <Step
-                              n={1}
+                              n={instructionStep(1)}
                               title="Save the generated model configuration"
                             >
                               Pi uses a configuration file rather than a
@@ -1019,7 +997,10 @@ export function Connections({
                                 title="Pi · models.json"
                               />
                             </Step>
-                            <Step n={2} title="Set the credential">
+                            <Step
+                              n={instructionStep(2)}
+                              title="Set the credential"
+                            >
                               {network ? (
                                 <>
                                   Set an environment variable named{" "}
@@ -1037,7 +1018,10 @@ export function Connections({
                                 </>
                               )}
                             </Step>
-                            <Step n={3} title="Choose the profile">
+                            <Step
+                              n={instructionStep(3)}
+                              title="Choose the profile"
+                            >
                               Run <code>/model</code> to reload the file and
                               select <strong>{selected.name || alias}</strong>.{" "}
                               <a
@@ -1053,7 +1037,7 @@ export function Connections({
                         {harness === "other" && (
                           <div className="step-list">
                             <Step
-                              n={1}
+                              n={instructionStep(1)}
                               title="Choose a custom OpenAI-compatible provider"
                             >
                               Select <strong>Chat Completions</strong> as the
@@ -1072,7 +1056,10 @@ export function Connections({
                                 <strong>API key:</strong> {keyHelp}
                               </p>
                             </Step>
-                            <Step n={2} title="Discover the model catalog">
+                            <Step
+                              n={instructionStep(2)}
+                              title="Discover the model catalog"
+                            >
                               Use the client’s fetch/refresh-models action if
                               available. Otherwise add the profile IDs listed
                               here manually using their API profile IDs.{" "}
@@ -1087,7 +1074,10 @@ export function Connections({
                                 </>
                               )}
                             </Step>
-                            <Step n={3} title="Select it and send a message">
+                            <Step
+                              n={instructionStep(3)}
+                              title="Select it and send a message"
+                            >
                               The provider loads the requested profile
                               automatically. Configure tools, web search and
                               file access in your client.
@@ -1560,7 +1550,7 @@ function Step({
   title,
   children,
 }: {
-  n?: number;
+  n?: number | string;
   title: string;
   children: ReactNode;
 }) {

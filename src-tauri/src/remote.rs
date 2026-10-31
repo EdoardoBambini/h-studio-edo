@@ -68,6 +68,7 @@ pub struct RemoteHealthCheck {
 
 #[derive(Clone)]
 struct Gateway {
+    scope: crate::api_keys::ApiKeyScope,
     backend: String,
     data_dir: PathBuf,
     token: Arc<RwLock<String>>,
@@ -609,6 +610,7 @@ async fn sync_lan(state: &CoreState) -> Result<(), String> {
         .map_err(|e| e.to_string())??;
     let token = Arc::new(RwLock::new(key));
     let app = Router::new().fallback(any(lan_proxy)).with_state(Gateway {
+        scope: crate::api_keys::ApiKeyScope::Lan,
         data_dir: state.data_dir.clone(),
         backend: endpoint.unwrap(),
         token: token.clone(),
@@ -957,6 +959,7 @@ async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let token = Arc::new(RwLock::new(key));
     let data = Gateway {
+        scope: crate::api_keys::ApiKeyScope::Https,
         data_dir: state.data_dir.clone(),
         backend: endpoint.unwrap(),
         token: token.clone(),
@@ -1056,12 +1059,14 @@ async fn proxy(State(state): State<Gateway>, request: Request<Body>) -> Response
     let expected_hash = Sha256::digest(state.token.read().await.as_bytes());
     let supplied_owned = supplied.to_string();
     let data = state.data_dir.clone();
-    let registered =
-        tokio::task::spawn_blocking(move || crate::api_keys::accepts(&data, &supplied_owned))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(false);
+    let scope = state.scope;
+    let registered = tokio::task::spawn_blocking(move || {
+        crate::api_keys::accepts(&data, &supplied_owned, scope)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or(false);
     if !bool::from(supplied_hash.ct_eq(&expected_hash)) && !registered {
         return response(
             StatusCode::UNAUTHORIZED,
@@ -1221,7 +1226,30 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let url = format!("http://127.0.0.1:{port}");
         let key = reveal_key(&state).await.unwrap();
-        let issued = crate::api_keys::issue(&state.data_dir, "Harness".into(), None).unwrap();
+        let https_only = crate::api_keys::issue(
+            &state.data_dir,
+            crate::api_keys::ApiKeyScope::Https,
+            "Remote harness".into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            client
+                .get(format!("{url}/v1/models"))
+                .bearer_auth(&https_only.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let issued = crate::api_keys::issue(
+            &state.data_dir,
+            crate::api_keys::ApiKeyScope::Lan,
+            "Harness".into(),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             client
                 .get(format!("{url}/v1/models"))
@@ -1234,6 +1262,7 @@ mod tests {
         );
         let rotated = crate::api_keys::issue(
             &state.data_dir,
+            crate::api_keys::ApiKeyScope::Lan,
             "Harness".into(),
             Some(issued.key.id.clone()),
         )
@@ -1258,7 +1287,12 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
-        crate::api_keys::revoke(&state.data_dir, &rotated.key.id).unwrap();
+        crate::api_keys::revoke(
+            &state.data_dir,
+            crate::api_keys::ApiKeyScope::Lan,
+            &rotated.key.id,
+        )
+        .unwrap();
         assert_eq!(
             client
                 .get(format!("{url}/v1/models"))
@@ -1759,6 +1793,7 @@ mod tests {
             tokio::spawn(async move { axum::serve(backend_listener, backend).await.unwrap() });
         let token = Arc::new(RwLock::new(key.clone()));
         let data = Gateway {
+            scope: crate::api_keys::ApiKeyScope::Https,
             data_dir: directory.clone(),
             backend: format!("http://{backend_address}"),
             token: token.clone(),
@@ -1807,6 +1842,40 @@ mod tests {
             .build()
             .unwrap();
         let base = format!("https://localhost:{}", address.port());
+        let lan_only = crate::api_keys::issue(
+            &directory,
+            crate::api_keys::ApiKeyScope::Lan,
+            "LAN harness".into(),
+            None,
+        )
+        .unwrap();
+        let https_only = crate::api_keys::issue(
+            &directory,
+            crate::api_keys::ApiKeyScope::Https,
+            "Remote harness".into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            client
+                .get(format!("{base}/v1/models"))
+                .bearer_auth(&lan_only.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/v1/models"))
+                .bearer_auth(&https_only.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
         assert!(
             reqwest::Client::new()
                 .get(format!("{base}/v1/models"))

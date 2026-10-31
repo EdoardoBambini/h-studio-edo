@@ -223,11 +223,16 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             )
             .await
         }
-        "list_api_keys" => {
-            serde_json::to_value(crate::api_keys::list(&state.data_dir)?).map_err(|e| e.to_string())
-        }
+        "list_api_keys" => serde_json::to_value(crate::api_keys::list_for(
+            &state.data_dir,
+            serde_json::from_value(request.params["scope"].clone())
+                .map_err(|_| "Invalid API key scope")?,
+        )?)
+        .map_err(|e| e.to_string()),
         "issue_api_key" => serde_json::to_value(crate::api_keys::issue(
             &state.data_dir,
+            serde_json::from_value(request.params["scope"].clone())
+                .map_err(|_| "Invalid API key scope")?,
             string_param(&request.params, "name")?.to_string(),
             request
                 .params
@@ -237,7 +242,12 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
         )?)
         .map_err(|e| e.to_string()),
         "revoke_api_key" => {
-            crate::api_keys::revoke(&state.data_dir, string_param(&request.params, "id")?)?;
+            crate::api_keys::revoke(
+                &state.data_dir,
+                serde_json::from_value(request.params["scope"].clone())
+                    .map_err(|_| "Invalid API key scope")?,
+                string_param(&request.params, "id")?,
+            )?;
             Ok(Value::Null)
         }
         "search_models" => {

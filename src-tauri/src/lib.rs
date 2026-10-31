@@ -1165,44 +1165,58 @@ async fn inspect_repository_file(
     downloads::inspect_repository_file(&state.client, &repo, &file, &revision).await
 }
 #[tauri::command]
-async fn list_api_keys(state: State<'_, CoreState>) -> Result<Vec<api_keys::ApiKey>, String> {
-    if let Some(result) = service::forward(&state.data_dir, "list_api_keys", json!({})).await {
+async fn list_api_keys(
+    state: State<'_, CoreState>,
+    scope: api_keys::ApiKeyScope,
+) -> Result<Vec<api_keys::ApiKey>, String> {
+    if let Some(result) =
+        service::forward(&state.data_dir, "list_api_keys", json!({"scope":scope})).await
+    {
         return result;
     }
     let data = state.data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || api_keys::list(&data))
+    tauri::async_runtime::spawn_blocking(move || api_keys::list_for(&data, scope))
         .await
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn issue_api_key(
     state: State<'_, CoreState>,
+    scope: api_keys::ApiKeyScope,
     name: String,
     id: Option<String>,
 ) -> Result<api_keys::IssuedKey, String> {
     if let Some(result) = service::forward(
         &state.data_dir,
         "issue_api_key",
-        json!({"name":name,"id":id}),
+        json!({"scope":scope,"name":name,"id":id}),
     )
     .await
     {
         return result;
     }
     let data = state.data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || api_keys::issue(&data, name, id))
+    tauri::async_runtime::spawn_blocking(move || api_keys::issue(&data, scope, name, id))
         .await
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn revoke_api_key(state: State<'_, CoreState>, id: String) -> Result<(), String> {
-    if let Some(result) =
-        service::forward(&state.data_dir, "revoke_api_key", json!({"id":id})).await
+async fn revoke_api_key(
+    state: State<'_, CoreState>,
+    scope: api_keys::ApiKeyScope,
+    id: String,
+) -> Result<(), String> {
+    if let Some(result) = service::forward(
+        &state.data_dir,
+        "revoke_api_key",
+        json!({"scope":scope,"id":id}),
+    )
+    .await
     {
         return result;
     }
     let data = state.data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || api_keys::revoke(&data, &id))
+    tauri::async_runtime::spawn_blocking(move || api_keys::revoke(&data, scope, &id))
         .await
         .map_err(|e| e.to_string())?
 }

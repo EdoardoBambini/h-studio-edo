@@ -4,9 +4,18 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Mutex};
 use subtle::ConstantTimeEq;
 static LOCK: Mutex<()> = Mutex::new(());
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApiKeyScope {
+    Lan,
+    #[default]
+    Https,
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiKey {
+    #[serde(default)]
+    pub scope: ApiKeyScope,
     pub id: String,
     pub name: String,
     pub prefix: String,
@@ -65,6 +74,7 @@ fn load(data: &Path) -> Result<Vec<ApiKey>, String> {
         let hash = digest(&value);
         if !keys.iter().any(|key| key.hash == hash) {
             keys.push(ApiKey {
+                scope: ApiKeyScope::Https,
                 id: uuid::Uuid::new_v4().to_string(),
                 name: "Existing harnesses".into(),
                 prefix: value[..11].into(),
@@ -95,7 +105,18 @@ pub fn list(data: &Path) -> Result<Vec<ApiKey>, String> {
     let _guard = LOCK.lock().map_err(|_| "API keys unavailable")?;
     load(data)
 }
-pub fn issue(data: &Path, name: String, id: Option<String>) -> Result<IssuedKey, String> {
+pub fn list_for(data: &Path, scope: ApiKeyScope) -> Result<Vec<ApiKey>, String> {
+    Ok(list(data)?
+        .into_iter()
+        .filter(|key| key.scope == scope)
+        .collect())
+}
+pub fn issue(
+    data: &Path,
+    scope: ApiKeyScope,
+    name: String,
+    id: Option<String>,
+) -> Result<IssuedKey, String> {
     let name = name.trim().to_string();
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err("Enter a key name of 1–80 characters".into());
@@ -111,17 +132,18 @@ pub fn issue(data: &Path, name: String, id: Option<String>) -> Result<IssuedKey,
     let key = if let Some(id) = id {
         let key = keys
             .iter_mut()
-            .find(|key| key.id == id)
+            .find(|key| key.id == id && key.scope == scope)
             .ok_or("API key no longer exists")?;
         key.hash = digest(&secret);
         key.prefix = secret[..11].into();
         key.rotated_at = Some(chrono::Utc::now().to_rfc3339());
         key.clone()
     } else {
-        if keys.len() >= 64 {
+        if keys.iter().filter(|key| key.scope == scope).count() >= 64 {
             return Err("Delete an unused key before creating another".into());
         }
         let key = ApiKey {
+            scope,
             id: uuid::Uuid::new_v4().to_string(),
             name,
             prefix: secret[..11].into(),
@@ -135,31 +157,48 @@ pub fn issue(data: &Path, name: String, id: Option<String>) -> Result<IssuedKey,
     save(data, &keys)?;
     Ok(IssuedKey { key, secret })
 }
-pub fn revoke(data: &Path, id: &str) -> Result<(), String> {
+pub fn revoke(data: &Path, scope: ApiKeyScope, id: &str) -> Result<(), String> {
     let _guard = LOCK.lock().map_err(|_| "API keys unavailable")?;
     let mut keys = load(data)?;
-    keys.retain(|key| key.id != id);
+    if !keys.iter().any(|key| key.id == id && key.scope == scope) {
+        return Err("API key no longer exists".into());
+    }
+    keys.retain(|key| key.id != id || key.scope != scope);
     save(data, &keys)
 }
-pub fn accepts(data: &Path, value: &str) -> Result<bool, String> {
+pub fn accepts(data: &Path, value: &str, scope: ApiKeyScope) -> Result<bool, String> {
     if value.len() != 67 || !value.starts_with("ld_") {
         return Ok(false);
     }
     let candidate = digest(value);
     let keys = list(data)?;
     Ok(keys.iter().fold(false, |valid, key| {
-        bool::from(candidate.as_bytes().ct_eq(key.hash.as_bytes())) | valid
+        (key.scope == scope && bool::from(candidate.as_bytes().ct_eq(key.hash.as_bytes()))) | valid
     }))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn named_keys_are_one_time_hashed_rotatable_and_revocable() {
+    fn scoped_keys_are_hashed_and_cannot_cross_transports_or_management() {
         let dir = std::env::temp_dir().join(format!("keys-{}", uuid::Uuid::new_v4()));
-        let a = issue(&dir, "Phone".into(), None).unwrap();
-        let b = issue(&dir, "Laptop".into(), None).unwrap();
-        assert!(accepts(&dir, &a.secret).unwrap());
+        let a = issue(&dir, ApiKeyScope::Lan, "Laptop".into(), None).unwrap();
+        let b = issue(&dir, ApiKeyScope::Https, "Remote".into(), None).unwrap();
+        assert_ne!(a.secret, b.secret);
+        assert!(accepts(&dir, &a.secret, ApiKeyScope::Lan).unwrap());
+        assert!(!accepts(&dir, &a.secret, ApiKeyScope::Https).unwrap());
+        assert!(accepts(&dir, &b.secret, ApiKeyScope::Https).unwrap());
+        assert!(!accepts(&dir, &b.secret, ApiKeyScope::Lan).unwrap());
+        assert_eq!(list_for(&dir, ApiKeyScope::Lan).unwrap().len(), 1);
+        assert_eq!(list_for(&dir, ApiKeyScope::Https).unwrap().len(), 1);
+        assert!(issue(
+            &dir,
+            ApiKeyScope::Https,
+            "Laptop".into(),
+            Some(a.key.id.clone())
+        )
+        .is_err());
+        assert!(revoke(&dir, ApiKeyScope::Https, &a.key.id).is_err());
         assert!(
             !std::fs::read_to_string(dir.join("remote-access/keys.json"))
                 .unwrap()
@@ -168,23 +207,34 @@ mod tests {
         assert!(!serde_json::to_string(&list(&dir).unwrap())
             .unwrap()
             .contains("hash"));
-        let rotated = issue(&dir, "Phone".into(), Some(a.key.id)).unwrap();
-        assert!(!accepts(&dir, &a.secret).unwrap());
-        assert!(accepts(&dir, &rotated.secret).unwrap());
-        revoke(&dir, &rotated.key.id).unwrap();
-        assert!(!accepts(&dir, &rotated.secret).unwrap());
-        assert!(accepts(&dir, &b.secret).unwrap());
+        let rotated = issue(&dir, ApiKeyScope::Lan, "Laptop".into(), Some(a.key.id)).unwrap();
+        assert!(!accepts(&dir, &a.secret, ApiKeyScope::Lan).unwrap());
+        assert!(accepts(&dir, &rotated.secret, ApiKeyScope::Lan).unwrap());
+        revoke(&dir, ApiKeyScope::Lan, &rotated.key.id).unwrap();
+        assert!(!accepts(&dir, &rotated.secret, ApiKeyScope::Lan).unwrap());
+        assert!(accepts(&dir, &b.secret, ApiKeyScope::Https).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn legacy_credentials_migrate_without_breaking_clients() {
+    fn legacy_shared_credentials_become_https_only() {
         let dir = std::env::temp_dir().join(format!("keys-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("remote-access")).unwrap();
         let old = format!("ld_{}", "a".repeat(64));
         std::fs::write(dir.join("remote-access/api-key"), &old).unwrap();
-        assert!(accepts(&dir, &old).unwrap());
+        assert!(accepts(&dir, &old, ApiKeyScope::Https).unwrap());
+        assert!(!accepts(&dir, &old, ApiKeyScope::Lan).unwrap());
         assert!(!dir.join("remote-access/api-key").exists());
-        assert_eq!(list(&dir).unwrap().len(), 1);
+        // Previous named-key files had no scope field either.
+        let path = dir.join("remote-access/keys.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved[0]["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("scope");
+        std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(accepts(&dir, &old, ApiKeyScope::Https).unwrap());
+        assert!(!accepts(&dir, &old, ApiKeyScope::Lan).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

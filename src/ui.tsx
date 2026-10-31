@@ -238,7 +238,7 @@ export function Modal({
 }: {
   title: string;
   description?: string;
-  children: ReactNode;
+  children?: ReactNode;
   footer?: ReactNode;
   className?: string;
   onClose: () => void;
@@ -313,7 +313,7 @@ export function Modal({
             <Icon name="close" />
           </button>
         </div>
-        <div className="modal-body">{children}</div>
+        {children !== undefined && children !== null && <div className="modal-body">{children}</div>}
         {footer && <div className="modal-footer">{footer}</div>}
       </section>
     </div>

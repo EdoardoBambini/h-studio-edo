@@ -14,7 +14,7 @@ For a trusted LAN, Connect offers separate HTTP sharing on a private IPv4 interf
 1. Open **Connect → Public internet** and turn on **Allow HTTPS connections**. The public address may be left empty to follow the detected WAN IPv4, or set to an explicit public IP/domain. The port defaults to `8443`.
 2. Start the provider, and verify the HTTPS listener. Router forwarding and client reachability still need to be arranged separately.
 3. Export the public CA when using the managed certificate. Never transfer a server or CA private key.
-4. Create a named key under **API keys**, copy it once into the harness, and complete the harness instructions. Rotate a key to obtain a new secret, or delete it to revoke it. Existing installation keys migrate as **Existing harnesses**.
+4. Create a named key under **API keys**, copy it once into the harness, and complete the harness instructions. Rotate a key to obtain a new secret, or delete it to revoke it. Existing installation keys migrate as **Existing harnesses** in HTTPS; old shared named keys also become HTTPS-only. Create new LAN keys for LAN harnesses.
 
 **Connection settings**, in the Connect panel heading, contains the local API port and HTTPS listen interface on one row, with custom TLS certificate paths below. LAN and HTTPS address cards contain their own ports. Disabled LAN/HTTPS sharing hides its setup and harness instructions. The local API port changes only while the provider is stopped.
 

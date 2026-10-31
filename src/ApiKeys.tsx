@@ -5,11 +5,13 @@ import { Button, Modal } from "./ui";
 
 export function ApiKeys({
   native,
+  scope,
   embedded = false,
   onCopy,
   onError,
 }: {
   native: boolean;
+  scope: "lan" | "https";
   embedded?: boolean;
   onCopy: (value: string) => void;
   onError?: (message: string) => void;
@@ -22,10 +24,10 @@ export function ApiKeys({
     key: NetworkApiKey;
     action: "rotate" | "delete";
   } | null>(null);
-  const refresh = () => api.listApiKeys().then(setKeys);
+  const refresh = () => api.listApiKeys(scope).then(setKeys);
   useEffect(() => {
     if (native) void refresh().catch((error) => onError?.(String(error)));
-  }, [native]);
+  }, [native, scope]);
   const perform = async (work: () => Promise<void>) => {
     setBusy(true);
     try {
@@ -41,8 +43,8 @@ export function ApiKeys({
     <section className={`connection-keys ${embedded ? "embedded" : ""}`}>
       {!embedded && <h3>API keys</h3>}
       <p className="form-help">
-        Keys work over LAN and HTTPS. Use a separate key for each harness. Copy
-        a new key before closing its dialog.
+        Use a separate key for each harness. Copy a new key before closing its
+        dialog.
       </p>
       <div className="connection-key-create">
         <input
@@ -59,7 +61,7 @@ export function ApiKeys({
           disabled={!native || busy || !name.trim()}
           onClick={() =>
             void perform(async () => {
-              setIssued(await api.issueApiKey(name));
+              setIssued(await api.issueApiKey(scope, name));
               setName("");
             })
           }
@@ -117,7 +119,11 @@ export function ApiKeys({
               ? `Rotate ${confirm.key.name}?`
               : `Delete ${confirm.key.name}?`
           }
-          description="Harnesses using this key will lose access. Requests already accepted may finish."
+          description={
+            confirm.action === "rotate"
+              ? "Update any harness using this key with the replacement."
+              : "Harnesses using this key will lose access."
+          }
           onClose={() => !busy && setConfirm(null)}
           footer={
             <>
@@ -130,9 +136,13 @@ export function ApiKeys({
                   void perform(async () => {
                     if (confirm.action === "rotate")
                       setIssued(
-                        await api.issueApiKey(confirm.key.name, confirm.key.id),
+                        await api.issueApiKey(
+                          scope,
+                          confirm.key.name,
+                          confirm.key.id,
+                        ),
                       );
-                    else await api.revokeApiKey(confirm.key.id);
+                    else await api.revokeApiKey(scope, confirm.key.id);
                     setConfirm(null);
                   })
                 }
@@ -141,9 +151,7 @@ export function ApiKeys({
               </Button>
             </>
           }
-        >
-          {null}
-        </Modal>
+        />
       )}
     </section>
   );

@@ -2700,3 +2700,5 @@ textarea:not(:disabled),
 @media (max-width: 760px), (hover: none) and (pointer: coarse) {
   input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, [contenteditable="true"] { font-size: 16px !important; }
 }
+
+.modal-header + .modal-footer { border-top:0; }

@@ -148,21 +148,6 @@
   outline: 2px solid var(--accent, #c8c8c8);
   outline-offset: 3px;
 }
-.connection-security-state {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 9px;
-  align-items: center;
-  font-size: 12px;
-  margin: 18px 0;
-}
-.connection-security-state svg {
-  width: 16px;
-  height: 16px;
-}
-.connection-security-state .badge {
-  margin-left: auto;
-}
 .connection-setup-steps {
   margin: 20px 0;
 }
@@ -451,3 +436,5 @@
 .connections-layout .step-copy > h3 { font-size:13px; font-weight:550; margin:2px 0 12px; }
 .connection-keys.embedded { margin:0; }
 .connection-client-setup > .step-row > .step-copy { min-width:0; }
+.connection-client-setup .step-row .step-row > .step-copy > h3 { font-size:11px; margin:2px 0 5px; }
+.connection-client-setup .step-row .step-row > .step-number { min-width:27px; width:auto; padding:0 4px; }
