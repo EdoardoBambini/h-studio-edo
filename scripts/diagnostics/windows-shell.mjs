@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import path from 'node:path';
 
@@ -32,5 +33,21 @@ async function run(test) {
 }
 // A parallel pass reproduces the release test load; a serial pass distinguishes
 // process startup/module behavior from contention. No service or setting changes.
-console.log(JSON.stringify({mode:'parallel',results:await Promise.all(cases.map(run))},null,2));
-for(const test of cases) console.log(JSON.stringify({mode:'serial',result:await run(test)},null,2));
+const parallel = await Promise.all(cases.map(run));
+console.log(JSON.stringify({mode:'parallel',results:parallel},null,2));
+const serial = [];
+for (const test of cases) {
+  const result = await run(test);
+  serial.push(result);
+  console.log(JSON.stringify({mode:'serial',result},null,2));
+}
+// Baseline failures are diagnostic evidence. The corrected module ordering must
+// execute real Utility and Management cmdlets in both startup/load conditions.
+for (const results of [parallel, serial]) {
+  for (const name of ['trusted-modules-only','fixed-cmdlets']) {
+    const result = results.find(result => result.name === name);
+    assert.equal(result.timedOut, false, `${name} timed out`);
+    assert.equal(result.code, 0, `${name} failed: ${result.stderr}`);
+    assert.match(result.stdout, name === 'fixed-cmdlets' ? /fixed-ready/ : /modules-ready/);
+  }
+}

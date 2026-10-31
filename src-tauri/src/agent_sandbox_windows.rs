@@ -149,7 +149,7 @@ fn request(root: &Path, command: &str, budget: &Budget<'_>) -> Result<ContainerR
     // Read-only registry access is needed by Windows shell/runtime startup.
     // The native policy never grants registry writes, network or host UI access.
     container.capabilities = vec!["registryRead".into()];
-    let bootstrap = format!("$ProgressPreference='SilentlyContinue';[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); {command}");
+    let bootstrap = super::super::windows_shell_bootstrap(command);
     let encoded = STANDARD.encode(
         bootstrap
             .encode_utf16()
@@ -164,6 +164,12 @@ fn request(root: &Path, command: &str, budget: &Budget<'_>) -> Result<ContainerR
             "PATHEXT",
             "COMSPEC",
             "SYSTEMDRIVE",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "PROGRAMW6432",
+            "COMMONPROGRAMFILES",
+            "COMMONPROGRAMFILES(X86)",
+            "COMMONPROGRAMW6432",
             "HOME",
             "USERPROFILE",
             "APPDATA",

@@ -2688,6 +2688,14 @@ async fn run_shell(
     run_shell_scoped(root, args, cancel, false).await
 }
 
+// Windows PowerShell reconstructs PSModulePath after the inherited environment
+// is cleared. Prefer its own built-ins before recursively scanning installed
+// user/cloud modules; never import PowerShell 7's paths from the GUI launcher.
+#[cfg(windows)]
+fn windows_shell_bootstrap(command: &str) -> String {
+    format!("$env:PSModulePath=[System.IO.Path]::Combine($PSHOME,'Modules')+[System.IO.Path]::PathSeparator+$env:PSModulePath;$ProgressPreference='SilentlyContinue';[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); {command}")
+}
+
 async fn run_shell_scoped(
     root: &Path,
     args: &Value,
@@ -2712,9 +2720,7 @@ async fn run_shell_scoped(
         // The host reads pipe bytes as UTF-8 on every OS. Windows PowerShell
         // otherwise uses legacy console encodings, corrupting paths/output.
         // Keep these settings inside the hidden child, not the user's console.
-        let bootstrap = format!(
-            "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); {command}"
-        );
+        let bootstrap = windows_shell_bootstrap(command);
         let mut p = tokio::process::Command::new("powershell.exe");
         p.args([
             "-NoLogo",
@@ -2774,6 +2780,12 @@ async fn run_shell_scoped(
         "PATHEXT",
         "COMSPEC",
         "SYSTEMDRIVE",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "COMMONPROGRAMW6432",
         "HOME",
         "USERPROFILE",
         "APPDATA",
@@ -4539,6 +4551,23 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn approved_windows_shell_loads_standard_cmdlets_in_the_clean_environment() {
+        let temp = Temp::new();
+        let (_tx, mut rx) = watch::channel(false);
+        let output = run_shell(
+            &temp.0,
+            &json!({"command":"$ErrorActionPreference='Stop';Write-Output 'utility-ready';Get-Item -LiteralPath . | Select-Object -ExpandProperty FullName", "timeoutSeconds":30}),
+            &mut rx,
+        ).await.unwrap();
+        let output: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(output["exitCode"], 0);
+        assert!(output["stdout"].as_str().unwrap().contains("utility-ready"));
+        assert!(output["stdout"].as_str().unwrap().contains(temp.0.file_name().unwrap().to_str().unwrap()));
+        assert_eq!(output["stderr"], "");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn approved_windows_shell_can_launch_external_commands() {
         let temp = Temp::new();
         let (_tx, mut rx) = watch::channel(false);
@@ -5474,6 +5503,12 @@ mod tests {
         let command = "printf full-access";
         #[cfg(windows)]
         let command = "Write-Output full-access";
+        // Windows PowerShell cold startup is slower under parallel hosted tests;
+        // this verifies scope and bounded execution, not a three-second startup.
+        #[cfg(windows)]
+        let timeout = 30;
+        #[cfg(not(windows))]
+        let timeout = 3;
         let (_tx, mut rx) = watch::channel(false);
         let output = manager
             .execute(
@@ -5481,7 +5516,7 @@ mod tests {
                 &session.id,
                 "run",
                 &session,
-                ("shell", json!({"command":command,"timeoutSeconds":3})),
+                ("shell", json!({"command":command,"timeoutSeconds":timeout})),
                 &mut rx,
             )
             .await

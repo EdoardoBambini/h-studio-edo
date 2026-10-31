@@ -6,6 +6,8 @@ The 0.2.0 review removes unused Connect health checks, obsolete connection/chat 
 
 Local validation passed: 163 frontend tests, production desktop/chat bundles, all script tests, 236 macOS and 232 Linux native tests, macOS service-removal fixtures and real bundled CPU inference/API/headless/agent checks on macOS. Native tests corrected two SSE fixture assumptions about TCP chunk boundaries and buffered pre-revocation frames. GPU-specific and clean-install behavior remain dependent on the target machine; hosted tests do not certify a particular GPU.
 
+A Windows diagnostic reproduced the old shell timeouts without a native build: cleaned-environment cmdlet autoload took 23–28 seconds serially and timed out under parallel startup. Prioritizing the running Windows PowerShell’s own built-in module directory reduced warm cmdlet startup to 250–280 ms and passed the parallel comparison. The shared scoped/unscoped launcher retains its environment allowlist, containment and cancellation; a real cmdlet regression test exercises the corrected path.
+
 Release Actions now gate source/frontend, native tests, real inference, installers and draft assembly in order. Matrices cancel sibling jobs on failure. Frontend assets and verified runtime archives are reused; version/signing checks happen before native jobs. Both CI and release remain manual to avoid consuming minutes on each push.
 
 ## Chat rendering, structured tools and external models, 29 October 2026
