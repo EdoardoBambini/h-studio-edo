@@ -1,6 +1,6 @@
 # GPU and driver compatibility
 
-Llama Deck's Windows/Linux packages include a Vulkan runtime and an independent
+H Studio's Windows/Linux packages include a Vulkan runtime and an independent
 CPU runtime. macOS 13.3+ on Apple Silicon uses the system Metal and Accelerate frameworks.
 The Vulkan SDK, shader compiler, CMake and other development tools are only
 build prerequisites; an installed app does not need them.
@@ -24,7 +24,7 @@ Examples where GPU acceleration may be unavailable:
   access. A physical GPU visible on the host does not imply access in the guest.
 
 Modern vendor drivers commonly include Vulkan support. There is no single
-universal Vulkan driver suitable for all hardware. Llama Deck does not replace
+universal Vulkan driver suitable for all hardware. H Studio does not replace
 or silently install operating-system GPU drivers.
 
 On Linux, the same compatibility requirement applies, but the components are
@@ -50,7 +50,7 @@ An unrelated executable failure, malformed report or timed-out driver check is
 reported as an error instead of being disguised as a successful fallback.
 Advanced executable overrides are used as configured and are not replaced.
 The pinned Vulkan implementation excludes software CPU devices by their Vulkan
-device type during normal enumeration; Llama Deck does not guess compatibility
+device type during normal enumeration; H Studio does not guess compatibility
 from a GPU's marketing name.
 
 The x64 fallback is built without AVX/AVX2/FMA/F16C/BMI2/SSE4.2 requirements.

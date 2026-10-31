@@ -584,7 +584,7 @@ mod tests {
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            Self(std::env::temp_dir().join(format!("deck-providers-{}", Uuid::new_v4())))
+            Self(std::env::temp_dir().join(format!("h-studio-providers-{}", Uuid::new_v4())))
         }
     }
     impl Drop for Temp {
@@ -781,7 +781,7 @@ mod tests {
                 "agent_providers::tests::provider_native_ca_child_fixture",
                 "--nocapture",
             ])
-            .env("DECK_NATIVE_TLS_FIXTURE", &temp.0)
+            .env("H_STUDIO_NATIVE_TLS_FIXTURE", &temp.0)
             .env("SSL_CERT_FILE", temp.0.join("ca.pem"))
             .env_remove("SSL_CERT_DIR")
             .output()
@@ -814,7 +814,7 @@ mod tests {
         use axum::{routing::get, Router};
         use std::{net::SocketAddr, time::Duration};
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let path = PathBuf::from(std::env::var_os("DECK_NATIVE_TLS_FIXTURE").unwrap());
+        let path = PathBuf::from(std::env::var_os("H_STUDIO_NATIVE_TLS_FIXTURE").unwrap());
         let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
             fs::read(path.join("server.pem")).unwrap(),
             fs::read(path.join("server-key.pem")).unwrap(),

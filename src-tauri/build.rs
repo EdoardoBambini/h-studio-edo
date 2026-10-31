@@ -8,7 +8,7 @@ fn main() {
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(bytes))
     }).unwrap_or_default();
-    println!("cargo:rustc-env=LLAMA_DECK_TAILSCALE_MANIFEST_SHA256={manifest_digest}");
+    println!("cargo:rustc-env=H_STUDIO_TAILSCALE_MANIFEST_SHA256={manifest_digest}");
 
     tauri_build::build();
 

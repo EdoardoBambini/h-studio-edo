@@ -406,7 +406,7 @@ mod tests {
     use std::io::Write;
     fn fixture(entries: Vec<(&str, u32, Vec<u8>)>) -> std::path::PathBuf {
         let path =
-            std::env::temp_dir().join(format!("llama-deck-metadata-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-metadata-{}", uuid::Uuid::new_v4()));
         let mut bytes = b"GGUF".to_vec();
         bytes.extend(3u32.to_le_bytes());
         bytes.extend(0u64.to_le_bytes());
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     #[ignore = "requires a user-supplied bounded real Qwen3.8 GGUF header prefix"]
     fn actual_qwen_header_has_effort_domain_and_hybrid_metadata() {
-        let path = std::env::var("LLAMA_DECK_METADATA_FIXTURE").unwrap();
+        let path = std::env::var("H_STUDIO_METADATA_FIXTURE").unwrap();
         let m = read(Path::new(&path)).unwrap();
         assert_eq!(
             m.capabilities.reasoning_effort_levels,
@@ -558,7 +558,7 @@ mod tests {
     }
     #[test]
     fn rejects_corrupted_header_without_allocating_unbounded_memory() {
-        let path = std::env::temp_dir().join(format!("llama-deck-gguf-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("h-studio-gguf-{}", std::process::id()));
         let mut f = File::create(&path).unwrap();
         f.write_all(b"GGUF").unwrap();
         f.write_all(&3u32.to_le_bytes()).unwrap();

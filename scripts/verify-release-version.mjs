@@ -6,7 +6,7 @@ export function verifyVersions({packageJson, packageLock, tauri, cargoToml, carg
   const version = packageJson.version;
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('Invalid application version.');
   const manifestVersion = cargoToml.match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m)?.[1];
-  const lockedVersion = cargoLock.match(/\[\[package\]\]\s+name\s*=\s*"llama-deck"\s+version\s*=\s*"([^"]+)"/)?.[1];
+  const lockedVersion = cargoLock.match(/\[\[package\]\]\s+name\s*=\s*"h-studio"\s+version\s*=\s*"([^"]+)"/)?.[1];
   for (const [name, actual] of Object.entries({
     'package-lock.json': packageLock.version,
     'package-lock.json root package': packageLock.packages?.['']?.version,

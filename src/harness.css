@@ -152,10 +152,12 @@
   -webkit-user-select: none;
   pointer-events: none;
 }
-.agent-welcome > svg {
+.agent-welcome > .brand-mark {
   width: 180px;
   height: 180px;
   color: inherit;
+  mask-size:62.5%;
+  -webkit-mask-size:62.5%;
 }
 .agent-welcome p {
   color: inherit;

@@ -27,7 +27,7 @@ This ends the complete runner process, including its control socket and network
 listeners. Close the old desktop app, then use the source checkout:
 
 ```sh
-cd /path/to/llama-deck
+cd /path/to/h-studio
 git pull --ff-only
 npm run start
 ```
@@ -51,7 +51,7 @@ For a stable executable built locally, without creating an installer/release:
 npm run tauri -- build --no-bundle
 ```
 
-Do not start this alongside another Llama Deck instance on the same API port.
+Do not start this alongside another H Studio instance on the same API port.
 The default port differs from the older `llama-local` service's port, but both
 runners still compete for the same GPU memory.
 
@@ -105,7 +105,7 @@ are saved separately and are not undone by cancelling an unrelated draft.
 
 ## Existing inference software
 
-Before testing Llama Deck, stop any other inference runner that competes for its
+Before testing H Studio, stop any other inference runner that competes for its
 API ports or GPU memory. Keep existing weights and configuration until the new
 setup has been validated; model folders can be scanned in place.
 
@@ -113,7 +113,7 @@ setup has been validated; model folders can be scanned in place.
 ## GTK tray warning on Wayland
 
 `gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed` was
-reproduced independently of Llama Deck with GTK 3.24.41 and Ayatana AppIndicator
+reproduced independently of H Studio with GTK 3.24.41 and Ayatana AppIndicator
 0.5.93 on Ubuntu/Wayland. When StatusNotifierWatcher is absent or starts late,
 Ayatana falls back to deprecated GtkStatusIcon. GTK's image-update function asks
 for the scale factor before checking its null image widget.

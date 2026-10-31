@@ -9,7 +9,7 @@ const config = prepareUpdaterConfiguration(process.env);
 const {version} = JSON.parse(await fs.readFile('package.json', 'utf8'));
 await fs.mkdir('.runtime-build', {recursive:true});
 const file = '.runtime-build/signing-preflight.txt';
-await fs.writeFile(file, `Llama Deck ${version} signing preflight\n`);
+await fs.writeFile(file, `H Studio ${version} signing preflight\n`);
 const result = spawnSync(process.execPath, ['node_modules/@tauri-apps/cli/tauri.js', 'signer', 'sign', '--app-version', version, file], {stdio:'inherit'});
 if (result.error) throw result.error;
 if (result.status !== 0) throw new Error('Update signing preflight failed. Check the protected private key and password.');

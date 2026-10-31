@@ -153,7 +153,7 @@ fn service_name_for(owner: &str, data: &Path) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    format!("LlamaDeck-{suffix}")
+    format!("HStudio-{suffix}")
 }
 fn identity(data: &Path) -> Result<(String, String), String> {
     let owner = current_sid()?;
@@ -193,7 +193,7 @@ fn open_service(name: &str, rights: u32) -> Result<Option<ServiceHandle>, String
         if unsafe { GetLastError() } == ERROR_SERVICE_DOES_NOT_EXIST {
             return Ok(None);
         }
-        return Err(os_error("Cannot access the Llama Deck provider service"));
+        return Err(os_error("Cannot access the H Studio provider service"));
     }
     Ok(Some(ServiceHandle(service)))
 }
@@ -857,7 +857,7 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
     let service_name = name.clone();
     tokio::task::spawn_blocking(move || {
         let service = open_service(&service_name, CONTROL_RIGHTS)?
-            .ok_or("Install the provider service in Llama Deck first")?;
+            .ok_or("Install the provider service in H Studio first")?;
         let mut status = SERVICE_STATUS::default();
         if start {
             if unsafe { StartServiceW(service.0, 0, ptr::null()) } == 0
@@ -1278,7 +1278,7 @@ pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
 }
 async fn run_service(arguments: Arguments) -> Result<(), String> {
     if !arguments.data.join("settings.json").is_file() {
-        return Err("The controlling account's provider settings are missing. Open Llama Deck and check provider setup before starting the Windows service.".into());
+        return Err("The controlling account's provider settings are missing. Open H Studio and check provider setup before starting the Windows service.".into());
     }
     let state = CoreState::new(arguments.data, arguments.resources)?;
     let control = ControlState::new(state.clone(), true);
@@ -1326,7 +1326,7 @@ mod tests {
     use super::*;
     #[test]
     fn windows_committed_cleanup_requires_identity_and_revoked_grants() {
-        let name = "LlamaDeck-0123456789abcdef01234567";
+        let name = "HStudio-0123456789abcdef01234567";
         let owner = "S-1-5-21-1-2-3-1000";
         let valid = json!({"version":1,"name":name,"ownerSid":owner,
             "serviceSid":"S-1-5-80-1-2-3-4-5","registrationRemoved":true,"grants":[]});
@@ -1353,7 +1353,7 @@ mod tests {
     #[test]
     fn windows_committed_cleanup_requires_exclusive_helper_lock_and_no_native_owner() {
         let directory =
-            std::env::temp_dir().join(format!("llama-deck-removal-proof-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-removal-proof-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(directory.join("service")).unwrap();
         let (name, owner) = identity(&directory).unwrap();
         let lock_path = directory.join("service/windows-operation.lock");
@@ -1382,7 +1382,7 @@ mod tests {
     #[tokio::test]
     async fn windows_setup_persists_owner_defaults_without_changing_an_existing_configuration() {
         let directory = std::env::temp_dir().join(format!(
-            "llama-deck-owner-settings-{}",
+            "h-studio-owner-settings-{}",
             uuid::Uuid::new_v4()
         ));
         let state = CoreState::new(directory.clone(), directory.join("runtime")).unwrap();
@@ -1412,15 +1412,15 @@ mod tests {
     }
     #[test]
     fn windows_service_identity_is_account_and_data_scoped() {
-        let a = service_name_for("S-1-5-21-1-2-3-1000", Path::new(r"C:\Users\A\Deck"));
-        assert_eq!(a.len(), "LlamaDeck-".len() + 24);
+        let a = service_name_for("S-1-5-21-1-2-3-1000", Path::new(r"C:\Users\A\H-Studio"));
+        assert_eq!(a.len(), "HStudio-".len() + 24);
         assert_eq!(
             a,
-            service_name_for("S-1-5-21-1-2-3-1000", Path::new(r"c:\users\a\deck"))
+            service_name_for("S-1-5-21-1-2-3-1000", Path::new(r"c:\users\a\h-studio"))
         );
         assert_ne!(
             a,
-            service_name_for("S-1-5-21-1-2-3-1001", Path::new(r"C:\Users\A\Deck"))
+            service_name_for("S-1-5-21-1-2-3-1001", Path::new(r"C:\Users\A\H-Studio"))
         );
         assert_ne!(
             a,

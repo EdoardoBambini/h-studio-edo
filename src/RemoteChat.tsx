@@ -5,6 +5,7 @@ import { advanceRemoteChatSession, chatResponse } from "./lib/remoteChatTranspor
 import type { RemoteChatBootstrap } from "./lib/types";
 import { Button, Field, Notice } from "./ui";
 import { Icon } from "./icons";
+import { BrandMark } from "./BrandMark";
 import { PresenceList } from "./Presence";
 import { FieldErrors } from "./FieldErrors";
 import "./styles.css";
@@ -78,11 +79,11 @@ export default function RemoteChat() {
     const disconnected = () => setConnected(false);
     const sync = () => { setConnected(true); void refresh(); };
     const visibility = () => { if (!document.hidden) void refresh(); };
-    window.addEventListener("llama-deck-chat-auth-required", auth);
-    window.addEventListener("llama-deck-chat-stream-error", disconnected);
-    window.addEventListener("llama-deck-chat-resync", sync);
+    window.addEventListener("h-studio-chat-auth-required", auth);
+    window.addEventListener("h-studio-chat-stream-error", disconnected);
+    window.addEventListener("h-studio-chat-resync", sync);
     document.addEventListener("visibilitychange", visibility);
-    return () => { active.current = false; clearInterval(timer); window.removeEventListener("llama-deck-chat-auth-required", auth); window.removeEventListener("llama-deck-chat-stream-error", disconnected); window.removeEventListener("llama-deck-chat-resync", sync); document.removeEventListener("visibilitychange", visibility); };
+    return () => { active.current = false; clearInterval(timer); window.removeEventListener("h-studio-chat-auth-required", auth); window.removeEventListener("h-studio-chat-stream-error", disconnected); window.removeEventListener("h-studio-chat-resync", sync); document.removeEventListener("visibilitychange", visibility); };
   }, [refresh]);
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -132,13 +133,13 @@ export default function RemoteChat() {
   return <div className={`remote-chat-app${sidebar ? " sidebar-open" : ""}`}>
     <FieldErrors />
     {bootstrap && settings ? <>
-      <header className="remote-chat-header"><Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/><span>{bootstrap.hostName || "Llama Deck"}</span><small role="status"><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small></header>
+      <header className="remote-chat-header"><Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/><span>{bootstrap.hostName || "H Studio"}</span><small role="status"><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small></header>
       <main className="remote-chat-main" onClickCapture={(event) => { if (window.innerWidth <= 760 && (event.target as HTMLElement).closest(".agent-session-item,.agent-sessions > .button")) setSidebar(false); }}>
         {sidebar && <button className="remote-chat-sidebar-backdrop" aria-label="Close chats" onClick={() => setSidebar(false)}/>}
         <Harness remote externalModelsSnapshot={bootstrap.externalModels} native settings={settings} library={bootstrap.snapshot.library || []} running={running} runner={runner} runnerBusy={starting || runner?.state === "starting" || runner?.state === "stopping"} runnerOperation={starting ? "starting" : null} onStartRunner={() => void start()} onNotify={notify} sidebarOpen={sidebar}/>
       </main>
     </> : <main className="remote-chat-pair-screen"><form className="remote-chat-pair-form" onSubmit={(event) => { event.preventDefault(); void pair(); }}>
-      <div className="remote-chat-pair-icon"><Icon name="message" style={{width: 28, height: 28}}/></div><h1>Llama Deck</h1><p>{checked ? "Enter the pairing code from Chat remotely in the desktop app." : "Connecting to chat…"}</p>
+      <div className="remote-chat-pair-icon"><BrandMark/></div><h1>H Studio</h1><p>{checked ? "Enter the pairing code from Chat remotely in the desktop app." : "Connecting to chat…"}</p>
       {error && <Notice tone="error">{error}</Notice>}
       {checked && <><Field label="Pairing code"><input aria-label="Pairing code" className="text-input remote-chat-code-input" autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Pairing code" autoFocus/></Field><Field label="Device name"><input aria-label="Device name" className="text-input" value={label} maxLength={80} onChange={(event) => setLabel(event.target.value)} autoComplete="off"/></Field><Button type="submit" variant="primary" busy={pairing} disabled={!code.trim()}>Connect</Button></>}
     </form></main>}

@@ -650,7 +650,7 @@ mod tests {
     }
 
     fn deletion_fixture() -> (PathBuf, LocalModel) {
-        let root = std::env::temp_dir().join(format!("llama-deck-delete-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("h-studio-delete-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let mut header = b"GGUF".to_vec();
         header.extend(3u32.to_le_bytes());
@@ -794,7 +794,7 @@ mod tests {
     }
     #[test]
     fn incomplete_split_models_cannot_be_exposed() {
-        let root = std::env::temp_dir().join(format!("llama-deck-split-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("h-studio-split-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let first = root.join("test-00001-of-00002.gguf");
         let second = root.join("test-00002-of-00002.gguf");
@@ -827,7 +827,7 @@ mod tests {
     fn inherited_context_is_clamped_and_explicit_model_limit_resolves_per_profile() {
         use crate::settings::ModelProfile;
         let root = std::env::temp_dir().join(format!(
-            "llama-deck-context-profiles-{}",
+            "h-studio-context-profiles-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&root).unwrap();
@@ -940,7 +940,7 @@ mod tests {
     fn profiles_preserve_api_aliases_and_pair_draft_inside_one_section() {
         use crate::settings::{DraftProfile, ModelProfile};
         let root =
-            std::env::temp_dir().join(format!("llama-deck-profiles-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-profiles-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let main = root.join("primary.gguf");
         let draft = root.join("dflash.gguf");

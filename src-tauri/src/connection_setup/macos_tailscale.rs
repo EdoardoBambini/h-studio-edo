@@ -10,11 +10,11 @@ use std::{
 };
 use tokio::process::Command;
 
-pub(crate) const LABEL: &str = "com.llamadeck.tailscaled";
-pub(crate) const ROOT: &str = "/Library/Application Support/Llama Deck/Tailscale";
-pub(crate) const PLIST: &str = "/Library/LaunchDaemons/com.llamadeck.tailscaled.plist";
-pub(crate) const CLI: &str = "/Library/Application Support/Llama Deck/Tailscale/bin/tailscale";
-const DAEMON: &str = "/Library/Application Support/Llama Deck/Tailscale/bin/tailscaled";
+pub(crate) const LABEL: &str = "com.hstudio.tailscaled";
+pub(crate) const ROOT: &str = "/Library/Application Support/H Studio/Tailscale";
+pub(crate) const PLIST: &str = "/Library/LaunchDaemons/com.hstudio.tailscaled.plist";
+pub(crate) const CLI: &str = "/Library/Application Support/H Studio/Tailscale/bin/tailscale";
+const DAEMON: &str = "/Library/Application Support/H Studio/Tailscale/bin/tailscaled";
 const SOCKET: &str = "/var/run/tailscaled.socket";
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 
@@ -191,7 +191,7 @@ pub(crate) async fn managed_cli() -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     for path in [
         Path::new("/Library/Application Support"),
-        Path::new("/Library/Application Support/Llama Deck"),
+        Path::new("/Library/Application Support/H Studio"),
         Path::new(ROOT),
         Path::new(PLIST),
         Path::new(CLI),
@@ -299,7 +299,7 @@ parent_alive() {{
 parent_alive || {{ echo 'Tailscale setup was cancelled before authorization completed.' >&2; exit 1; }}
 /bin/launchctl print "system/$LABEL" >/dev/null 2>&1 && WAS_REGISTERED=1 || true
 # Never replace another installation or follow a user-controlled install path.
-for item in '/Library/Application Support' '/Library/Application Support/Llama Deck' "$ROOT" /Library/LaunchDaemons; do
+for item in '/Library/Application Support' '/Library/Application Support/H Studio' "$ROOT" /Library/LaunchDaemons; do
  if [ -L "$item" ]; then echo 'Refusing a symbolic-link installation directory.' >&2; exit 1; fi
  if [ -e "$item" ]; then
   [ "$(/usr/bin/stat -f %u "$item")" = 0 ] || {{ echo 'Tailscale system paths must belong to root.' >&2; exit 1; }}
@@ -518,7 +518,7 @@ async fn connect_existing(gui: Option<&Path>, gui_running: bool) -> Result<Optio
 #[cfg(target_os = "macos")]
 pub(crate) async fn ensure(resources: &Path) -> Result<SetupOutcome, String> {
     let root = runtime_root(resources)?;
-    let expected = option_env!("LLAMA_DECK_TAILSCALE_MANIFEST_SHA256")
+    let expected = option_env!("H_STUDIO_TAILSCALE_MANIFEST_SHA256")
         .filter(|value| valid_hash(value))
         .ok_or("This app build does not include a verified Tailscale system runtime")?;
     let verified =
@@ -607,7 +607,7 @@ mod tests {
     use super::*;
     fn fixture() -> PathBuf {
         let path =
-            std::env::temp_dir().join(format!("llama-deck-tail-runtime-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-tail-runtime-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
         let mut executable = vec![0; 32];
         executable[..8].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1]);
@@ -700,7 +700,7 @@ mod tests {
         assert!(text.contains("<key>RunAtLoad</key><true/>"));
         assert!(text.contains("<key>KeepAlive</key><true/>"));
         assert!(text.contains(
-            "--state=/Library/Application Support/Llama Deck/Tailscale/state/tailscaled.state"
+            "--state=/Library/Application Support/H Studio/Tailscale/state/tailscaled.state"
         ));
         assert!(!text.contains("UserName"));
         assert!(!text.contains("gui/"));
@@ -714,13 +714,13 @@ mod tests {
     #[cfg(unix)]
     fn sandbox_transaction(scenario: &str) {
         let base = std::env::temp_dir().join(format!(
-            "llama-deck-tail-transaction-{}",
+            "h-studio-tail-transaction-{}",
             uuid::Uuid::new_v4()
         ));
         let source = base.join("source");
         let mock = base.join("mock");
         let library = base.join("Library");
-        let managed = library.join("Application Support/Llama Deck/Tailscale");
+        let managed = library.join("Application Support/H Studio/Tailscale");
         let launchd = library.join("LaunchDaemons");
         for path in [
             &source,
@@ -738,7 +738,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            launchd.join("com.llamadeck.tailscaled.plist"),
+            launchd.join("com.hstudio.tailscaled.plist"),
             b"previous-plist",
         )
         .unwrap();
@@ -754,7 +754,7 @@ case "$1" in
  set) if [ "$SCENARIO" = stalled ]; then exec /bin/sleep 30; fi; printf 'operator\n' >> "$SANDBOX/actions";;
  status)
   if [ "$SCENARIO" = success ]; then echo '{"BackendState":"Running"}'
-  else printf 'new-state-during-login' > "$SANDBOX/Library/Application Support/Llama Deck/Tailscale/state/tailscaled.state"; echo '{"BackendState":"NeedsLogin"}'; fi;;
+  else printf 'new-state-during-login' > "$SANDBOX/Library/Application Support/H Studio/Tailscale/state/tailscaled.state"; echo '{"BackendState":"NeedsLogin"}'; fi;;
 esac
 "##;
         executable(&source.join("tailscale"), cli);
@@ -792,7 +792,7 @@ esac
             &mock.join("launchctl"),
             r##"#!/bin/sh
 case "$1" in
- print) [ "$2" = system/com.llamadeck.tailscaled ] && [ -f "$SANDBOX/registered" ];;
+ print) [ "$2" = system/com.hstudio.tailscaled ] && [ -f "$SANDBOX/registered" ];;
  bootout) echo bootout >> "$SANDBOX/actions"; /bin/rm -f "$SANDBOX/registered";;
  bootstrap) echo bootstrap >> "$SANDBOX/actions"; /usr/bin/touch "$SANDBOX/registered";;
  asuser) shift 2; exec "$@";;
@@ -887,7 +887,7 @@ else /bin/cp "$1" "$2"; /bin/chmod "$mode" "$2"; fi
                 b"previous-private-keys"
             );
             assert_eq!(
-                std::fs::read(launchd.join("com.llamadeck.tailscaled.plist")).unwrap(),
+                std::fs::read(launchd.join("com.hstudio.tailscaled.plist")).unwrap(),
                 b"previous-plist"
             );
             assert_eq!(
@@ -932,7 +932,7 @@ else /bin/cp "$1" "$2"; /bin/chmod "$mode" "$2"; fi
     #[test]
     fn cancelled_setup_writes_only_its_scoped_marker() {
         let root =
-            std::env::temp_dir().join(format!("llama-deck-tail-cancel-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-tail-cancel-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let marker = root.join("cancel");
         std::fs::write(&marker, b"0").unwrap();

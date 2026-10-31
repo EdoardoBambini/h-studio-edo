@@ -20,8 +20,8 @@ import xml.etree.ElementTree as ET
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 HELPER = REPOSITORY / "src-tauri/scripts/install-system-service.sh"
-MARKER = "# Llama Deck managed service; UID=501\n"
-INTEGRATION = "# Llama Deck service integration; UID=501; version=2"
+MARKER = "# H Studio managed service; UID=501\n"
+INTEGRATION = "# H Studio service integration; UID=501; version=2"
 PREVIOUS_UNIT = MARKER + "[Service]\nUser=501\nExecStart=/old/binary\n[Install]\nWantedBy=multi-user.target\n"
 MOCK = r'''
 import json, os, pathlib, shutil, sys, tempfile
@@ -102,7 +102,7 @@ elif name == "rm":
         if path.is_dir() and not path.is_symlink(): assert args[0] == "-rf"; shutil.rmtree(path)
         else: path.unlink(missing_ok=True)
         mutated("rm", path)
-        if path.name == "io.llamadeck.service.boot-501.policy": fail_once("remove-policy")
+        if path.name == "io.hstudio.service.boot-501.policy": fail_once("remove-policy")
 elif name == "rmdir":
     assert args[0] == "--"
     for path in operands(args[1:]):
@@ -121,8 +121,8 @@ elif name == "timeout":
     os.execv(str(systemctl), [str(systemctl), *args[4:]])
 elif name == "systemctl":
     assert os.environ.get("QA_BOUNDED_SYSTEMCTL") == "true"
-    operation = args[0]; unit = state_path.parent / "units/llama-deck-501.service"; exists = unit.exists()
-    assert args[-1] == "llama-deck-501.service" or args == ["daemon-reload"] or args == ["show", "--property=Version", "--value"], args
+    operation = args[0]; unit = state_path.parent / "units/h-studio-501.service"; exists = unit.exists()
+    assert args[-1] == "h-studio-501.service" or args == ["daemon-reload"] or args == ["show", "--property=Version", "--value"], args
     state.setdefault("calls", []).append(args)
     if operation == "show":
         prop = next(value.split("=", 1)[1] for value in args if value.startswith("--property="))
@@ -137,8 +137,8 @@ elif name == "systemctl":
         save(); sys.exit(0 if state.get("active") else 3)
     if operation == "daemon-reload": pass
     elif operation in ("enable", "disable"):
-        persistent = inside(state_path.parent / "links/persistent/llama-deck-501.service")
-        runtime = inside(state_path.parent / "links/runtime/llama-deck-501.service")
+        persistent = inside(state_path.parent / "links/persistent/h-studio-501.service")
+        runtime = inside(state_path.parent / "links/runtime/h-studio-501.service")
         link = runtime if "--runtime" in args else persistent
         if operation == "enable":
             if not link.is_symlink(): link.symlink_to(unit)
@@ -182,10 +182,10 @@ def exercise(sandbox: Path) -> list[dict]:
             self.executable = self.directory / "app"
             self.executable.write_text("#!/bin/sh\nexit 0\n")
             self.executable.chmod(0o755)
-            self.unit = self.directory / "units/llama-deck-501.service"
+            self.unit = self.directory / "units/h-studio-501.service"
             self.boot = self.directory / "helpers/boot-501"
-            self.policy = self.directory / "policies/io.llamadeck.service.boot-501.policy"
-            self.rule = self.directory / "rules/49-llama-deck-501.rules"
+            self.policy = self.directory / "policies/io.hstudio.service.boot-501.policy"
+            self.rule = self.directory / "rules/49-h-studio-501.rules"
             self.paths = (self.unit, self.boot, self.policy, self.rule)
             if previous:
                 self.unit.write_text(PREVIOUS_UNIT)
@@ -196,19 +196,19 @@ def exercise(sandbox: Path) -> list[dict]:
                 target = self.directory / "unrelated.service"
                 target.write_text("keep me\n")
                 self.unit.symlink_to(target)
-            self.persistent_link = self.directory / "links/persistent/llama-deck-501.service"
-            self.runtime_link = self.directory / "links/runtime/llama-deck-501.service"
+            self.persistent_link = self.directory / "links/persistent/h-studio-501.service"
+            self.runtime_link = self.directory / "links/runtime/h-studio-501.service"
             for link in (self.persistent_link, self.runtime_link): link.parent.mkdir(parents=True)
             if enabled == "enabled": self.persistent_link.symlink_to(self.unit)
             elif enabled == "enabled-runtime": self.runtime_link.symlink_to(self.unit)
             self.state = self.directory / "state.json"
             self.state.write_text(json.dumps({"enabled": enabled, "active": active, "fail": fail}))
             copied = source.replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={commands}:/usr/bin:/bin")
-            for old, new in (("/etc/systemd/system", "units"), ("/usr/local/libexec/llama-deck", "helpers"), ("/usr/share/polkit-1/actions", "policies"), ("/etc/polkit-1/rules.d", "rules"), ("/run/llama-deck", "locks")):
+            for old, new in (("/etc/systemd/system", "units"), ("/usr/local/libexec/h-studio", "helpers"), ("/usr/share/polkit-1/actions", "policies"), ("/etc/polkit-1/rules.d", "rules"), ("/run/h-studio", "locks")):
                 copied = copied.replace(old, str(self.directory / new))
             for command in ("systemctl", "timeout"):
                 copied = copied.replace(f"/usr/bin/{command}", str(commands / command))
-            assert not re.search(r"/(?:etc/systemd|etc/polkit|usr/local/libexec|usr/share/polkit|run/llama-deck|usr/bin/systemctl|usr/bin/timeout)", copied)
+            assert not re.search(r"/(?:etc/systemd|etc/polkit|usr/local/libexec|usr/share/polkit|run/h-studio|usr/bin/systemctl|usr/bin/timeout)", copied)
             self.helper = self.directory / "prepare.sh"
             self.helper.write_text(copied)
             self.environment = {**os.environ, "PATH": str(commands) + ":" + os.environ["PATH"], "HOME": str(self.directory), "PKEXEC_UID": "501", "QA_STATE": str(self.state), "QA_SANDBOX": str(sandbox)}
@@ -226,8 +226,8 @@ def exercise(sandbox: Path) -> list[dict]:
             outcome = subprocess.run(["bash", str(path), *argv], env={**self.environment, "PKEXEC_UID": requesting_uid}, capture_output=True, text=True, timeout=60)
             final = json.loads(self.state.read_text())
             assert outcome.returncode == expected, (self.name, outcome.returncode, outcome.stderr, final)
-            assert not list((self.directory / "units").glob(".llama-deck-change.*")), (self.name, "leaked transaction")
-            assert not list(self.directory.rglob("*.llama-deck-stage-*")), (self.name, "leaked stage")
+            assert not list((self.directory / "units").glob(".h-studio-change.*")), (self.name, "leaked transaction")
+            assert not list(self.directory.rglob("*.h-studio-stage-*")), (self.name, "leaked stage")
             results.append({"scenario": self.name + ("-boot-" + operation if boot else "-" + operation), "exit": outcome.returncode, "passed": True})
             return final
 
@@ -274,22 +274,22 @@ def exercise(sandbox: Path) -> list[dict]:
 const fs = require('fs'), vm = require('vm');
 let rule;
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {polkit:{addRule:r=>rule=r,Result:{YES:'yes'}}});
-const unit='llama-deck-501.service', program=process.argv[2];
+const unit='h-studio-501.service', program=process.argv[2];
 const ask=(id,user,details)=>rule({id,lookup:key=>details[key]},{user});
 for(const verb of ['start','stop']) if(ask('org.freedesktop.systemd1.manage-units','qa',{unit,verb})!=='yes') throw Error('denied owner runtime');
 for(const verb of ['restart','reload','kill','set-property','enable','disable']) if(ask('org.freedesktop.systemd1.manage-units','qa',{unit,verb})!==undefined) throw Error('broad runtime verb');
-for(const other of ['llama-deck-502.service','sshd.service','llama-deck-501.service extra']) if(ask('org.freedesktop.systemd1.manage-units','qa',{unit:other,verb:'start'})!==undefined) throw Error('other unit allowed');
+for(const other of ['h-studio-502.service','sshd.service','h-studio-501.service extra']) if(ask('org.freedesktop.systemd1.manage-units','qa',{unit:other,verb:'start'})!==undefined) throw Error('other unit allowed');
 if(ask('org.freedesktop.systemd1.manage-unit-files','qa',{unit,verb:'enable'})!==undefined) throw Error('broad unit-files permission');
 if(ask('org.freedesktop.systemd1.manage-units','another',{unit,verb:'start'})!==undefined) throw Error('other user allowed');
-if(ask('io.llamadeck.service.boot-501','qa',{program})!=='yes') throw Error('owner boot denied');
-if(ask('io.llamadeck.service.boot-501','qa',{program:'/bin/bash'})!==undefined) throw Error('arbitrary helper allowed');
-if(ask('io.llamadeck.service.boot-502','qa',{program})!==undefined) throw Error('other boot action allowed');
-if(ask('io.llamadeck.service.boot-501','another',{program})!==undefined) throw Error('other boot user allowed');
+if(ask('io.hstudio.service.boot-501','qa',{program})!=='yes') throw Error('owner boot denied');
+if(ask('io.hstudio.service.boot-501','qa',{program:'/bin/bash'})!==undefined) throw Error('arbitrary helper allowed');
+if(ask('io.hstudio.service.boot-502','qa',{program})!==undefined) throw Error('other boot action allowed');
+if(ask('io.hstudio.service.boot-501','another',{program})!==undefined) throw Error('other boot user allowed');
 '''
     subprocess.run(["node", "-e", js, str(configured.rule), str(configured.boot)], check=True, timeout=10)
     policy = ET.fromstring(configured.policy.read_text())
     action = policy.find("action")
-    assert action is not None and action.attrib["id"] == "io.llamadeck.service.boot-501"
+    assert action is not None and action.attrib["id"] == "io.hstudio.service.boot-501"
     assert {child.text for child in action.find("defaults")} == {"no"}
     assert action.find("annotate").text == str(configured.boot)
     results.append({"scenario": "scoped-polkit-rule-and-deny-default-policy", "passed": True})
@@ -478,7 +478,7 @@ if(ask('io.llamadeck.service.boot-501','another',{program})!==undefined) throw E
 def main():
     if os.geteuid() == 0:
         raise SystemExit("Run this mock test without sudo/root; no administrator access is needed.")
-    with tempfile.TemporaryDirectory(prefix=".llama-deck-service-tests-", dir=Path.home()) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".h-studio-service-tests-", dir=Path.home()) as temporary:
         sandbox = Path(temporary).resolve()
         assert sandbox.parent == Path.home().resolve() and sandbox.stat().st_mode & 0o777 == 0o700
         results = exercise(sandbox)

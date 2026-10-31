@@ -40,7 +40,7 @@ pub(super) fn summary_messages(
     let mut field_bytes = max_request_bytes.min(16 * 1024).max(CLIPPED.len());
     loop {
         let payload = json!({
-            "format": "llama-deck-compaction-input-v1",
+            "format": "h-studio-compaction-input-v1",
             "latestUserTask": {"id": latest.id, "content": latest.content},
             "previousCheckpoint": session.context_summary,
             "transcript": transcript.iter().filter(|message| message.role != "compaction").map(|message| {
@@ -106,7 +106,7 @@ pub(super) fn validated_checkpoint(
         .rposition(|message| message.role == "user")
         .unwrap_or(0);
     Ok(json!({
-        "format": "llama-deck-checkpoint-v1",
+        "format": "h-studio-checkpoint-v1",
         "latestUserTask": {"id": latest.id, "content": latest.content},
         "summary": summary,
         "toolState": tool_states(&session.messages[turn_start..], 256),

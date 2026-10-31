@@ -385,7 +385,7 @@ impl Drop for Nvidia {
 mod tests {
     #[test]
     fn missing_optional_driver_library_is_unavailable_without_crashing() {
-        assert!(super::Library::new(c"libllama_deck_missing_driver_test.so").is_none());
+        assert!(super::Library::new(c"libh_studio_missing_driver_test.so").is_none());
     }
 
     use super::*;

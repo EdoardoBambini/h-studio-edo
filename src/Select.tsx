@@ -91,7 +91,7 @@ export function Select({
     });
   const known = options.some(option => option.value === String(value));
   const editing = !!custom && (customMode || !known);
-  const customValue = "__llama_deck_custom_value__";
+  const customValue = "__h_studio_custom_value__";
   if (custom) options.push({value: customValue, label: "Custom…", disabled: false});
   const selected = options.findIndex(
     (option) => option.value === (editing ? customValue : String(value))

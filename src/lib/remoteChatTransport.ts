@@ -15,7 +15,7 @@ export const CHAT_COMMANDS = new Set([
 
 export async function chatResponse<T>(response: Response, requestEpoch = sessionEpoch): Promise<T> {
   if (response.status === 401) {
-    if (requestEpoch === sessionEpoch) window.dispatchEvent(new Event("llama-deck-chat-auth-required"));
+    if (requestEpoch === sessionEpoch) window.dispatchEvent(new Event("h-studio-chat-auth-required"));
     throw new Error("Pair this device again to continue.");
   }
   if (!response.ok) {

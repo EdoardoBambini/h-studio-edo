@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class DeckAmdSensors {
+public static class HStudioAmdSensors {
  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr Allocate(int bytes);
  static Allocate alloc = bytes => Marshal.AllocHGlobal(bytes);
  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)] struct AdapterInfo {
@@ -70,4 +70,4 @@ public static class DeckAmdSensors {
  }
 }
 '@
-[DeckAmdSensors]::Read()
+[HStudioAmdSensors]::Read()

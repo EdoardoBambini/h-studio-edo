@@ -333,7 +333,7 @@ mod platform {
         use super::*;
         #[test]
         fn hwmon_reads_actual_watts_with_instantaneous_fallback_and_no_cap_substitution() {
-            let base = std::env::temp_dir().join(format!("deck-power-{}", uuid::Uuid::new_v4()));
+            let base = std::env::temp_dir().join(format!("h-studio-power-{}", uuid::Uuid::new_v4()));
             let sensor = base.join("hwmon/hwmon0");
             fs::create_dir_all(&sensor).unwrap();
             fs::write(sensor.join("power1_cap"), "303000000\n").unwrap();
@@ -359,7 +359,7 @@ mod platform {
         #[test]
         fn owned_adapters_require_a_drm_descriptor_in_the_tree() {
             use std::os::unix::fs::symlink;
-            let base = std::env::temp_dir().join(format!("deck-gpu-{}", uuid::Uuid::new_v4()));
+            let base = std::env::temp_dir().join(format!("h-studio-gpu-{}", uuid::Uuid::new_v4()));
             let proc = base.join("proc");
             let drm = base.join("drm");
             let device = base.join("pci");

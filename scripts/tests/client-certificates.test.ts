@@ -57,14 +57,14 @@ describe("client certificate setup commands", () => {
   });
   it.skipIf(process.platform === "win32")("preserves other CAs and shell settings, handles spaces and is safe to rerun", async () => {
     const directory = mkdtempSync(
-      path.join(tmpdir(), "llama deck certificate test "),
+      path.join(tmpdir(), "h studio certificate test "),
     );
     try {
       const bin = path.join(directory, "bin");
       mkdirSync(bin);
       writeFileSync(
         path.join(bin, "sudo"),
-        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LLAMA_DECK_TEST_LOG"\n',
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$H_STUDIO_TEST_LOG"\n',
         { mode: 0o755 },
       );
       writeFileSync(
@@ -88,7 +88,7 @@ describe("client certificate setup commands", () => {
         SHELL: "/bin/bash",
         PATH: bin + path.delimiter + process.env.PATH,
         NODE_EXTRA_CA_CERTS: previous,
-        LLAMA_DECK_TEST_LOG: path.join(directory, "sudo.log"),
+        H_STUDIO_TEST_LOG: path.join(directory, "sudo.log"),
       };
       const run = () =>
         execFileSync(
@@ -101,7 +101,7 @@ describe("client certificate setup commands", () => {
         );
       const bundle = path.join(
         config,
-        "llama-deck/certificates/extra-ca-bundle.pem",
+        "h-studio/certificates/extra-ca-bundle.pem",
       );
       expect(run()).toContain(`BUNDLE=${bundle}`);
       const once = readFileSync(bundle, "utf8");
@@ -115,7 +115,7 @@ describe("client certificate setup commands", () => {
       expect(
         readdirSync(directory).some(
           (name) =>
-            name.startsWith(".bashrc.llama-deck-") && name.endsWith(".bak"),
+            name.startsWith(".bashrc.h-studio-") && name.endsWith(".bak"),
         ),
       ).toBe(true);
       expect(readFileSync(path.join(directory, "sudo.log"), "utf8")).toContain(

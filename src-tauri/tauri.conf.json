@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Llama Deck",
+  "productName": "H Studio",
   "version": "0.2.0",
-  "identifier": "io.llamadeck.desktop",
+  "identifier": "io.hstudio.desktop",
   "build": {
     "beforeDevCommand": "npm run runtime:verify && npm run build:chat && npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Llama Deck",
+        "title": "H Studio",
         "theme": "Dark",
         "width": 1360,
         "height": 900,
@@ -76,7 +76,7 @@
       }
     },
     "appUpdates": {
-      "repository": "hammon5tl/llama-deck"
+      "repository": "hammon5tl/h-studio"
     }
   }
 }

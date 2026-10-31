@@ -1730,6 +1730,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "h-studio"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "axum-server",
+ "base64 0.22.1",
+ "chrono",
+ "fs2",
+ "futures-util",
+ "getrandom 0.3.4",
+ "gtk",
+ "libc",
+ "macmon",
+ "minisign-verify",
+ "mxc-sdk",
+ "qrcode",
+ "rcgen",
+ "reqwest 0.12.28",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "sysinfo",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "time",
+ "tokio",
+ "url",
+ "uuid",
+ "walkdir",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2389,48 +2431,6 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
-
-[[package]]
-name = "llama-deck"
-version = "0.2.0"
-dependencies = [
- "axum",
- "axum-server",
- "base64 0.22.1",
- "chrono",
- "fs2",
- "futures-util",
- "getrandom 0.3.4",
- "gtk",
- "libc",
- "macmon",
- "minisign-verify",
- "mxc-sdk",
- "qrcode",
- "rcgen",
- "reqwest 0.12.28",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "sysinfo",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
- "time",
- "tokio",
- "url",
- "uuid",
- "walkdir",
- "windows 0.62.2",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "lock_api"

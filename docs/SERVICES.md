@@ -1,10 +1,10 @@
 # Desktop runner and startup before login
 
-Opening Llama Deck does not install a service or ask for administrator approval.
+Opening H Studio does not install a service or ask for administrator approval.
 The desktop manages its bundled llama.cpp process as your normal user. Start,
 Stop, tray controls and **Start provider with app** all work in this mode without
 administrator access. Closing into the tray keeps inference running; **Quit
-Llama Deck** stops the runner and exits.
+H Studio** stops the runner and exits.
 
 **Provider before login** is optional and off by default. Stop the runner before
 changing this switch. Turning it on explicitly installs and enables the native

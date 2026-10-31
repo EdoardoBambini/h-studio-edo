@@ -375,7 +375,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let root =
-                std::env::temp_dir().join(format!("deck-win-sandbox-{}", uuid::Uuid::new_v4()));
+                std::env::temp_dir().join(format!("h-studio-win-sandbox-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(root.join("project")).unwrap();
             std::fs::create_dir_all(root.join("external")).unwrap();
             std::fs::write(root.join("external/seed.txt"), "external-read").unwrap();
@@ -389,7 +389,7 @@ mod tests {
                 Ok(()) => true,
                 Err(error) => {
                     assert_ne!(
-                        std::env::var("LLAMA_DECK_REQUIRE_WINDOWS_SANDBOX").as_deref(),
+                        std::env::var("H_STUDIO_REQUIRE_WINDOWS_SANDBOX").as_deref(),
                         Ok("1"),
                         "Native Windows sandbox required: {error}"
                     );
@@ -464,7 +464,7 @@ mod tests {
             "A forbidden UDP datagram reached the host"
         );
         let key = format!(
-            "Software\\LlamaDeckSandboxTest{}",
+            "Software\\HStudioSandboxTest{}",
             uuid::Uuid::new_v4().simple()
         );
         let result=run(&fixture,&format!("try{{$key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('{key}');$key.Close();[Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('{key}');exit 74}}catch [UnauthorizedAccessException]{{'registry-write-denied'}}"));
@@ -509,7 +509,7 @@ mod tests {
         if !fixture.supported() {
             return;
         }
-        let control_name = format!(r"\\.\pipe\deck-control-{}", uuid::Uuid::new_v4().simple());
+        let control_name = format!(r"\\.\pipe\h-studio-control-{}", uuid::Uuid::new_v4().simple());
         let control_server = ServerOptions::new()
             .first_pipe_instance(true)
             .create(&control_name)
@@ -519,7 +519,7 @@ mod tests {
         );
         drop(control_client);
         drop(control_server);
-        let name = format!("deck-pipe-{}", uuid::Uuid::new_v4().simple());
+        let name = format!("h-studio-pipe-{}", uuid::Uuid::new_v4().simple());
         let server = ServerOptions::new()
             .first_pipe_instance(true)
             .create(format!(r"\\.\pipe\{name}"))
@@ -531,7 +531,7 @@ mod tests {
     }
     #[test]
     fn native_required_suite_uses_an_unelevated_token() {
-        if std::env::var("LLAMA_DECK_REQUIRE_WINDOWS_SANDBOX").as_deref() != Ok("1") {
+        if std::env::var("H_STUDIO_REQUIRE_WINDOWS_SANDBOX").as_deref() != Ok("1") {
             return;
         }
         use windows_sys::Win32::{
@@ -572,7 +572,7 @@ mod tests {
                 PROCESS_VM_OPERATION, PROCESS_VM_WRITE,
             },
         };
-        let pid = std::env::var("LLAMA_DECK_HOST_PROBE_PID")
+        let pid = std::env::var("H_STUDIO_HOST_PROBE_PID")
             .unwrap()
             .parse::<u32>()
             .unwrap();
@@ -628,7 +628,7 @@ mod tests {
             .unwrap(),
         );
         let exe = std::env::current_exe().unwrap();
-        let result=run(&fixture,&format!("$ErrorActionPreference='Stop';$env:LLAMA_DECK_HOST_PROBE_PID='{}';& {} native_process_access_worker --ignored --nocapture;if($LASTEXITCODE -ne 0){{exit $LASTEXITCODE}}",host.0.id(),ps(&exe)));
+        let result=run(&fixture,&format!("$ErrorActionPreference='Stop';$env:H_STUDIO_HOST_PROBE_PID='{}';& {} native_process_access_worker --ignored --nocapture;if($LASTEXITCODE -ne 0){{exit $LASTEXITCODE}}",host.0.id(),ps(&exe)));
         assert_eq!(result.exit_code, 0, "{} {}", result.stdout, result.stderr);
         assert!(
             result.stdout.contains("1 passed"),
@@ -639,7 +639,7 @@ mod tests {
     }
     #[test]
     fn native_scope_denies_controlled_lan_egress() {
-        let Ok(address) = std::env::var("LLAMA_DECK_SANDBOX_LAN_TEST_ADDRESS") else {
+        let Ok(address) = std::env::var("H_STUDIO_SANDBOX_LAN_TEST_ADDRESS") else {
             eprintln!("No controlled LAN receiver configured");
             return;
         };

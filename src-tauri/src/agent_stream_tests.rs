@@ -4,7 +4,7 @@ use axum::{routing::post, Json, Router};
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("deck-agent-stream-{}", Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("h-studio-agent-stream-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -296,7 +296,7 @@ async fn external_provider_uses_saved_endpoint_headers_model_and_executes_struct
     let router=Router::new().route("/custom/v1/chat/completions",post(move |headers:axum::http::HeaderMap,Json(request):Json<Value>| {
         let captured=captured.clone();async move {
             assert_eq!(headers["authorization"],"Bearer private-test-credential");
-            assert_eq!(headers["x-test-provider"],"deck");
+            assert_eq!(headers["x-test-provider"],"h-studio");
             assert_eq!(request["model"],"provider/model-id");
             let done=request["messages"].as_array().unwrap().iter().any(|m|m["role"]=="tool");
             captured.lock().unwrap().push(request);
@@ -332,7 +332,7 @@ async fn external_provider_uses_saved_endpoint_headers_model_and_executes_struct
     );
     target
         .headers
-        .insert("x-test-provider", "deck".parse().unwrap());
+        .insert("x-test-provider", "h-studio".parse().unwrap());
     let (_tx, rx) = watch::channel(false);
     manager
         .run(None, &session.id, "run", target, rx)
@@ -606,19 +606,19 @@ async fn provider_errors_redact_credentials_and_account_the_unreported_attempt()
 }
 
 #[tokio::test]
-#[ignore = "Starts an isolated runtime and executes safe fixture file tools; set LLAMA_DECK_AGENT_SMOKE_RUNTIME and LLAMA_DECK_AGENT_SMOKE_MODEL to a tool-capable existing model"]
+#[ignore = "Starts an isolated runtime and executes safe fixture file tools; set H_STUDIO_AGENT_SMOKE_RUNTIME and H_STUDIO_AGENT_SMOKE_MODEL to a tool-capable existing model"]
 async fn real_runtime_structured_file_tool_loop_and_exact_tokens() {
-    let runtime = std::env::var_os("LLAMA_DECK_AGENT_SMOKE_RUNTIME")
-        .expect("Set LLAMA_DECK_AGENT_SMOKE_RUNTIME");
+    let runtime = std::env::var_os("H_STUDIO_AGENT_SMOKE_RUNTIME")
+        .expect("Set H_STUDIO_AGENT_SMOKE_RUNTIME");
     let model =
-        std::env::var_os("LLAMA_DECK_AGENT_SMOKE_MODEL").expect("Set LLAMA_DECK_AGENT_SMOKE_MODEL");
+        std::env::var_os("H_STUDIO_AGENT_SMOKE_MODEL").expect("Set H_STUDIO_AGENT_SMOKE_MODEL");
     let data = Temp::new();
     let project = Temp::new();
-    std::fs::write(project.0.join("fixture.txt"), "DECK_TOOL_FIXTURE_638").unwrap();
+    std::fs::write(project.0.join("fixture.txt"), "H_STUDIO_TOOL_FIXTURE_638").unwrap();
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
     drop(reservation);
-    let layers = std::env::var("LLAMA_DECK_AGENT_SMOKE_GPU_LAYERS").unwrap_or_else(|_| "0".into());
+    let layers = std::env::var("H_STUDIO_AGENT_SMOKE_GPU_LAYERS").unwrap_or_else(|_| "0".into());
     let log = std::fs::File::create(data.0.join("runtime.log")).unwrap();
     let mut child = tokio::process::Command::new(runtime)
         .arg("-m")
@@ -711,7 +711,7 @@ async fn real_runtime_structured_file_tool_loop_and_exact_tokens() {
     .unwrap();
     assert_eq!(
         std::fs::read_to_string(project.0.join("copied.txt")).unwrap(),
-        "DECK_TOOL_FIXTURE_638"
+        "H_STUDIO_TOOL_FIXTURE_638"
     );
     let saved = manager.get(&session.id).unwrap();
     assert!(saved

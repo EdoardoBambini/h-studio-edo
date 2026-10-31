@@ -666,7 +666,7 @@ export function Connections({
                             <div className="step-list">
                               <Step
                                 n={instructionStep(1)}
-                                title="Add Llama Deck as a custom provider"
+                                title="Add H Studio as a custom provider"
                               >
                                 Choose an OpenAI-compatible custom provider and
                                 enter these fields. If your OpenCode version
@@ -675,12 +675,12 @@ export function Connections({
                                 <FieldList>
                                   <CopyField
                                     label="Provider ID"
-                                    value="llama-deck"
+                                    value="h-studio"
                                     onCopy={onCopy}
                                   />
                                   <CopyField
                                     label="Provider name"
-                                    value="Llama Deck"
+                                    value="H Studio"
                                     onCopy={onCopy}
                                   />
                                   <CopyField
@@ -700,14 +700,14 @@ export function Connections({
                               >
                                 The ready-made configuration below includes the
                                 full profile list and known limits/capabilities.
-                                Merge its <code>provider.llama-deck</code> entry
+                                Merge its <code>provider.h-studio</code> entry
                                 into the client’s <code>opencode.json</code>,
                                 preserving other providers.{" "}
                                 {network && (
                                   <>
                                     Then run <code>/connect</code>, choose{" "}
                                     <strong>Other</strong>, enter{" "}
-                                    <code>llama-deck</code>, and paste your API
+                                    <code>h-studio</code>, and paste your API
                                     key. This export uses that stored
                                     credential.
                                   </>
@@ -725,7 +725,7 @@ export function Connections({
                                 Open the model picker or run{" "}
                                 <code>/models</code> and select{" "}
                                 <strong>
-                                  Llama Deck → {selected.name || alias}
+                                  H Studio → {selected.name || alias}
                                 </strong>
                                 . Adding a provider alone does not switch an
                                 existing conversation’s model.
@@ -749,7 +749,7 @@ export function Connections({
                               >
                                 <p className="form-help">
                                   Start the client with{" "}
-                                  <code>LLAMA_DECK_API_KEY</code> set. This
+                                  <code>H_STUDIO_API_KEY</code> set. This
                                   alternative export references that variable
                                   instead of a saved provider credential.
                                 </p>
@@ -766,7 +766,7 @@ export function Connections({
                             >
                               Pi uses a configuration file rather than a
                               provider form. Merge the{" "}
-                              <code>providers.llama-deck</code> entry into{" "}
+                              <code>providers.h-studio</code> entry into{" "}
                               <code>~/.pi/agent/models.json</code>, preserving
                               other providers.
                               <Config
@@ -782,10 +782,10 @@ export function Connections({
                               {network ? (
                                 <>
                                   Set an environment variable named{" "}
-                                  <code>LLAMA_DECK_API_KEY</code> to your API
+                                  <code>H_STUDIO_API_KEY</code> to your API
                                   key in the process that launches Pi. The
                                   exported <code>apiKey</code> uses{" "}
-                                  <code>$LLAMA_DECK_API_KEY</code>
+                                  <code>$H_STUDIO_API_KEY</code>
                                   environment interpolation. Pi resolves it and
                                   sends Bearer authentication.
                                 </>
@@ -869,7 +869,7 @@ export function Connections({
                               confirms that this client can reach inference.{" "}
                               {network && (
                                 <>
-                                  First set <code>LLAMA_DECK_API_KEY</code> to
+                                  First set <code>H_STUDIO_API_KEY</code> to
                                   the copied key.{" "}
 
                                 </>
@@ -1270,7 +1270,7 @@ function readConnectionPreferences(): ConnectionPreferences {
   };
   try {
     const saved: unknown = JSON.parse(
-      localStorage.getItem(CONNECTION_PREFERENCES_KEY) || "{}",
+      localStorage.getItem(CONNECTION_PREFERENCES_KEY) || localStorage.getItem("llama-deck.connections.v1") || "{}",
     );
     if (!saved || typeof saved !== "object") return defaults;
     return Object.fromEntries(

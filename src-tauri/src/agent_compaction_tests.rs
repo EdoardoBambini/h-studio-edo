@@ -4,7 +4,7 @@ use axum::{body::Body, response::IntoResponse, routing::post, Json, Router};
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("deck-compaction-{}", Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("h-studio-compaction-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -119,7 +119,7 @@ fn is_continuation(request: &Value) -> bool {
         messages.iter().any(|message| {
             message["content"]
                 .as_str()
-                .is_some_and(|content| content.contains("llama-deck-checkpoint-v1"))
+                .is_some_and(|content| content.contains("h-studio-checkpoint-v1"))
         })
     })
 }

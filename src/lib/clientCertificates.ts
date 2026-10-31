@@ -32,7 +32,7 @@ export async function clientCertificateSetup(
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");
   const fingerprint = hex.toUpperCase().match(/../g)!.join(":");
-  const fileName = `llama-deck-${hex.slice(0, 16)}.crt`;
+  const fileName = `h-studio-${hex.slice(0, 16)}.crt`;
   const lines = match[1].replace(/\n/g, "").match(/.{1,64}/g)!;
   const normalized = `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----`;
   const signatureLine = lines[Math.floor(lines.length / 2)];
@@ -42,7 +42,7 @@ export async function clientCertificateSetup(
       fileName,
       command: `& {
   $ErrorActionPreference = 'Stop'
-  $directory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Llama Deck\\certificates'
+  $directory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'H Studio\\certificates'
   New-Item -ItemType Directory -Force -Path $directory | Out-Null
   $certificate = Join-Path $directory '${fileName}'
   $bundle = Join-Path $directory 'extra-ca-bundle.pem'
@@ -78,8 +78,8 @@ ${normalized}
     };
   const directory =
     os === "mac"
-      ? "$HOME/Library/Application Support/Llama Deck/certificates"
-      : "\${XDG_CONFIG_HOME:-$HOME/.config}/llama-deck/certificates";
+      ? "$HOME/Library/Application Support/H Studio/certificates"
+      : "\${XDG_CONFIG_HOME:-$HOME/.config}/h-studio/certificates";
   const systemTrust =
     os === "mac"
       ? `# Trust this CA for SSL in the current user's login keychain.
@@ -104,16 +104,16 @@ fi`;
   return {
     fingerprint,
     fileName,
-    command: `if bash <<'LLAMA_DECK_CERTIFICATE_SETUP'
+    command: `if bash <<'H_STUDIO_CERTIFICATE_SETUP'
 set -euo pipefail
 umask 077
 directory="${directory}"
 mkdir -p "$directory"
 certificate="$directory/${fileName}"
 bundle="$directory/extra-ca-bundle.pem"
-cat > "$certificate" <<'LLAMA_DECK_PUBLIC_CA'
+cat > "$certificate" <<'H_STUDIO_PUBLIC_CA'
 ${normalized}
-LLAMA_DECK_PUBLIC_CA
+H_STUDIO_PUBLIC_CA
 
 # Preserve existing Node CAs and avoid appending the same file twice.
 touch "$bundle"
@@ -150,11 +150,11 @@ esac
 if [ -n "$profile" ]; then
   printf -v source_line '. %q' "$env_file"
   if [ ! -f "$profile" ] || ! grep -Fqx -- "$source_line" "$profile"; then
-    if [ -f "$profile" ]; then cp -p "$profile" "$profile.llama-deck-$(date +%Y%m%d%H%M%S).bak"; fi
+    if [ -f "$profile" ]; then cp -p "$profile" "$profile.h-studio-$(date +%Y%m%d%H%M%S).bak"; fi
     printf '\\n%s\\n' "$source_line" >> "$profile"
   fi
 fi
-LLAMA_DECK_CERTIFICATE_SETUP
+H_STUDIO_CERTIFICATE_SETUP
 then
   export NODE_EXTRA_CA_CERTS="${directory}/extra-ca-bundle.pem"
   printf '%s\\n' 'Certificate setup complete. Restart your harness, or start it from this terminal.'

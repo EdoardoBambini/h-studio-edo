@@ -1,6 +1,6 @@
 # Architecture
 
-Llama Deck is a local model runner with a desktop control room. Each release includes its pinned llama.cpp inference runtime. The application code uses the MIT license; model files, llama.cpp and operating system components retain their own licenses.
+H Studio is a local model runner with a desktop control room. Each release includes its pinned llama.cpp inference runtime. The application code uses the MIT license; model files, llama.cpp and operating system components retain their own licenses.
 
 ## Shared implementation
 
@@ -22,7 +22,7 @@ service identities and code identifiers retain their existing `runner` names.
 An online provider without loaded weights uses a blue accent; green denotes a
 loaded model. The tray applies the same distinction using passive model status.
 
-Llama Deck owns one runner lifecycle and starts its bundled inference process with structured arguments, not a shell command assembled from model names. The GUI's Start and Stop actions control that complete runner; a headless process is not kept idle after an explicit Stop. It binds to `127.0.0.1:8082` by default. External coding harnesses connect to this endpoint. Llama Deck does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
+H Studio owns one runner lifecycle and starts its bundled inference process with structured arguments, not a shell command assembled from model names. The GUI's Start and Stop actions control that complete runner; a headless process is not kept idle after an explicit Stop. It binds to `127.0.0.1:8082` by default. External coding harnesses connect to this endpoint. H Studio does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
 
 The router starts without preloading weights. Enabled API profile aliases are its catalog; inference requests select and load a profile, with one main profile resident at a time. There is no manual GUI load/unload action. Start, stop and state are explicit; an HTTP health result alone cannot prove that model weights are loaded or that inference is using the GPU.
 
@@ -51,7 +51,7 @@ A Git blob ID or Xet hash is not necessarily the SHA-256 of the downloaded bytes
 
 ## Telemetry and sessions
 
-Machine telemetry describes the computer running Llama Deck. A remote HTTP endpoint does not automatically expose the remote host's RAM, GPU temperature or process list. Such fields remain unavailable without a separately implemented host adapter.
+Machine telemetry describes the computer running H Studio. A remote HTTP endpoint does not automatically expose the remote host's RAM, GPU temperature or process list. Such fields remain unavailable without a separately implemented host adapter.
 
 The application can observe inference activity and timings returned by its runner and requests observed by the runner. It cannot reconstruct all conversations, tool executions or project names from a llama.cpp slot. External agents own their history. A model's decode rate, prompt-processing rate, time to first token and total request duration are different measurements; the interface must label them separately.
 
@@ -198,7 +198,7 @@ to localhost or literal private/loopback addresses; mDNS HTTP names are rejected
 to avoid DNS rebinding. Requests disable redirects and proxy-environment
 handling so configured authentication does not move to an unselected host.
 Custom headers cannot override transport framing. There is no insecure TLS
-bypass; another Llama Deck instance must use a trusted HTTPS endpoint, an
+bypass; another H Studio instance must use a trusted HTTPS endpoint, an
 available private HTTP endpoint, or user-managed loopback forwarding.
 
 ## Secure inference boundary

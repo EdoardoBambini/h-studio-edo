@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'This native service integration test requires an elevated Windows CI account' }
 $ownerSid = $identity.User.Value
-$root = Join-Path ([IO.Path]::GetTempPath()) ('llama-deck-service-smoke-' + [Guid]::NewGuid().ToString('N'))
+$root = Join-Path ([IO.Path]::GetTempPath()) ('h-studio-service-smoke-' + [Guid]::NewGuid().ToString('N'))
 $data = Join-Path $root 'User data with spaces'
 $models = Join-Path $root 'Models with spaces'
 New-Item -ItemType Directory -Path $data,$models,(Join-Path $data 'service') -Force | Out-Null
@@ -56,7 +56,7 @@ $settings = @{ downloadDirectory=$models; modelDirectories=@($models); runnerBef
 $sha = [Security.Cryptography.SHA256]::Create()
 $key = $ownerSid + [char]0 + $data.ToLowerInvariant()
 $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($key))
-$name = 'LlamaDeck-' + (($digest[0..11] | ForEach-Object { $_.ToString('x2') }) -join '')
+$name = 'HStudio-' + (($digest[0..11] | ForEach-Object { $_.ToString('x2') }) -join '')
 # Preexisting ACLs for the same future SID and an unrelated identity must
 # survive both setup and removal. No user data is stored in the journal.
 $sidOutput = & "$env:SystemRoot\System32\sc.exe" showsid $name
@@ -271,10 +271,10 @@ try {
             elseif($entry.Extension -eq '.bin') { Write-Output ('Service-profile binary scaffold: '+$entry.FullName.Substring($profileBeforeRemoval.LocalPath.Length+1)) }
         }
     }
-    $profilePayload=Join-Path $profileBeforeRemoval.LocalPath 'llama-deck-user-note.txt'
+    $profilePayload=Join-Path $profileBeforeRemoval.LocalPath 'h-studio-user-note.txt'
     [IO.File]::WriteAllText($profilePayload, 'preserve unfamiliar profile payload')
     $profileBlocked=$false
-    try { Manage remove } catch { $profileBlocked=$_.Exception.Message.Contains('llama-deck-user-note.txt') }
+    try { Manage remove } catch { $profileBlocked=$_.Exception.Message.Contains('h-studio-user-note.txt') }
     if(-not $profileBlocked -or [IO.File]::ReadAllText($profilePayload) -ne 'preserve unfamiliar profile payload' -or -not (Test-Path -LiteralPath $journalPath)) { throw 'Unknown service-profile data was deleted or cleanup was not kept retryable' }
     if(-not (Test-Path -LiteralPath $sourceSentinel) -or -not (Test-Path -LiteralPath $oldSentinel)) { throw 'Refused profile cleanup affected model data' }
     $pendingCleanup=[IO.File]::ReadAllText($journalPath) | ConvertFrom-Json
@@ -318,7 +318,7 @@ try {
     New-Item -ItemType Directory -Path $freshData,(Join-Path $freshData 'service') | Out-Null
     $freshAcl=Get-Acl -LiteralPath $freshData; $freshAcl.SetOwner($identity.User); Set-Acl -LiteralPath $freshData -AclObject $freshAcl
     $freshDigest=$sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($ownerSid+[char]0+$freshData.ToLowerInvariant()))
-    $freshName='LlamaDeck-'+(($freshDigest[0..11] | ForEach-Object { $_.ToString('x2') }) -join '')
+    $freshName='HStudio-'+(($freshDigest[0..11] | ForEach-Object { $_.ToString('x2') }) -join '')
     $freshSidOutput=& "$env:SystemRoot\System32\sc.exe" showsid $freshName
     $freshSid=[Regex]::Match(($freshSidOutput -join "`n"), 'S-1-5-80-(?:[0-9]+-){4}[0-9]+').Value
     if(-not $freshSid) { throw 'Cannot determine the unloaded fixture private service SID' }

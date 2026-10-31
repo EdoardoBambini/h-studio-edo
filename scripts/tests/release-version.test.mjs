@@ -6,8 +6,8 @@ const fixture = () => ({
   packageJson: {version:'0.2.0'},
   packageLock: {version:'0.2.0', packages:{'':{version:'0.2.0'}}},
   tauri: {version:'0.2.0'},
-  cargoToml: '[package]\nname = "llama-deck"\nversion = "0.2.0"\n[dependencies]\n',
-  cargoLock: 'version = 4\n[[package]]\nname = "llama-deck"\nversion = "0.2.0"\n',
+  cargoToml: '[package]\nname = "h-studio"\nversion = "0.2.0"\n[dependencies]\n',
+  cargoLock: 'version = 4\n[[package]]\nname = "h-studio"\nversion = "0.2.0"\n',
 });
 test('all application manifests must agree, including both root lockfile entries', () => {
   assert.equal(verifyVersions(fixture(), 'v0.2.0'), '0.2.0');

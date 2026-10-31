@@ -481,7 +481,7 @@ mod startup_tests {
     #[tokio::test]
     async fn boot_chat_retries_after_a_busy_port_and_never_restarts_after_shutdown() {
         let _network = crate::remote::TEST_GATEWAY_LOCK.lock().await;
-        let root = std::env::temp_dir().join(format!("llama-deck-boot-chat-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("h-studio-boot-chat-{}", uuid::Uuid::new_v4()));
         let resources = root.join("resources");
         std::fs::create_dir_all(resources.join("chat")).unwrap();
         std::fs::create_dir_all(root.join("data")).unwrap();

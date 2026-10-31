@@ -7,7 +7,7 @@ import {fileHash, runtimeFile, verifyTailscaleRuntime} from '../tailscale-runtim
 const lock = {version:'1.0.0', commit:'a'.repeat(40), recipeVersion:1};
 const options = {platform:'darwin', arch:'arm64'};
 async function fixture(work) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'llama-deck-network-'));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'h-studio-network-'));
   try {
     const files = {};
     for (const name of ['tailscale', 'tailscaled', 'LICENSE']) {

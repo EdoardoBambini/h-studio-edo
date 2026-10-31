@@ -341,16 +341,16 @@ mod tests {
     }
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "Requires LLAMA_DECK_CPU_SMOKE_RUNTIME and LLAMA_DECK_TEST_MODEL"]
+    #[ignore = "Requires H_STUDIO_CPU_SMOKE_RUNTIME and H_STUDIO_TEST_MODEL"]
     async fn real_inference_after_missing_vulkan_loader_uses_cpu_runtime() {
         use std::os::unix::fs::PermissionsExt;
         let cpu = PathBuf::from(
-            std::env::var_os("LLAMA_DECK_CPU_SMOKE_RUNTIME").expect("CPU binary required"),
+            std::env::var_os("H_STUDIO_CPU_SMOKE_RUNTIME").expect("CPU binary required"),
         )
         .canonicalize()
         .unwrap();
         let model =
-            PathBuf::from(std::env::var_os("LLAMA_DECK_TEST_MODEL").expect("Model required"))
+            PathBuf::from(std::env::var_os("H_STUDIO_TEST_MODEL").expect("Model required"))
                 .canonicalize()
                 .unwrap();
         let directory =

@@ -35,9 +35,9 @@ export async function listenAgentEvents(handler: (event: AgentEvent) => void): P
     try { handler(JSON.parse(event.data) as AgentEvent); } catch { /* A reconnect fetches durable session state. */ }
   };
   stream.addEventListener("agent-event", receive as EventListener);
-  stream.addEventListener("resync", () => window.dispatchEvent(new Event("llama-deck-chat-resync")));
-  stream.onopen = () => window.dispatchEvent(new Event("llama-deck-chat-resync"));
-  stream.onerror = () => window.dispatchEvent(new Event("llama-deck-chat-stream-error"));
+  stream.addEventListener("resync", () => window.dispatchEvent(new Event("h-studio-chat-resync")));
+  stream.onopen = () => window.dispatchEvent(new Event("h-studio-chat-resync"));
+  stream.onerror = () => window.dispatchEvent(new Event("h-studio-chat-stream-error"));
   return () => stream.close();
 }
 export const api = {

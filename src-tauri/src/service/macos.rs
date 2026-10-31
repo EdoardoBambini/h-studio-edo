@@ -14,14 +14,14 @@ use std::os::unix::net::UnixListener;
 
 const INSTALLER: &str = include_str!("../../scripts/install-macos-service.sh");
 const WARNING: &str = "Keep model folders accessible at their configured paths. Stop the provider before rebuilding source. FileVault still requires the disk to be unlocked at startup.";
-const MARKER: &str = "Llama Deck launchd service";
+const MARKER: &str = "H Studio launchd service";
 
 fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
 fn label() -> String {
-    format!("io.llamadeck.runner.{}", uid())
+    format!("io.hstudio.runner.{}", uid())
 }
 
 fn job() -> String {
@@ -34,7 +34,7 @@ fn plist_path() -> PathBuf {
 
 fn activation_path() -> PathBuf {
     PathBuf::from(format!(
-        "/private/var/db/llama-deck-{}/activation.sock",
+        "/private/var/db/h-studio-{}/activation.sock",
         uid()
     ))
 }
@@ -169,7 +169,7 @@ fn installed_for(data_dir: &Path) -> bool {
             "<string>{}</string>",
             xml_escape(
                 &data_dir
-                    .join("service/managed-runtime/llama-deck")
+                    .join("service/managed-runtime/h-studio")
                     .to_string_lossy()
             )
         ))
@@ -219,7 +219,7 @@ fn runtime_ready(data_dir: &Path) -> bool {
         return false;
     };
     target.parent() == Some(generations.as_path())
-        && target.join("llama-deck").is_file()
+        && target.join("h-studio").is_file()
         && target.join("resources/runtimes/llama-server").is_file()
         && target
             .join("resources/runtimes/runtime-manifest.json")
@@ -313,7 +313,7 @@ fn persistent_paths(state: &CoreState) -> Result<(PathBuf, PathBuf), String> {
             .iter()
             .any(|prefix| value.starts_with(prefix))
         {
-            return Err("Install Llama Deck in Applications or build from a persistent source folder before setting up its provider service. Temporary folders and mounted disk images cannot host the service.".into());
+            return Err("Install H Studio in Applications or build from a persistent source folder before setting up its provider service. Temporary folders and mounted disk images cannot host the service.".into());
         }
     }
     let mut bundled = state.settings_snapshot()?;
@@ -504,12 +504,12 @@ fn stage_runtime(
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
             if valid_generation
                 && existing_stamp.as_ref() == Some(&stamp)
-                && stamp["executableSha256"].as_str().is_some_and(|hash| verified_staged_file(&target.join("llama-deck"), hash, 4 * 1024 * 1024 * 1024))
+                && stamp["executableSha256"].as_str().is_some_and(|hash| verified_staged_file(&target.join("h-studio"), hash, 4 * 1024 * 1024 * 1024))
                 && fs::read(target.join("resources/runtimes/runtime-manifest.json")).is_ok_and(|manifest| manifest == bytes)
                 && files.iter().all(|(name, hash)| hash.as_str().is_some_and(|hash| verified_staged_file(&target.join("resources/runtimes").join(name), hash, 4 * 1024 * 1024 * 1024)))
                 && chat_files.iter().all(|(name, hash)| verified_staged_file(&target.join("resources/chat").join(name), hash, 16 * 1024 * 1024))
             {
-                return Ok((current.join("llama-deck"), current.join("resources")));
+                return Ok((current.join("h-studio"), current.join("resources")));
             }
         }
     }
@@ -519,7 +519,7 @@ fn stage_runtime(
         .map_err(|error| error.to_string())?;
     let link = service.join(format!(".managed-runtime-{}", uuid::Uuid::new_v4()));
     let result = (|| {
-        copy_runtime_file(executable, &generation.join("llama-deck"), None, true)?;
+        copy_runtime_file(executable, &generation.join("h-studio"), None, true)?;
         let destination = generation.join("resources/runtimes");
         for (name, hash) in files {
             let relative = Path::new(name);
@@ -574,7 +574,7 @@ fn stage_runtime(
         std::os::unix::fs::symlink(&generation, &link).map_err(|error| error.to_string())?;
         fs::rename(&link, &current).map_err(|error| error.to_string())?;
         prune_generations(&generations, &generation);
-        Ok((current.join("llama-deck"), current.join("resources")))
+        Ok((current.join("h-studio"), current.join("resources")))
     })();
     if result.is_err() {
         let _ = fs::remove_file(link);
@@ -595,7 +595,7 @@ fn generation_contains_only_managed_files(root: &Path) -> bool {
     let Some(files) = manifest["files"].as_object().filter(|files| !files.is_empty() && files.len() <= 1024) else { return false; };
     let Some(stamp) = read_record("source-stamp.json", 1024 * 1024) else { return false; };
     let mut allowed = std::collections::HashSet::from([
-        PathBuf::from("llama-deck"), PathBuf::from("source-stamp.json"),
+        PathBuf::from("h-studio"), PathBuf::from("source-stamp.json"),
         PathBuf::from("resources/runtimes/runtime-manifest.json"),
     ]);
     for (base, names) in [("resources/runtimes", Some(files)), ("resources/chat", stamp["chatFiles"].as_object())] {
@@ -790,7 +790,7 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
     }
     if existing.active {
         return Err(
-            "Stop the provider from Llama Deck's tray menu before repairing its service installation"
+            "Stop the provider from H Studio's tray menu before repairing its service installation"
                 .into(),
         );
     }
@@ -965,7 +965,7 @@ pub(super) async fn remove(state: CoreState) -> Result<SystemServiceStatus, Remo
             .parent()
             .expect("activation has a parent")
             .to_path_buf(),
-        PathBuf::from(format!("/private/var/log/llama-deck-{}", uid())),
+        PathBuf::from(format!("/private/var/log/h-studio-{}", uid())),
     ]
     .iter()
     .any(|path| fs::symlink_metadata(path).is_ok());
@@ -1163,7 +1163,7 @@ fn cleanup_private_installation(data_dir: &Path) -> Result<(), String> {
                 let _ = fs::remove_dir(&chat);
             }
             remove_file(&manifest_path)?;
-            remove_file(&generation.join("llama-deck"))?;
+            remove_file(&generation.join("h-studio"))?;
             remove_file(&generation.join("source-stamp.json"))?;
             for directory in [&runtimes, &resources, &generation] {
                 let _ = fs::remove_dir(directory);
@@ -1307,7 +1307,7 @@ mod tests {
     #[test]
     fn boot_preference_is_private_and_can_be_changed_without_installing_anything() {
         let directory = std::env::temp_dir().join(format!(
-            "llama-deck-launchd-marker-{}",
+            "h-studio-launchd-marker-{}",
             uuid::Uuid::new_v4()
         ));
         fs::create_dir(&directory).unwrap();
@@ -1359,7 +1359,7 @@ mod tests {
         fs::create_dir_all(chat.join("assets")).unwrap();
         fs::write(chat.join("index.html"), b"<html>chat</html>").unwrap();
         fs::write(chat.join("assets/app.js"), b"console.log('chat')").unwrap();
-        let executable = root.join("source/llama-deck");
+        let executable = root.join("source/h-studio");
         fs::write(&executable, b"first app binary").unwrap();
         fs::write(runtime.join("llama-server"), b"runtime binary").unwrap();
         fs::set_permissions(
@@ -1538,7 +1538,7 @@ mod tests {
         }
         cleanup_private_installation(&data).unwrap();
         assert!(!data.join("service/managed-runtime").exists());
-        assert!(!generation.join("llama-deck").exists());
+        assert!(!generation.join("h-studio").exists());
         assert!(!generation.join("source-stamp.json").exists());
         assert!(!generation.join("resources/runtimes/llama-server").exists());
         assert_eq!(fs::read(models.join("keep.gguf")).unwrap(), b"model bytes");

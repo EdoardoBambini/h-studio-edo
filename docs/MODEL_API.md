@@ -22,10 +22,10 @@ Known fields additionally include:
 | `meta.n_params`, `meta.n_embd`, `meta.architecture` | Header values when present. |
 | `reasoning_effort_levels`, `reasoning_effort_default` | Verified chat-template domain and verified profile/model default. |
 | `capabilities` | Known reasoning, thinking-toggle, effort and tool-call booleans. |
-| `llama_deck.schema_version` | Extension version, currently `1`. |
-| `llama_deck.model` | Structured context, capabilities, sampling defaults, architecture, quantization and parameter count. |
+| `h_studio.schema_version` | Extension version, currently `1`. |
+| `h_studio.model` | Structured context, capabilities, sampling defaults, architecture, quantization and parameter count. |
 
-The `llama_deck.model` extension uses the app's camelCase metadata fields:
+The `h_studio.model` extension uses the app's camelCase metadata fields:
 `contextTokens`, `modelContextTokens`, `capabilities`, `defaults`, `architecture`,
 `quantization` and `parameterCount`. Unknown scalar fields are null and unknown
 top-level compatibility fields are omitted. Sampling defaults combine explicit
@@ -41,7 +41,7 @@ may also try the sibling `/models` used by llama.cpp routers. Only an exact
 matching `id` in the returned `data` or `models` list is inspected. A missing ID
 never falls back to the first model and other entries are never imported.
 
-The reader accepts the versioned Llama Deck extension and explicit compatible
+The reader accepts the versioned H Studio extension and explicit compatible
 fields: `context_length`, `context_window`, `max_model_len`, `meta.n_ctx`,
 `meta.n_ctx_train`, reasoning-effort arrays/defaults, capability booleans and
 `supported_parameters`. Runtime/profile context wins over a training maximum;
@@ -65,5 +65,5 @@ as supported. Provider metadata contains no copied secrets.
 
 Compatibility references: [llama.cpp model-list API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#get-v1models-openai-compatible-model-info-api)
 and the repository's pinned `b11889` server documentation. The versioned
-`llama_deck` extension is specific to this app, rather than a universal reasoning
+`h_studio` extension is specific to this app, rather than a universal reasoning
 metadata standard.

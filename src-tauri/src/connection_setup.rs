@@ -288,6 +288,7 @@ fn macos_daemon_plist(label: &str) -> Option<PathBuf> {
 #[cfg(target_os = "macos")]
 async fn macos_daemon_cli() -> Option<PathBuf> {
     if let Some(path) = macos_tailscale::managed_cli().await { return Some(path); }
+    if let Some(path) = crate::branding::previous_tailscale_cli().await { return Some(path); }
     let mut registered = false;
     for label in MACOS_TAILSCALE_DAEMONS {
         if !macos_daemon_plist(label).is_some_and(|path| path.is_file()) {
@@ -603,11 +604,11 @@ fn windows_enable_ssh_script() -> &'static str {
         "$ErrorActionPreference='Stop';",
         "if(!(Get-Service sshd -ErrorAction SilentlyContinue)){Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null};",
         "Set-Service sshd -StartupType Automatic;Start-Service sshd;",
-        "if(!(Get-NetFirewallRule -Name LlamaDeck-SSH-Private -ErrorAction SilentlyContinue)){New-NetFirewallRule -Name LlamaDeck-SSH-Private -DisplayName 'SSH (private network)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow -Profile Private | Out-Null};",
+        "if(!(Get-NetFirewallRule -Name HStudio-SSH-Private -ErrorAction SilentlyContinue)){New-NetFirewallRule -Name HStudio-SSH-Private -DisplayName 'SSH (private network)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow -Profile Private | Out-Null};",
         "$tailAliases = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { $_.InterfaceDescription -match '^Tailscale(?:\\b|$)' } | Select-Object -ExpandProperty Name -Unique);",
         "if($tailAliases.Count -gt 0){",
-        "Get-NetFirewallRule -Name LlamaDeck-SSH-Tailscale -ErrorAction SilentlyContinue | Remove-NetFirewallRule;",
-        "New-NetFirewallRule -Name LlamaDeck-SSH-Tailscale -DisplayName 'Llama Deck SSH (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress '100.64.0.0/10' -InterfaceAlias $tailAliases -Action Allow -Profile Any | Out-Null}",
+        "Get-NetFirewallRule -Name HStudio-SSH-Tailscale -ErrorAction SilentlyContinue | Remove-NetFirewallRule;",
+        "New-NetFirewallRule -Name HStudio-SSH-Tailscale -DisplayName 'H Studio SSH (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress '100.64.0.0/10' -InterfaceAlias $tailAliases -Action Allow -Profile Any | Out-Null}",
     )
 }
 #[cfg(any(target_os = "windows", test))]
@@ -616,7 +617,7 @@ fn windows_ssh_tailscale_probe_script() -> String {
         r#"$ErrorActionPreference='Stop'
 {WINDOWS_TAILSCALE_ADAPTERS}
 if($tailAliases.Count -eq 0) {{ 'null'; exit 0 }}
-$rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name LlamaDeck-SSH-Tailscale -ErrorAction SilentlyContinue
+$rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name HStudio-SSH-Tailscale -ErrorAction SilentlyContinue
 $allowed = $false
 if($rule -and @($rule).Count -eq 1 -and $rule.Enabled -eq 'True' -and $rule.Direction -eq 'Inbound' -and $rule.Action -eq 'Allow' -and $rule.Profile -eq 'Any') {{
     $port = $rule | Get-NetFirewallPortFilter
@@ -739,9 +740,9 @@ ubuntu|debian)
  command -v curl >/dev/null || { echo 'Install curl using your package manager, then try again.' >&2; exit 1; }
  temp=$(mktemp -d); trap 'rm -rf "$temp"' EXIT
  curl --proto '=https' --tlsv1.2 -fsSL "https://pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME.noarmor.gpg" -o "$temp/key.gpg"
- install -m 644 "$temp/key.gpg" /usr/share/keyrings/llama-deck-tailscale.gpg
- printf 'deb [signed-by=/usr/share/keyrings/llama-deck-tailscale.gpg] https://pkgs.tailscale.com/stable/%s %s main\n' "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/llama-deck-tailscale.list
- apt-get update -o Dir::Etc::sourcelist=sources.list.d/llama-deck-tailscale.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+ install -m 644 "$temp/key.gpg" /usr/share/keyrings/h-studio-tailscale.gpg
+ printf 'deb [signed-by=/usr/share/keyrings/h-studio-tailscale.gpg] https://pkgs.tailscale.com/stable/%s %s main\n' "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/h-studio-tailscale.list
+ apt-get update -o Dir::Etc::sourcelist=sources.list.d/h-studio-tailscale.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
  DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale
  ;;
 fedora) curl --proto '=https' --tlsv1.2 -fsSL https://pkgs.tailscale.com/stable/fedora/tailscale.repo -o /etc/yum.repos.d/tailscale.repo; dnf install -y tailscale ;;
@@ -785,7 +786,7 @@ async fn install_macos_tailscale() -> Result<(), String> {
         return Err("Invalid Tailscale installer name".into());
     }
     let directory =
-        std::env::temp_dir().join(format!("llama-deck-tailscale-{}", uuid::Uuid::new_v4()));
+        std::env::temp_dir().join(format!("h-studio-tailscale-{}", uuid::Uuid::new_v4()));
     crate::agent_providers::private_directory(&directory)?;
     let path = directory.join(name);
     let result = async {
@@ -1001,14 +1002,14 @@ mod tests {
     #[test]
     fn windows_ssh_setup_limits_the_extra_rule_to_tailscale_and_keeps_other_rules() {
         let script = windows_enable_ssh_script();
-        assert!(script.contains("-Name LlamaDeck-SSH-Tailscale"));
+        assert!(script.contains("-Name HStudio-SSH-Tailscale"));
         assert!(script.contains("-Protocol TCP -LocalPort 22 -RemoteAddress '100.64.0.0/10' -InterfaceAlias $tailAliases -Action Allow -Profile Any"));
         assert!(script.contains("$tailAliases.Count -gt 0"));
         assert!(script.contains("Get-NetAdapter -IncludeHidden"));
         assert_eq!(script.matches("Remove-NetFirewallRule").count(), 1);
         let removal = script.split("Remove-NetFirewallRule").next().unwrap();
         assert!(removal.ends_with(
-            "Get-NetFirewallRule -Name LlamaDeck-SSH-Tailscale -ErrorAction SilentlyContinue | "
+            "Get-NetFirewallRule -Name HStudio-SSH-Tailscale -ErrorAction SilentlyContinue | "
         ));
         let probe = windows_ssh_tailscale_probe_script();
         for check in [

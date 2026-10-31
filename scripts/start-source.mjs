@@ -58,7 +58,7 @@ try {
     dependencies: manifest.dependencies, devDependencies: manifest.devDependencies,
     node: major, platform: process.platform, arch: process.arch,
   })).digest('hex');
-  const stamp = path.join(root, 'node_modules', '.llama-deck-source-deps');
+  const stamp = path.join(root, 'node_modules', '.h-studio-source-deps');
   const cli = path.join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
   let previous = '';
   try { previous = await readFile(stamp, 'utf8'); } catch { /* First source launch. */ }
@@ -83,7 +83,7 @@ try {
       await requireSuccess([verifyNetwork]);
     }
   }
-  console.log('Starting Llama Deck from source…');
+  console.log('Starting H Studio from source…');
   process.exitCode = await run([cli, 'dev', '--no-watch', ...process.argv.slice(2)]);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

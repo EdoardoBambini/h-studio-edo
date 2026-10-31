@@ -42,14 +42,14 @@ if [[ $passwd_uid != "$target_uid" || ! $username =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$
   echo 'The requesting user does not have a supported local account.' >&2
   exit 2
 fi
-unit_name="llama-deck-${target_uid}.service"
+unit_name="h-studio-${target_uid}.service"
 unit_path="/etc/systemd/system/${unit_name}"
-boot_path="/usr/local/libexec/llama-deck/boot-${target_uid}"
-policy_path="/usr/share/polkit-1/actions/io.llamadeck.service.boot-${target_uid}.policy"
-rule_path="/etc/polkit-1/rules.d/49-llama-deck-${target_uid}.rules"
-managed_marker="# Llama Deck managed service; UID=$target_uid"
-integration_marker="# Llama Deck service integration; UID=$target_uid; version=2"
-lock_directory=/run/llama-deck
+boot_path="/usr/local/libexec/h-studio/boot-${target_uid}"
+policy_path="/usr/share/polkit-1/actions/io.hstudio.service.boot-${target_uid}.policy"
+rule_path="/etc/polkit-1/rules.d/49-h-studio-${target_uid}.rules"
+managed_marker="# H Studio managed service; UID=$target_uid"
+integration_marker="# H Studio service integration; UID=$target_uid; version=2"
+lock_directory=/run/h-studio
 
 secure_directory() {
   local directory=$1 parent owner permissions
@@ -90,7 +90,7 @@ fi
 if [[ -e $lock_directory ]]; then secure_directory "$lock_directory"; fi
 install -d -o root -g root -m 0700 -- "$lock_directory"
 exec 9>"$lock_directory/install-${target_uid}.lock"
-flock -n 9 || { echo 'Another Llama Deck service operation is in progress.' >&2; exit 2; }
+flock -n 9 || { echo 'Another H Studio service operation is in progress.' >&2; exit 2; }
 
 secure_file() {
   local path=$1 marker=$2 owner permissions
@@ -111,7 +111,7 @@ for index in "${!paths[@]}"; do
   path=${paths[$index]}
   if [[ -e $path || -L $path ]]; then
     if ! secure_file "$path" "${markers[$index]}"; then
-      echo "An existing integration file is not a regular root-owned Llama Deck file: $path" >&2; exit 2
+      echo "An existing integration file is not a regular root-owned H Studio file: $path" >&2; exit 2
     fi
   fi
 done
@@ -161,7 +161,7 @@ unit_word() {
   if [[ ${2:-path} == exec ]]; then escaped=${escaped//\$/\$\$}; fi
   printf '"%s"' "$escaped"
 }
-transaction=$(mktemp -d /etc/systemd/system/.llama-deck-change.XXXXXX)
+transaction=$(mktemp -d /etc/systemd/system/.h-studio-change.XXXXXX)
 mutating=false
 before_exists=()
 changed=()
@@ -191,7 +191,7 @@ rollback() {
       fi
     fi
     if [[ ${before_exists[$index]} == true ]]; then
-      temporary="$path.llama-deck-restore-$$"
+      temporary="$path.h-studio-restore-$$"
       staged+=("$temporary")
       cp -p -- "$transaction/previous.$index" "$temporary" && mv -f -- "$temporary" "$path" || failed=true
     else
@@ -302,7 +302,7 @@ cat > "$transaction/new.0" <<UNIT
 $managed_marker
 $integration_marker
 [Unit]
-Description=Llama Deck model provider for $username
+Description=H Studio model provider for $username
 After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=$(unit_word "$executable") $(unit_word "$resources") $(unit_word "$data_directory")
@@ -328,17 +328,17 @@ WantedBy=multi-user.target
 UNIT
 cat > "$transaction/new.1" <<'BOOT'
 #!/bin/bash
-# Llama Deck service integration; UID=@UID@; version=2
+# H Studio service integration; UID=@UID@; version=2
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 if [[ $# -ne 1 || ( $1 != enable && $1 != disable ) || $(id -u) != 0 || ${PKEXEC_UID:-} != @UID@ ]]; then
-  echo 'Only this Llama Deck account may change its provider startup.' >&2; exit 2
+  echo 'Only this H Studio account may change its provider startup.' >&2; exit 2
 fi
-unit_name=llama-deck-@UID@.service
-unit_path=/etc/systemd/system/llama-deck-@UID@.service
-helper_path=/usr/local/libexec/llama-deck/boot-@UID@
-lock_directory=/run/llama-deck
+unit_name=h-studio-@UID@.service
+unit_path=/etc/systemd/system/h-studio-@UID@.service
+helper_path=/usr/local/libexec/h-studio/boot-@UID@
+lock_directory=/run/h-studio
 secure() {
   local path=$1 owner permissions
   [[ ! -L $path ]] || return 1
@@ -356,7 +356,7 @@ secure_tree() {
 }
 secure_tree "${unit_path%/*}" && secure_tree "${helper_path%/*}" && secure_tree "${lock_directory%/*}" &&
   [[ -f $helper_path && -x $helper_path ]] && secure "$helper_path" && [[ -f $unit_path ]] && secure "$unit_path" || {
-  echo 'The Llama Deck service installation must be repaired.' >&2; exit 2;
+  echo 'The H Studio service installation must be repaired.' >&2; exit 2;
 }
 # /run is cleared at boot. Recreate only this fixed private lock directory.
 if [[ ! -e $lock_directory && ! -L $lock_directory ]]; then
@@ -364,9 +364,9 @@ if [[ ! -e $lock_directory && ! -L $lock_directory ]]; then
 fi
 secure_tree "$lock_directory" || { echo 'Unsafe provider lock directory.' >&2; exit 2; }
 IFS= read -r marker < "$unit_path" || true
-[[ $marker == '# Llama Deck managed service; UID=@UID@' ]] || { echo 'Unexpected provider unit.' >&2; exit 2; }
+[[ $marker == '# H Studio managed service; UID=@UID@' ]] || { echo 'Unexpected provider unit.' >&2; exit 2; }
 exec 9>"$lock_directory/install-@UID@.lock"
-flock -n 9 || { echo 'Another Llama Deck service operation is in progress.' >&2; exit 2; }
+flock -n 9 || { echo 'Another H Studio service operation is in progress.' >&2; exit 2; }
 systemctl_safe() { /usr/bin/timeout --signal=TERM --kill-after=5s 45s /usr/bin/systemctl "$@"; }
 enabled_state() {
   local state= status=0
@@ -420,9 +420,9 @@ cat > "$transaction/new.2" <<POLICY
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
 <!-- $integration_marker -->
-  <action id="io.llamadeck.service.boot-$target_uid">
-    <description>Change Llama Deck provider startup</description>
-    <message>Change startup for your Llama Deck provider</message>
+  <action id="io.hstudio.service.boot-$target_uid">
+    <description>Change H Studio provider startup</description>
+    <message>Change startup for your H Studio provider</message>
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
     <annotate key="org.freedesktop.policykit.exec.path">$boot_path</annotate>
   </action>
@@ -437,7 +437,7 @@ polkit.addRule(function(action, subject) {
         (action.lookup("verb") === "start" || action.lookup("verb") === "stop")) {
         return polkit.Result.YES;
     }
-    if (action.id === "io.llamadeck.service.boot-$target_uid" &&
+    if (action.id === "io.hstudio.service.boot-$target_uid" &&
         action.lookup("program") === "$boot_path") {
         return polkit.Result.YES;
     }
@@ -452,7 +452,7 @@ permissions=(0644 0755 0644 0644)
 for index in "${!paths[@]}"; do
   path=${paths[$index]}
   if [[ ${before_exists[$index]} == true && $(stat -c %a -- "$path") == "${permissions[$index]#0}" ]] && cmp -s -- "$transaction/new.$index" "$path"; then continue; fi
-  temporary="$path.llama-deck-stage-$$"
+  temporary="$path.h-studio-stage-$$"
   [[ ! -e $temporary && ! -L $temporary ]] || { echo 'A service installation staging file already exists.' >&2; exit 2; }
   staged+=("$temporary")
   install -o root -g root -m "${permissions[$index]}" -- "$transaction/new.$index" "$temporary"

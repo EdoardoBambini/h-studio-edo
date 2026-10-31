@@ -70,10 +70,10 @@ jobs:
       - run: npm ci
       - name: Verify signing configuration before starting native jobs
         env:
-          LLAMA_DECK_UPDATER_PUBLIC_KEY: ${{ vars.LLAMA_DECK_UPDATER_PUBLIC_KEY }}
-          LLAMA_DECK_UPDATE_REPOSITORY: ${{ vars.LLAMA_DECK_UPDATE_REPOSITORY || github.repository }}
-          LLAMA_DECK_UPDATE_MANIFEST_URL: ${{ vars.LLAMA_DECK_UPDATE_MANIFEST_URL }}
-          LLAMA_DECK_UPDATE_ASSET_BASE_URL: ${{ vars.LLAMA_DECK_UPDATE_ASSET_BASE_URL }}
+          H_STUDIO_UPDATER_PUBLIC_KEY: ${{ vars.H_STUDIO_UPDATER_PUBLIC_KEY }}
+          H_STUDIO_UPDATE_REPOSITORY: ${{ vars.H_STUDIO_UPDATE_REPOSITORY || github.repository }}
+          H_STUDIO_UPDATE_MANIFEST_URL: ${{ vars.H_STUDIO_UPDATE_MANIFEST_URL }}
+          H_STUDIO_UPDATE_ASSET_BASE_URL: ${{ vars.H_STUDIO_UPDATE_ASSET_BASE_URL }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
@@ -129,12 +129,12 @@ jobs:
           if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
             test "$(jq -r .isDraft release-state.json)" = true || { echo 'Refusing to overwrite a published release'; exit 1; }
           else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Llama Deck $RELEASE_TAG" --notes 'Includes the pinned llama.cpp runtime. Model weights are downloaded separately. Windows builds are unsigned; macOS builds use ad-hoc signing, without Developer ID or notarization. Verify the supplied SHA-256 manifests; see docs/RELEASES.md for platform requirements and validation limits.'
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "H Studio $RELEASE_TAG" --notes 'Includes the pinned llama.cpp runtime. Model weights are downloaded separately. Windows builds are unsigned; macOS builds use ad-hoc signing, without Developer ID or notarization. Verify the supplied SHA-256 manifests; see docs/RELEASES.md for platform requirements and validation limits.'
           fi
           gh release upload "$RELEASE_TAG" release-assets/* --clobber
       - name: Assemble signed native update manifest
         env:
-          LLAMA_DECK_UPDATE_ASSET_BASE_URL: ${{ vars.LLAMA_DECK_UPDATE_ASSET_BASE_URL }}
+          H_STUDIO_UPDATE_ASSET_BASE_URL: ${{ vars.H_STUDIO_UPDATE_ASSET_BASE_URL }}
         shell: bash
         run: |
           release_api="$(gh release view "$RELEASE_TAG" --json apiUrl --jq .apiUrl)"

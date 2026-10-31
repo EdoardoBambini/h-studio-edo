@@ -174,10 +174,10 @@ jobs:
       - name: Prepare desktop configuration using the checked frontend
         env:
           RELEASE_BUILD: ${{ inputs.release }}
-          LLAMA_DECK_UPDATER_PUBLIC_KEY: ${{ vars.LLAMA_DECK_UPDATER_PUBLIC_KEY }}
-          LLAMA_DECK_UPDATE_REPOSITORY: ${{ vars.LLAMA_DECK_UPDATE_REPOSITORY || github.repository }}
-          LLAMA_DECK_UPDATE_MANIFEST_URL: ${{ vars.LLAMA_DECK_UPDATE_MANIFEST_URL }}
-          LLAMA_DECK_UPDATE_ASSET_BASE_URL: ${{ vars.LLAMA_DECK_UPDATE_ASSET_BASE_URL }}
+          H_STUDIO_UPDATER_PUBLIC_KEY: ${{ vars.H_STUDIO_UPDATER_PUBLIC_KEY }}
+          H_STUDIO_UPDATE_REPOSITORY: ${{ vars.H_STUDIO_UPDATE_REPOSITORY || github.repository }}
+          H_STUDIO_UPDATE_MANIFEST_URL: ${{ vars.H_STUDIO_UPDATE_MANIFEST_URL }}
+          H_STUDIO_UPDATE_ASSET_BASE_URL: ${{ vars.H_STUDIO_UPDATE_ASSET_BASE_URL }}
         run: node scripts/prepare-ci-build.mjs
       - name: Build native installers
         if: inputs.release
@@ -191,7 +191,7 @@ jobs:
       - name: Verify native Windows service lifecycle
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/tests/test-windows-service.ps1 -Executable ./src-tauri/target/release/llama-deck.exe -Resources ./src-tauri/resources
+        run: ./scripts/tests/test-windows-service.ps1 -Executable ./src-tauri/target/release/h-studio.exe -Resources ./src-tauri/resources
       - name: Verify native macOS launchd lifecycle
         if: runner.os == 'macOS'
         run: node scripts/tests/test-macos-launchd.mjs --release
@@ -217,6 +217,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: source-check-linux-x64
-          path: src-tauri/target/release/llama-deck
+          path: src-tauri/target/release/h-studio
           if-no-files-found: error
           retention-days: 3

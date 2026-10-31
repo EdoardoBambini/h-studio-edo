@@ -668,7 +668,7 @@ async fn inspect_header(client: &Client, url: url::Url, total: u64) -> Result<Va
     // Windows, which does not permit unlinking a file that is still open.
     let mut cleanup = HeaderScratch(None);
     let path =
-        std::env::temp_dir().join(format!("llama-deck-header-{}.part", uuid::Uuid::new_v4()));
+        std::env::temp_dir().join(format!("h-studio-header-{}.part", uuid::Uuid::new_v4()));
     let mut options = tokio::fs::OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -1466,8 +1466,8 @@ const SPACE_MARGIN: u64 = 2 * 1024 * 1024 * 1024;
 
 fn ensure_hard_link_support(directory: &Path) -> Result<(), String> {
     let id = uuid::Uuid::new_v4();
-    let source = directory.join(format!(".llama-deck-link-probe-{id}.tmp"));
-    let target = directory.join(format!(".llama-deck-link-probe-{id}.link"));
+    let source = directory.join(format!(".h-studio-link-probe-{id}.tmp"));
+    let target = directory.join(format!(".h-studio-link-probe-{id}.link"));
     let file = std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -1554,7 +1554,7 @@ mod tests {
 
     #[test]
     fn interrupted_queue_restores_same_ids_and_actual_partials_without_starting_workers() {
-        let root = std::env::temp_dir().join(format!("llama-deck-queue-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("h-studio-queue-{}", uuid::Uuid::new_v4()));
         let state = Downloads::load(&root.join("data")).unwrap();
         let job = queue_fixture(&root, "downloading");
         let partial = partial_path(Path::new(&job.destination), &job.sha256);
@@ -1590,7 +1590,7 @@ mod tests {
     #[test]
     fn completed_history_requires_the_same_verified_file_and_missing_files_are_resumable() {
         let root =
-            std::env::temp_dir().join(format!("llama-deck-complete-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-complete-{}", uuid::Uuid::new_v4()));
         let state = Downloads::load(&root.join("data")).unwrap();
         let job = queue_fixture(&root, "verifying");
         let destination = Path::new(&job.destination);
@@ -1623,7 +1623,7 @@ mod tests {
     fn crash_after_finalizing_can_verify_the_same_file_offline_without_overwriting_changes() {
         tauri::async_runtime::block_on(async {
             let root = std::env::temp_dir().join(format!(
-                "llama-deck-finalize-crash-{}",
+                "h-studio-finalize-crash-{}",
                 uuid::Uuid::new_v4()
             ));
             let state = Downloads::load(&root.join("data")).unwrap();
@@ -1692,7 +1692,7 @@ mod tests {
             vec![b'x'; MAX_JOURNAL_BYTES as usize + 1],
         ] {
             let root = std::env::temp_dir()
-                .join(format!("llama-deck-corrupt-queue-{}", uuid::Uuid::new_v4()));
+                .join(format!("h-studio-corrupt-queue-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join("downloads.json"), &bytes).unwrap();
             std::fs::write(root.join("weights.gguf.part"), b"keep partial").unwrap();
@@ -1731,7 +1731,7 @@ mod tests {
     #[test]
     fn journal_restore_never_reads_a_symlink_or_blocks_on_a_fifo() {
         let root =
-            std::env::temp_dir().join(format!("llama-deck-special-queue-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-special-queue-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let target = root.join("keep.txt");
         std::fs::write(&target, b"keep this file").unwrap();
@@ -1756,7 +1756,7 @@ mod tests {
     fn pending_restore_blocks_downloads_and_closing_never_erases_saved_history() {
         tauri::async_runtime::block_on(async {
             let root = std::env::temp_dir()
-                .join(format!("llama-deck-pending-queue-{}", uuid::Uuid::new_v4()));
+                .join(format!("h-studio-pending-queue-{}", uuid::Uuid::new_v4()));
             let loaded = Downloads::load(&root).unwrap();
             let job = queue_fixture(&root, "paused");
             loaded
@@ -1801,7 +1801,7 @@ mod tests {
     fn pause_acknowledges_worker_checkpoint_and_quit_blocks_new_downloads() {
         tauri::async_runtime::block_on(async {
             let root =
-                std::env::temp_dir().join(format!("llama-deck-pause-{}", uuid::Uuid::new_v4()));
+                std::env::temp_dir().join(format!("h-studio-pause-{}", uuid::Uuid::new_v4()));
             let state = Arc::new(Downloads::load(&root.join("data")).unwrap());
             let job = queue_fixture(&root, "downloading");
             state
@@ -2131,7 +2131,7 @@ mod tests {
     #[test]
     fn hard_link_probe_cleans_up_without_changing_existing_models() {
         let root = std::env::temp_dir().join(format!(
-            "llama-deck-link-probe-test-{}",
+            "h-studio-link-probe-test-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&root).unwrap();
@@ -2147,7 +2147,7 @@ mod tests {
 
     #[test]
     fn sidecar_unlocks_while_a_duplicated_descriptor_is_still_open() {
-        let path = std::env::temp_dir().join(format!("llama-deck-lock-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("h-studio-lock-{}", uuid::Uuid::new_v4()));
         let owner = PartialFileLock::acquire(&path).unwrap();
         let duplicate = owner.0.try_clone().unwrap();
         assert!(PartialFileLock::acquire(&path).is_err());
@@ -2163,7 +2163,7 @@ mod tests {
     fn invalid_partials_are_preserved_without_poisoning_gui_retry() {
         tauri::async_runtime::block_on(async {
             let root = std::env::temp_dir()
-                .join(format!("llama-deck-quarantine-{}", uuid::Uuid::new_v4()));
+                .join(format!("h-studio-quarantine-{}", uuid::Uuid::new_v4()));
             tokio::fs::create_dir_all(&root).await.unwrap();
             let destination = root.join("model.gguf");
             let expected = "0".repeat(64);
@@ -2254,7 +2254,7 @@ mod tests {
     fn verified_network_download_resumes_and_never_overwrites() {
         tauri::async_runtime::block_on(async {
             let root =
-                std::env::temp_dir().join(format!("llama-deck-download-{}", uuid::Uuid::new_v4()));
+                std::env::temp_dir().join(format!("h-studio-download-{}", uuid::Uuid::new_v4()));
             let repo = "ggml-org/models";
             let file = "tinyllamas/stories260K.gguf";
             let revision = "499bc8821c6b12b4e53c5bffcb21ec206f212d81";

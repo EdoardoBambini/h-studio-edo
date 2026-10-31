@@ -154,7 +154,7 @@ fn secret(data: &Path, replace: bool) -> Result<String, String> {
     if path.exists() && !replace {
         let value = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         if value.len() != 67
-            || !value.starts_with("ld_")
+            || !(value.starts_with("hs_") || value.starts_with("ld_"))
             || !value[3..].bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err("Stored network API key is invalid; rotate it in Connect".into());
@@ -164,7 +164,7 @@ fn secret(data: &Path, replace: bool) -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     let value = format!(
-        "ld_{}",
+        "hs_{}",
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
     );
     secure_write(&path, value.as_bytes())?;
@@ -274,7 +274,7 @@ fn certificates_with_addresses(
             CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
         parameters
             .distinguished_name
-            .push(DnType::CommonName, "Llama Deck local certificate authority");
+            .push(DnType::CommonName, "H Studio local certificate authority");
         parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         parameters.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         parameters.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
@@ -308,7 +308,7 @@ fn certificates_with_addresses(
         let mut parameters = CertificateParams::new(names.clone()).map_err(|e| e.to_string())?;
         parameters
             .distinguished_name
-            .push(DnType::CommonName, "Llama Deck inference API");
+            .push(DnType::CommonName, "H Studio inference API");
         parameters.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         parameters.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
@@ -1264,7 +1264,7 @@ mod tests {
                 "remote::tests::owned_probe_child_keeps_lifetime_for_tls_check",
                 "--nocapture",
             ])
-            .env("LLAMA_DECK_REMOTE_PROBE_CHILD", "owned-tls-probe")
+            .env("H_STUDIO_REMOTE_PROBE_CHILD", "owned-tls-probe")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -1362,7 +1362,7 @@ mod tests {
                 "remote::tests::owned_probe_child_keeps_lifetime_for_tls_check",
                 "--nocapture",
             ])
-            .env("LLAMA_DECK_REMOTE_PROBE_CHILD", "owned-tls-probe")
+            .env("H_STUDIO_REMOTE_PROBE_CHILD", "owned-tls-probe")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -1664,7 +1664,7 @@ mod tests {
     #[test]
     fn local_ca_survives_host_changes_and_keys_are_not_in_status() {
         let directory =
-            std::env::temp_dir().join(format!("llama-deck-remote-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-remote-{}", uuid::Uuid::new_v4()));
         let mut configuration = RemoteAccessSettings {
             advertised_host: "localhost".into(),
             ..Default::default()
@@ -1701,7 +1701,7 @@ mod tests {
     // return immediately; a spawned fixture blocks on its private stdin pipe.
     #[test]
     fn owned_probe_child_keeps_lifetime_for_tls_check() {
-        if std::env::var_os("LLAMA_DECK_REMOTE_PROBE_CHILD").as_deref()
+        if std::env::var_os("H_STUDIO_REMOTE_PROBE_CHILD").as_deref()
             != Some(std::ffi::OsStr::new("owned-tls-probe"))
         {
             return;
@@ -1794,7 +1794,7 @@ mod tests {
                         "remote::tests::owned_probe_child_keeps_lifetime_for_tls_check",
                         "--nocapture",
                     ])
-                    .env("LLAMA_DECK_REMOTE_PROBE_CHILD", "owned-tls-probe")
+                    .env("H_STUDIO_REMOTE_PROBE_CHILD", "owned-tls-probe")
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null());
@@ -1926,7 +1926,7 @@ mod tests {
         let _isolation = TEST_GATEWAY_LOCK.lock().await;
         let _ = rustls::crypto::ring::default_provider().install_default();
         let directory =
-            std::env::temp_dir().join(format!("llama-deck-tls-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-tls-{}", uuid::Uuid::new_v4()));
         let configuration = RemoteAccessSettings {
             advertised_host: "localhost".into(),
             ..Default::default()

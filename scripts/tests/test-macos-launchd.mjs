@@ -1,4 +1,4 @@
-// Native, opt-in launchd smoke test. Run after `cargo build --bin llama-deck`:
+// Native, opt-in launchd smoke test. Run after `cargo build --bin h-studio`:
 // node scripts/tests/test-macos-launchd.mjs
 // Uses a temporary per-user job, isolated settings and no downloaded models.
 // It never requests administrator authorization or installs a system daemon.
@@ -15,11 +15,11 @@ if (process.platform !== 'darwin') {
 }
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const temporary = await mkdtemp('/tmp/ld-launchd-');
-const executable = path.join(temporary, 'llama-deck');
+const executable = path.join(temporary, 'h-studio');
 const data = path.join(temporary, 'data');
 const activation = path.join(temporary, 'a.sock');
 const socket = path.join(data, 'service/control.sock');
-const label = `io.llamadeck.qa.${process.pid}`;
+const label = `io.hstudio.qa.${process.pid}`;
 const domain = [`gui/${process.getuid()}`, `user/${process.getuid()}`].find(value => spawnSync('/bin/launchctl', ['print', value], { stdio: 'ignore' }).status === 0);
 assert.ok(domain, 'The current macOS account must have an active launchd user domain');
 const job = `${domain}/${label}`;
@@ -88,7 +88,7 @@ async function stop() {
 try {
   // Desktop/Documents source checkouts are protected by macOS TCC. A temporary
   // executable avoids asking a background test job for personal-folder access.
-  await copyFile(path.join(repository, `src-tauri/target/${process.argv.includes('--release') ? 'release' : 'debug'}/llama-deck`), executable);
+  await copyFile(path.join(repository, `src-tauri/target/${process.argv.includes('--release') ? 'release' : 'debug'}/h-studio`), executable);
   await chmod(executable, 0o700);
   await mkdir(path.join(temporary, 'resources'));
   await mkdir(path.join(data, 'service'), { recursive: true, mode: 0o700 });

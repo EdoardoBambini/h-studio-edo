@@ -337,7 +337,7 @@ async fn send_request(
         .load(std::sync::atomic::Ordering::Acquire)
         != 0
     {
-        return Err("Llama Deck is preparing to quit".into());
+        return Err("H Studio is preparing to quit".into());
     }
     let session = manager.get(&id)?;
     if let Some(external_id) = session.external_model_id.as_deref() {
@@ -505,7 +505,7 @@ pub async fn export_remote_ca(
             .dialog()
             .file()
             .set_title("Save public trust certificate")
-            .set_file_name("llama-deck-ca.crt")
+            .set_file_name("h-studio-ca.crt")
             .add_filter("Certificate", &["crt", "pem"])
             .blocking_save_file()
             .and_then(|path| path.into_path().ok())

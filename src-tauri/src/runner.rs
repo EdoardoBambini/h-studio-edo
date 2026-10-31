@@ -425,7 +425,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     #[test]
     fn managed_process_stops_without_adopting_an_occupied_port() {
-        let root = std::env::temp_dir().join(format!("llama-deck-runner-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("h-studio-runner-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let binary = root.join("fake llama server");
         fs::write(&binary, "#!/bin/sh\nexec sleep 60\n").unwrap();

@@ -2,6 +2,7 @@ mod agent;
 mod agent_commands;
 mod agent_providers;
 mod api_keys;
+mod branding;
 mod chat_remote;
 mod connection_setup;
 mod downloads;
@@ -70,7 +71,7 @@ impl CoreState {
         }
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            .user_agent(concat!("Llama-Deck/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("H-Studio/", env!("CARGO_PKG_VERSION")))
             .https_only(false)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() >= 10 {
@@ -155,7 +156,7 @@ impl CoreState {
             .lock()
             .map_err(|_| "Provider state unavailable")?;
         if !runner.running() {
-            return Err("Start the Llama Deck provider first".into());
+            return Err("Start the H Studio provider first".into());
         }
         runner
             .endpoint
@@ -778,9 +779,9 @@ fn request_app_quit(app: tauri::AppHandle) {
     let active = state.downloads.active_count().unwrap_or(0);
     if active > 0 {
         let message = if active == 1 {
-            "A download is still in progress. Pause it and quit? You can resume it from Discover after reopening Llama Deck.".into()
+            "A download is still in progress. Pause it and quit? You can resume it from Discover after reopening H Studio.".into()
         } else {
-            format!("{active} downloads are still in progress. Pause them and quit? You can resume them from Discover after reopening Llama Deck.")
+            format!("{active} downloads are still in progress. Pause them and quit? You can resume them from Discover after reopening H Studio.")
         };
         let callback_app = app.clone();
         app.dialog()
@@ -833,9 +834,9 @@ fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
                 }
                 app.dialog()
                     .message(format!(
-                        "Background work could not be stopped or saved. Llama Deck will stay open.\n\n{error}"
+                        "Background work could not be stopped or saved. H Studio will stay open.\n\n{error}"
                     ))
-                    .title("Could not quit Llama Deck")
+                    .title("Could not quit H Studio")
                     .kind(tauri_plugin_dialog::MessageDialogKind::Error)
                     .show(|_| {});
             }
@@ -1117,7 +1118,7 @@ async fn execute_runner_action(state: &CoreState, start: bool) -> Result<(), Str
             .load(std::sync::atomic::Ordering::Acquire)
             != 0
     {
-        return Err("Llama Deck is stopping the provider before quitting".into());
+        return Err("H Studio is stopping the provider before quitting".into());
     }
     if start {
         service::start(state.clone()).await
@@ -1472,7 +1473,7 @@ async fn start_download(
         .load(std::sync::atomic::Ordering::Acquire)
         != 0
     {
-        return Err("Llama Deck is preparing to quit".into());
+        return Err("H Studio is preparing to quit".into());
     }
     let directory = state.settings_snapshot()?.download_directory;
     if directory.is_empty() {
@@ -1505,7 +1506,7 @@ async fn resume_download(state: State<'_, CoreState>, id: String) -> Result<Down
         .load(std::sync::atomic::Ordering::Acquire)
         != 0
     {
-        return Err("Llama Deck is preparing to quit".into());
+        return Err("H Studio is preparing to quit".into());
     }
     let models = state
         .library
@@ -1543,8 +1544,12 @@ pub fn run() {
                 let _ = window.set_shadow(true);
             }
             let data = app.path().app_data_dir()?;
+            let imported = branding::import_previous_data(&data).map_err(std::io::Error::other)?;
             let resources = app.path().resource_dir()?;
             let mut state = CoreState::new(data, resources).map_err(std::io::Error::other)?;
+            if imported == Some(true) {
+                state.log("warning", "Imported the previous app data. Disable its old provider boot service before setting up Provider before login in H Studio.".into());
+            }
             // The visible desktop owns the queue. Headless CoreState instances
             // keep a nonpersistent Downloads value and never overwrite its journal.
             state.downloads = Arc::new(Downloads::pending(&state.data_dir));
@@ -1787,7 +1792,7 @@ pub fn run() {
         ]);
     let app = builder
         .build(tauri::generate_context!())
-        .expect("Could not start Llama Deck");
+        .expect("Could not start H Studio");
     app.run(|app, event| match event {
         tauri::RunEvent::ExitRequested { api, .. } => {
             if app
@@ -1977,7 +1982,7 @@ mod core_tests {
     #[test]
     fn deleting_a_model_removes_primary_and_draft_profiles_and_rolls_back_on_save_failure() {
         let root =
-            std::env::temp_dir().join(format!("llama-deck-delete-core-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-delete-core-{}", uuid::Uuid::new_v4()));
         let data = root.join("data");
         let models = root.join("models");
         std::fs::create_dir_all(&data).unwrap();
@@ -2097,7 +2102,7 @@ mod core_tests {
     #[test]
     fn before_login_startup_immediately_forces_dependencies_and_off_restores_editability() {
         let root = std::env::temp_dir().join(format!(
-            "llama-deck-startup-policy-{}",
+            "h-studio-startup-policy-{}",
             uuid::Uuid::new_v4()
         ));
         let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
@@ -2145,7 +2150,7 @@ mod core_tests {
         use std::sync::atomic::Ordering;
         tauri::async_runtime::block_on(async {
             let root = std::env::temp_dir().join(format!(
-                "llama-deck-deferred-start-{}",
+                "h-studio-deferred-start-{}",
                 uuid::Uuid::new_v4()
             ));
             let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
@@ -2171,7 +2176,7 @@ mod core_tests {
     fn deferred_startup_is_consumed_once_and_never_claimed_while_quitting() {
         use std::sync::atomic::Ordering;
         let root =
-            std::env::temp_dir().join(format!("llama-deck-launch-claim-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-launch-claim-{}", uuid::Uuid::new_v4()));
         let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
         state
             .gui_launch_start_pending
@@ -2192,7 +2197,7 @@ mod core_tests {
     fn runner_telemetry_preserves_desktop_downloads_and_files_after_stop() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let root =
-            std::env::temp_dir().join(format!("llama-deck-file-owner-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-file-owner-{}", uuid::Uuid::new_v4()));
         let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
         let cancellation = Arc::new(AtomicBool::new(false));
         let job = DownloadJob {
@@ -2244,7 +2249,7 @@ mod core_tests {
     #[test]
     fn settings_transactions_preserve_unavailable_profiles_without_scanning_or_creating_mounts() {
         let root =
-            std::env::temp_dir().join(format!("llama-deck-persist-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-persist-{}", uuid::Uuid::new_v4()));
         let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
         let unavailable = root.join("not-mounted");
         let model = unavailable.join("model.gguf");
@@ -2287,7 +2292,7 @@ mod core_tests {
     fn slow_runner_shutdown_keeps_snapshot_and_settings_reads_responsive() {
         use std::os::unix::fs::PermissionsExt;
         let root =
-            std::env::temp_dir().join(format!("llama-deck-responsive-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-responsive-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let binary = root.join("runner");
         std::fs::write(

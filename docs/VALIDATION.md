@@ -683,7 +683,7 @@ Model deletion regressions cover stale fingerprints, rollback on settings-save f
 - The Linux tray diagnostic reproduced the intermittent
   `gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed`
   message independently of the app.
-- Two minimal C probes reproduced the warning without Llama Deck, WebKit or an
+- Two minimal C probes reproduced the warning without H Studio, WebKit or an
   inference process. A plain `GtkStatusIcon` reproduces it. An AppIndicator probe
   runs normally with the desktop's StatusNotifierWatcher available; the same
   probe on a private `dbus-run-session` bus without that watcher reproduces it.

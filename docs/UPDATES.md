@@ -20,7 +20,7 @@ Primary references: [Tauri updater documentation](https://v2.tauri.app/plugin/up
 
 ## Private repository access
 
-The default channel is the repository configured in `plugins.appUpdates.repository`, currently `hammon5tl/llama-deck`. Anonymous requests work for a public repository. A private repository requires the user's own read credential; no maintainer token is shipped inside the application.
+The default channel is the repository configured in `plugins.appUpdates.repository`, currently `hammon5tl/h-studio`. Anonymous requests work for a public repository. A private repository requires the user's own read credential; no maintainer token is shipped inside the application.
 
 In the installed app, open **Settings → App updates → Add token**. In GitHub, create a fine-grained personal access token for the selected repository with **Contents: Read-only**, then save it in the app. The GitHub account must already have access to that repository. Use **Remove credential** to delete it.
 
@@ -32,7 +32,7 @@ For distribution to people who should not need a GitHub account/token, use a pub
 
 ## Maintainer setup
 
-Store the signing key outside the repository in a private directory. On Unix, restrict the private key to its owner with mode `0600`. Use the `TAURI_SIGNING_PRIVATE_KEY` repository secret for the private key and the `LLAMA_DECK_UPDATER_PUBLIC_KEY` variable for the public key.
+Store the signing key outside the repository in a private directory. On Unix, restrict the private key to its owner with mode `0600`. Use the `TAURI_SIGNING_PRIVATE_KEY` repository secret for the private key and the `H_STUDIO_UPDATER_PUBLIC_KEY` variable for the public key.
 
 **Back up the private signing key in a secure location.** Existing installations trust this public key; losing its private counterpart prevents signing updates that they will accept. Never commit the private key, paste it into logs or put it in frontend build variables.
 
@@ -42,14 +42,14 @@ For another distribution, generate a dedicated key with Tauri's signer and confi
 | --- | --- | --- |
 | Secret | `TAURI_SIGNING_PRIVATE_KEY` | Complete protected private signing key |
 | Secret, optional | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password if the signing key is encrypted |
-| Variable | `LLAMA_DECK_UPDATER_PUBLIC_KEY` | Complete base64 public key from `.pub` |
-| Variable, optional | `LLAMA_DECK_UPDATE_REPOSITORY` | `owner/repository`; defaults to the build repository |
+| Variable | `H_STUDIO_UPDATER_PUBLIC_KEY` | Complete base64 public key from `.pub` |
+| Variable, optional | `H_STUDIO_UPDATE_REPOSITORY` | `owner/repository`; defaults to the build repository |
 
 The public key in `src-tauri/tauri.conf.json` must match the release key. Changing it changes which future releases that build trusts.
 
 `scripts/prepare-updater.mjs` creates `.runtime-build/updater-config.json`, containing only public configuration. The release workflow builds with that overlay, signs all update package variants with `--app-version`, collects signatures/checksums and creates `latest.json` from the real uploaded asset URLs. It fails if a platform or signature is missing. The workflow continues to create **draft** releases; review and publication remain separate steps.
 
-For an optional public static feed, set both `LLAMA_DECK_UPDATE_MANIFEST_URL` and `LLAMA_DECK_UPDATE_ASSET_BASE_URL`. The former is the complete HTTPS URL serving `latest.json`; the latter is the public directory containing the signed assets, named exactly as in the draft. The build uses this feed instead of GitHub authentication. Copy the reviewed signed packages and generated manifest to that host when publishing, with artifacts available before replacing the manifest. This workflow does not create public hosting or publish private assets automatically.
+For an optional public static feed, set both `H_STUDIO_UPDATE_MANIFEST_URL` and `H_STUDIO_UPDATE_ASSET_BASE_URL`. The former is the complete HTTPS URL serving `latest.json`; the latter is the public directory containing the signed assets, named exactly as in the draft. The build uses this feed instead of GitHub authentication. Copy the reviewed signed packages and generated manifest to that host when publishing, with artifacts available before replacing the manifest. This workflow does not create public hosting or publish private assets automatically.
 
 The checked-in public configuration allows locally packaged builds to check the same channel. Ordinary `tauri build` does not require a private key because updater artifact creation is enabled only by the release overlay; preparing a **signed update release** does require the key.
 

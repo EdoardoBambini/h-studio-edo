@@ -42,6 +42,9 @@ pub struct IssuedKey {
 fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
+fn valid_secret(value: &str) -> bool {
+    value.len() == 67 && (value.starts_with("hs_") || value.starts_with("ld_"))
+}
 fn load(data: &Path) -> Result<Vec<ApiKey>, String> {
     let directory = data.join("remote-access");
     crate::agent_providers::private_directory(&directory)?;
@@ -71,7 +74,7 @@ fn load(data: &Path) -> Result<Vec<ApiKey>, String> {
     let legacy = directory.join("api-key");
     if legacy.exists() {
         let value = std::fs::read_to_string(&legacy).map_err(|e| e.to_string())?;
-        if value.len() != 67 || !value.starts_with("ld_") {
+        if !valid_secret(&value) {
             return Err("Invalid legacy API key".into());
         }
         let hash = digest(&value);
@@ -132,7 +135,7 @@ pub fn issue(
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     let secret = format!(
-        "ld_{}",
+        "hs_{}",
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
     );
     let key = if let Some(id) = id {
@@ -173,7 +176,7 @@ pub fn revoke(data: &Path, scope: ApiKeyScope, id: &str) -> Result<(), String> {
     save(data, &keys)
 }
 pub fn accepts(data: &Path, value: &str, scope: ApiKeyScope) -> Result<bool, String> {
-    if value.len() != 67 || !value.starts_with("ld_") {
+    if !valid_secret(value) {
         return Ok(false);
     }
     let candidate = digest(value);

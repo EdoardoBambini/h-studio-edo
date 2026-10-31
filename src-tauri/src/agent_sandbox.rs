@@ -427,7 +427,7 @@ mod tests {
             // Use a real host path outside the selected project for read tests.
             #[cfg(target_os = "linux")]
             let directory = PathBuf::from("/var/tmp");
-            let path = directory.join(format!("deck-sandbox-{}", uuid::Uuid::new_v4()));
+            let path = directory.join(format!("h-studio-sandbox-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&path).unwrap();
             Self(path.canonicalize().unwrap())
         }

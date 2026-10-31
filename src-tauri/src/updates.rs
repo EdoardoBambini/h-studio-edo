@@ -219,7 +219,7 @@ fn github_asset_url(url: &url::Url, repo: &str) -> bool {
         && url.path().to_ascii_lowercase().strip_prefix(&prefix).is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
 }
 async fn github_manifest(repo: &str, token: Option<&str>) -> Result<Option<url::Url>, String> {
-    let client = reqwest::Client::builder().https_only(true).timeout(Duration::from_secs(20)).user_agent(concat!("Llama-Deck/", env!("CARGO_PKG_VERSION"))).build().map_err(|_| "Cannot create update client")?;
+    let client = reqwest::Client::builder().https_only(true).timeout(Duration::from_secs(20)).user_agent(concat!("H-Studio/", env!("CARGO_PKG_VERSION"))).build().map_err(|_| "Cannot create update client")?;
     let mut request = client.get(format!("https://api.github.com/repos/{repo}/releases/latest"))
         .header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28");
     if let Some(token) = token { request = request.bearer_auth(token); }
@@ -280,7 +280,7 @@ pub async fn install_app_update(app: tauri::AppHandle, updates: State<'_, Update
     let state = core.inner().clone();
     let _settings_operation = state.gui_save_gate.lock().await;
     state.gui_exit_state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-        .map_err(|_| "Llama Deck is already preparing to close")?;
+        .map_err(|_| "H Studio is already preparing to close")?;
     state.gui_launch_start_pending.store(false, Ordering::Release);
     updates.change(|status| { status.phase = "installing".into(); status.error = None; });
     // The confirmation in the app explains the interruption before this command is invoked.
@@ -366,11 +366,11 @@ mod tests {
         assert!(github_asset_url(&url::Url::parse("https://api.github.com/repos/owner/repo/releases/assets/1").unwrap(), "owner/repo"));
         assert!(!valid_repository("../repo"));
         assert!(!valid_repository("owner/repo/extra"));
-        assert!(valid_repository("hammon5tl/llama-deck"));
+        assert!(valid_repository("hammon5tl/h-studio"));
     }
     #[test]
     fn saved_update_credentials_are_private_and_removable() {
-        let root = std::env::temp_dir().join(format!("deck-update-test-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("h-studio-update-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         save_credential(&root, Some("test-credential")).unwrap();
         assert_eq!(credential(&root).unwrap().as_deref(), Some("test-credential"));
@@ -386,7 +386,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn credential_store_refuses_symbolic_links() {
-        let root = std::env::temp_dir().join(format!("deck-update-link-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("h-studio-update-link-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("updates")).unwrap();
         std::os::unix::fs::symlink(root.join("outside"), root.join("updates/github.json")).unwrap();
         assert!(save_credential(&root, Some("credential")).is_err());
@@ -402,7 +402,7 @@ mod tests {
     #[ignore = "Requires a temporary artifact signed by the protected release key"]
     fn configured_release_key_verifies_signed_artifact_and_version() {
         use base64::Engine;
-        let root = std::path::PathBuf::from(std::env::var("LLAMA_DECK_UPDATE_SMOKE_DIRECTORY").expect("Temporary signature smoke directory"));
+        let root = std::path::PathBuf::from(std::env::var("H_STUDIO_UPDATE_SMOKE_DIRECTORY").expect("Temporary signature smoke directory"));
         let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let public = base64::engine::general_purpose::STANDARD.decode(config["plugins"]["updater"]["pubkey"].as_str().unwrap()).unwrap();
         let signature = base64::engine::general_purpose::STANDARD.decode(std::fs::read_to_string(root.join("payload.sig")).unwrap().trim()).unwrap();

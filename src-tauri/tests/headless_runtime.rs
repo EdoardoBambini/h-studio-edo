@@ -1,6 +1,6 @@
 //! Opt-in real binary test. Never changes systemd, startup entries or user data.
 #![cfg(unix)]
-use llama_deck_lib::{
+use h_studio_lib::{
     service,
     settings::{self, ModelProfile, Settings},
     CoreState,
@@ -35,7 +35,7 @@ impl Drop for Process {
 fn spawn_headless(data: &Path, resources: &Path, log_name: &str) -> Process {
     let log = fs::File::create(data.join(log_name)).unwrap();
     Process(
-        Command::new(env!("CARGO_BIN_EXE_llama-deck"))
+        Command::new(env!("CARGO_BIN_EXE_h-studio"))
             .arg("--headless")
             .arg("--data-dir")
             .arg(data)
@@ -112,14 +112,14 @@ async fn infer(client: &reqwest::Client, base: &str, alias: &str) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "Requires LLAMA_DECK_TEST_MODEL and the bundled native runtime"]
+#[ignore = "Requires H_STUDIO_TEST_MODEL and the bundled native runtime"]
 async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_display() {
     let model = PathBuf::from(
-        std::env::var_os("LLAMA_DECK_TEST_MODEL").expect("LLAMA_DECK_TEST_MODEL is required"),
+        std::env::var_os("H_STUDIO_TEST_MODEL").expect("H_STUDIO_TEST_MODEL is required"),
     )
     .canonicalize()
     .unwrap();
-    let resources = std::env::var_os("LLAMA_DECK_TEST_RESOURCES")
+    let resources = std::env::var_os("H_STUDIO_TEST_RESOURCES")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"))
         .canonicalize()

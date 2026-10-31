@@ -43,10 +43,10 @@ describe("multi-model harness exports", () => {
   it("SSH exports use the loopback tunnel without an API key requirement", () => {
     const x = connectionConfig(8082, [profile("coder")], 32768, "ssh", null, null, [], 18090);
     expect(x.api).toBe("http://127.0.0.1:18090/v1");
-    expect(JSON.parse(x.opencode).provider["llama-deck"].options.apiKey).toBe("local");
-    expect(JSON.parse(x.opencodeStoredKey).provider["llama-deck"].options.apiKey).toBe("local");
-    expect(JSON.parse(x.pi).providers["llama-deck"].apiKey).toBe("local");
-    expect(x.curlFor("coder")).not.toContain("LLAMA_DECK_API_KEY");
+    expect(JSON.parse(x.opencode).provider["h-studio"].options.apiKey).toBe("local");
+    expect(JSON.parse(x.opencodeStoredKey).provider["h-studio"].options.apiKey).toBe("local");
+    expect(JSON.parse(x.pi).providers["h-studio"].apiKey).toBe("local");
+    expect(x.curlFor("coder")).not.toContain("H_STUDIO_API_KEY");
   });
 
   it("exports all enabled aliases with separate allocated contexts and no forced default model", () => {
@@ -59,16 +59,16 @@ describe("multi-model harness exports", () => {
     const oc = JSON.parse(x.opencode);
     const pi = JSON.parse(x.pi);
     expect(oc.model).toBeUndefined();
-    expect(Object.keys(oc.provider["llama-deck"].models)).toEqual([
+    expect(Object.keys(oc.provider["h-studio"].models)).toEqual([
       "coder",
       "long-context",
     ]);
-    expect(oc.provider["llama-deck"].models.coder.limit.context).toBe(32768);
-    expect(oc.provider["llama-deck"].models["long-context"].limit.context).toBe(
+    expect(oc.provider["h-studio"].models.coder.limit.context).toBe(32768);
+    expect(oc.provider["h-studio"].models["long-context"].limit.context).toBe(
       65536
     );
     expect(
-      pi.providers["llama-deck"].models.map(
+      pi.providers["h-studio"].models.map(
         (m: { contextWindow: number }) => m.contextWindow
       )
     ).toEqual([32768, 65536]);
@@ -76,7 +76,7 @@ describe("multi-model harness exports", () => {
   it("inherits context per profile and keeps every output budget smaller than its context", () => {
     for (const context of [512, 1024, 2048, 4096, 8192, 32768]) {
       const x = connectionConfig(8082, [profile("small")], context);
-      const oc = JSON.parse(x.opencode).provider["llama-deck"].models.small
+      const oc = JSON.parse(x.opencode).provider["h-studio"].models.small
         .limit;
       expect(oc.context).toBe(context);
       expect(oc.output).toBeLessThan(context);
@@ -91,14 +91,14 @@ describe("multi-model harness exports", () => {
       "https://models.example:8443/v1"
     );
     expect(x.api).toBe("https://models.example:8443/v1");
-    expect(JSON.parse(x.opencode).provider["llama-deck"].options.apiKey).toBe(
-      "{env:LLAMA_DECK_API_KEY}"
+    expect(JSON.parse(x.opencode).provider["h-studio"].options.apiKey).toBe(
+      "{env:H_STUDIO_API_KEY}"
     );
-    expect(JSON.parse(x.pi).providers["llama-deck"].apiKey).toBe(
-      "$LLAMA_DECK_API_KEY"
+    expect(JSON.parse(x.pi).providers["h-studio"].apiKey).toBe(
+      "$H_STUDIO_API_KEY"
     );
     expect(x.curlFor("coder")).toContain(
-      "Authorization: Bearer $LLAMA_DECK_API_KEY"
+      "Authorization: Bearer $H_STUDIO_API_KEY"
     );
   });
   it("refuses plaintext internet URLs and supports explicit private LAN mode", () => {
@@ -140,7 +140,7 @@ describe("multi-model harness exports", () => {
       "direct",
       "https://models.test:8443"
     );
-    const stored = JSON.parse(x.opencodeStoredKey).provider["llama-deck"];
+    const stored = JSON.parse(x.opencodeStoredKey).provider["h-studio"];
     expect(stored.options).not.toHaveProperty("apiKey");
     expect(stored.options.baseURL).toBe("https://models.test:8443/v1");
     expect(Object.keys(stored.models)).toEqual(["coder"]);
@@ -168,11 +168,11 @@ describe("multi-model harness exports", () => {
     );
     const command = x.curlFor("coder", "powershell", true);
     expect(command).toContain(" | curl.exe '");
-    expect(command).toContain("$env:LLAMA_DECK_API_KEY");
-    expect(command).toContain("--cacert 'llama-deck-ca.crt'");
+    expect(command).toContain("$env:H_STUDIO_API_KEY");
+    expect(command).toContain("--cacert 'h-studio-ca.crt'");
     expect(command).toContain("--data-binary '@-'");
     expect(command).not.toContain("--data-raw");
-    expect(x.curlFor("coder", "posix", true)).toContain("$LLAMA_DECK_API_KEY");
+    expect(x.curlFor("coder", "posix", true)).toContain("$H_STUDIO_API_KEY");
   });
   it("keeps the loopback SSH endpoint distinct from the direct endpoint", () => {
     expect(connectionConfig(11435, [profile("x")], 32768, "ssh").api).toBe(
@@ -246,7 +246,7 @@ describe("multi-model harness exports", () => {
       ],
       32768
     );
-    const models = JSON.parse(x.pi).providers["llama-deck"].models;
+    const models = JSON.parse(x.pi).providers["h-studio"].models;
     expect(models[0].reasoning).toBe(true);
     expect(models[1]).not.toHaveProperty("reasoning");
     expect(models[2].reasoning).toBe(false);
@@ -333,7 +333,7 @@ describe("GGUF-backed harness capabilities", () => {
   const config = (p = profile("qwen"), models = [model]) =>
     connectionConfig(8082, [p], 32768, "local", null, null, models);
   it("exports exactly the template domain, default, stream field and actual allocated context", () => {
-    const m = JSON.parse(config().opencode).provider["llama-deck"].models.qwen;
+    const m = JSON.parse(config().opencode).provider["h-studio"].models.qwen;
     expect(m.reasoning_options).toEqual([
       { type: "effort", values: ["low", "medium", "xhigh"] },
     ]);
@@ -350,8 +350,8 @@ describe("GGUF-backed harness capabilities", () => {
     const x = connectionConfig(8082, [known, unknown], 0, "local", null, null, [
       model,
     ]);
-    const oc = JSON.parse(x.opencode).provider["llama-deck"].models;
-    const pi = JSON.parse(x.pi).providers["llama-deck"].models;
+    const oc = JSON.parse(x.opencode).provider["h-studio"].models;
+    const pi = JSON.parse(x.pi).providers["h-studio"].models;
     expect(oc.qwen.limit.context).toBe(262144);
     expect(oc.unknown).not.toHaveProperty("limit");
     expect(pi[0].contextWindow).toBe(262144);
@@ -359,7 +359,7 @@ describe("GGUF-backed harness capabilities", () => {
     expect(pi[1]).not.toHaveProperty("maxTokens");
   });
   it("Pi disables unmapped levels instead of fabricating aliases and includes known sampling", () => {
-    const m = JSON.parse(config().pi).providers["llama-deck"].models[0];
+    const m = JSON.parse(config().pi).providers["h-studio"].models[0];
     expect(m.thinkingLevelMap).toEqual({
       off: "none",
       minimal: null,
@@ -382,12 +382,12 @@ describe("GGUF-backed harness capabilities", () => {
   it("honors profile overrides and omits unknown capabilities", () => {
     const off = JSON.parse(
       config({ ...profile("qwen"), reasoning: "off" }).opencode
-    ).provider["llama-deck"].models.qwen;
+    ).provider["h-studio"].models.qwen;
     expect(off.reasoning).toBe(false);
     expect(off.reasoning_options).toBeUndefined();
     expect(off.variants).toBeUndefined();
     const unknown = JSON.parse(config(profile("qwen"), []).opencode).provider[
-      "llama-deck"
+      "h-studio"
     ].models.qwen;
     for (const key of [
       "reasoning",
@@ -399,7 +399,7 @@ describe("GGUF-backed harness capabilities", () => {
       expect(unknown).not.toHaveProperty(key);
     const invalid = JSON.parse(
       config({ ...profile("qwen"), reasoningEffort: "high" }).opencode
-    ).provider["llama-deck"].models.qwen;
+    ).provider["h-studio"].models.qwen;
     expect(invalid.options).toBeUndefined();
   });
   it("does not manufacture effort levels for a toggle-only or unenumerated template", () => {
@@ -413,11 +413,11 @@ describe("GGUF-backed harness capabilities", () => {
       },
     };
     const x = config(profile("qwen"), [toggle]);
-    const oc = JSON.parse(x.opencode).provider["llama-deck"].models.qwen;
+    const oc = JSON.parse(x.opencode).provider["h-studio"].models.qwen;
     expect(oc.reasoning_options).toEqual([]);
     expect(oc.variants).toBeUndefined();
     expect(oc.options).toBeUndefined();
-    const pi = JSON.parse(x.pi).providers["llama-deck"].models[0];
+    const pi = JSON.parse(x.pi).providers["h-studio"].models[0];
     expect(Object.values(pi.thinkingLevelMap).every((v) => v === null)).toBe(
       true
     );
@@ -487,7 +487,7 @@ describe("LAN HTTP", () => {
       "lan",
       "http://192.168.1.42:8083/v1"
     );
-    expect(config.opencode).toContain("LLAMA_DECK_API_KEY");
+    expect(config.opencode).toContain("H_STUDIO_API_KEY");
     expect(config.curlFor("coder", "posix", true)).toContain(
       "Authorization: Bearer"
     );
@@ -500,7 +500,7 @@ describe("prepared client CA bundle", () => {
     const config=connectionConfig(8082,[profile("model")],32768,"direct","https://models.example:8443/v1");
     expect(config.curlFor("model","posix","configured")).toContain('--cacert "$NODE_EXTRA_CA_CERTS"');
     expect(config.curlFor("model","powershell","configured")).toContain('--cacert "$env:NODE_EXTRA_CA_CERTS"');
-    expect(config.curlFor("model","posix","configured")).not.toContain("llama-deck-ca.crt");
+    expect(config.curlFor("model","posix","configured")).not.toContain("h-studio-ca.crt");
   });
 });
 

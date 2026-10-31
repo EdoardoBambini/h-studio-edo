@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useOverlayPosition } from "./overlays";
 
-const EVENT = "llama-deck-field-error";
+const EVENT = "h-studio-field-error";
 type FieldTarget = string | HTMLElement;
 export function reportFieldError(field: FieldTarget, message: string) {
   window.dispatchEvent(new CustomEvent(EVENT, {detail: {field, message}}));

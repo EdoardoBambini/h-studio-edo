@@ -5,7 +5,7 @@ import {buildUpdateManifest} from '../build-update-manifest.mjs';
 
 const key = Buffer.from(`untrusted comment: minisign public key: test\nRW${'A'.repeat(54)}\n`).toString('base64');
 test('release configuration includes only a public key and repository, never credentials', () => {
-  const config = prepareUpdaterConfiguration({LLAMA_DECK_UPDATER_PUBLIC_KEY: key, GITHUB_REPOSITORY: 'owner/private', GITHUB_TOKEN: 'never-bundle-this'});
+  const config = prepareUpdaterConfiguration({H_STUDIO_UPDATER_PUBLIC_KEY: key, GITHUB_REPOSITORY: 'owner/private', GITHUB_TOKEN: 'never-bundle-this'});
   assert.equal(config.plugins.appUpdates.repository, 'owner/private');
   assert.equal(config.plugins.updater.requireSignedVersion, true);
   assert.equal(JSON.stringify(config).includes('never-bundle-this'), false);
@@ -14,7 +14,7 @@ test('release configuration includes only a public key and repository, never cre
 test('missing keys, insecure feeds and private credential URLs are rejected', () => {
   assert.throws(() => prepareUpdaterConfiguration({}));
   for (const url of ['http://example.com/latest.json', 'https://user:secret@example.com/latest.json']) {
-    assert.throws(() => prepareUpdaterConfiguration({LLAMA_DECK_UPDATER_PUBLIC_KEY:key, LLAMA_DECK_UPDATE_MANIFEST_URL:url}));
+    assert.throws(() => prepareUpdaterConfiguration({H_STUDIO_UPDATER_PUBLIC_KEY:key, H_STUDIO_UPDATE_MANIFEST_URL:url}));
   }
 });
 const names = ['linux-x64-Llama_0.2.0_amd64.deb', 'linux-x64-Llama_0.2.0_amd64.AppImage', 'windows-x64-Llama_0.2.0_x64-setup.exe', 'macos-arm64-Llama.app.tar.gz'];

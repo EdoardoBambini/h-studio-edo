@@ -1,6 +1,6 @@
-# Llama Deck
+# H Studio
 
-Llama Deck is a desktop model runner for Linux, Apple Silicon macOS and Windows.
+H Studio is a desktop model runner for Linux, Apple Silicon macOS and Windows.
 It bundles llama.cpp and serves an OpenAI-compatible API to external coding agents.
 It includes an optional agent workspace for chat and project work using those same profiles.
 
@@ -13,18 +13,18 @@ manual model-loading action in the interface.
 
 - A bundled, pinned llama.cpp runtime with native Metal, Vulkan and CPU backends.
 - Folder scanning, including LM Studio downloads, without copying model weights.
-- Multiple API profiles per model, each with its own alias, model-maximum context
-  by default and inference options; optional draft-model associations for supported speculative decoding.
+- Multiple API profiles per model, each with its own alias, context allocation
+  (app default: 32K) and inference options; optional draft-model associations for supported speculative decoding.
 - Live Hugging Face search, pagination, quantization selection, and transparent
   memory planning with separate weight, KV-cache and working-buffer estimates.
 - Resumable, revision-pinned downloads with size, free-space and SHA-256 checks.
 - Runner state, machine telemetry, inference activity, token rates and logs.
 - A chat workspace with a compact composer, per-chat permission modes, model and
   project changes, lazy skills, public web tools and prompt-overhead estimates.
-- Centralized connection setup with detected LAN addresses, credentials, TLS trust,
+- Centralized connection setup with detected LAN addresses, credentials,
   complete SSH commands and multi-profile client exports.
-- LAN HTTP sharing with an API key; VPN and internet inference over authenticated HTTPS.
-- Local endpoint health checks for listener, authentication, TLS and upstream readiness.
+- LAN HTTP sharing with an API key; remote inference through SSH and Tailscale.
+- A dedicated, switchable loopback endpoint for SSH tunnels.
 - Desktop login startup and optional native startup before login on all three platforms.
 
 Model weights and compiled application/runtime binaries are **not committed**.
@@ -37,8 +37,21 @@ The same Rust core and React interface build natively on the three supported pla
    Profiles hold context, sampling and optional draft settings. Models themselves
    are files, not harness entries; a draft alone is not a chat model.
 3. Start the runner. Starting the router does not load model weights.
-4. Open **Connections**, choose this computer, LAN, VPN, internet, or an SSH tunnel, and follow the client’s setup steps.
-5. Select a profile in the external harness, or open **Agent** to work in Llama Deck.
+4. Open **Connect**, choose **This computer**, **Same network**, or **Remote client**, and follow the setup steps.
+5. Select a profile in the external harness, or open **Agent** to work in H Studio.
+
+## Updating from the previous name
+
+Close the previous app and disable its **Provider before login** and desktop
+autostart entries before installing H Studio. The new package, executable and
+service identifiers use `h-studio` / `hstudio`.
+
+On first launch, H Studio imports profiles, conversations, download history,
+credentials and paired-device registrations when its new data directory is empty.
+Model files stay at their existing paths and are not copied. Previous data remains
+intact. Startup entries need to be enabled again in H Studio; old service
+registrations are not copied. Existing LAN keys and remote-chat cookies remain
+accepted. Harness exports now use the provider ID `h-studio`.
 
 The private API defaults to `http://127.0.0.1:8082/v1`. Keep it on loopback.
 For another computer on a trusted LAN, enable LAN HTTP (default `8083`) and copy
@@ -52,7 +65,7 @@ Search and new downloads use Hugging Face. No hosted account, license activation
 analytics service, or automatic model/runtime updater is required.
 
 Installing the app does not take over an existing runner or occupied port. Stop
-any competing runner before starting Llama Deck. Configure boot startup in Settings.
+any competing runner before starting H Studio. Configure boot startup in Settings.
 
 ## Run from source
 

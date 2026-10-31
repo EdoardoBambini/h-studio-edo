@@ -95,7 +95,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn driver_udev_database_and_unknown_fallback_preserve_identity() {
-        let base = std::env::temp_dir().join(format!("deck-name-{}", uuid::Uuid::new_v4()));
+        let base = std::env::temp_dir().join(format!("h-studio-name-{}", uuid::Uuid::new_v4()));
         let device = base.join("0000:07:00.0");
         let udev = base.join("udev");
         fs::create_dir_all(&device).unwrap();
@@ -119,6 +119,6 @@ mod tests {
     }
     #[test]
     fn local_resolver_handles_missing_hardware_without_a_card_index() {
-        assert_eq!(resolve(Path::new("/nonexistent-deck-gpu")), "GPU");
+        assert_eq!(resolve(Path::new("/nonexistent-h-studio-gpu")), "GPU");
     }
 }

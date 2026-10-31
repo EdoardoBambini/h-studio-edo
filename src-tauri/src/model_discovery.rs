@@ -98,7 +98,7 @@ pub(super) fn selected(catalog: &Value, id: &str) -> Option<ModelDetails> {
     let entry = entries
         .iter()
         .find(|entry| entry["id"].as_str() == Some(id))?;
-    let own = &entry["llama_deck"];
+    let own = &entry["h_studio"];
     let mut details = if own["schema_version"] == 1 {
         serde_json::from_value::<ModelDetails>(own["model"].clone()).unwrap_or_default()
     } else {

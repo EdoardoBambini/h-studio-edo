@@ -1,6 +1,6 @@
 //! Explicit opt-in end-to-end test. Uses the *bundled* engine and a pinned tiny model.
 //! Does not modify the user's settings, startup entries, models, or existing runner.
-use llama_deck_lib::CoreState;
+use h_studio_lib::CoreState;
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
@@ -8,16 +8,16 @@ use std::{
 };
 
 #[tokio::test]
-#[ignore = "Requires LLAMA_DECK_TEST_MODEL and the bundled native runtime"]
+#[ignore = "Requires H_STUDIO_TEST_MODEL and the bundled native runtime"]
 async fn idle_sleep_waits_for_nonstreaming_work_and_dashboard_does_not_keep_it_awake() {
-    let model = PathBuf::from(std::env::var_os("LLAMA_DECK_TEST_MODEL").unwrap())
+    let model = PathBuf::from(std::env::var_os("H_STUDIO_TEST_MODEL").unwrap())
         .canonicalize()
         .unwrap();
     let data = std::env::temp_dir().join(format!("ld-idle-{}", uuid::Uuid::new_v4()));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let configuration = llama_deck_lib::settings::Settings {
+    let configuration = h_studio_lib::settings::Settings {
         api_port: port,
         context_size: 4096,
         model_idle_timeout_seconds: 1,
@@ -27,8 +27,8 @@ async fn idle_sleep_waits_for_nonstreaming_work_and_dashboard_does_not_keep_it_a
         exposed_model_paths: vec![model.to_string_lossy().into()],
         ..Default::default()
     };
-    llama_deck_lib::settings::save(&data.join("settings.json"), &configuration).unwrap();
-    let resources = std::env::var_os("LLAMA_DECK_TEST_RESOURCES")
+    h_studio_lib::settings::save(&data.join("settings.json"), &configuration).unwrap();
+    let resources = std::env::var_os("H_STUDIO_TEST_RESOURCES")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
     let state = CoreState::new(data.clone(), resources).unwrap();
@@ -159,18 +159,18 @@ async fn idle_sleep_waits_for_nonstreaming_work_and_dashboard_does_not_keep_it_a
 }
 
 #[tokio::test]
-#[ignore = "Run scripts/fetch-smoke-model.mjs, then set LLAMA_DECK_TEST_MODEL"]
+#[ignore = "Run scripts/fetch-smoke-model.mjs, then set H_STUDIO_TEST_MODEL"]
 async fn bundled_runner_serves_and_stops_without_external_setup() {
     let model = PathBuf::from(
-        std::env::var_os("LLAMA_DECK_TEST_MODEL").expect("LLAMA_DECK_TEST_MODEL is required"),
+        std::env::var_os("H_STUDIO_TEST_MODEL").expect("H_STUDIO_TEST_MODEL is required"),
     )
     .canonicalize()
     .unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let data = std::env::temp_dir().join(format!("llama-deck-real-{}", uuid::Uuid::new_v4()));
-    let resources = std::env::var_os("LLAMA_DECK_TEST_RESOURCES")
+    let data = std::env::temp_dir().join(format!("h-studio-real-{}", uuid::Uuid::new_v4()));
+    let resources = std::env::var_os("H_STUDIO_TEST_RESOURCES")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
     let state = CoreState::new(data.clone(), resources).unwrap();
@@ -220,7 +220,7 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
         .send().await.unwrap().json().await.unwrap();
     let advertised = catalog["data"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
     assert_eq!(advertised["context_length"], 2048);
-    assert_eq!(advertised["llama_deck"]["schema_version"], 1);
+    assert_eq!(advertised["h_studio"]["schema_version"], 1);
     assert!(!catalog.to_string().contains(model.to_str().unwrap()));
     let sleeping: Value = state.client.get(format!("{base}/models")).send().await.unwrap().json().await.unwrap();
     assert!(sleeping["data"].as_array().unwrap().iter().all(|entry| entry["status"]["value"] != "loaded"), "Reading metadata loaded a model");

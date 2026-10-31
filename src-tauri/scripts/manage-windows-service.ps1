@@ -1,4 +1,4 @@
-# Invoked by Llama Deck, with a base64 JSON request. Never accepts a password.
+# Invoked by H Studio, with a base64 JSON request. Never accepts a password.
 # Install/remove/startup-type changes run under the Windows UAC consent dialog;
 # normal Start/Stop use the service's scoped DACL instead.
 param([Parameter(Mandatory=$true)][string]$RequestBase64)
@@ -201,12 +201,12 @@ function Add-LegacyCleanup([string]$Path) {
     }
 }
 function Enable-OwnershipRestore {
-    if ('LlamaDeckOwnershipRestore' -as [type]) { return }
+    if ('HStudioOwnershipRestore' -as [type]) { return }
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-public static class LlamaDeckOwnershipRestore {
+public static class HStudioOwnershipRestore {
     [StructLayout(LayoutKind.Sequential)] struct Luid { public uint Low; public int High; }
     [StructLayout(LayoutKind.Sequential)] struct Privilege { public uint Count; public Luid Id; public uint Attributes; }
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
@@ -240,7 +240,7 @@ public static class LlamaDeckOwnershipRestore {
 '@
     # A UAC credential prompt may authorize a different administrator. Restore
     # ownership to the original controller SID, never to that administrator.
-    [LlamaDeckOwnershipRestore]::Enable()
+    [HStudioOwnershipRestore]::Enable()
 }
 function Restore-ServiceOwnedFiles {
     $roots=@($data) + @($script:journal.writableRoots) + @($request.writePaths)
@@ -399,7 +399,7 @@ function Remove-ServiceProfile {
     # not a reason to manipulate registry handles owned by Windows. Never force
     # an unload or close another process' handles when Windows refuses removal.
     Enable-OwnershipRestore
-    try { [LlamaDeckOwnershipRestore]::DeletePrivateProfile($serviceSid,$profilePath) }
+    try { [HStudioOwnershipRestore]::DeletePrivateProfile($serviceSid,$profilePath) }
     catch { throw "Private provider profile cleanup is incomplete (Loaded=$($profile.Loaded), RefCount=$($profile.RefCount)). $($_.Exception.Message). Its permission journal was retained for a safe retry" }
     if ((Get-CimInstance Win32_UserProfile -Filter "SID='$serviceSid'" -ErrorAction Stop) -or
         (Test-Path -LiteralPath $profilePath) -or
@@ -415,7 +415,7 @@ function Get-ServiceSid([string]$Name) {
     return $match.Value
 }
 $name = [string]$request.name
-if ($name -notmatch '^LlamaDeck-[a-f0-9]{24}$') { throw 'Invalid Llama Deck service identity' }
+if ($name -notmatch '^HStudio-[a-f0-9]{24}$') { throw 'Invalid H Studio service identity' }
 $ownerSid = [string]$request.ownerSid
 if ($ownerSid -notmatch '^S-1-5-21-(\d+-){3}\d+$' -and $ownerSid -notmatch '^S-1-12-1-(\d+-){3}\d+$') { throw 'The controller must be a local, domain or Microsoft Entra user account' }
 $action = [string]$request.action
@@ -561,7 +561,7 @@ try {
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-public static class LlamaDeckServiceInstaller {
+public static class HStudioServiceInstaller {
     [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern IntPtr OpenSCManager(string machine, string database, uint access);
     [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
@@ -578,7 +578,7 @@ public static class LlamaDeckServiceInstaller {
     }
 }
 '@
-        [LlamaDeckServiceInstaller]::Create($name, "Llama Deck provider ($($name.Substring(10,6)))", $binaryPath, $account)
+        [HStudioServiceInstaller]::Create($name, "H Studio provider ($($name.Substring(10,6)))", $binaryPath, $account)
         $created = $true
     }
     Invoke-Sc -ScArguments @('sidtype', $name, 'unrestricted')

@@ -2,8 +2,8 @@ import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
 import { resolveModelContext } from "./modelContext";
 export type ConnectionMode = "local" | "ssh" | "direct" | "lan";
 export type NetworkRoute = "lan" | "public";
-export const CONNECTION_PREFERENCES_KEY = "llama-deck.connections.v1";
-export const CONNECTION_PREFERENCES_CHANGED = "llama-deck-connections-changed";
+export const CONNECTION_PREFERENCES_KEY = "h-studio.connections.v1";
+export const CONNECTION_PREFERENCES_CHANGED = "h-studio-connections-changed";
 
 /** Keep custom SSH targets; release only an explicit override of the old node IP. */
 export function clearMigratedSshHost<T extends {sshHost: string}>(
@@ -335,12 +335,12 @@ export function connectionConfig(
     {
       $schema: "https://opencode.ai/config.json",
       provider: {
-        "llama-deck": {
+        "h-studio": {
           npm: "@ai-sdk/openai-compatible",
-          name: "Llama Deck",
+          name: "H Studio",
           options: {
             baseURL: api,
-            apiKey: authenticated ? "{env:LLAMA_DECK_API_KEY}" : "local",
+            apiKey: authenticated ? "{env:H_STUDIO_API_KEY}" : "local",
           },
           models: ocModels,
         },
@@ -352,10 +352,10 @@ export function connectionConfig(
   const pi = JSON.stringify(
     {
       providers: {
-        "llama-deck": {
+        "h-studio": {
           baseUrl: api,
           api: "openai-completions",
-          apiKey: authenticated ? "$LLAMA_DECK_API_KEY" : "local",
+          apiKey: authenticated ? "$H_STUDIO_API_KEY" : "local",
           ...(authenticated ? { authHeader: true } : {}),
           models: enabled.map((p) => {
             const m = harnessMetadata(p, library);
@@ -424,13 +424,13 @@ export function connectionConfig(
         ? [
             `  -H "Authorization: Bearer ${
               shell === "powershell"
-                ? "$env:LLAMA_DECK_API_KEY"
-                : "$LLAMA_DECK_API_KEY"
+                ? "$env:H_STUDIO_API_KEY"
+                : "$H_STUDIO_API_KEY"
             }"`,
           ]
         : []),
       ...(mode === "direct" && useManagedCa
-        ? [useManagedCa === "configured" ? `  --cacert "${shell === "powershell" ? "$env:NODE_EXTRA_CA_CERTS" : "$NODE_EXTRA_CA_CERTS"}"` : "  --cacert 'llama-deck-ca.crt'"]
+        ? [useManagedCa === "configured" ? `  --cacert "${shell === "powershell" ? "$env:NODE_EXTRA_CA_CERTS" : "$NODE_EXTRA_CA_CERTS"}"` : "  --cacert 'h-studio-ca.crt'"]
         : []),
       shell === "powershell"
         ? "  --data-binary '@-'"
@@ -440,7 +440,7 @@ export function connectionConfig(
   };
   const storedProvider = JSON.parse(opencode);
   if (authenticated)
-    delete storedProvider.provider["llama-deck"].options.apiKey;
+    delete storedProvider.provider["h-studio"].options.apiKey;
   const opencodeStoredKey = JSON.stringify(storedProvider, null, 2);
   return { api, profiles: enabled, opencode, opencodeStoredKey, pi, curlFor };
 }

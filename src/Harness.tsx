@@ -1,3 +1,4 @@
+import { BrandMark } from "./BrandMark";
 import { supportedReasoningEffort } from "./lib/modelReasoning";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, listenAgentEvents } from "./lib/bridge";
@@ -432,8 +433,8 @@ export function Harness({
       void refreshModels().catch(report);
       if (selectedRef.current) void refreshSession(selectedRef.current, true).catch(report);
     };
-    window.addEventListener("llama-deck-chat-resync", sync);
-    return () => window.removeEventListener("llama-deck-chat-resync", sync);
+    window.addEventListener("h-studio-chat-resync", sync);
+    return () => window.removeEventListener("h-studio-chat-resync", sync);
   }, [remote, refreshList, refreshModels, refreshSession, report]);
   useEffect(() => {
     const scroller = transcript.current;
@@ -545,7 +546,7 @@ export function Harness({
       verifyPermissionChange(saved, patch.permissionMode);
       if ((saved.externalModelId || null) !== externalModelId)
         throw Error(
-          "The desktop process did not apply the model selection. Rebuild and restart Llama Deck."
+          "The desktop process did not apply the model selection. Rebuild and restart H Studio."
         );
       if (
         patch.systemPrompt !== undefined &&
@@ -553,7 +554,7 @@ export function Harness({
           saved.config.systemPromptVersion !== 1)
       ) {
         throw new Error(
-          "The desktop process did not save the system prompt. Rebuild and restart Llama Deck."
+          "The desktop process did not save the system prompt. Rebuild and restart H Studio."
         );
       }
       if (selectedRef.current === id) setSession(saved);
@@ -1674,12 +1675,7 @@ export function ApprovalContent({ approval }: { approval: AgentApproval }) {
 function ChatWelcome() {
   return (
     <div className="agent-welcome">
-      <svg viewBox="0 0 512 512" aria-hidden="true" focusable="false">
-        <path
-          d="M131 142h71v175h179v57H131zM248 142h133v58H306v75h-58z"
-          fill="currentColor"
-        />
-      </svg>
+      <BrandMark />
       <p>Send a message to start a conversation</p>
     </div>
   );

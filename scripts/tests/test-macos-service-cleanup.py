@@ -59,12 +59,12 @@ def main():
             path.chmod(0o755)
         for scenario in ('complete', 'unknown-files', 'orphaned-logs', 'bootout-failure', 'foreign-log-link'):
             sandbox = root / scenario; sandbox.mkdir()
-            activation = sandbox / 'private/var/db/llama-deck-501'
-            logs = sandbox / 'private/var/log/llama-deck-501'
+            activation = sandbox / 'private/var/db/h-studio-501'
+            logs = sandbox / 'private/var/log/h-studio-501'
             daemons = sandbox / 'Library/LaunchDaemons'
             for folder in (activation, logs, daemons): folder.mkdir(parents=True)
-            plist = daemons / 'io.llamadeck.runner.501.plist'
-            plist.write_text('<!-- Llama Deck launchd service; UID=501; version=1 -->\n<plist/>\n')
+            plist = daemons / 'io.hstudio.runner.501.plist'
+            plist.write_text('<!-- H Studio launchd service; UID=501; version=1 -->\n<plist/>\n')
             for filename in ('launchd.log', 'launchd-error.log'): (logs / filename).write_text('runner log\n')
             (activation / 'install.lock').write_text('')
             model = sandbox / 'model.gguf'; model.write_bytes(b'model data')
@@ -99,7 +99,7 @@ def main():
                 if scenario == 'unknown-files':
                     assert all((folder / 'keep-unknown-file').read_bytes() == b'preserve' for folder in (activation, logs))
                 else: assert not activation.exists() and not logs.exists()
-            assert not list(daemons.glob('.llama-deck-*')), 'transaction directory leaked'
+            assert not list(daemons.glob('.h-studio-*')), 'transaction directory leaked'
             print(f'PASS: {scenario}')
 
 

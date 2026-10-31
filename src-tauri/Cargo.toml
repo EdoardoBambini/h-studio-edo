@@ -1,14 +1,14 @@
 [package]
-name = "llama-deck"
+name = "h-studio"
 version = "0.2.0"
 description = "An independent local model runner with bundled llama.cpp"
-authors = ["Llama Deck contributors"]
+authors = ["H Studio contributors"]
 edition = "2021"
 license = "MIT"
 rust-version = "1.90"
 
 [lib]
-name = "llama_deck_lib"
+name = "h_studio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

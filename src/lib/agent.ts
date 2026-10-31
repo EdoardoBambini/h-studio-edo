@@ -152,7 +152,7 @@ export function verifyPermissionChange(
 ) {
   if (mode && saved.config.permissionMode !== mode)
     throw new Error(
-      "The desktop process did not apply this permission mode. Rebuild and restart Llama Deck."
+      "The desktop process did not apply this permission mode. Rebuild and restart H Studio."
     );
 }
 export function toolEventLabel(text?: string): string {

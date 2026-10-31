@@ -20,7 +20,7 @@ describe("remote chat transport", () => {
   it("requests pairing again after revocation instead of exposing an HTML or JSON error", async () => {
     const dispatchEvent = vi.fn(); vi.stubGlobal("window", {dispatchEvent});
     await expect(chatResponse(new Response('{"error":"Unauthorized"}', {status: 401}))).rejects.toThrow("Pair this device again");
-    expect(dispatchEvent.mock.calls[0][0].type).toBe("llama-deck-chat-auth-required");
+    expect(dispatchEvent.mock.calls[0][0].type).toBe("h-studio-chat-auth-required");
   });
   it("does not revoke a newly paired session when an older request returns unauthorized", async () => {
     const dispatchEvent = vi.fn(); vi.stubGlobal("window", {dispatchEvent});

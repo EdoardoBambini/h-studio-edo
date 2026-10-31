@@ -39,7 +39,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-const COOKIE: &str = "llama_deck_chat";
+const COOKIE: &str = "h_studio_chat";
 const PAIR_LIFETIME: Duration = Duration::from_secs(5 * 60);
 const SESSION_LIFETIME_DAYS: i64 = 90;
 const MAX_DEVICES: usize = 32;
@@ -216,7 +216,7 @@ impl Credentials {
         };
         let pairing = pending
             .as_mut()
-            .ok_or("Create a new pairing link in Llama Deck on the host computer")?;
+            .ok_or("Create a new pairing link in H Studio on the host computer")?;
         if pairing.expires <= Instant::now() || pairing.failed >= 10 {
             *pending = None;
             return Err(
@@ -233,7 +233,7 @@ impl Credentials {
             return Err("The pairing code is invalid".into());
         }
         if self.devices.len() >= MAX_DEVICES {
-            return Err("Remove a paired device in Llama Deck before pairing another".into());
+            return Err("Remove a paired device in H Studio before pairing another".into());
         }
         let token = secret()?;
         let now = chrono::Utc::now().to_rfc3339();
@@ -892,7 +892,7 @@ impl From<String> for ApiError {
 fn unauthorized() -> ApiError {
     ApiError(
         StatusCode::UNAUTHORIZED,
-        "Pair this browser with Llama Deck on the host computer".into(),
+        "Pair this browser with H Studio on the host computer".into(),
     )
 }
 fn cookie(headers: &HeaderMap) -> Option<&str> {
@@ -902,6 +902,8 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         .ok()?
         .split(';')
         .find_map(|part| part.trim().strip_prefix(&format!("{COOKIE}=")))
+        .or_else(|| headers.get(header::COOKIE)?.to_str().ok()?.split(';')
+            .find_map(|part| part.trim().strip_prefix("llama_deck_chat=")))
 }
 fn authenticate(
     server: &HttpState,
@@ -1376,7 +1378,7 @@ fn device_live(owner: &ChatRemote, device: &str, epoch: u64) -> bool {
 mod tests {
     use super::*;
     fn temporary() -> PathBuf {
-        std::env::temp_dir().join(format!("llama-deck-chat-test-{}", uuid::Uuid::new_v4()))
+        std::env::temp_dir().join(format!("h-studio-chat-test-{}", uuid::Uuid::new_v4()))
     }
     #[test]
     fn pairing_is_one_use_revocable_and_never_serializes_credentials() {

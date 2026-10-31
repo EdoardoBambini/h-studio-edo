@@ -1,4 +1,4 @@
-//! Private, same-user control channel for Llama Deck's own headless process.
+//! Private, same-user control channel for H Studio's own headless process.
 //! The inference API never exposes this channel or administrator operations.
 use crate::CoreState;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -503,7 +503,7 @@ mod unix {
             {
                 let contents = fs::read_to_string(&helper).map_err(|error| error.to_string())?;
                 if contents.starts_with("#!/bin/bash\nset -euo pipefail\n")
-                    && contents.contains("# Llama Deck managed service; UID=$target_uid")
+                    && contents.contains("# H Studio managed service; UID=$target_uid")
                 {
                     fs::remove_file(&helper).map_err(|error| error.to_string())?;
                 }
@@ -725,12 +725,12 @@ mod unix {
             }
             Ok(Err(error)) => {
                 return Some(Err(format!(
-                    "Cannot contact the Llama Deck service: {error}"
+                    "Cannot contact the H Studio service: {error}"
                 )))
             }
             Err(_) => {
                 return Some(Err(
-                    "The Llama Deck service did not accept the control connection".into(),
+                    "The H Studio service did not accept the control connection".into(),
                 ))
             }
         };
@@ -761,7 +761,7 @@ mod unix {
             match tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(5), result).await {
                 Ok(result) => result,
                 Err(_) => Err(
-                    "The Llama Deck service operation timed out; check Activity before retrying"
+                    "The H Studio service operation timed out; check Activity before retrying"
                         .into(),
                 ),
             },
@@ -803,7 +803,7 @@ mod unix {
         private_directory(&control_directory(data_dir))?;
         let lock = open_lock(data_dir, true)?;
         fs2::FileExt::try_lock_exclusive(&lock)
-            .map_err(|_| "A Llama Deck headless process already owns this data directory")?;
+            .map_err(|_| "A H Studio headless process already owns this data directory")?;
         let path = socket_path(data_dir);
         let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
         if path.as_os_str().as_bytes().len() >= address.sun_path.len() {
@@ -848,7 +848,7 @@ mod unix {
         runtime.block_on(async move {
             let state = CoreState::new(arguments.data_dir, arguments.resources)?;
             let owner = bind(&state.data_dir)?;
-            println!("Llama Deck headless control ready; data directory {}", state.data_dir.display());
+            println!("H Studio headless control ready; data directory {}", state.data_dir.display());
             let control = ControlState::new(state.clone(), true);
             super::control::start_supervisor(control.clone());
             let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
@@ -1291,13 +1291,13 @@ mod linux {
             .find(|p| p.is_file())
     }
     fn unit_name() -> String {
-        format!("llama-deck-{}.service", uid())
+        format!("h-studio-{}.service", uid())
     }
     fn boot_helper() -> PathBuf {
-        PathBuf::from(format!("/usr/local/libexec/llama-deck/boot-{}", uid()))
+        PathBuf::from(format!("/usr/local/libexec/h-studio/boot-{}", uid()))
     }
     fn integration_marker() -> String {
-        format!("Llama Deck service integration; UID={}; version=2", uid())
+        format!("H Studio service integration; UID={}; version=2", uid())
     }
     fn managed_file(path: &Path, marker: &str) -> bool {
         let Ok(metadata) = fs::symlink_metadata(path) else {
@@ -1316,7 +1316,7 @@ mod linux {
             Path::new("/etc/systemd/system").join(unit_name()),
             boot_helper(),
             PathBuf::from(format!(
-                "/usr/share/polkit-1/actions/io.llamadeck.service.boot-{}.policy",
+                "/usr/share/polkit-1/actions/io.hstudio.service.boot-{}.policy",
                 uid()
             )),
         ]
@@ -1328,7 +1328,7 @@ mod linux {
         command
             .args([
                 "--action-id",
-                &format!("io.llamadeck.service.boot-{}", uid()),
+                &format!("io.hstudio.service.boot-{}", uid()),
             ])
             .kill_on_drop(true);
         command
@@ -1350,7 +1350,7 @@ mod linux {
                 result.is_ok_and(|output| {
                     output.status.success()
                         && String::from_utf8_lossy(&output.stdout).trim()
-                            == format!("io.llamadeck.service.boot-{}", uid())
+                            == format!("io.hstudio.service.boot-{}", uid())
                 })
             })
     }
@@ -1384,7 +1384,7 @@ mod linux {
                 && pkaction().is_some();
             let installed = managed_file(
                 &Path::new("/etc/systemd/system").join(unit_name()),
-                &format!("# Llama Deck managed service; UID={}", uid()),
+                &format!("# H Studio managed service; UID={}", uid()),
             );
             (
                 supported,
@@ -1565,7 +1565,7 @@ mod linux {
             Path::new("/etc/systemd/system").join(unit_name()),
             boot_helper(),
             PathBuf::from(format!(
-                "/usr/share/polkit-1/actions/io.llamadeck.service.boot-{}.policy",
+                "/usr/share/polkit-1/actions/io.hstudio.service.boot-{}.policy",
                 uid()
             )),
         ]
@@ -1854,7 +1854,7 @@ mod linux {
                 arguments,
                 [
                     "--action-id",
-                    &format!("io.llamadeck.service.boot-{}", uid())
+                    &format!("io.hstudio.service.boot-{}", uid())
                 ]
             );
             // No --detail, process impersonation, authentication interaction,
@@ -1862,7 +1862,7 @@ mod linux {
         }
 
         #[test]
-        #[ignore = "Requires an explicitly installed Llama Deck service for the current Linux user"]
+        #[ignore = "Requires an explicitly installed H Studio service for the current Linux user"]
         fn installed_service_status_is_readable_with_real_polkit() {
             assert_ne!(
                 uid(),

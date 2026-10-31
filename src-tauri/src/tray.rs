@@ -31,12 +31,12 @@ impl Status {
     }
     fn tooltip(self) -> &'static str {
         match self.phase {
-            Phase::Stopped => "Llama Deck — Provider stopped",
-            Phase::Starting => "Llama Deck — Provider starting",
-            Phase::Ready => "Llama Deck — Provider online",
-            Phase::Loaded => "Llama Deck — Model loaded",
-            Phase::Stopping => "Llama Deck — Provider stopping",
-            Phase::Error => "Llama Deck — Provider error",
+            Phase::Stopped => "H Studio — Provider stopped",
+            Phase::Starting => "H Studio — Provider starting",
+            Phase::Ready => "H Studio — Provider online",
+            Phase::Loaded => "H Studio — Model loaded",
+            Phase::Stopping => "H Studio — Provider stopping",
+            Phase::Error => "H Studio — Provider error",
         }
     }
     fn color(self) -> Option<[u8; 3]> {
@@ -123,22 +123,22 @@ async fn status(state: &CoreState) -> Status {
 }
 
 pub(crate) fn install(app: &tauri::App, state: CoreState) -> Result<(), String> {
-    let show = MenuItem::with_id(app, "show", "Open Llama Deck", true, None::<&str>)
+    let show = MenuItem::with_id(app, "show", "Open H Studio", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let runner = MenuItem::with_id(app, "runner", "Checking provider…", false, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Llama Deck", true, None::<&str>)
+    let quit = MenuItem::with_id(app, "quit", "Quit H Studio", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let menu =
         tauri::menu::Menu::with_items(app, &[&show, &runner, &quit]).map_err(|e| e.to_string())?;
     let action_item = runner.clone();
     let menu_active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let clicked_active = menu_active.clone();
-    let mut builder = tauri::tray::TrayIconBuilder::with_id("llama-deck-tray")
+    let mut builder = tauri::tray::TrayIconBuilder::with_id("h-studio-tray")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .icon_as_template(false)
-        .tooltip("Llama Deck")
+        .tooltip("H Studio")
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "show" => show_window(app),
             "quit" => crate::request_app_quit(app.clone()),

@@ -1,5 +1,5 @@
 //! Opt-in real owned engine + authenticated TLS gateway validation.
-use llama_deck_lib::{
+use h_studio_lib::{
     remote,
     settings::{ModelProfile, RemoteAccessSettings, Settings},
     CoreState,
@@ -20,19 +20,19 @@ impl Drop for Owned {
 }
 
 #[tokio::test]
-#[ignore = "Requires LLAMA_DECK_TEST_MODEL and the bundled native runtime"]
+#[ignore = "Requires H_STUDIO_TEST_MODEL and the bundled native runtime"]
 async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
     let model =
-        PathBuf::from(std::env::var_os("LLAMA_DECK_TEST_MODEL").expect("smoke model required"))
+        PathBuf::from(std::env::var_os("H_STUDIO_TEST_MODEL").expect("smoke model required"))
             .canonicalize()
             .unwrap();
-    let resources = std::env::var_os("LLAMA_DECK_TEST_RESOURCES")
+    let resources = std::env::var_os("H_STUDIO_TEST_RESOURCES")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"))
         .canonicalize()
         .unwrap();
     let root =
-        std::env::temp_dir().join(format!("llama-deck-gateway-smoke-{}", uuid::Uuid::new_v4()));
+        std::env::temp_dir().join(format!("h-studio-gateway-smoke-{}", uuid::Uuid::new_v4()));
     let state = CoreState::new(root.clone(), resources).unwrap();
     let _owned = Owned(state.clone());
     let reservations: Vec<_> = (0..2)
@@ -159,7 +159,7 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
     let advertised: serde_json::Value = client.get(format!("{base}/v1/models"))
         .bearer_auth(&key).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(advertised["data"][0]["context_length"], 2048);
-    assert_eq!(advertised["data"][0]["llama_deck"]["schema_version"], 1);
+    assert_eq!(advertised["data"][0]["h_studio"]["schema_version"], 1);
     assert!(!advertised.to_string().contains(model.to_str().unwrap()));
     // The first inference request also cold-loads weights. Keep the short
     // control-request timeout above, but allow model startup on shared CI CPUs.

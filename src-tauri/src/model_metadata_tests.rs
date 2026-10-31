@@ -51,7 +51,7 @@ fn own_metadata_round_trips_and_invalid_efforts_are_not_invented() {
         },
         ..Default::default()
     };
-    let data = json!({"data":[{"id":"selected","llama_deck":{"schema_version":1,"model":details},"meta":{"n_ctx_train":131072}}]});
+    let data = json!({"data":[{"id":"selected","h_studio":{"schema_version":1,"model":details},"meta":{"n_ctx_train":131072}}]});
     let found = discovery::selected(&data, "selected").unwrap();
     assert_eq!(found.context_tokens, Some(32768));
     assert_eq!(
@@ -119,7 +119,7 @@ fn offline_catalog_uses_headers_and_never_exposes_paths_or_hidden_profiles() {
     assert_eq!(entry["context_length"], 32768);
     assert_eq!(entry["meta"]["n_ctx_train"], 131072);
     assert_eq!(entry["reasoning_effort_levels"], json!(["low", "high"]));
-    assert_eq!(entry["llama_deck"]["model"]["defaults"]["temperature"], 0.4);
+    assert_eq!(entry["h_studio"]["model"]["defaults"]["temperature"], 0.4);
     assert!(!catalog.to_string().contains("private-model"));
     let found = discovery::selected(&catalog, "selected").unwrap();
     assert_eq!(found.context_tokens, Some(32768));

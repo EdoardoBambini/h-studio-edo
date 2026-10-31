@@ -16,15 +16,15 @@ username=$(/usr/bin/id -nu "$target_uid")
 if [[ ! $username =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ || $(/usr/bin/id -u "$username") != "$target_uid" ]]; then
   echo 'The service requires a normal local user account.' >&2; exit 2
 fi
-label="io.llamadeck.runner.$target_uid"
+label="io.hstudio.runner.$target_uid"
 job="system/$label"
 plist="/Library/LaunchDaemons/$label.plist"
 # The parent must survive reboot; /var/run is cleared before launchd registers
 # socket-activated jobs and cannot contain an installer-created parent folder.
-activation_directory="/private/var/db/llama-deck-$target_uid"
+activation_directory="/private/var/db/h-studio-$target_uid"
 activation_socket="$activation_directory/activation.sock"
-log_directory="/private/var/log/llama-deck-$target_uid"
-marker="<!-- Llama Deck launchd service; UID=$target_uid; version=1 -->"
+log_directory="/private/var/log/h-studio-$target_uid"
+marker="<!-- H Studio launchd service; UID=$target_uid; version=1 -->"
 
 secure_directory() {
   local directory=$1 owner permissions
@@ -57,7 +57,7 @@ secure_plist() {
   /usr/bin/grep -Fqx -- "$marker" "$plist"
 }
 if [[ -e $plist || -L $plist ]]; then
-  secure_plist || { echo 'An existing launchd file is not a protected Llama Deck service.' >&2; exit 2; }
+  secure_plist || { echo 'An existing launchd file is not a protected H Studio service.' >&2; exit 2; }
 fi
 if [[ $mode == remove ]]; then
   for logfile in "$log_directory/launchd.log" "$log_directory/launchd-error.log"; do
@@ -76,7 +76,7 @@ if [[ $before_loaded == true ]]; then
   if /usr/bin/grep -Eq '^[[:space:]]*pid = [1-9][0-9]*$' <<< "$description"; then before_active=true; fi
 fi
 if [[ $mode == prepare && $before_active == true ]]; then
-  echo 'Stop the provider in Llama Deck before repairing its service installation.' >&2; exit 2
+  echo 'Stop the provider in H Studio before repairing its service installation.' >&2; exit 2
 fi
 # A kernel file lock serializes authorization transactions and is released even
 # after a crash/SIGKILL; a persistent directory lock would strand future setup.
@@ -94,7 +94,7 @@ exec 9>"$lock"
 if ! /usr/bin/lockf -s -t 0 9; then
   echo 'Another provider service operation is in progress. Wait for it to finish before retrying.' >&2; exit 2
 fi
-transaction=$(/usr/bin/mktemp -d "/Library/LaunchDaemons/.llama-deck-$target_uid.XXXXXX")
+transaction=$(/usr/bin/mktemp -d "/Library/LaunchDaemons/.h-studio-$target_uid.XXXXXX")
 had_plist=false
 mutated=false
 if [[ -f $plist ]]; then

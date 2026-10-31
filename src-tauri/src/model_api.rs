@@ -55,8 +55,8 @@ pub fn catalog(settings: &Settings) -> Value {
         if let Some(n) = details.context_tokens { meta["n_ctx"] = json!(n); }
         if let Some(n) = details.parameter_count { meta["n_params"] = json!(n); }
         if let Some(architecture) = &details.architecture { meta["architecture"] = json!(architecture); }
-        let mut entry = json!({"id":p.api_alias,"object":"model","created":chrono::Utc::now().timestamp(),"owned_by":"llama-deck","name":if p.name.is_empty() { &p.api_alias } else { &p.name },
-            "meta":meta,"llama_deck":{"schema_version":1,"model":details}});
+        let mut entry = json!({"id":p.api_alias,"object":"model","created":chrono::Utc::now().timestamp(),"owned_by":"h-studio","name":if p.name.is_empty() { &p.api_alias } else { &p.name },
+            "meta":meta,"h_studio":{"schema_version":1,"model":details}});
         if let Some(n) = details.context_tokens { entry["context_length"] = json!(n); }
         if let Some(levels) = &details.capabilities.reasoning_effort_levels { entry["reasoning_effort_levels"] = json!(levels); }
         if let Some(default) = &details.capabilities.reasoning_effort_default { entry["reasoning_effort_default"] = json!(default); }

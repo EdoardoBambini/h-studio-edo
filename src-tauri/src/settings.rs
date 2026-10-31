@@ -249,7 +249,7 @@ impl Default for Settings {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let download = home.join("Llama Deck").join("models");
+        let download = home.join("H Studio").join("models");
         let mut directories = vec![download.to_string_lossy().to_string()];
         for path in [
             home.join(".lmstudio/models"),
@@ -638,7 +638,7 @@ mod tests {
     fn app_context_defaults_to_32k_and_explicit_model_limit_survives_reload() {
         assert_eq!(Settings::default().context_size, 32768);
         let root =
-            std::env::temp_dir().join(format!("llama-deck-context-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-context-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let config = root.join("settings.json");
         let settings = Settings {
@@ -717,7 +717,7 @@ mod tests {
     #[test]
     fn rejects_invalid_runtime_configuration_before_persisting() {
         let path =
-            std::env::temp_dir().join(format!("llama-deck-settings-{}.json", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-settings-{}.json", uuid::Uuid::new_v4()));
         let mut settings = Settings {
             gpu_layers: "all\n[other]".into(),
             ..Settings::default()
@@ -740,7 +740,7 @@ mod tests {
     #[test]
     fn legacy_exposure_migrates_to_stable_profiles_without_requiring_model_files() {
         let root =
-            std::env::temp_dir().join(format!("llama-deck-migration-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("h-studio-migration-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let config = root.join("settings.json");
         let unavailable = root

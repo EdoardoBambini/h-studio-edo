@@ -32,6 +32,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const release = JSON.parse(await fs.readFile(process.argv[2] || 'release-state.json', 'utf8'));
   const files = await fs.readdir('release-assets');
   const signatures = Object.fromEntries(await Promise.all(files.filter(name => name.endsWith('.sig')).map(async name => [name, await fs.readFile(path.join('release-assets', name), 'utf8')])));
-  const manifest = buildUpdateManifest(release, signatures, version, process.env.LLAMA_DECK_UPDATE_ASSET_BASE_URL);
+  const manifest = buildUpdateManifest(release, signatures, version, process.env.H_STUDIO_UPDATE_ASSET_BASE_URL);
   await fs.writeFile('release-assets/latest.json', JSON.stringify(manifest, null, 2) + '\n');
 }
