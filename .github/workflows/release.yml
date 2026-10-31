@@ -7,9 +7,15 @@ on:
         description: Existing version tag, for example v0.2.0
         required: true
         type: string
+      artifacts_run_id:
+        description: Reassemble already validated installers from this run (leave empty for a full build)
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-${{ inputs.tag }}
@@ -40,6 +46,27 @@ jobs:
           git rev-parse --verify "refs/tags/$RELEASE_TAG"
           test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$RELEASE_TAG")"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Verify reusable installers belong to this exact source
+        if: inputs.artifacts_run_id != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ARTIFACTS_RUN_ID: ${{ inputs.artifacts_run_id }}
+          EXPECTED_SHA: ${{ steps.version.outputs.commit }}
+        shell: bash
+        run: |
+          [[ "$ARTIFACTS_RUN_ID" =~ ^[0-9]+$ ]] || { echo 'Invalid artifact run ID'; exit 1; }
+          gh api "repos/$GH_REPO/actions/runs/$ARTIFACTS_RUN_ID" > previous-run.json
+          gh api "repos/$GH_REPO/actions/runs/$ARTIFACTS_RUN_ID/jobs?per_page=100" > previous-jobs.json
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const run = JSON.parse(fs.readFileSync('previous-run.json', 'utf8'));
+          const {jobs} = JSON.parse(fs.readFileSync('previous-jobs.json', 'utf8'));
+          if (run.repository.full_name !== process.env.GH_REPO || run.head_sha !== process.env.EXPECTED_SHA || run.path !== '.github/workflows/release.yml' || run.status !== 'completed') throw Error('Installers must come from a completed release run for this exact commit.');
+          const packages = jobs.filter(job => job.name.startsWith('desktop / Package '));
+          if (packages.length !== 3 || packages.some(job => job.conclusion !== 'success') || jobs.some(job => job.name !== 'Assemble draft release' && job.conclusion !== 'success')) throw Error('All source checks, native tests, inference tests and installer builds must have passed.');
+          console.log('Reusing installers from the fully validated source and native build stages.');
+          JS
       - run: npm ci
       - name: Verify signing configuration before starting native jobs
         env:
@@ -55,11 +82,13 @@ jobs:
           node scripts/prepare-updater.mjs
           node scripts/check-release-signing.mjs
   validate:
+    if: inputs.artifacts_run_id == ''
     needs: preflight
     uses: ./.github/workflows/validate.yml
     with:
       ref: ${{ needs.preflight.outputs.commit }}
   desktop:
+    if: inputs.artifacts_run_id == ''
     needs: [preflight, validate]
     uses: ./.github/workflows/desktop.yml
     with:
@@ -69,11 +98,13 @@ jobs:
 
   draft:
     name: Assemble draft release
+    if: always() && needs.preflight.result == 'success' && (needs.desktop.result == 'success' || inputs.artifacts_run_id != '')
     needs: [preflight, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
@@ -88,6 +119,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: installers-*
+          run-id: ${{ inputs.artifacts_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           merge-multiple: true
           path: release-assets
       - name: Create or update draft
@@ -104,6 +137,7 @@ jobs:
           LLAMA_DECK_UPDATE_ASSET_BASE_URL: ${{ vars.LLAMA_DECK_UPDATE_ASSET_BASE_URL }}
         shell: bash
         run: |
-          gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" > release-state.json
+          release_api="$(gh release view "$RELEASE_TAG" --json apiUrl --jq .apiUrl)"
+          gh api "$release_api" > release-state.json
           node scripts/build-update-manifest.mjs release-state.json
           gh release upload "$RELEASE_TAG" release-assets/latest.json --clobber
