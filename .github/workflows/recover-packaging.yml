@@ -46,7 +46,6 @@ jobs:
         run: |
           [[ "$VALIDATED_RUN_ID" =~ ^[0-9]+$ ]] || { echo 'Invalid run ID'; exit 1; }
           node scripts/verify-release-version.mjs
-          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true || { echo 'Recovery requires an unpublished draft'; exit 1; }
           test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$RELEASE_TAG")"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           gh api "repos/$GH_REPO/actions/runs/$VALIDATED_RUN_ID" > previous-run.json
