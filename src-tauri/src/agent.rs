@@ -5656,6 +5656,12 @@ mod tests {
             "--alias",
             "agent-smoke",
             "--jinja",
+            "--temp",
+            "0",
+            "--seed",
+            "0",
+            "--grammar",
+            "root ::= \"READY\"",
         ]);
         process
             .stdin(std::process::Stdio::null())
@@ -5696,7 +5702,16 @@ mod tests {
                 &session.id,
                 "agent-smoke".into(),
                 AgentConfig {
+                    // This tiny fixture validates the agent's real streaming
+                    // transport/accounting, not semantic tool use. Tool schemas
+                    // and desktop instructions belong in the separate tool-loop
+                    // tests and overwhelm a 135M parameter model unnecessarily.
+                    system_prompt: String::new(),
                     project_files: false,
+                    edit_files: false,
+                    shell: false,
+                    internet: false,
+                    skills: false,
                     ..Default::default()
                 },
             )
@@ -5709,6 +5724,7 @@ mod tests {
                 ))
             })
             .unwrap();
+        let mut events = subscribe_events();
         let (_tx, rx) = watch::channel(false);
         tokio::time::timeout(
             Duration::from_secs(90),
@@ -5724,9 +5740,18 @@ mod tests {
         .unwrap()
         .unwrap();
         let completed = manager.get(&session.id).unwrap();
-        assert!(!completed.messages.last().unwrap().content.trim().is_empty());
+        assert_eq!(completed.messages.last().unwrap().content.trim(), "READY");
         assert!(completed.usage.prompt_tokens > 0);
+        assert!(completed.usage.completion_tokens > 0);
         assert_eq!(completed.usage.requests, 1);
+        let mut streamed = String::new();
+        while let Ok(event) = events.try_recv() {
+            if event.event.session_id == session.id && event.event.kind == "delta" {
+                streamed.push_str(event.event.text.as_deref().unwrap_or_default());
+            }
+        }
+        assert_eq!(streamed.trim(), "READY", "The real runtime must stream its response");
+        eprintln!("Real CPU agent smoke: {} input / {} output tokens, {} request", completed.usage.prompt_tokens, completed.usage.completion_tokens, completed.usage.requests);
         child.kill().await.unwrap();
     }
 

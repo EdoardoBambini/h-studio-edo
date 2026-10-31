@@ -10,6 +10,8 @@ A Windows diagnostic reproduced the old shell timeouts without a native build: c
 
 The idle-model smoke fixture now uses the pinned runtime’s three-second generation budget with newline-constrained output. It still requires real nonstreaming inference beyond the idle threshold, successful output, sleeping under passive dashboard polling and subsequent reload, without making CI duration depend on generating a fixed 2,048 tokens. Actual runs passed on macOS and Linux CPU.
 
+The tiny-model agent smoke now uses deterministic sampling and a constrained READY response on the real runtime, with tools disabled for that basic transport fixture. It checks exact streamed/final output, nonzero reported token usage and exactly one request; tool loops and compaction keep their separate regression tests. The entire inference script passed twice on macOS and twice on Linux limited to two CPUs/workers.
+
 Release Actions now gate source/frontend, native tests, real inference, installers and draft assembly in order. Matrices cancel sibling jobs on failure. Frontend assets and verified runtime archives are reused; version/signing checks happen before native jobs. Both CI and release remain manual to avoid consuming minutes on each push.
 
 ## Chat rendering, structured tools and external models, 29 October 2026
