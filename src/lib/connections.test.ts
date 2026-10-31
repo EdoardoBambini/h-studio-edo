@@ -481,3 +481,12 @@ describe("LAN HTTP", () => {
     expect(config.curlFor("coder", "posix", true)).not.toContain("--cacert");
   });
 });
+
+describe("prepared client CA bundle", () => {
+  it("uses the configured bundle in both client shells without requiring a separate exported file", () => {
+    const config=connectionConfig(8082,[profile("model")],32768,"direct","https://models.example:8443/v1");
+    expect(config.curlFor("model","posix","configured")).toContain('--cacert "$NODE_EXTRA_CA_CERTS"');
+    expect(config.curlFor("model","powershell","configured")).toContain('--cacert "$env:NODE_EXTRA_CA_CERTS"');
+    expect(config.curlFor("model","posix","configured")).not.toContain("llama-deck-ca.crt");
+  });
+});

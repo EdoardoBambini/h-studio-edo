@@ -18,6 +18,10 @@ import {
   type NetworkRoute,
 } from "./lib/connections";
 import { api } from "./lib/bridge";
+import {
+  clientCertificateSetup,
+  type CertificateSetup,
+} from "./lib/clientCertificates";
 import { ApiKeys } from "./ApiKeys";
 import type { ConnectionSetupStatus } from "./lib/types";
 import { Icon } from "./icons";
@@ -545,11 +549,10 @@ export function Connections({
                           >
                             {managedCa ? (
                               <>
-                                Export this installation’s public CA
-                                certificate, transfer it to the client over a
-                                trusted channel, and save it as{" "}
-                                <code>llama-deck-ca.crt</code>. Your client must
-                                trust this CA as well as send the API key.
+                                Use Client certificate setup below to install
+                                this provider’s public CA on the client. The
+                                commands include the certificate; export or copy
+                                it only if you prefer manual setup.
                                 <div className="inline-actions connection-actions">
                                   {onExportCa && (
                                     <Button
@@ -579,6 +582,9 @@ export function Connections({
                                   os={clientOs}
                                   setOs={setClientOs}
                                   onCopy={onCopy}
+                                  certificate={
+                                    remoteStatus?.caCertificate || null
+                                  }
                                 />
                                 {route === "public" && (
                                   <p className="form-help">
@@ -813,10 +819,13 @@ export function Connections({
                         Enter the SSH login to generate its command.
                       </p>
                     )}
-                    Verify the provider’s host-key fingerprint before accepting
-                    a first connection. Leave the terminal open; stop the tunnel
-                    with Ctrl+C. From outside the LAN, use an SSH address
-                    reachable through your VPN or existing remote SSH setup.
+                    <p className="form-help">
+                      Verify the provider’s host-key fingerprint before
+                      accepting a first connection. Leave the terminal open;
+                      stop the tunnel with Ctrl+C. From outside the LAN, use an
+                      SSH address reachable through your VPN or existing remote
+                      SSH setup.
+                    </p>
                   </Step>
                 </div>
               )}
@@ -1095,10 +1104,9 @@ export function Connections({
                                   the copied key.{" "}
                                   {secure && managedCa && (
                                     <>
-                                      Keep the exported{" "}
-                                      <code>llama-deck-ca.crt</code> in the
-                                      terminal’s current folder; the command
-                                      includes it.
+                                      Run Client certificate setup in this
+                                      terminal first. This request uses the CA
+                                      bundle configured by that command.
                                     </>
                                   )}
                                 </>
@@ -1129,7 +1137,7 @@ export function Connections({
                               text={config.curlFor(
                                 alias,
                                 clientOs === "windows" ? "powershell" : "posix",
-                                secure && managedCa,
+                                secure && managedCa ? "configured" : false,
                               )}
                               onCopy={onCopy}
                             />
@@ -1235,11 +1243,31 @@ function TrustGuide({
   os,
   setOs,
   onCopy,
+  certificate,
 }: {
   os: ClientOs;
   setOs: (os: ClientOs) => void;
   onCopy: (value: string) => void;
+  certificate: string | null;
 }) {
+  const [setup, setSetup] = useState<CertificateSetup | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    setSetup(null);
+    setError("");
+    if (certificate)
+      void clientCertificateSetup(certificate, os)
+        .then((value) => {
+          if (live) setSetup(value);
+        })
+        .catch((error) => {
+          if (live) setError(String(error));
+        });
+    return () => {
+      live = false;
+    };
+  }, [certificate, os]);
   return (
     <Disclosure
       className="connection-details"
@@ -1265,49 +1293,82 @@ function TrustGuide({
           </button>
         ))}
       </div>
-      {os === "mac" && (
+      <p className="form-help">
+        Run this on the client computer in{" "}
+        {os === "windows" ? "PowerShell" : "Terminal (bash or zsh)"}. The
+        command already contains this provider’s public CA; you do not need to
+        create or transfer its file manually.
+      </p>
+      {setup ? (
+        <Code text={setup.command} onCopy={onCopy} />
+      ) : (
         <p className="form-help">
-          Open Keychain Access, select the login keychain and import{" "}
-          <code>llama-deck-ca.crt</code>. Open that certificate, expand Trust,
-          set SSL to Always Trust, then close and approve. Verify that it is the
-          CA exported by your provider before trusting it.
-        </p>
-      )}
-      {os === "windows" && (
-        <p className="form-help">
-          Open <code>certmgr.msc</code>. Under Current User → Trusted Root
-          Certification Authorities → Certificates, choose All Tasks → Import
-          and import <code>llama-deck-ca.crt</code>. Confirm the certificate
-          belongs to your provider.
-        </p>
-      )}
-      {os === "linux" && (
-        <p className="form-help">
-          Import the CA in your client’s certificate settings where supported.
-          System trust differs by distribution: Debian/Ubuntu use{" "}
-          <code>update-ca-certificates</code>; Fedora uses{" "}
-          <code>update-ca-trust</code>. For Node-based agents, the scoped
-          runtime setting below avoids changing system trust.
+          {error ||
+            (certificate
+              ? "Preparing setup commands…"
+              : "Start the provider with HTTPS enabled to generate its public CA and these commands.")}
         </p>
       )}
       <p className="form-help">
-        Node-based clients such as Pi may use their own trust store. Set this
-        before starting the client, replacing the path with the saved
-        certificate’s full path, then restart the client. Desktop applications
-        must inherit it too.
+        {os === "mac"
+          ? "It saves the CA in your user Library and trusts it for SSL in your login keychain. Approve the macOS keychain prompt if shown. It also configures Node for this terminal and future bash/zsh terminals; existing shell settings are retained and the profile is backed up before editing."
+          : os === "windows"
+            ? "It saves the CA under your local app data and imports it into Current User → Trusted Root Certification Authorities. Approve the Windows certificate confirmation. It also sets NODE_EXTRA_CA_CERTS in this PowerShell session and your user environment; administrator PowerShell is not required for the user store."
+            : "It saves the CA in your user configuration directory and installs it into the system trust store on Debian/Ubuntu, Fedora/RHEL or openSUSE. Enter your sudo password when requested. It also configures Node for this terminal and future bash/zsh terminals, backing up a shell profile before editing it. If no supported system updater is found, Node is still configured and other clients require their own certificate settings."}{" "}
+        Existing additional Node CAs are kept in the combined bundle.
       </p>
-      <Code
-        text={
-          os === "windows"
-            ? '$env:NODE_EXTRA_CA_CERTS = "C:\\Users\\you\\llama-deck-ca.crt"'
-            : 'export NODE_EXTRA_CA_CERTS="$HOME/llama-deck-ca.crt"'
-        }
-        onCopy={onCopy}
-      />
       <p className="form-help">
-        A client that uses another TLS runtime may require its own CA setting. A
-        publicly trusted custom certificate avoids private-CA setup.
+        Close and restart the harness after setup, or launch it from the same
+        terminal. Node reads its extra CA file when it starts. For a desktop
+        harness that uses Node, launch it from this terminal if its launcher
+        does not inherit the new variable. On Windows, signing out and back in
+        refreshes the user environment for all launchers. {os !== "windows" && "Other shells need the equivalent environment setting in their startup configuration."}
       </p>
+      <Disclosure
+        className="connection-details"
+        summary="Manual setup and clients with their own certificate store"
+      >
+        <p className="form-help">
+          Export the public CA using the button above and transfer it to the
+          client over a trusted channel. Confirm it belongs to this provider
+          before importing it.
+        </p>
+        {os === "mac" ? (
+          <p className="form-help">
+            Open Keychain Access, select the login keychain and import the
+            exported certificate. Double-click it, expand Trust and set Secure
+            Sockets Layer (SSL) to Always Trust. Close the certificate window
+            and approve the prompt. Restart the client afterwards.
+          </p>
+        ) : os === "windows" ? (
+          <p className="form-help">
+            Press Win+R, enter certmgr.msc and open Trusted Root Certification
+            Authorities → Certificates under Current User. Right-click
+            Certificates, choose All Tasks → Import, select the exported
+            certificate and finish the wizard. Confirm the import and restart
+            your harness.
+          </p>
+        ) : (
+          <p className="form-help">
+            In a client with a certificate manager, open its certificate or
+            authorities settings, import the exported CA and allow it to
+            identify websites or TLS servers. For system trust, Debian/Ubuntu
+            use /usr/local/share/ca-certificates and update-ca-certificates;
+            Fedora/RHEL use /etc/pki/ca-trust/source/anchors and update-ca-trust
+            extract; openSUSE uses /etc/pki/trust/anchors and
+            update-ca-certificates. Use your distribution’s certificate tools if
+            it differs.
+          </p>
+        )}
+        <p className="form-help">For a Node client, open a terminal in the folder containing the exported <code>llama-deck-ca.crt</code>, run this setting and start the harness from that same terminal. It applies to this terminal session; the automatic setup above also configures future sessions.</p>
+        <Code text={os === "windows" ? '$env:NODE_EXTRA_CA_CERTS = (Resolve-Path -LiteralPath ".\\llama-deck-ca.crt").Path' : 'export NODE_EXTRA_CA_CERTS="$PWD/llama-deck-ca.crt"'} onCopy={onCopy}/>
+        <p className="form-help">
+          A client with an independent CA store may require this import even
+          after the system commands succeed. Select the public CA file in that
+          client’s TLS settings and restart it. A publicly trusted custom server
+          certificate normally needs no private-CA import.
+        </p>
+      </Disclosure>
     </Disclosure>
   );
 }

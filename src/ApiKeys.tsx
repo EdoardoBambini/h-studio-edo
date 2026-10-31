@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "./lib/bridge";
 import type { IssuedApiKey, NetworkApiKey } from "./lib/types";
 import { Button, Modal } from "./ui";
@@ -16,6 +16,7 @@ export function ApiKeys({
   onCopy: (value: string) => void;
   onError?: (message: string) => void;
 }) {
+  const keyNameId = useId();
   const [keys, setKeys] = useState<NetworkApiKey[]>([]);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,19 +43,19 @@ export function ApiKeys({
   return (
     <section className={`connection-keys ${embedded ? "embedded" : ""}`}>
       {!embedded && <h3>API keys</h3>}
-      <p className="form-help">
-        Use a separate key for each harness. Copy a new key before closing its
-        dialog.
-      </p>
       <div className="connection-key-create">
-        <input
-          className="text-input"
-          aria-label="API key name"
-          placeholder="Key name, e.g. MacBook OpenCode"
-          value={name}
-          maxLength={80}
-          onChange={(e) => setName(e.target.value)}
-        />
+        <div className="form-field">
+          <label htmlFor={keyNameId}>Key name</label>
+          <input
+            id={keyNameId}
+            className="text-input"
+            aria-label="API key name"
+            placeholder="Key name, e.g. MacBook OpenCode"
+            value={name}
+            maxLength={80}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
         <Button
           small
           icon="plus"
@@ -69,6 +70,10 @@ export function ApiKeys({
           Create key
         </Button>
       </div>
+      <p className="form-help">
+        Use a separate key for each harness. Copy a new key before closing its
+        dialog.
+      </p>
       {keys.map((key) => (
         <div className="connection-key-row" key={key.id}>
           <div>

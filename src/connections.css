@@ -15,7 +15,7 @@
   display: block;
   color: var(--muted);
   font-size: 11px;
-  margin-bottom: 7px;
+  margin-bottom: 8px;
 }
 .connection-copy-field > div {
   display: flex;
@@ -427,7 +427,7 @@
   .connection-key-create {
     flex-wrap: wrap;
   }
-  .connection-key-create input {
+  .connection-key-create > .form-field {
     flex-basis: 100%;
   }
 }
@@ -438,3 +438,42 @@
 .connection-client-setup > .step-row > .step-copy { min-width:0; }
 .connection-client-setup .step-row .step-row > .step-copy > h3 { font-size:11px; margin:2px 0 5px; }
 .connection-client-setup .step-row .step-row > .step-number { min-width:27px; width:auto; padding:0 4px; }
+/* Connect uses one rhythm for setup, field help and nested instructions. */
+.connections-layout .connection-step-body,
+.connections-layout .step-copy p,
+.connections-layout .form-help,
+.connection-advanced-form .form-help {
+  font-size:11px;
+  line-height:1.7;
+  color:var(--muted);
+}
+.connections-layout .step-list { gap:24px; margin:24px 0 0; }
+.connection-client-setup { margin-top:24px; }
+.connections-layout .step-copy > h3 { margin:2px 0 12px; }
+.connections-layout .connection-step-body > :is(p,div,section,ol,ul) { margin-top:0; margin-bottom:0; }
+.connections-layout .connection-step-body > :is(p,div,section,ol,ul) + :is(p,div,section,ol,ul) { margin-top:12px; }
+.connections-layout .connection-step-body > .form-help { margin:8px 0 0; }
+.connections-layout .form-field > .form-help,
+.connection-advanced-form .form-field > .form-help { margin:0; }
+.connections-layout .connection-form-grid,
+.connection-address-fields { gap:14px; }
+.connections-layout .connection-form-grid > .form-field { margin:0; }
+.connection-keys.embedded { gap:0; }
+.connection-keys.embedded > .form-help { margin:8px 0 0; }
+.connections-layout .ssh-readiness { margin:0; padding:14px; gap:12px; }
+.connections-layout .ssh-readiness .form-help { margin:8px 0 0; }
+.connections-layout .connection-step-body .code-wrap,
+.connections-layout .connection-step-body .connection-details,
+.connections-layout .connection-step-body .connection-field-list { margin:12px 0 0; }
+.connections-layout .connection-details .disclosure-content > .form-help { margin:8px 0 0; }
+.connections-layout .connection-details .disclosure-content > .form-help:first-child { margin-top:0; }
+.connections-layout .connection-client-tabs { margin:12px 0; }
+.connections-layout .connection-step-body > .tabs:first-child { margin-top:0; }
+.connections-layout .code-block { max-height:min(360px,50vh); padding:16px 48px 16px 16px; }
+.connection-keys.embedded > .form-help + .connection-key-row { margin-top:12px; }
+
+.connection-key-create { align-items:flex-end; }
+.connection-key-create > .form-field { flex:1; min-width:0; margin:0; }
+
+.connections-layout .form-field > label,
+.connection-advanced-form .form-field > label { font-size:11px; line-height:1.4; color:var(--muted); }

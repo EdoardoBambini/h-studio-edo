@@ -368,7 +368,7 @@ export function connectionConfig(
   const curlFor = (
     alias: string,
     shell: "posix" | "powershell" = "posix",
-    useManagedCa = false
+    useManagedCa: boolean | "configured" = false
   ) => {
     const p = enabled.find((p) => p.apiAlias === alias);
     if (!p) throw new Error("Select an enabled API profile.");
@@ -396,7 +396,7 @@ export function connectionConfig(
           ]
         : []),
       ...(mode === "direct" && useManagedCa
-        ? ["  --cacert 'llama-deck-ca.crt'"]
+        ? [useManagedCa === "configured" ? `  --cacert "${shell === "powershell" ? "$env:NODE_EXTRA_CA_CERTS" : "$NODE_EXTRA_CA_CERTS"}"` : "  --cacert 'llama-deck-ca.crt'"]
         : []),
       shell === "powershell"
         ? "  --data-binary '@-'"
