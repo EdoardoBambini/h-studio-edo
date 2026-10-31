@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
+      - name: Validate local composite action metadata
+        run: ruby scripts/check-action-metadata.rb && ruby scripts/tests/action-metadata.test.rb
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
@@ -73,6 +75,7 @@ jobs:
         with:
           name: checked-frontend
       - uses: ./.github/actions/setup-native
+        timeout-minutes: 15
       - name: Native Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Verify download resume and no-overwrite behavior
