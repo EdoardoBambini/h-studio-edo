@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/bridge";
 import type {
   ConnectionSetupStatus,
@@ -8,64 +8,198 @@ import type {
 import { copyText } from "./lib/remoteChatTransport";
 import { Badge, Button, Modal, Notice, relativeTime } from "./ui";
 import "./remote-chat.css";
-
+type Section = "lan" | "tailscale";
 export function RemoteChatDialog({
   onClose,
   onEnabledChange,
   onNotify,
+  initialSection = "lan",
+  onSectionChange,
 }: {
   onClose: () => void;
-  onEnabledChange: (enabled: boolean) => Promise<RemoteChatStatus>;
+  onEnabledChange: (
+    enabled: boolean,
+    transport?: Section,
+  ) => Promise<RemoteChatStatus>;
   onNotify: (text: string, error?: boolean) => void;
+  initialSection?: Section;
+  onSectionChange?: (section: Section) => void;
 }) {
-  const [section, setSection] = useState<"lan" | "tailscale">("lan");
+  const [section, setSection] = useState<Section>(initialSection);
   const [status, setStatus] = useState<RemoteChatStatus | null>(null);
   const [setup, setSetup] = useState<ConnectionSetupStatus | null>(null);
   const [pairing, setPairing] = useState<RemoteChatPairing | null>(null);
   const [busy, setBusy] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const current = useRef({ section, status, setup });
+  current.current = { section, status, setup };
+  const alive = useRef(true);
+  const epoch = useRef(0);
+  const polling = useRef(false);
+  const operationPending = useRef(false);
+  const setupPending = useRef(false);
+  const attemptedState = useRef("");
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      ++epoch.current;
+    };
+  }, []);
+  const refresh = useCallback(async () => {
+    if (polling.current) return;
+    polling.current = true;
+    const revision = epoch.current;
+    const tail = current.current.section === "tailscale";
+    try {
+      const valid = () => alive.current && revision === epoch.current;
+      const chat = api
+        .chatRemoteStatus()
+        .then((value) => {
+          if (valid()) {
+            current.current = { ...current.current, status: value };
+            setStatus(value);
+          }
+        })
+        .catch((e) => {
+          if (valid() && !current.current.status) setError(String(e));
+        });
+      const network = tail
+        ? api.tailscaleSetupStatus().then((value) => {
+            if (valid()) setSetup(value);
+          })
+        : Promise.resolve();
+      await Promise.allSettled([chat, network]);
+    } finally {
+      polling.current = false;
+    }
+  }, []);
   useEffect(() => {
     let live = true;
+    let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const value = await api.chatRemoteStatus();
-        if (live) setStatus(value);
-        if (section === "tailscale") {
-          const next = await api.connectionSetupStatus();
-          if (live) setSetup(next);
-        }
-      } catch (e) {
-        if (live) setError(String(e));
+        await refresh();
+      } catch {
+        /* The next poll retries transient status errors. */
       }
+      if (live) timer = setTimeout(() => void poll(), 1500);
+    };
+    const focus = () => void refresh().catch(() => {});
+    const visibility = () => {
+      if (document.visibilityState === "visible") focus();
     };
     void poll();
-    const timer = setInterval(() => void poll(), 5000);
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       live = false;
-      clearInterval(timer);
+      clearTimeout(timer);
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", visibility);
     };
-  }, [section]);
+  }, [section, refresh]);
+  const startSetup = useCallback(
+    async (force = false) => {
+      if (setupPending.current) return;
+      const now = current.current;
+      if (!now.status?.tailscaleEnabled) return;
+      const state = now.setup
+        ? `${now.setup.tailscaleInstalled}:${now.setup.tailscaleState}`
+        : "initial";
+      if (!force && attemptedState.current === state) return;
+      attemptedState.current = state;
+      setupPending.current = true;
+      setSettingUp(true);
+      setError(null);
+      ++epoch.current;
+      try {
+        const next = await api.setupTailscale();
+        if (alive.current) {
+          attemptedState.current = `${next.tailscaleInstalled}:${next.tailscaleState}`;
+          setSetup(next);
+        }
+      } catch (e) {
+        if (alive.current) setError(String(e));
+      } finally {
+        setupPending.current = false;
+        if (alive.current) {
+          setSettingUp(false);
+          ++epoch.current;
+          void refresh();
+        }
+      }
+    },
+    [refresh],
+  );
+  const remote = section === "tailscale";
+  const enabled =
+    !!status && (remote ? status.tailscaleEnabled : status.enabled);
+  const connected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
+  const ready = enabled && !!status?.running && (!remote || connected);
+  useEffect(() => {
+    if (remote && enabled && setup && !connected && !settingUp)
+      void startSetup();
+  }, [
+    remote,
+    enabled,
+    setup?.tailscaleInstalled,
+    setup?.tailscaleState,
+    connected,
+    settingUp,
+    startSetup,
+  ]);
   const operation = async (work: () => Promise<void>) => {
-    if (busy) return;
+    if (operationPending.current) return;
+    operationPending.current = true;
     setBusy(true);
     setError(null);
+    ++epoch.current;
     try {
       await work();
     } catch (e) {
-      setError(String(e));
+      if (alive.current) {
+        if (
+          current.current.status &&
+          (current.current.section === "lan"
+            ? current.current.status.enabled
+            : current.current.status.tailscaleEnabled)
+        )
+          setError(String(e));
+        else onNotify(String(e), true);
+      }
     } finally {
-      setBusy(false);
+      operationPending.current = false;
+      if (alive.current) {
+        setBusy(false);
+        ++epoch.current;
+        void refresh();
+      }
     }
   };
+  const enable = () =>
+    void operation(async () => {
+      const value = await onEnabledChange(true, section);
+      if (!alive.current) return;
+      setStatus(value);
+      current.current = { ...current.current, status: value };
+      if (section === "tailscale") await startSetup(true);
+    });
   const copy = (text: string) =>
     void copyText(text)
       .then(() => onNotify("Copied."))
       .catch((e) => onNotify(String(e), true));
-  const remote = section === "tailscale";
-  const connected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
-  const ready =
-    !!status?.running &&
-    (remote ? !!status.tailscaleEnabled && connected : !!status.enabled);
+  const select = (value: Section) => {
+    ++epoch.current;
+    current.current = { ...current.current, section: value };
+    setSection(value);
+    onSectionChange?.(value);
+    setPairing(null);
+    setError(null);
+  };
+  const pairingAddress = remote ? setup?.tailscaleIp : status?.urls[0];
+  useEffect(() => setPairing(null), [section, pairingAddress, status?.port]);
   const expired =
     pairing && new Date(pairing.expiresAt).getTime() <= Date.now();
   const urls = remote
@@ -73,181 +207,98 @@ export function RemoteChatDialog({
       ? [`http://${setup!.tailscaleIp}:${status.port}/chat/`]
       : []
     : status?.urls || [];
+  const devices =
+    status?.devices.filter(
+      (device) => (device.transport || "lan") === section,
+    ) || [];
   return (
     <Modal
       title="Chat remotely"
-      description="Open your chats in a browser on another device. Keep Llama Deck running on this computer."
       className="remote-chat-dialog"
       onClose={onClose}
     >
-      <div className="tabs">
+      <div className="tabs remote-chat-tabs">
         <button
           className={`tab ${!remote ? "active" : ""}`}
-          onClick={() => {
-            setSection("lan");
-            setPairing(null);
-            setError(null);
-          }}
+          onClick={() => select("lan")}
         >
           LAN
         </button>
         <button
           className={`tab ${remote ? "active" : ""}`}
-          onClick={() => {
-            setSection("tailscale");
-            setPairing(null);
-            setError(null);
-          }}
+          onClick={() => select("tailscale")}
         >
           Remote · Tailscale
         </button>
       </div>
-      {error && <Notice tone="error">{error}</Notice>}
       {!status ? (
-        <p className="form-help">Checking chat sharing…</p>
+        error ? (
+          <Notice tone="error">
+            {error}
+            <Button small onClick={() => void refresh()}>
+              Retry
+            </Button>
+          </Notice>
+        ) : (
+          <p className="form-help">Checking chat sharing…</p>
+        )
+      ) : !enabled ? (
+        <div className="remote-chat-enable">
+          <Button variant="primary" icon="globe" busy={busy} onClick={enable}>
+            {remote ? "Enable remote chat" : "Enable LAN chat"}
+          </Button>
+        </div>
       ) : (
-        <>
-          {remote ? (
-            <section className="remote-chat-setup">
-              <p>
-                Tailscale connects your devices through an encrypted private
-                network. No router changes, domain or certificate setup is
-                needed.
-              </p>
-              <div className="remote-chat-setup-step">
-                <span className="step-number">1</span>
-                <div>
-                  <h3>Connect this computer</h3>
-                  <p>
-                    {!setup
-                      ? "Checking Tailscale…"
-                      : !setup.tailscaleInstalled
-                        ? "Install Tailscale, then return here. Its installer may ask for administrator permission."
-                        : connected
-                          ? `Connected · ${setup.tailscaleIp}`
-                          : "Sign in to Tailscale. If it is already installed, open it and connect."}
-                  </p>
-                  <div className="inline-actions">
-                    {setup && !setup.tailscaleInstalled ? (
-                      <Button
-                        small
-                        busy={busy}
-                        onClick={() =>
-                          void operation(async () =>
-                            setSetup(await api.installTailscale()),
-                          )
-                        }
-                      >
-                        Install Tailscale
-                      </Button>
-                    ) : setup && !connected ? (
-                      <Button
-                        small
-                        busy={busy}
-                        onClick={() =>
-                          void operation(async () =>
-                            setSetup(await api.tailscaleConnect()),
-                          )
-                        }
-                      >
-                        Connect Tailscale
-                      </Button>
-                    ) : null}
-                    <Button
-                      small
-                      disabled={busy}
-                      onClick={() =>
-                        void operation(async () =>
-                          setSetup(await api.connectionSetupStatus()),
-                        )
-                      }
-                    >
-                      Check again
-                    </Button>
-                  </div>
-                  {setup?.tailscaleError && (
-                    <p className="form-help">{setup.tailscaleError}</p>
-                  )}
-                </div>
-              </div>
-              <div className="remote-chat-setup-step">
-                <span className="step-number">2</span>
-                <div>
-                  <h3>Connect your phone or other device</h3>
-                  <p>
-                    Install Tailscale on that device, sign in to the same
-                    account and connect. Then open the chat link in its browser.
-                  </p>
-                  <a
-                    href="https://tailscale.com/download"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Tailscale for iOS, Android and desktop
-                  </a>
-                </div>
-              </div>
-              {!status.tailscaleEnabled ? (
+        <div className="remote-chat-content">
+          {error && (
+            <Notice tone="error">
+              {error}
+              {remote && (
                 <Button
                   small
-                  variant="primary"
-                  disabled={busy || !connected}
-                  onClick={() =>
-                    void operation(async () => {
-                      setStatus(await api.setChatTailscaleEnabled(true));
-                    })
-                  }
+                  disabled={settingUp}
+                  onClick={() => void startSetup(true)}
                 >
-                  Enable remote chat
+                  Retry setup
                 </Button>
-              ) : (
-                <div className="remote-chat-status">
-                  <Badge tone={ready ? "success" : ""}>{ready ? "Available through Tailscale" : "Waiting for Tailscale"}</Badge>
-                  <Button
-                    small
-                    busy={busy}
-                    onClick={() =>
-                      void operation(async () => {
-                        setStatus(await api.setChatTailscaleEnabled(false));
-                        setPairing(null);
-                      })
-                    }
-                  >
-                    Turn off remote access
-                  </Button>
-                </div>
               )}
-            </section>
-          ) : (
-            <>
-              <p>
-                Use HTTP on your trusted local network. Pair each browser before
-                it can access your chats.
-              </p>
-              <div className="remote-chat-status">
-                <Badge tone={status.enabled && status.running ? "success" : ""}>
-                  {status.enabled && status.running
-                    ? "Sharing on local network"
-                    : "Sharing off"}
-                </Badge>
-                <Button
-                  small
-                  busy={busy}
-                  onClick={() =>
-                    void operation(async () => {
-                      setStatus(await onEnabledChange(!status.enabled));
-                      setPairing(null);
-                    })
-                  }
-                >
-                  {status.enabled
-                    ? "Turn off LAN sharing"
-                    : "Enable LAN sharing"}
-                </Button>
-              </div>
-            </>
+            </Notice>
           )}
           {status.error && <Notice tone="error">{status.error}</Notice>}
+          <div className="remote-chat-status">
+            <Badge tone={ready ? "success" : ""}>
+              {ready
+                ? remote
+                  ? "Available through Tailscale"
+                  : "Sharing on local network"
+                : remote
+                  ? !setup?.tailscaleInstalled
+                    ? "Installing Tailscale…"
+                    : settingUp
+                      ? "Connecting Tailscale…"
+                      : "Waiting for Tailscale login…"
+                  : "Starting chat sharing…"}
+            </Badge>
+          </div>
+          {remote ? (
+            <p>
+              Install Tailscale on your phone or other device, sign in to the
+              same account and connect to the Tailscale VPN. Then open the chat
+              link in the browser.{" "}
+              <a
+                href="https://tailscale.com/download"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Get Tailscale
+              </a>
+            </p>
+          ) : (
+            <p>
+              Open the link on a device connected to this local network. Keep
+              Llama Deck running on this computer.
+            </p>
+          )}
           {ready && (
             <>
               <div className="remote-chat-addresses">
@@ -317,11 +368,7 @@ export function RemoteChatDialog({
                       busy={busy}
                       onClick={() =>
                         void operation(async () =>
-                          setPairing(
-                            await api.chatRemotePairing(
-                              remote ? "tailscale" : "lan",
-                            ),
-                          ),
+                          setPairing(await api.chatRemotePairing(section)),
                         )
                       }
                     >
@@ -332,10 +379,10 @@ export function RemoteChatDialog({
               </div>
             </>
           )}
-          {status.devices.length > 0 && (
+          {devices.length > 0 && (
             <section className="remote-chat-devices">
               <h3>Paired devices</h3>
-              {status.devices.map((device) => (
+              {devices.map((device) => (
                 <div className="remote-chat-device" key={device.id}>
                   <div>
                     <span>{device.label || "Browser"}</span>
@@ -356,7 +403,7 @@ export function RemoteChatDialog({
               ))}
             </section>
           )}
-        </>
+        </div>
       )}
     </Modal>
   );

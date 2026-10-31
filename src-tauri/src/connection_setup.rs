@@ -48,29 +48,8 @@ pub async fn tailscale_status() -> (bool, String, Option<String>, Option<String>
     match output(Command::new(path).args(["status", "--json"]), 8).await {
         Ok(out) => match serde_json::from_slice::<Value>(&out.stdout) {
             Ok(value) => {
-                let ip = value["TailscaleIPs"]
-                    .as_array()
-                    .and_then(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .find(|ip| is_tail_ip(ip))
-                    })
-                    .map(String::from);
-                let auth = value["AuthURL"]
-                    .as_str()
-                    .filter(|url| url.starts_with("https://"))
-                    .map(String::from);
-                (
-                    true,
-                    value["BackendState"]
-                        .as_str()
-                        .unwrap_or("Unavailable")
-                        .into(),
-                    ip,
-                    auth,
-                    None,
-                )
+                let (state, ip, auth) = parse_tailscale_status(&value);
+                (true, state, ip, auth, None)
             }
             Err(_) => (
                 true,
@@ -88,6 +67,33 @@ pub async fn tailscale_status() -> (bool, String, Option<String>, Option<String>
         },
         Err(error) => (true, "Unavailable".into(), None, None, Some(error)),
     }
+}
+fn parse_tailscale_status(value: &Value) -> (String, Option<String>, Option<String>) {
+    let ip = value["TailscaleIPs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(
+            value["Self"]["TailscaleIPs"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        )
+        .filter_map(Value::as_str)
+        .find(|ip| is_tail_ip(ip))
+        .map(String::from);
+    let auth = value["AuthURL"]
+        .as_str()
+        .filter(|url| url.starts_with("https://"))
+        .map(String::from);
+    (
+        value["BackendState"]
+            .as_str()
+            .unwrap_or("Unavailable")
+            .into(),
+        ip,
+        auth,
+    )
 }
 pub(crate) fn is_tail_ip(value: &str) -> bool {
     value
@@ -133,6 +139,45 @@ pub async fn connection_setup_status() -> Result<SetupStatus, String> {
         tailscale_auth_url,
         tailscale_error,
     })
+}
+pub async fn tailscale_setup_status() -> Result<SetupStatus, String> {
+    let (tailscale_installed, tailscale_state, tailscale_ip, tailscale_auth_url, tailscale_error) =
+        tailscale_status().await;
+    Ok(SetupStatus {
+        ssh_listening: false,
+        ssh_installed: false,
+        platform: std::env::consts::OS.into(),
+        tailscale_installed,
+        tailscale_state,
+        tailscale_ip,
+        tailscale_auth_url,
+        tailscale_error,
+    })
+}
+pub async fn setup_tailscale() -> Result<SetupStatus, String> {
+    static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SETUP.lock().await;
+    if tailscale_path().is_none() {
+        let status = install_tailscale().await?;
+        if !status.tailscale_installed {
+            return Ok(status);
+        }
+    }
+    let status = tailscale_setup_status().await?;
+    if status.tailscale_state == "Running" && status.tailscale_ip.is_some() {
+        return Ok(status);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The GUI owns the network extension and its macOS authorization prompt.
+        output(
+            Command::new("/usr/bin/open").args(["-a", "/Applications/Tailscale.app"]),
+            15,
+        )
+        .await?;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    tailscale_connect().await
 }
 async fn elevate(script: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
@@ -272,8 +317,102 @@ systemctl enable --now tailscaled
         }
     }
     #[cfg(target_os = "macos")]
-    open_url("https://tailscale.com/download/mac").await?;
-    connection_setup_status().await
+    install_macos_tailscale().await?;
+    tailscale_setup_status().await
+}
+#[cfg(target_os = "macos")]
+async fn install_macos_tailscale() -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let manifest: Value = client
+        .get("https://pkgs.tailscale.com/stable/?mode=json")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let name = manifest["MacZips"]["universal-package"]
+        .as_str()
+        .ok_or("The official Tailscale installer is unavailable")?;
+    if !name.starts_with("Tailscale-")
+        || !name.ends_with("-macos.pkg")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err("Invalid Tailscale installer name".into());
+    }
+    let directory =
+        std::env::temp_dir().join(format!("llama-deck-tailscale-{}", uuid::Uuid::new_v4()));
+    crate::agent_providers::private_directory(&directory)?;
+    let path = directory.join(name);
+    let result = async {
+        use futures_util::StreamExt;
+        let response = client
+            .get(format!("https://pkgs.tailscale.com/stable/{name}"))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?;
+        if response
+            .content_length()
+            .is_some_and(|n| n > 128 * 1024 * 1024)
+        {
+            return Err("The Tailscale installer exceeds its size limit".into());
+        }
+        let mut chunks = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk.map_err(|e| e.to_string())?;
+            if bytes.len() + chunk.len() > 128 * 1024 * 1024 {
+                return Err("The Tailscale installer exceeds its size limit".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        crate::remote::secure_write(&path, &bytes)?;
+        let signature = output(
+            Command::new("/usr/sbin/pkgutil")
+                .arg("--check-signature")
+                .arg(&path),
+            30,
+        )
+        .await?;
+        if !signature.status.success()
+            || !String::from_utf8_lossy(&signature.stdout)
+                .to_lowercase()
+                .contains("developer id installer: tailscale inc")
+        {
+            return Err("The Tailscale installer signature could not be verified".into());
+        }
+        let assessment = output(
+            Command::new("/usr/sbin/spctl")
+                .args(["--assess", "--type", "install"])
+                .arg(&path),
+            45,
+        )
+        .await?;
+        if !assessment.status.success() {
+            return Err("macOS did not accept the signed Tailscale installer".into());
+        }
+        open_url(&path.to_string_lossy()).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&directory);
+    } else {
+        tokio::spawn(async move {
+            // Keep the package available while macOS Installer finishes.
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            let _ = tokio::fs::remove_dir_all(directory).await;
+        });
+    }
+    result
 }
 #[tauri::command]
 pub async fn tailscale_connect() -> Result<SetupStatus, String> {
@@ -299,7 +438,7 @@ pub async fn tailscale_connect() -> Result<SetupStatus, String> {
         )
         .await?;
     }
-    let status = connection_setup_status().await?;
+    let status = tailscale_setup_status().await?;
     if let Some(url) = &status.tailscale_auth_url {
         open_url(url).await?;
     } else if !out.status.success() && status.tailscale_state != "Running" {
@@ -311,7 +450,7 @@ pub async fn tailscale_connect() -> Result<SetupStatus, String> {
             open_url(url).await?;
         } else {
             return Err(format!(
-                "Open Tailscale and sign in, then check again. {}",
+                "Tailscale could not start its login flow. {}",
                 text.trim()
             ));
         }
@@ -367,6 +506,22 @@ async fn fetch_public_ip() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn login_status_uses_current_self_addresses_even_with_an_empty_top_level_list() {
+        let value = serde_json::json!({"BackendState":"Running","TailscaleIPs":[],"Self":{"TailscaleIPs":["fd7a:115c:a1e0::1","100.80.0.17"]}});
+        let (state, ip, _) = parse_tailscale_status(&value);
+        assert_eq!(state, "Running");
+        assert_eq!(ip.as_deref(), Some("100.80.0.17"));
+        let (_, ip, _) = parse_tailscale_status(
+            &serde_json::json!({"BackendState":"Running","TailscaleIPs":["192.168.1.42"]}),
+        );
+        assert!(ip.is_none());
+        let (state, _, auth) = parse_tailscale_status(
+            &serde_json::json!({"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/test"}),
+        );
+        assert_eq!(state, "NeedsLogin");
+        assert!(auth.is_some());
+    }
     #[test]
     fn tailnet_range_is_bounded() {
         for ip in ["100.64.0.1", "100.127.255.254"] {

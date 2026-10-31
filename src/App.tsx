@@ -94,6 +94,7 @@ export default function App() {
   const [powerEnabled, setPowerEnabled] = useState<boolean | null>(null);
   const [agentSidebarOpen, setAgentSidebarOpen] = useState(true);
   const [chatRemoteOpen, setChatRemoteOpen] = useState(false);
+  const [chatRemoteSection,setChatRemoteSection]=useState<"lan"|"tailscale">("lan");
   const [chatRemoteBusy, setChatRemoteBusy] = useState(false);
   const [serverAddresses, setServerAddresses] = useState<string[]>([]);
   const [serverUsername, setServerUsername] = useState<string | undefined>();
@@ -175,13 +176,13 @@ export default function App() {
       snapshotPending.current = false;
     }
   }, [native]);
-  const setChatSharing = async (enabled: boolean) => {
+  const setChatSharing = async (enabled: boolean,transport: "lan" | "tailscale" = "lan") => {
     if (pending.current.has("settings") || pending.current.has("chat-sharing")) throw new Error("Wait for the settings update to finish.");
     pending.current.add("chat-sharing");
     setChatRemoteBusy(true);
     try {
-      const status = await api.setChatRemoteEnabled(enabled);
-      const remoteChat = {enabled: status.enabled, port: status.port};
+      const status = transport === "tailscale" ? await api.setChatTailscaleEnabled(enabled) : await api.setChatRemoteEnabled(enabled);
+      const remoteChat = {enabled: status.enabled, tailscaleEnabled:status.tailscaleEnabled,port: status.port};
       // Sharing applies immediately without saving or discarding other settings edits.
       settingsRef.current = {...settingsRef.current, remoteChat};
       setSettings((current) => ({...current, remoteChat}));
@@ -1811,7 +1812,10 @@ export default function App() {
                 </Panel>
                 <Panel title="Remote chat" icon="globe">
                   <Setting title="Share chat on the local network" description="Use your chats from a paired browser on another device. Models and tools run on this computer.">
-                    <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => setChatRemoteOpen(true)}>Connection details</Button><Switch label="Share chat on the local network" checked={settings.remoteChat.enabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!settings.remoteChat.enabled).catch((e) => notify(message(e), true))}/></div>
+                    <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => {setChatRemoteSection("lan");setChatRemoteOpen(true);}}>Connection details</Button><Switch label="Share chat on the local network" checked={settings.remoteChat.enabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!settings.remoteChat.enabled).catch((e) => notify(message(e), true))}/></div>
+                  </Setting>
+                  <Setting title="Share chat through Tailscale" description="Use your chats from a paired browser outside your local network.">
+                    <div className="remote-chat-setting-controls"><Button small disabled={!native||chatRemoteBusy} onClick={()=>{setChatRemoteSection("tailscale");setChatRemoteOpen(true);}}>Connection details</Button><Switch label="Share chat through Tailscale" checked={!!settings.remoteChat.tailscaleEnabled} disabled={!native||chatRemoteBusy} disabledReason={!native?nativeReason:"Updating chat sharing."} onChange={()=>void setChatSharing(!settings.remoteChat.tailscaleEnabled,"tailscale").then(()=>{if(!settings.remoteChat.tailscaleEnabled){setChatRemoteSection("tailscale");setChatRemoteOpen(true);}}).catch(e=>notify(message(e),true))}/></div>
                   </Setting>
                 </Panel>
                 <LockedSection {...lockProps}>
@@ -2162,7 +2166,7 @@ export default function App() {
           onClose={() => setEditingProfile(null)}
         />
       )}{" "}
-      {chatRemoteOpen && <RemoteChatDialog onClose={() => setChatRemoteOpen(false)} onEnabledChange={setChatSharing} onNotify={notify}/>}
+      {chatRemoteOpen && <RemoteChatDialog initialSection={chatRemoteSection} onSectionChange={setChatRemoteSection} onClose={() => setChatRemoteOpen(false)} onEnabledChange={setChatSharing} onNotify={notify}/>}
       {detail && (
         <Modal
           title={detail.name}

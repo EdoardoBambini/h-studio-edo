@@ -47,6 +47,7 @@ export interface RemoteChatSettings {
   port: number;
 }
 export interface RemoteChatDevice {
+  transport: "lan" | "tailscale";
   id: string;
   label: string;
   pairedAt: string;

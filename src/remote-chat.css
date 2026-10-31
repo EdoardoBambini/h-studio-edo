@@ -1,20 +1,20 @@
 .remote-chat-setting-controls { display: flex; align-items: center; gap: 15px; }
-.remote-chat-dialog .modal-body { display: grid; gap: 22px; }
-.remote-chat-dialog p { color: var(--muted); font-size: 12px; line-height: 1.7; }
-.remote-chat-dialog h3 { font-size: 12px; font-weight: 550; }
-.remote-chat-enable { display: grid; justify-items: start; gap: 20px; }
+.remote-chat-dialog .modal-body { display:grid; gap:14px; padding:12px 20px 20px; }
+.remote-chat-dialog p { margin:0; color:var(--muted); font-size:12px; line-height:1.7; }
+.remote-chat-dialog h3 { margin:0; font-size:12px; font-weight:550; }
+.remote-chat-enable { display:grid; justify-items:start; }
 .remote-chat-status { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .remote-chat-addresses { display: grid; gap: 15px; }
 .remote-chat-address { display: flex; align-items: center; gap: 15px; }
 .remote-chat-address > div { flex: 1; min-width: 0; display: grid; gap: 6px; }
 .remote-chat-address span { color: var(--muted); font-size: 11px; }
 .remote-chat-address code { font-size: 12px; overflow-wrap: anywhere; user-select: text; }
-.remote-chat-pairing { display: flex; align-items: center; gap: 24px; padding-top: 22px; border-top: 1px solid var(--line); }
+.remote-chat-pairing { display: flex; align-items: center; gap: 24px; padding-top: 14px; border-top: 1px solid var(--line); }
 .remote-chat-pairing img { display: block; flex: 0 0 168px; background: white; border-radius: 12px; padding: 8px; }
 .remote-chat-pairing > div { display: grid; justify-items: start; gap: 10px; min-width: 0; }
 .remote-chat-code { font: 550 20px ui-monospace, monospace; letter-spacing: .08em; overflow-wrap: anywhere; max-width: 100%; user-select: all; }
 .remote-chat-pairing small { color: var(--muted); font-size: 10px; }
-.remote-chat-devices { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 22px; }
+.remote-chat-devices { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; }
 .remote-chat-device { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
 .remote-chat-device > div { display: grid; gap: 4px; font-size: 12px; }
 .remote-chat-device small { color: var(--muted); font-size: 10px; }
@@ -77,30 +77,9 @@ html.remote-chat-document, .remote-chat-document body, .remote-chat-document #ro
 }
 @media (prefers-reduced-motion: reduce) { .remote-chat-main .agent-sessions { transition: none; } }
 
-.remote-chat-setup {
-  display: grid;
-  gap: 20px;
-}
-.remote-chat-setup-step {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-.remote-chat-setup-step > div {
-  display: grid;
-  gap: 9px;
-  min-width: 0;
-}
-.remote-chat-setup-step h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 550;
-}
-.remote-chat-setup-step .step-number {
-  flex-shrink: 0;
-}
-.remote-chat-setup a {
-  color: var(--text);
-  font-size: 12px;
-  text-underline-offset: 3px;
-}
+.remote-chat-dialog .modal-header { padding:18px 20px 12px; align-items:center; }
+.remote-chat-dialog .modal-header h2 { margin:0; }
+.remote-chat-dialog .remote-chat-tabs { margin:0; }
+.remote-chat-content { display:grid; gap:14px; }
+.remote-chat-dialog .remote-chat-content a { color:var(--text); text-decoration:underline; text-underline-offset:3px; }
+.remote-chat-content .notice .button { margin-top:10px; }

@@ -5,7 +5,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("remote chat transport", () => {
   it("rejects desktop administration before making an HTTP request", async () => {
     const fetch = vi.fn(); vi.stubGlobal("fetch", fetch);
-    for (const command of ["save_settings", "install_system_service", "stop_runner", "choose_agent_directory", "chat_remote_pairing"])
+    for (const command of ["save_settings", "install_system_service", "stop_runner", "choose_agent_directory", "chat_remote_pairing", "setup_tailscale", "tailscale_setup_status", "set_chat_tailscale_enabled"])
       await expect(remoteChatCall(command)).rejects.toThrow("desktop app");
     expect(fetch).not.toHaveBeenCalled();
   });

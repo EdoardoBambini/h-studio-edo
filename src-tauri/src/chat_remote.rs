@@ -44,9 +44,27 @@ const PAIR_LIFETIME: Duration = Duration::from_secs(5 * 60);
 const SESSION_LIFETIME_DAYS: i64 = 90;
 const MAX_DEVICES: usize = 32;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatTransport {
+    #[default]
+    Lan,
+    Tailscale,
+}
+impl ChatTransport {
+    fn from_peer(ip: IpAddr) -> Self {
+        if crate::connection_setup::is_tail_ip(&ip.to_string()) {
+            Self::Tailscale
+        } else {
+            Self::Lan
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
+    #[serde(default)]
+    pub transport: ChatTransport,
     pub id: String,
     pub label: String,
     pub paired_at: String,
@@ -58,6 +76,8 @@ pub struct Device {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SavedDevice {
+    #[serde(default)]
+    transport: Option<ChatTransport>,
     id: String,
     label: String,
     paired_at: String,
@@ -67,6 +87,7 @@ struct SavedDevice {
 impl From<&Device> for SavedDevice {
     fn from(d: &Device) -> Self {
         Self {
+            transport: Some(d.transport),
             id: d.id.clone(),
             label: d.label.clone(),
             paired_at: d.paired_at.clone(),
@@ -78,6 +99,7 @@ impl From<&Device> for SavedDevice {
 impl From<SavedDevice> for Device {
     fn from(d: SavedDevice) -> Self {
         Self {
+            transport: d.transport.unwrap_or_default(),
             id: d.id,
             label: d.label,
             paired_at: d.paired_at,
@@ -95,6 +117,7 @@ struct Credentials {
     directory: PathBuf,
     devices: Vec<Device>,
     pairing: Option<Pairing>,
+    tailscale_pairing: Option<Pairing>,
 }
 impl Credentials {
     fn load(data: &Path) -> Result<Self, String> {
@@ -121,7 +144,8 @@ impl Credentials {
             stored
                 .into_iter()
                 .filter(|d| {
-                    uuid::Uuid::parse_str(&d.id).is_ok()
+                    d.transport.is_some()
+                        && uuid::Uuid::parse_str(&d.id).is_ok()
                         && d.token_hash.len() == 64
                         && d.token_hash.bytes().all(|v| v.is_ascii_hexdigit())
                         && !expired(&d.paired_at)
@@ -135,6 +159,7 @@ impl Credentials {
             directory,
             devices,
             pairing: None,
+            tailscale_pairing: None,
         })
     }
     fn save(&self) -> Result<(), String> {
@@ -164,28 +189,36 @@ impl Credentials {
         }
         result
     }
-    fn authenticate(&mut self, token: &str) -> Option<String> {
+    fn authenticate(&mut self, token: &str, transport: ChatTransport) -> Option<String> {
         if token.len() != 43 {
             return None;
         }
         let hash = hash(token);
-        let device = self
-            .devices
-            .iter_mut()
-            .find(|d| d.token_hash.as_bytes().ct_eq(hash.as_bytes()).into())?;
+        let device = self.devices.iter_mut().find(|d| {
+            d.transport == transport && bool::from(d.token_hash.as_bytes().ct_eq(hash.as_bytes()))
+        })?;
         if expired(&device.paired_at) {
             return None;
         }
         device.last_seen_at = chrono::Utc::now().to_rfc3339();
         Some(device.id.clone())
     }
-    fn pair(&mut self, code: &str, label: &str) -> Result<String, String> {
-        let pairing = self
-            .pairing
+    fn pair(
+        &mut self,
+        code: &str,
+        label: &str,
+        transport: ChatTransport,
+    ) -> Result<String, String> {
+        let pending = if transport == ChatTransport::Lan {
+            &mut self.pairing
+        } else {
+            &mut self.tailscale_pairing
+        };
+        let pairing = pending
             .as_mut()
             .ok_or("Create a new pairing link in Llama Deck on the host computer")?;
         if pairing.expires <= Instant::now() || pairing.failed >= 10 {
-            self.pairing = None;
+            *pending = None;
             return Err(
                 "This pairing link has expired. Create another on the host computer.".into(),
             );
@@ -211,6 +244,7 @@ impl Credentials {
             .take(80)
             .collect::<String>();
         self.devices.push(Device {
+            transport,
             id: uuid::Uuid::new_v4().to_string(),
             label: if label.is_empty() {
                 "Browser".into()
@@ -225,7 +259,11 @@ impl Credentials {
             self.devices.pop();
             return Err(error);
         }
-        self.pairing = None; // A link can pair exactly one browser.
+        if transport == ChatTransport::Lan {
+            self.pairing = None;
+        } else {
+            self.tailscale_pairing = None;
+        } // One browser per link.
         Ok(token)
     }
 }
@@ -407,6 +445,7 @@ impl ChatRemote {
                     directory: core.data_dir.join("agent/remote-chat"),
                     devices: Vec::new(),
                     pairing: None,
+                    tailscale_pairing: None,
                 },
                 Some(error),
             ),
@@ -425,6 +464,16 @@ impl ChatRemote {
             running: AsyncMutex::new(None),
             operation: AsyncMutex::new(()),
         }))
+    }
+    pub async fn refresh_network(&self) -> Result<(), String> {
+        let policy = tokio::task::spawn_blocking(NetworkPolicy::discover)
+            .await
+            .map_err(|e| e.to_string())?;
+        *self
+            .network
+            .lock()
+            .map_err(|_| "Chat network unavailable")? = policy;
+        Ok(())
     }
     pub async fn status(&self) -> Result<ChatRemoteStatus, String> {
         let settings = self.core.settings_snapshot()?;
@@ -472,6 +521,7 @@ impl ChatRemote {
         self.server_epoch.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut credentials) = self.credentials.lock() {
             credentials.pairing = None;
+            credentials.tailscale_pairing = None;
         }
         if !config.enabled && !config.tailscale_enabled {
             return Ok(());
@@ -578,6 +628,7 @@ impl ChatRemote {
         stop_running(&mut *self.running.lock().await);
         if let Ok(mut credentials) = self.credentials.lock() {
             credentials.pairing = None;
+            credentials.tailscale_pairing = None;
         }
     }
     async fn enable(self: &Arc<Self>, enabled: bool) -> Result<ChatRemoteStatus, String> {
@@ -641,6 +692,9 @@ impl ChatRemote {
         if !status.running {
             return Err("Enable remote chat before pairing a device".into());
         }
+        if !remote && !status.enabled {
+            return Err("Enable LAN chat first".into());
+        }
         let remote_address = if remote {
             if !status.tailscale_enabled {
                 return Err("Enable Tailscale chat first".into());
@@ -673,14 +727,20 @@ impl ChatRemote {
             .dark_color(qrcode::render::svg::Color("#111111"))
             .light_color(qrcode::render::svg::Color("#ffffff"))
             .build();
-        self.credentials
+        let mut credentials = self
+            .credentials
             .lock()
-            .map_err(|_| "Paired devices unavailable")?
-            .pairing = Some(Pairing {
+            .map_err(|_| "Paired devices unavailable")?;
+        let pending = Some(Pairing {
             hash: hash(&code),
             expires: Instant::now() + PAIR_LIFETIME,
             failed: 0,
         });
+        if remote {
+            credentials.tailscale_pairing = pending;
+        } else {
+            credentials.pairing = pending;
+        }
         Ok(PairingLink {
             code,
             url,
@@ -833,7 +893,11 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         .split(';')
         .find_map(|part| part.trim().strip_prefix(&format!("{COOKIE}=")))
 }
-fn authenticate(server: &HttpState, headers: &HeaderMap) -> Result<String, ApiError> {
+fn authenticate(
+    server: &HttpState,
+    headers: &HeaderMap,
+    transport: ChatTransport,
+) -> Result<String, ApiError> {
     check_listener(server)?;
     let token = cookie(headers).ok_or_else(unauthorized)?;
     server
@@ -846,7 +910,7 @@ fn authenticate(server: &HttpState, headers: &HeaderMap) -> Result<String, ApiEr
                 "Paired devices unavailable".into(),
             )
         })?
-        .authenticate(token)
+        .authenticate(token, transport)
         .ok_or_else(unauthorized)
 }
 fn check_listener(server: &HttpState) -> Result<(), ApiError> {
@@ -977,6 +1041,7 @@ struct PairRequest {
 }
 async fn pair(
     State(server): State<HttpState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(input): Json<PairRequest>,
 ) -> Result<Response, ApiError> {
     check_listener(&server)?;
@@ -990,7 +1055,11 @@ async fn pair(
             .credentials
             .lock()
             .map_err(|_| "Paired devices unavailable".to_string())?
-            .pair(&input.code, &input.label)
+            .pair(
+                &input.code,
+                &input.label,
+                ChatTransport::from_peer(peer.ip()),
+            )
     })
     .await?;
     let mut response = Json(json!({"paired":true})).into_response();
@@ -1009,8 +1078,12 @@ async fn pair(
     );
     Ok(response)
 }
-async fn bootstrap(State(server): State<HttpState>, headers: HeaderMap) -> HttpResult {
-    authenticate(&server, &headers)?;
+async fn bootstrap(
+    State(server): State<HttpState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> HttpResult {
+    authenticate(&server, &headers, ChatTransport::from_peer(peer.ip()))?;
     let core = &server.controller.core;
     let mut settings = core.settings_snapshot()?;
     // The browser needs model capabilities; it gets no connection secrets or admin configuration.
@@ -1058,11 +1131,12 @@ fn json_value<T: Serialize>(value: T) -> Result<Value, String> {
 }
 async fn rpc(
     State(server): State<HttpState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     RoutePath(command): RoutePath<String>,
     headers: HeaderMap,
     Json(args): Json<Value>,
 ) -> HttpResult {
-    authenticate(&server, &headers)?;
+    authenticate(&server, &headers, ChatTransport::from_peer(peer.ip()))?;
     if !args.is_object() {
         return Err("Expected command arguments".to_string().into());
     }
@@ -1214,8 +1288,12 @@ async fn dispatch(owner: &Arc<ChatRemote>, command: &str, args: Value) -> Result
         _ => Err("This operation is unavailable in remote chat".into()),
     }
 }
-async fn events(State(server): State<HttpState>, headers: HeaderMap) -> Result<Response, ApiError> {
-    let device = authenticate(&server, &headers)?;
+async fn events(
+    State(server): State<HttpState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let device = authenticate(&server, &headers, ChatTransport::from_peer(peer.ip()))?;
     let receiver = agent::subscribe_events();
     let initial = Event::default()
         .event("resync")
@@ -1294,21 +1372,83 @@ mod tests {
             expires: Instant::now() + PAIR_LIFETIME,
             failed: 0,
         });
-        let token = credentials.pair(&code, "Phone").unwrap();
-        assert!(credentials.pair(&code, "Other").is_err());
-        assert!(credentials.authenticate(&token).is_some());
-        assert!(credentials.authenticate(&secret().unwrap()).is_none());
+        let token = credentials
+            .pair(&code, "Phone", ChatTransport::Lan)
+            .unwrap();
+        assert!(credentials
+            .pair(&code, "Other", ChatTransport::Lan)
+            .is_err());
+        assert!(credentials
+            .authenticate(&token, ChatTransport::Lan)
+            .is_some());
+        assert!(credentials
+            .authenticate(&secret().unwrap(), ChatTransport::Lan)
+            .is_none());
         assert!(!serde_json::to_string(&credentials.devices)
             .unwrap()
             .contains("token"));
         let mut reloaded = Credentials::load(&dir).unwrap();
-        assert!(reloaded.authenticate(&token).is_some());
+        assert!(reloaded.authenticate(&token, ChatTransport::Lan).is_some());
         reloaded.devices.clear();
         reloaded.save().unwrap();
         assert!(Credentials::load(&dir)
             .unwrap()
-            .authenticate(&token)
+            .authenticate(&token, ChatTransport::Lan)
             .is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn pairings_and_devices_are_bound_to_their_transport() {
+        let dir = temporary();
+        let mut credentials = Credentials::load(&dir).unwrap();
+        let lan = pairing_code().unwrap();
+        let tail = pairing_code().unwrap();
+        credentials.pairing = Some(Pairing {
+            hash: hash(&lan),
+            expires: Instant::now() + PAIR_LIFETIME,
+            failed: 0,
+        });
+        credentials.tailscale_pairing = Some(Pairing {
+            hash: hash(&tail),
+            expires: Instant::now() + PAIR_LIFETIME,
+            failed: 0,
+        });
+        assert!(credentials
+            .pair(&lan, "wrong route", ChatTransport::Tailscale)
+            .is_err());
+        let lan_token = credentials
+            .pair(&lan, "LAN phone", ChatTransport::Lan)
+            .unwrap();
+        assert!(credentials.tailscale_pairing.is_some());
+        let tail_token = credentials
+            .pair(&tail, "Remote phone", ChatTransport::Tailscale)
+            .unwrap();
+        assert!(credentials
+            .authenticate(&lan_token, ChatTransport::Lan)
+            .is_some());
+        assert!(credentials
+            .authenticate(&lan_token, ChatTransport::Tailscale)
+            .is_none());
+        assert!(credentials
+            .authenticate(&tail_token, ChatTransport::Tailscale)
+            .is_some());
+        assert!(credentials
+            .authenticate(&tail_token, ChatTransport::Lan)
+            .is_none());
+        let mut reloaded = Credentials::load(&dir).unwrap();
+        assert_eq!(reloaded.devices[0].transport, ChatTransport::Lan);
+        assert_eq!(reloaded.devices[1].transport, ChatTransport::Tailscale);
+        assert!(reloaded
+            .authenticate(&tail_token, ChatTransport::Tailscale)
+            .is_some());
+        // Earlier registrations did not record a route: do not guess one.
+        let path = dir.join("agent/remote-chat/devices.json");
+        let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for device in old.as_array_mut().unwrap() {
+            device.as_object_mut().unwrap().remove("transport");
+        }
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(Credentials::load(&dir).unwrap().devices.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -1321,16 +1461,22 @@ mod tests {
             expires: Instant::now() - Duration::from_secs(1),
             failed: 0,
         });
-        assert!(credentials.pair(&code, "Phone").is_err());
+        assert!(credentials
+            .pair(&code, "Phone", ChatTransport::Lan)
+            .is_err());
         credentials.pairing = Some(Pairing {
             hash: hash(&code),
             expires: Instant::now() + PAIR_LIFETIME,
             failed: 0,
         });
         for _ in 0..10 {
-            assert!(credentials.pair("wrong", "Phone").is_err());
+            assert!(credentials
+                .pair("wrong", "Phone", ChatTransport::Lan)
+                .is_err());
         }
-        assert!(credentials.pair(&code, "Phone").is_err());
+        assert!(credentials
+            .pair(&code, "Phone", ChatTransport::Lan)
+            .is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

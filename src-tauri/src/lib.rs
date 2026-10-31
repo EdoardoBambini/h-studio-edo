@@ -1221,6 +1221,26 @@ async fn revoke_api_key(
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn tailscale_setup_status(
+    remote: State<'_, Arc<chat_remote::ChatRemote>>,
+) -> Result<connection_setup::SetupStatus, String> {
+    let status = connection_setup::tailscale_setup_status().await?;
+    if status.tailscale_state == "Running" && status.tailscale_ip.is_some() {
+        remote.refresh_network().await?;
+    }
+    Ok(status)
+}
+#[tauri::command]
+async fn setup_tailscale(
+    remote: State<'_, Arc<chat_remote::ChatRemote>>,
+) -> Result<connection_setup::SetupStatus, String> {
+    let status = connection_setup::setup_tailscale().await?;
+    if status.tailscale_state == "Running" && status.tailscale_ip.is_some() {
+        remote.refresh_network().await?;
+    }
+    Ok(status)
+}
+#[tauri::command]
 async fn system_service_status(
     state: State<'_, CoreState>,
 ) -> Result<service::SystemServiceStatus, String> {
@@ -1685,6 +1705,8 @@ pub fn run() {
             connection_setup::connection_setup_status,
             connection_setup::enable_ssh_server,
             connection_setup::tailscale_connect,
+            tailscale_setup_status,
+            setup_tailscale,
             connection_setup::install_tailscale,
             connection_setup::open_tailscale_download,
             system_service_status,
