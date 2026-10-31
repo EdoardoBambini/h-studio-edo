@@ -152,5 +152,6 @@ export const DEFAULT_SETTINGS: Settings = {
     advertisedHost: "",
   },
   remoteChat: {enabled: false, port: 8084},
+  sshAccess: {enabled: false, port: 8085},
   runnerBeforeLogin: false,
 };

@@ -19,16 +19,16 @@ HTTP does not encrypt prompts or keys. Use a trusted private network and do not 
 
 ## Remote client
 
-1. Open **Connect → Remote client**. Choose the Tailscale setup action to install and connect it on the host, or sign in if already installed. Opening Connect only checks status; it does not install or start login without user action.
+1. Open **Connect → Remote client** and enable **Allow remote connections**. Choose the Tailscale setup action to install and connect it on the host, or sign in if already installed. Opening Connect only checks status; it does not install or start login without user action.
 2. Install Tailscale on the client and connect it to the same Tailscale account/network. Check access rules if using a restricted tailnet.
 3. Enable OpenSSH Server on the host when requested. The app checks its status and offers a native setup action if it is unavailable. System administration is requested only when setup needs it.
 4. Use the detected Tailscale address and desktop username, or supply a different SSH login. Copy the complete command into a terminal on the client. For example:
 
 ```sh
-ssh -N -L 127.0.0.1:18082:127.0.0.1:8082 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- 'alice@100.80.0.17'
+ssh -N -L 127.0.0.1:18082:127.0.0.1:8085 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- 'alice@100.80.0.17'
 ```
 
-5. Verify the host's SSH fingerprint before accepting the first connection. Authenticate with the host's SSH account, leave the terminal open, and point the harness to `http://127.0.0.1:18082/v1`. Use `local` if the harness requires an API key. Stop the tunnel with Ctrl+C.
+5. Verify the host's SSH fingerprint before accepting the first connection. Authenticate with the host's SSH account, leave the terminal open, and point the harness to `http://127.0.0.1:18082/v1`. No API key is required; use `local` if the harness requires a value. Stop the tunnel with Ctrl+C.
 
 The example account and IP are illustrative; the app uses the actual detected values. **Ports and optional key file** changes the client tunnel port, SSH server port or private-key path on the client. Harness instructions always use the same tunnel port. Only non-secret preferences are retained; passwords and private-key contents are not stored.
 
@@ -46,7 +46,7 @@ The host must have its storage and network available before desktop login. An en
 
 Public HTTPS is no longer offered in Connect and the old gateway is disabled, including for existing enabled configurations. Certificate and key data are retained without enabling a listener. Remove any router forwarding or firewall exposure configured for the old public HTTPS port; the app does not edit router settings.
 
-**Advanced settings** contains the local API port and the LAN listen interface. The local API port is used by same-computer harnesses and the SSH tunnel's destination; stop the provider before changing it. LAN keeps its own port in its address step.
+**Advanced settings** contains the local API port and the LAN listen interface. The local API port is used by same-computer harnesses; stop the provider before changing it. LAN keeps its own port in its address step. The remote tunnel endpoint has a separate loopback-only port, initially `8085`, in Advanced settings.
 
 ## Diagnose the connection
 
@@ -65,8 +65,8 @@ OpenCode's `/connect` stores credentials; it does not itself register a custom p
 
 ## Shared API surface
 
-The LAN gateway allows `GET /v1/models` and POST requests to `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` and `/v1/rerank`. A route does not guarantee that every model implements it. Authentication is required for all shared routes. Admin settings, control, logs, slots, downloads and filesystem operations are excluded. Browser-origin requests are rejected; uploads have a 16 MiB cap and 30-second deadline. Output streams without buffering the whole response.
+The LAN gateway allows `GET /v1/models` and POST requests to `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` and `/v1/rerank`. A route does not guarantee that every model implements it. API-key authentication is required on LAN; SSH authenticates tunneled access. Admin settings, control, logs, slots, downloads and filesystem operations are excluded. Browser-origin requests are rejected; uploads have a 16 MiB cap and 30-second deadline. Output streams without buffering the whole response.
 
 LAN keys contain 32 random bytes and are stored as hashes outside settings. Rotation affects subsequent requests, not already accepted streams. A key grants inference resource use and access to exposed profile IDs. There are no per-user quotas or billing.
 
-SSH forwards the existing loopback API rather than opening a second public gateway. Its security boundary is the trusted SSH account and its forwarding permissions. Keep that account restricted to trusted users.
+The generated SSH command forwards the dedicated loopback-only remote endpoint. SSH authenticates access; no additional API key is required. Allow remote connections stops or starts this endpoint without changing the OS SSH or Tailscale services. Regenerate old commands targeting the raw API port and follow the updated client instructions. SSH accounts remain trusted OS accounts with their normal local permissions.

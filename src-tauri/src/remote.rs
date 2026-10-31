@@ -69,7 +69,7 @@ pub struct RemoteHealthCheck {
 
 #[derive(Clone)]
 struct Gateway {
-    scope: crate::api_keys::ApiKeyScope,
+    scope: Option<crate::api_keys::ApiKeyScope>,
     backend: String,
     data_dir: PathBuf,
     token: Arc<RwLock<String>>,
@@ -91,6 +91,7 @@ struct Running {
     port: u16,
 }
 static GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
+static SSH_GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
 static LAN_GATEWAY: OnceLock<Mutex<Option<Running>>> = OnceLock::new();
 static LAN_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 fn lan_gateway() -> &'static Mutex<Option<Running>> {
@@ -533,8 +534,10 @@ pub async fn sync(state: &CoreState) -> Result<RemoteStatus, String> {
     if let Ok(mut error) = LAN_ERROR.lock() {
         *error = lan.as_ref().err().cloned();
     }
+    let ssh = sync_http(state, true).await;
     let https = sync_https(state).await;
     lan?;
+    ssh?;
     https
 }
 async fn lan_proxy(
@@ -551,30 +554,62 @@ async fn lan_proxy(
     proxy(state, request).await
 }
 async fn sync_lan(state: &CoreState) -> Result<(), String> {
+    sync_http(state, false).await
+}
+async fn ssh_proxy(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    state: State<Gateway>,
+    request: Request<Body>,
+) -> Response<Body> {
+    if !peer.ip().is_loopback() {
+        return response(
+            StatusCode::FORBIDDEN,
+            r#"{"error":{"message":"SSH tunnel clients only"}}"#,
+        );
+    }
+    proxy(state, request).await
+}
+async fn sync_http(state: &CoreState, ssh: bool) -> Result<(), String> {
     let settings = state.settings_snapshot()?;
     let endpoint = state.endpoint().ok();
-    let addresses = tokio::task::spawn_blocking(network_addresses)
-        .await
-        .unwrap_or_default();
-    if settings.lan_access.enabled
+    let addresses = if ssh { Vec::new() } else {
+        tokio::task::spawn_blocking(network_addresses).await.unwrap_or_default()
+    };
+    if !ssh
+        && settings.lan_access.enabled
         && endpoint.is_some()
         && !settings.lan_access.advertised_host.is_empty()
         && !addresses.contains(&settings.lan_access.advertised_host)
     {
         return Err("The LAN address must belong to this computer".into());
     }
-    let bind = if !settings.lan_access.advertised_host.is_empty() {
+    let bind = if ssh {
+        "127.0.0.1".to_string()
+    } else if !settings.lan_access.advertised_host.is_empty() {
         settings.lan_access.advertised_host.clone()
     } else if settings.lan_access.bind_address == "0.0.0.0" {
         preferred_network_address(&addresses, route_address()).unwrap_or_default()
     } else {
         settings.lan_access.bind_address.clone()
     };
-    let signature =
-        serde_json::to_string(&(&settings.lan_access, &endpoint, &bind, &state.data_dir))
-            .map_err(|e| e.to_string())?;
-    let desired = settings.lan_access.enabled && endpoint.is_some();
-    let mut current = lan_gateway().lock().await;
+    let enabled = if ssh {
+        settings.ssh_access.enabled
+    } else {
+        settings.lan_access.enabled
+    };
+    let port = if ssh {
+        settings.ssh_access.port
+    } else {
+        settings.lan_access.port
+    };
+    let signature = serde_json::to_string(&(enabled, port, &endpoint, &bind, &state.data_dir))
+        .map_err(|e| e.to_string())?;
+    let desired = enabled && endpoint.is_some();
+    let mut current = if ssh {
+        SSH_GATEWAY.get_or_init(|| Mutex::new(None)).lock().await
+    } else {
+        lan_gateway().lock().await
+    };
     if desired
         && current
             .as_ref()
@@ -601,27 +636,39 @@ async fn sync_lan(state: &CoreState) -> Result<(), String> {
     if !private_peer(IpAddr::V4(ip)) {
         return Err("LAN HTTP requires a private interface".into());
     }
-    let address = SocketAddr::new(IpAddr::V4(ip), settings.lan_access.port);
-    let listener =
-        std::net::TcpListener::bind(address).map_err(|e| format!("Cannot bind LAN HTTP: {e}"))?;
+    let address = SocketAddr::new(IpAddr::V4(ip), port);
+    let listener = std::net::TcpListener::bind(address).map_err(|e| {
+        format!(
+            "Cannot bind {} inference endpoint: {e}",
+            if ssh { "SSH" } else { "LAN" }
+        )
+    })?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let directory = state.data_dir.clone();
-    let key = tokio::task::spawn_blocking(move || secret(&directory, false))
-        .await
-        .map_err(|e| e.to_string())??;
+    let key = tokio::task::spawn_blocking(move || {
+        if ssh {
+            Ok(String::new())
+        } else {
+            secret(&directory, false)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let token = Arc::new(RwLock::new(key));
-    let app = Router::new().fallback(any(lan_proxy)).with_state(Gateway {
-        scope: crate::api_keys::ApiKeyScope::Lan,
-        data_dir: state.data_dir.clone(),
-        backend: endpoint.unwrap(),
-        token: token.clone(),
-        client: reqwest::Client::builder()
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.to_string())?,
-    });
+    let app = Router::new()
+        .fallback(if ssh { any(ssh_proxy) } else { any(lan_proxy) })
+        .with_state(Gateway {
+            scope: if ssh { None } else { Some(crate::api_keys::ApiKeyScope::Lan) },
+            data_dir: state.data_dir.clone(),
+            backend: endpoint.unwrap(),
+            token: token.clone(),
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(5))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| e.to_string())?,
+        });
     let handle = axum_server::Handle::new();
     let server_handle = handle.clone();
     let server = axum_server::from_tcp(listener).map_err(|e| e.to_string())?;
@@ -631,8 +678,10 @@ async fn sync_lan(state: &CoreState) -> Result<(), String> {
             .serve(app.into_make_service_with_connect_info::<SocketAddr>())
             .await
         {
-            if let Ok(mut stored) = LAN_ERROR.lock() {
-                *stored = Some(error.to_string());
+            if !ssh {
+                if let Ok(mut stored) = LAN_ERROR.lock() {
+                    *stored = Some(error.to_string());
+                }
             }
         }
     });
@@ -647,7 +696,7 @@ async fn sync_lan(state: &CoreState) -> Result<(), String> {
         covered_addresses: vec![],
         url: Some(format!("http://{address}")),
         bind_address: bind,
-        port: settings.lan_access.port,
+        port,
     });
     Ok(())
 }
@@ -968,7 +1017,7 @@ async fn sync_https_with_settings(
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let token = Arc::new(RwLock::new(key));
     let data = Gateway {
-        scope: crate::api_keys::ApiKeyScope::Https,
+        scope: Some(crate::api_keys::ApiKeyScope::Https),
         data_dir: state.data_dir.clone(),
         backend: endpoint.unwrap(),
         token: token.clone(),
@@ -1058,29 +1107,33 @@ async fn proxy(State(state): State<Gateway>, request: Request<Body>) -> Response
             r#"{"error":{"message":"Browser origins are not allowed","type":"access_denied"}}"#,
         );
     }
-    let supplied = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    let supplied_hash = Sha256::digest(supplied.as_bytes());
-    let expected_hash = Sha256::digest(state.token.read().await.as_bytes());
-    let supplied_owned = supplied.to_string();
-    let data = state.data_dir.clone();
-    let scope = state.scope;
-    let registered = tokio::task::spawn_blocking(move || {
-        crate::api_keys::accepts(&data, &supplied_owned, scope)
-    })
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .unwrap_or(false);
-    if !bool::from(supplied_hash.ct_eq(&expected_hash)) && !registered {
-        return response(
-            StatusCode::UNAUTHORIZED,
-            r#"{"error":{"message":"Valid Bearer API key required","type":"authentication_error"}}"#,
-        );
+    // Only the loopback-only SSH handler uses this unauthenticated inference
+    // gateway. SSH authenticates the OS account; LAN retains its API keys.
+    if let Some(scope) = state.scope {
+        let supplied = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or("");
+        let supplied_hash = Sha256::digest(supplied.as_bytes());
+        let expected_hash = Sha256::digest(state.token.read().await.as_bytes());
+        let supplied_owned = supplied.to_string();
+        let data = state.data_dir.clone();
+        let registered = tokio::task::spawn_blocking(move || {
+            crate::api_keys::accepts(&data, &supplied_owned, scope)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false);
+        let legacy = bool::from(supplied_hash.ct_eq(&expected_hash));
+        if !legacy && !registered {
+            return response(
+                StatusCode::UNAUTHORIZED,
+                r#"{"error":{"message":"Valid Bearer API key required","type":"authentication_error"}}"#,
+            );
+        }
     }
     if !allowed(request.method(), request.uri().path()) {
         return response(
@@ -1174,6 +1227,100 @@ mod tests {
         for address in ["8.8.8.8", "172.32.0.1", "192.0.2.1", "2606:4700::1111"] {
             assert!(!private_peer(address.parse().unwrap()), "{address}");
         }
+    }
+    #[tokio::test]
+    async fn remote_tunnel_is_loopback_only_without_api_keys_and_switchable() {
+        let _isolation = TEST_GATEWAY_LOCK.lock().await;
+        let root = std::env::temp_dir().join(format!("ld-ssh-live-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = listener.local_addr().unwrap();
+        let backend_task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().fallback(any(|request: Request<Body>| async move {
+                    assert!(!request.headers().contains_key(header::AUTHORIZATION));
+                    if request.uri().path() == "/v1/chat/completions" {
+                        let stream = futures_util::stream::once(async {
+                            Ok::<_, std::convert::Infallible>("data: first\n\n")
+                        }).chain(futures_util::stream::pending());
+                        return Response::new(Body::from_stream(stream));
+                    }
+                    Response::new(Body::from(r#"{"data":[]}"#))
+                })),
+            )
+            .await
+            .unwrap();
+        });
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "remote::tests::owned_probe_child_keeps_lifetime_for_tls_check",
+                "--nocapture",
+            ])
+            .env("LLAMA_DECK_REMOTE_PROBE_CHILD", "owned-tls-probe")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        {
+            let mut runner = state.runner.lock().unwrap();
+            runner.child = Some(command.spawn().unwrap());
+            runner.endpoint = Some(format!("http://{backend}"));
+        }
+        state.settings.lock().unwrap().ssh_access.port = port;
+        sync_http(&state, true).await.unwrap();
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+        state.settings.lock().unwrap().ssh_access.enabled = true;
+        sync_http(&state, true).await.unwrap();
+        assert_eq!(
+            SSH_GATEWAY
+                .get()
+                .unwrap()
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .bind_address,
+            "127.0.0.1"
+        );
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{port}");
+        // A normal OpenAI-compatible client may omit Authorization or send
+        // a dummy key. Neither is forwarded to the private inference engine.
+        for key in [None, Some("local")] {
+            let mut request = client.get(format!("{url}/v1/models"));
+            if let Some(key) = key { request = request.bearer_auth(key); }
+            assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+        }
+        assert_eq!(client.post(format!("{url}/admin")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(client.get(format!("{url}/v1/models")).header("Origin", "http://example.com").send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        let mut stream = client.post(format!("{url}/v1/chat/completions"))
+            .send().await.unwrap().bytes_stream();
+        assert!(stream.next().await.unwrap().is_ok());
+        state.settings.lock().unwrap().ssh_access.enabled = false;
+        sync_http(&state, true).await.unwrap();
+        let stopped = tokio::time::timeout(Duration::from_secs(2), stream.next()).await.unwrap();
+        assert!(stopped.is_none() || stopped.unwrap().is_err());
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+        state.settings.lock().unwrap().ssh_access.enabled = true;
+        sync_http(&state, true).await.unwrap();
+        state.stop_runner().unwrap();
+        sync_http(&state, true).await.unwrap();
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+        backend_task.abort();
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     async fn lan_http_authenticates_streams_rotates_and_stops_with_runner() {
@@ -1821,7 +1968,7 @@ mod tests {
             tokio::spawn(async move { axum::serve(backend_listener, backend).await.unwrap() });
         let token = Arc::new(RwLock::new(key.clone()));
         let data = Gateway {
-            scope: crate::api_keys::ApiKeyScope::Https,
+            scope: Some(crate::api_keys::ApiKeyScope::Https),
             data_dir: directory.clone(),
             backend: format!("http://{backend_address}"),
             token: token.clone(),

@@ -6,7 +6,7 @@ Connect exposes API profiles to a harness. Choose where the harness runs:
 | --- | --- | --- | --- |
 | **This computer** | Local endpoint | `http://127.0.0.1:<api-port>/v1` | Start the provider. Use `local` if the harness requires an API key. |
 | **Same network** | HTTP over LAN | `http://<provider-lan-ip>:8083/v1` | Enable LAN access and create a named API key. Use a trusted network. |
-| **Remote client** | Encrypted SSH + Tailscale | `http://127.0.0.1:18082/v1` on the client | Connect both devices to Tailscale, then run the generated SSH tunnel command on the client. |
+| **Remote client** | Encrypted SSH + Tailscale | `http://127.0.0.1:18082/v1` on the client | Enable remote connections, connect both devices to Tailscale, then run the generated SSH command. |
 
 The page combines each connection's setup and harness instructions. The API profile catalog stays beside it. **Advanced settings** contains the local API port and the LAN listen interface. Change the local API port while the provider is stopped. LAN address and port changes save after a short typing pause or when leaving the field. Incomplete or invalid values are not saved, and edits typed during an earlier save are retained for the next save. Validation appears beside the affected field and clears when it changes.
 
@@ -24,7 +24,9 @@ Keys are named and can be copied only when created or rotated. Only SHA-256 hash
 
 ## Remote client
 
-Remote access uses Tailscale to reach the host and OpenSSH to forward the host's loopback API. It needs neither a public IP nor a domain, router forwarding or certificate import. This is normal OpenSSH over the Tailscale network; Llama Deck does not enable Tailscale SSH or modify tailnet access policies.
+Enable **Allow remote connections** to start the loopback-only tunnel endpoint (port `8085` by default). Turning it off closes this endpoint and active streams without stopping the shared Tailscale connection or the OS SSH server. SSH authenticates access; no additional API key is required. SSH and Tailscale checks progressively reveal the remaining setup steps.
+
+Remote access uses Tailscale to reach the host and OpenSSH to forward that endpoint. It needs neither a public IP nor a domain, router forwarding or certificate import. This is normal OpenSSH over the Tailscale network; Llama Deck does not enable Tailscale SSH or modify tailnet access policies.
 
 1. Use the Tailscale setup action on the host. It installs Tailscale if needed and continues to sign-in. Installation and login begin only after the user chooses the action; status checks and continuation are automatic. Connect and Chat remotely share the same system installation and login.
 2. Install Tailscale on the client and connect it to the same account/network. Tailnet access rules must allow this client to reach the host.
@@ -58,9 +60,9 @@ An SSH tunnel runs on the harness device. A host restart can end that client pro
 
 Clients request **API profile IDs**, not GGUF filenames. All enabled profiles are exported together; profiles retain separate limits and capabilities. Profiles inherit the app context by default (32K initially); selecting Model limit resolves to the model's declared maximum. An unknown maximum remains unknown and numeric context/output limits are omitted. The generic output budget in exports is a client allocation policy, not an output maximum claimed from GGUF metadata.
 
-[OpenCode stable 1.x](https://opencode.ai/docs/providers/#custom-provider) uses `provider.llama-deck`, `@ai-sdk/openai-compatible` and `options.baseURL`. For LAN, the primary export uses a key saved through the provider form or `/connect` → Other → `llama-deck`; it does not force an environment variable. The advanced export uses `{env:LLAMA_DECK_API_KEY}` instead. Local and SSH-tunneled endpoints use the dummy key `local`. Connecting credentials alone does not register models and selecting a provider does not switch an existing conversation. Preview OpenCode schemas can differ from stable 1.x.
+[OpenCode stable 1.x](https://opencode.ai/docs/providers/#custom-provider) uses `provider.llama-deck`, `@ai-sdk/openai-compatible` and `options.baseURL`. For LAN, the primary export uses a key saved through the provider form or `/connect` → Other → `llama-deck`; it does not force an environment variable. The advanced export uses `{env:LLAMA_DECK_API_KEY}` instead. Same-computer and SSH-tunneled endpoints use the dummy key `local` when required by the harness. Connecting credentials alone does not register models and selecting a provider does not switch an existing conversation. Preview OpenCode schemas can differ from stable 1.x.
 
-[Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md) uses `~/.pi/agent/models.json`. For LAN, the export uses `$LLAMA_DECK_API_KEY` interpolation and `authHeader: true`. Local and SSH-tunneled endpoints use `local`. Opening `/model` reloads the catalog. Do not use Pi's separate router-start command: Llama Deck already owns inference.
+[Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md) uses `~/.pi/agent/models.json`. For LAN, the export uses `$LLAMA_DECK_API_KEY` interpolation and `authHeader: true`. Same-computer and SSH-tunneled endpoints use `local`. Opening `/model` reloads the catalog. Do not use Pi's separate router-start command: Llama Deck already owns inference.
 
 Generic OpenAI-compatible harnesses receive field-by-field instructions for the base URL, API key, model ID and Chat Completions protocol. The generated cURL request checks the connection from the client's machine. No client certificate setup is needed for any of these connection modes.
 
@@ -70,7 +72,7 @@ Setup guides and harness instructions share the numbered flow. Nested client ste
 
 The LAN gateway accepts authenticated inference only. Provider settings, model-loading controls, file operations, downloads and administration remain loopback-only. Browser origins are rejected by the LAN gateway. API-key hashes are compared in constant time, and keys are not forwarded to the inference engine.
 
-An SSH tunnel forwards the existing loopback API and authenticates access through the host's SSH account. Grant SSH access only to trusted accounts. Tailscale and SSH policies, host firewalls and the host's online state still determine reachability; a local status check cannot prove connectivity from another device.
+The generated SSH tunnel forwards the dedicated loopback endpoint; access is authenticated by SSH. An existing tunnel to the old raw API port must be replaced with the newly generated command. The switch controls this app-managed endpoint, not the OS SSH account: trusted users with SSH access can still reach local services according to their OS permissions. Grant SSH access only to trusted accounts. Tailscale and SSH policies, host firewalls and the host's online state still determine reachability; a local status check cannot prove connectivity from another device.
 
 ## Chat remotely
 

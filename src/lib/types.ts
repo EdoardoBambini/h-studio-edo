@@ -96,6 +96,7 @@ export interface Settings {
   modelProfiles: ModelProfile[];
   remoteAccess: RemoteAccessSettings;
   lanAccess: LanAccessSettings;
+  sshAccess: {enabled: boolean; port: number};
   remoteChat: RemoteChatSettings;
   runnerBeforeLogin: boolean;
   bootDesktopStartup?: Pick<Settings, "appAutostart" | "startMinimized" | "runnerAutostart" | "closeToTray"> | null;

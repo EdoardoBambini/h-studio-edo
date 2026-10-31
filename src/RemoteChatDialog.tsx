@@ -1,4 +1,5 @@
 import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
+import { TailscaleSetup } from "./TailscaleSetup";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/bridge";
 import type {
@@ -130,7 +131,7 @@ export function RemoteChatDialog({
           setSetup(next);
         }
       } catch (e) {
-        if (alive.current) { setError(String(e)); setSetupRequested(false); }
+        if (alive.current) { onNotify(String(e), true); setSetupRequested(false); }
       } finally {
         setupPending.current = false;
         if (alive.current) {
@@ -140,7 +141,7 @@ export function RemoteChatDialog({
         }
       }
     },
-    [refresh],
+    [refresh, onNotify],
   );
   const remote = section === "tailscale";
   const enabled =
@@ -148,7 +149,7 @@ export function RemoteChatDialog({
   const connected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
   const startupReady = !beforeLogin || setup?.tailscaleBeforeLogin !== false;
   const setupComplete = connected && startupReady;
-  const ready = enabled && !!status?.running && (!remote || connected);
+  const ready = enabled && !!status?.running && (!remote || setupComplete);
   useEffect(() => {
     if (setupComplete || !enabled) setSetupRequested(false);
   }, [setupComplete, enabled]);
@@ -265,69 +266,16 @@ export function RemoteChatDialog({
         </div>
       ) : (
         <div className="remote-chat-content">
-          {error && (
-            <Notice tone="error">
-              {error}
-              {remote && (
-                <Button
-                  small
-                  disabled={settingUp}
-                  onClick={() => { if (setup?.platform === "macos" && !startupReady) setConfirmTailscaleBoot(true); else { setSetupRequested(true); void startSetup(true); } }}
-                >
-                  Retry setup
-                </Button>
-              )}
-            </Notice>
-          )}
-          {remote && setupError && <Notice tone="error">{setupError}</Notice>}
+          {error && <Notice tone="error">{error}</Notice>}
           {status.error && <Notice tone="error">{status.error}</Notice>}
-          <div className="remote-chat-status">
-            <Badge tone={ready ? "success" : ""}>
-              {ready
-                ? remote
-                  ? "Available through Tailscale"
-                  : "Sharing on local network"
-                : remote
-                  ? !setup
-                    ? setupError ? "Tailscale status unavailable" : "Checking Tailscale…"
-                    : settingUp || setupRequested
-                      ? !setup.tailscaleInstalled
-                        ? "Installing Tailscale…"
-                        : "Waiting for Tailscale login…"
-                      : !setup.tailscaleInstalled
-                        ? "Tailscale is not installed"
-                        : "Tailscale is not connected"
-                  : "Starting chat sharing…"}
-            </Badge>
-          </div>
-          {remote && setup && connected && !startupReady && <p className="form-help">{setup.platform === "macos" ? "Set up the included system component to keep Tailscale available before login." : "Tailscale needs unattended access to work before login."}</p>}
-          {remote && setup && (!connected || !startupReady) && !error && (
-            <div className="inline-actions">
-              <Button small busy={settingUp} disabled={settingUp}
-                onClick={() => { if (setup?.platform === "macos" && !startupReady) setConfirmTailscaleBoot(true); else { setSetupRequested(true); void startSetup(true); } }}>
-                {connected ? "Enable access before login" : setup.tailscaleInstalled ? "Connect Tailscale" : "Install and connect Tailscale"}
-              </Button>
-            </div>
-          )}
-          {remote ? (
-            <p>
-              Install Tailscale on your phone or other device, sign in to the
-              same account and connect to the Tailscale VPN. Then open the chat
-              link in the browser.{" "}
-              <a
-                href="https://tailscale.com/download"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Get Tailscale
-              </a>
-            </p>
-          ) : (
-            <p>
-              Open the link on a device connected to this local network. Keep
-              Llama Deck running on this computer.
-            </p>
-          )}
+          {remote ? <>
+            <TailscaleSetup setup={setup} beforeLogin={beforeLogin} busy={settingUp} pending={setupRequested}
+              onSetup={() => { if (setup?.platform === "macos" && !startupReady) setConfirmTailscaleBoot(true); else { setSetupRequested(true); void startSetup(true); } }}/>
+            {setupError && <p className="form-help">Unable to check Tailscale. Retrying…</p>}
+          </> : <>
+            <div className="remote-chat-status"><Badge tone={ready ? "success" : ""}>{ready ? "Sharing on local network" : "Starting chat sharing…"}</Badge></div>
+            <p>Open the link on a device connected to this local network. Keep Llama Deck running on this computer.</p>
+          </>}
           {ready && (
             <>
               <div className="remote-chat-addresses">

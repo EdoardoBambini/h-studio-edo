@@ -40,6 +40,15 @@ const profile = (
   fit: null,
 });
 describe("multi-model harness exports", () => {
+  it("SSH exports use the loopback tunnel without an API key requirement", () => {
+    const x = connectionConfig(8082, [profile("coder")], 32768, "ssh", null, null, [], 18090);
+    expect(x.api).toBe("http://127.0.0.1:18090/v1");
+    expect(JSON.parse(x.opencode).provider["llama-deck"].options.apiKey).toBe("local");
+    expect(JSON.parse(x.opencodeStoredKey).provider["llama-deck"].options.apiKey).toBe("local");
+    expect(JSON.parse(x.pi).providers["llama-deck"].apiKey).toBe("local");
+    expect(x.curlFor("coder")).not.toContain("LLAMA_DECK_API_KEY");
+  });
+
   it("exports all enabled aliases with separate allocated contexts and no forced default model", () => {
     const profiles = [
       profile("coder", 32768),

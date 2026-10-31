@@ -191,6 +191,10 @@ pub(crate) fn settings_for_write(value: Value) -> Result<crate::settings::Settin
     if !complete_lan_settings {
         return Err("The desktop app or background service is older than the other, or sent incomplete settings. Update and restart both from matching builds before saving settings (missing current LAN settings).".into());
     }
+    if !value.get("sshAccess").and_then(Value::as_object)
+        .is_some_and(|ssh| ssh.contains_key("enabled") && ssh.contains_key("port")) {
+        return Err("Update and restart the desktop app and background service from matching builds before saving settings (missing current remote connection settings).".into());
+    }
     serde_json::from_value(value).map_err(|error| format!("Invalid settings: {error}"))
 }
 

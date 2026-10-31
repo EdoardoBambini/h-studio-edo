@@ -8,6 +8,9 @@ static LOCK: Mutex<()> = Mutex::new(());
 #[serde(rename_all = "lowercase")]
 pub enum ApiKeyScope {
     Lan,
+    // Read keys from the short-lived remote-key setup without invalidating LAN storage.
+    #[serde(rename = "ssh")]
+    RetiredSsh,
     #[default]
     Https,
 }
@@ -121,6 +124,9 @@ pub fn issue(
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err("Enter a key name of 1–80 characters".into());
     }
+    if scope == ApiKeyScope::RetiredSsh {
+        return Err("SSH tunnels use SSH authentication and do not require API keys".into());
+    }
     let _guard = LOCK.lock().map_err(|_| "API keys unavailable")?;
     let mut keys = load(data)?;
     let mut bytes = [0u8; 32];
@@ -179,6 +185,23 @@ pub fn accepts(data: &Path, value: &str, scope: ApiKeyScope) -> Result<bool, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retired_remote_keys_do_not_break_lan_credentials_or_allow_new_remote_keys() {
+        let dir = std::env::temp_dir().join(format!("keys-retired-{}", uuid::Uuid::new_v4()));
+        let lan = issue(&dir, ApiKeyScope::Lan, "LAN".into(), None).unwrap();
+        let old = issue(&dir, ApiKeyScope::Https, "Old remote".into(), None).unwrap();
+        let path = dir.join("remote-access/keys.json");
+        let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved[1]["metadata"]["scope"] = "ssh".into();
+        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(accepts(&dir, &lan.secret, ApiKeyScope::Lan).unwrap());
+        assert!(!accepts(&dir, &old.secret, ApiKeyScope::Lan).unwrap());
+        assert_eq!(list(&dir).unwrap().len(), 2);
+        assert!(issue(&dir, ApiKeyScope::RetiredSsh, "Remote".into(), None).is_err());
+        revoke(&dir, ApiKeyScope::RetiredSsh, &old.key.id).unwrap();
+        assert!(accepts(&dir, &lan.secret, ApiKeyScope::Lan).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn scoped_keys_are_hashed_and_cannot_cross_transports_or_management() {
         let dir = std::env::temp_dir().join(format!("keys-{}", uuid::Uuid::new_v4()));

@@ -1,3 +1,4 @@
+import { TailscaleSetup } from "./TailscaleSetup";
 import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
@@ -103,7 +104,7 @@ export function Connections({
   runnerRunning?: boolean;
   onSaveLocalPort?: (port: number) => Promise<void>;
   onSaveConnection?: (
-    patch: Partial<Pick<Settings, "apiPort" | "lanAccess">>,
+    patch: Partial<Pick<Settings, "apiPort" | "lanAccess" | "sshAccess">>,
   ) => Promise<void>;
   onCopy: (text: string) => void;
   onOpenLibrary: () => void;
@@ -178,9 +179,12 @@ export function Connections({
           : lanAddresses[0] || "");
   const lan = mode === "lan";
   const network = lan;
+  const remoteEnabled = settings.sshAccess?.enabled ?? false;
   const accessEnabled = settings.lanAccess.enabled;
   const tailscaleConnected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
   const tailscaleStartupReady = !settings.runnerBeforeLogin || setup?.tailscaleBeforeLogin !== false;
+  const tailscaleReady = tailscaleConnected && tailscaleStartupReady;
+  const sshReady = !!setup?.sshListening && setup.sshTailscaleAllowed !== false;
   const sshNeedsSetup = !!setup && (!setup.sshListening || setup.sshTailscaleAllowed === false);
   let targetUrl: string | null = null;
   let targetError = "";
@@ -210,7 +214,7 @@ export function Connections({
       throw new Error(
         "Enter a username and host separately, without spaces or SSH options.",
       );
-    sshCommand = sshTunnelCommand(settings.apiPort, sshTarget, {
+    sshCommand = sshTunnelCommand(settings.sshAccess?.port ?? 8085, sshTarget, {
       localPort,
       sshPort: Number(preferences.sshPort || "22"),
       identityFile: preferences.identityFile,
@@ -219,7 +223,7 @@ export function Connections({
   } catch (error) {
     sshError = error instanceof Error ? error.message : "Check the SSH fields.";
   }
-  const connectionError = network
+  const connectionError = lan
     ? targetError
     : mode === "ssh"
       ? sshError
@@ -390,29 +394,21 @@ export function Connections({
                   </div>}
                 </>
               )}
-              {mode === "ssh" && (
+              {mode === "ssh" && <div className="connection-access-control">
+                <div><strong>Allow remote connections</strong><p>Connect a harness through SSH and Tailscale.</p></div>
+                <Switch label="Allow remote connections" checked={remoteEnabled}
+                  onChange={() => void perform("remote", async () => { await onSaveConnection?.({sshAccess: {...settings.sshAccess, port: settings.sshAccess?.port ?? 8085, enabled: !remoteEnabled}}); })}
+                  disabled={!native || busySaving || !!operation || !onSaveConnection}
+                  disabledReason={!native ? "Open the desktop app to change connection settings." : "A connection change is in progress."}/>
+              </div>}
+              {mode === "ssh" && remoteEnabled && (
                 <div className="step-list connection-setup-steps">
                   <Step n={1} title="Connect this computer to Tailscale">
-                    <section className="connection-address-card tailscale-readiness">
-                      <div>
-                        <strong>Tailscale</strong>
-                        <p className="form-help">{setupError || (!setup ? "Checking this computer…" : tailscaleConnected
-                          ? `Connected · ${setup.tailscaleIp}`
-                          : operation === "tailscale" ? "Setting up Tailscale…"
-                          : setupRequested ? (!setup.tailscaleInstalled ? "Waiting for installation…" : "Waiting for Tailscale login…")
-                          : setup.tailscaleError || (!setup.tailscaleInstalled ? "Tailscale is not installed." : "Tailscale is not connected."))}</p>
-                      </div>
-                      {setup && tailscaleConnected && !tailscaleStartupReady && <p className="form-help">
-                        {setup.platform === "macos" ? "Set up the included system component to keep Tailscale available before login." : "Tailscale needs unattended access to work before login."}
-                      </p>}
-                      {setup && (!tailscaleConnected || !tailscaleStartupReady) && <div className="inline-actions">
-                        <Button small busy={operation === "tailscale"} disabled={!native || !!operation} onClick={() => { if (setup?.platform === "macos" && !tailscaleStartupReady) setConfirmTailscaleBoot(true); else { setSetupRequested(true); void setupTailscale(); } }}>
-                          {tailscaleConnected ? "Enable access before login" : setup.tailscaleInstalled ? "Connect Tailscale" : "Install and connect Tailscale"}
-                        </Button>
-                      </div>}
-                    </section>
-                    <p className="form-help">On the client, <a href="https://tailscale.com/download" target="_blank" rel="noreferrer">install Tailscale</a>, sign in to the same account and connect. If you already set up Tailscale for Chat remotely, it is ready here too.</p>
+                    <TailscaleSetup setup={setup} beforeLogin={settings.runnerBeforeLogin} busy={operation === "tailscale"} pending={setupRequested}
+                      disabled={!native || !!operation} onSetup={() => { if (setup?.platform === "macos" && !tailscaleStartupReady) setConfirmTailscaleBoot(true); else { setSetupRequested(true); void setupTailscale(); } }}/>
+                    {setupError && <p className="form-help">Unable to check the connection. Retrying…</p>}
                   </Step>
+                  {tailscaleReady && <>
                   <Step n={2} title="Enable SSH on this computer">
                     <section className="connection-address-card ssh-readiness">
                       <div>
@@ -455,6 +451,7 @@ export function Connections({
                       )}
                     </section>
                   </Step>
+                  {sshReady && <>
                   <Step n={3} title="Choose the provider’s SSH login">
                     <p className="form-help">The Tailscale address and signed-in desktop account are used when the fields are empty.</p>
                     <div className="connection-form-grid connection-actions">
@@ -597,9 +594,11 @@ export function Connections({
                       stop the tunnel with Ctrl+C. Keep Tailscale connected on both computers. No router port forwarding is needed.
                     </p>
                   </Step>
+                  </>}
+                  </>}
                 </div>
               )}
-              {(!network || accessEnabled) && (
+              {(mode === "local" || (lan && accessEnabled) || (mode === "ssh" && remoteEnabled && tailscaleReady && sshReady)) && (
                 <div className="connection-client-setup">
                   <Step
                     n={clientSettingsStep}
@@ -1293,15 +1292,16 @@ function AdvancedConnections({settings, runnerRunning, busy, native, onSaveLocal
   busy: boolean;
   native: boolean;
   onSaveLocalPort?: (port: number) => Promise<void>;
-  onSaveConnection?: (patch: Partial<Pick<Settings, "apiPort" | "lanAccess">>) => Promise<void>;
+  onSaveConnection?: (patch: Partial<Pick<Settings, "apiPort" | "lanAccess" | "sshAccess">>) => Promise<void>;
   onClose: () => void;
   onError?: (message: string) => void;
 }) {
   const [localPort, setLocalPort] = useState(String(settings.apiPort));
   const [bind, setBind] = useState(settings.lanAccess.bindAddress);
+  const [remotePort, setRemotePort] = useState(String(settings.sshAccess?.port ?? 8085));
   const [saving, setSaving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const dirty = localPort !== String(settings.apiPort) || bind !== settings.lanAccess.bindAddress;
+  const dirty = localPort !== String(settings.apiPort) || bind !== settings.lanAccess.bindAddress || remotePort !== String(settings.sshAccess?.port ?? 8085);
   const save = async () => {
     setSaving(true);
     try {
@@ -1313,11 +1313,15 @@ function AdvancedConnections({settings, runnerRunning, busy, native, onSaveLocal
       const address = bind.trim();
       if (address !== "0.0.0.0" && !connectionAddresses([address]).some(value => !isVpnAddress(value)))
         throw new ConnectionFieldError("lan-bind", "Use 0.0.0.0 or a private LAN IPv4 address.");
-      const patch: Partial<Pick<Settings, "apiPort" | "lanAccess">> = {};
+      const patch: Partial<Pick<Settings, "apiPort" | "lanAccess" | "sshAccess">> = {};
+      const tunnelPort = Number(remotePort);
+      if (!Number.isInteger(tunnelPort) || tunnelPort < 1024 || tunnelPort > 65535 || [port, settings.lanAccess.port, settings.remoteChat.port].includes(tunnelPort))
+        throw new ConnectionFieldError("remote-api-port", "Enter a port from 1024 to 65535, different from the other provider ports.");
+      if (tunnelPort !== (settings.sshAccess?.port ?? 8085)) patch.sshAccess = {...settings.sshAccess, enabled: settings.sshAccess?.enabled ?? false, port:tunnelPort};
       if (port !== settings.apiPort) patch.apiPort = port;
       if (address !== settings.lanAccess.bindAddress) patch.lanAccess = {...settings.lanAccess, bindAddress: address};
       if (onSaveConnection) await onSaveConnection(patch);
-      else if (patch.apiPort !== undefined && !patch.lanAccess && onSaveLocalPort) await onSaveLocalPort(patch.apiPort);
+      else if (patch.apiPort !== undefined && !patch.lanAccess && !patch.sshAccess && onSaveLocalPort) await onSaveLocalPort(patch.apiPort);
       else throw new Error("Connection controls are unavailable. Open the desktop app.");
       onClose();
     } catch (error) {
@@ -1341,12 +1345,17 @@ function AdvancedConnections({settings, runnerRunning, busy, native, onSaveLocal
         <label htmlFor="local-api-port">Local API port</label>
         <input id="local-api-port" className="text-input" type="number" min={1024} max={65535} value={localPort}
           disabled={runnerRunning} onChange={event => setLocalPort(event.target.value)}/>
-        <p className="form-help">{runnerRunning ? "Stop the provider to change this port." : "Used by local harnesses and SSH tunnels."}</p>
+        <p className="form-help">{runnerRunning ? "Stop the provider to change this port." : "Used by harnesses on this computer."}</p>
       </div>
       <div className="form-field">
         <label htmlFor="lan-bind">LAN listen interface</label>
         <input id="lan-bind" className="text-input" value={bind} onChange={event => setBind(event.target.value)}/>
-        <p className="form-help">0.0.0.0 listens on all IPv4 interfaces. Only private LAN clients are accepted.</p>
+        <p className="form-help">0.0.0.0 uses the detected private LAN interface. Only private LAN clients are accepted.</p>
+      </div>
+      <div className="form-field">
+        <label htmlFor="remote-api-port">Remote tunnel endpoint port</label>
+        <input id="remote-api-port" className="text-input" type="number" min={1024} max={65535} value={remotePort} onChange={event => setRemotePort(event.target.value)}/>
+        <p className="form-help">Loopback only. The generated SSH command forwards this protected endpoint.</p>
       </div>
     </div>
   </Modal>;

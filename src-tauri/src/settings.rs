@@ -29,6 +29,7 @@ pub struct Settings {
     pub model_profiles: Vec<ModelProfile>,
     pub remote_access: RemoteAccessSettings,
     pub lan_access: LanAccessSettings,
+    pub ssh_access: SshAccessSettings,
     pub remote_chat: RemoteChatSettings,
     pub runner_before_login: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,7 +190,15 @@ impl Default for LanAccessSettings {
         }
     }
 }
-/// The signed-in desktop owns chat sharing; the inference service never starts it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SshAccessSettings {
+    pub enabled: bool,
+    pub port: u16,
+}
+impl Default for SshAccessSettings {
+    fn default() -> Self { Self { enabled: false, port: 8085 } }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", from = "RemoteChatSettingsInput")]
 pub struct RemoteChatSettings {
@@ -273,6 +282,7 @@ impl Default for Settings {
             model_profiles: vec![],
             remote_access: RemoteAccessSettings::default(),
             lan_access: LanAccessSettings::default(),
+            ssh_access: SshAccessSettings::default(),
             remote_chat: RemoteChatSettings::default(),
             runner_before_login: false,
             boot_desktop_startup: None,
@@ -504,6 +514,10 @@ fn validate(settings: &Settings) -> Result<(), String> {
             }
         }
     }
+    let ssh = &settings.ssh_access;
+    if ssh.enabled && (ssh.port < 1024 || ssh.port == settings.api_port || ssh.port == settings.lan_access.port || ssh.port == settings.remote_chat.port) {
+        return Err("Remote tunnel port must be at least 1024 and different from the other provider ports".into());
+    }
     let lan = &settings.lan_access;
     let chat = &settings.remote_chat;
     if chat.port < 1024
@@ -556,6 +570,21 @@ fn validate_model_path(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_tunnel_defaults_off_and_persists_its_own_port() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.ssh_access.enabled);
+        assert_eq!(settings.ssh_access.port, 8085);
+        settings.ssh_access.enabled = true;
+        settings.ssh_access.port = 18085;
+        let restored: Settings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert!(restored.ssh_access.enabled);
+        assert_eq!(restored.ssh_access.port, 18085);
+        for port in [80, settings.api_port, settings.lan_access.port, settings.remote_chat.port] {
+            settings.ssh_access.port = port;
+            assert!(settings.validate().is_err());
+        }
+    }
     #[test]
     fn public_https_is_retired_without_removing_legacy_configuration() {
         let legacy = serde_json::json!({"remoteAccess": {

@@ -80,6 +80,7 @@ function normalizedSettings(value: Settings): Settings {
     modelProfiles: value.modelProfiles || [],
     remoteAccess: { ...DEFAULT_SETTINGS.remoteAccess, ...value.remoteAccess },
     lanAccess: { ...DEFAULT_SETTINGS.lanAccess, ...value.lanAccess },
+    sshAccess: { ...DEFAULT_SETTINGS.sshAccess, ...value.sshAccess },
     remoteChat: { ...DEFAULT_SETTINGS.remoteChat, ...value.remoteChat },
   };
 }
@@ -677,7 +678,7 @@ export default function App() {
       "Model deleted.",
     );
   };
-  const saveConnections = async (patch: Partial<Pick<Settings, "remoteAccess" | "apiPort" | "lanAccess">>) => {
+  const saveConnections = async (patch: Partial<Pick<Settings, "remoteAccess" | "apiPort" | "lanAccess" | "sshAccess">>) => {
     if (!native) throw new Error("Open the desktop app to change connection settings.");
     if (!settingsReady || pending.current.has("settings") || pending.current.has("service") || pending.current.has("runner"))
       throw new Error("Wait for the current provider or settings operation to finish.");
