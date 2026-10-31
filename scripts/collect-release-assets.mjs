@@ -11,11 +11,20 @@ const {version} = JSON.parse(await fs.readFile('package.json', 'utf8'));
 const directory = 'release-assets';
 await fs.mkdir(directory, {recursive: true});
 const sums = [];
+const required = {
+  'linux-x64': ['.deb', '.AppImage'],
+  'windows-x64': ['.exe'],
+  'macos-arm64': ['.dmg', '.app.tar.gz'],
+}[platform];
+const found = new Set();
 async function visit(root) {
   for (const entry of await fs.readdir(root, {withFileTypes: true})) {
     const file = path.join(root, entry.name);
     if (entry.isDirectory() && !entry.name.endsWith('.app')) await visit(file);
     if (!entry.isFile() || !(/\.(deb|AppImage|dmg|exe|msi)$/.test(entry.name) || entry.name.endsWith('.app.tar.gz'))) continue;
+    for (const extension of required) {
+      if (entry.name.endsWith(extension)) found.add(extension);
+    }
     const name = `${platform}-${entry.name}`;
     await fs.copyFile(file, path.join(directory, name));
     if (!entry.name.endsWith('.dmg')) {
@@ -30,5 +39,6 @@ async function visit(root) {
   }
 }
 await visit('src-tauri/target/release/bundle');
-if (!sums.length) throw new Error('No release packages found.');
+const missing = required.filter(extension => !found.has(extension));
+if (missing.length) throw new Error(`Missing release package(s) for ${platform}: ${missing.join(', ')}`);
 await fs.writeFile(path.join(directory, `SHA256SUMS-${platform}.txt`), sums.join('\n') + '\n');

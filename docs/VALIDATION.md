@@ -1,5 +1,13 @@
 # Validation
 
+## Release review, 31 October 2026
+
+The 0.2.0 review removes unused Connect health checks, obsolete connection/chat CSS and native commands superseded by the unified remote-chat setup. TypeScript now rejects unused locals and parameters. Older split LAN/Tailscale sharing preferences migrate to the single Chat remotely switch; installation/login still require an explicit action. Paired-device layouts wrap long names, and an explicitly started setup continues being checked when changing tabs.
+
+Local validation passed: 163 frontend tests, production desktop/chat bundles, all script tests, 236 macOS and 232 Linux native tests, macOS service-removal fixtures and real bundled CPU inference/API/headless/agent checks on macOS. Native tests corrected two SSE fixture assumptions about TCP chunk boundaries and buffered pre-revocation frames. GPU-specific and clean-install behavior remain dependent on the target machine; hosted tests do not certify a particular GPU.
+
+Release Actions now gate source/frontend, native tests, real inference, installers and draft assembly in order. Matrices cancel sibling jobs on failure. Frontend assets and verified runtime archives are reused; version/signing checks happen before native jobs. Both CI and release remain manual to avoid consuming minutes on each push.
+
 ## Chat rendering, structured tools and external models, 29 October 2026
 
 Chat and reasoning use CommonMark/GFM via react-markdown and remark-gfm, including

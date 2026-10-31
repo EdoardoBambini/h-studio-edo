@@ -6,7 +6,6 @@ import type {
   ScannedModel,
   ModelProfile,
   RemoteAccessStatus,
-  RemoteHealthCheck,
   SystemServiceStatus,
 } from "./lib/types";
 import { Icon, type IconName } from "./icons";
@@ -124,7 +123,6 @@ export default function App() {
   const pending = useRef(new Set<string>());
   const snapshotPending = useRef(false);
   const serviceStatusRequest = useRef(0);
-  const healthEpoch = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const safetyStopNotified = useRef(false);
@@ -139,12 +137,6 @@ export default function App() {
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(
     null,
   );
-  const automaticHealthSignatures = useRef<
-    Partial<Record<"https", string>>
-  >({});
-  const [accessHealth, setAccessHealth] = useState<
-    Partial<Record<"https", RemoteHealthCheck>>
-  >({});
   const [serviceStatus, setServiceStatus] =
     useState<SystemServiceStatus | null>(null);
   const [serviceStatusChecking, setServiceStatusChecking] = useState(native);
@@ -303,9 +295,6 @@ export default function App() {
       setConfirmModelDelete(false);
       setEditingProfile(null);
       setCreatingProfile(false);
-      healthEpoch.current++;
-      automaticHealthSignatures.current = {};
-      setAccessHealth({});
       void refresh();
     } catch (error) {
       setServiceRemovalError(message(error));
@@ -356,9 +345,6 @@ export default function App() {
     }
     if (key === "runner") {
       setRunnerOperation(running ? "stopping" : "starting");
-      healthEpoch.current++;
-      automaticHealthSignatures.current = {};
-      setAccessHealth({});
     }
     pending.current.add(key);
     setBusy((v) => ({ ...v, [key]: true }));
@@ -422,9 +408,6 @@ export default function App() {
   );
   const runtimeLocked = running || transitioning || !!busy.runner || !!busy.service;
   useEffect(() => {
-    healthEpoch.current++;
-    automaticHealthSignatures.current = {};
-    setAccessHealth({});
     void refreshServices();
   }, [running, runner?.pid, refreshServices]);
   const loaded =
@@ -548,24 +531,14 @@ export default function App() {
       runnerBeforeLogin: settingsRef.current.runnerBeforeLogin,
       remoteChat: settingsRef.current.remoteChat,
     };
-    const previous = settingsRef.current;
     pending.current.add("settings");
     setBusy((value) => ({ ...value, settings: true }));
     setSettingsSaveError(null);
     try {
-      const saved = await persist(submitted, true);
+      await persist(submitted, true);
       void refreshServices();
       void refresh();
       notify("Settings saved.");
-      setAccessHealth((current) => {
-        const next = { ...current };
-        if (
-          JSON.stringify(previous.remoteAccess) !==
-          JSON.stringify(saved.remoteAccess)
-        )
-          delete next.https;
-        return next;
-      });
       if (destination && pendingNavigationRef.current === destination) {
         if (
           JSON.stringify(settingsDraftRef.current) === JSON.stringify(submitted)
@@ -708,60 +681,6 @@ export default function App() {
       "Model deleted.",
     );
   };
-  const checkAccess = (transport: "https") =>
-    void action(
-      "healthHttps",
-      async () => {
-        const key = "remoteAccess";
-        const signature = JSON.stringify(settingsRef.current[key]);
-        const epoch = healthEpoch.current;
-        const result = await api.checkRemoteAccess(transport);
-        if (
-          epoch === healthEpoch.current &&
-          !pending.current.has("runner") &&
-          signature === JSON.stringify(settingsRef.current[key])
-        )
-          setAccessHealth((current) => ({ ...current, [transport]: result }));
-      },
-    );
-  useEffect(() => {
-    if (!running) {
-      automaticHealthSignatures.current = {};
-      return;
-    }
-    if (!native || page !== "connections" || busy.runner) return;
-    const endpoints = [
-      {
-        transport: "https" as const,
-        enabled:
-          settings.remoteAccess.enabled,
-        live: remoteStatus?.running,
-        config: settings.remoteAccess,
-      },
-    ];
-    for (const endpoint of endpoints) {
-      if (!endpoint.enabled || !endpoint.live) continue;
-      if (
-        pending.current.has(
-          "healthHttps",
-        )
-      )
-        continue;
-      const signature = JSON.stringify(endpoint.config);
-      if (automaticHealthSignatures.current[endpoint.transport] === signature)
-        continue;
-      automaticHealthSignatures.current[endpoint.transport] = signature;
-      checkAccess(endpoint.transport);
-    }
-  }, [
-    native,
-    page,
-    running,
-    settings.remoteAccess,
-    remoteStatus?.running,
-    busy.healthHttps,
-    busy.runner,
-  ]);
   const saveConnections = async (patch: Partial<Pick<Settings, "remoteAccess" | "apiPort" | "lanAccess">>) => {
     if (!native) throw new Error("Open the desktop app to change connection settings.");
     if (!settingsReady || pending.current.has("settings") || pending.current.has("service") || pending.current.has("runner"))
@@ -770,9 +689,6 @@ export default function App() {
     setBusy(value => ({ ...value, settings: true }));
     try {
       await persist({ ...structuredClone(settingsRef.current), ...patch }, true);
-      ++healthEpoch.current;
-      automaticHealthSignatures.current = {};
-      setAccessHealth({});
       await refreshServices();
       void refresh();
     } finally {

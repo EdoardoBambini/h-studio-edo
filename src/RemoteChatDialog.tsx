@@ -32,8 +32,9 @@ export function RemoteChatDialog({
   const [settingUp, setSettingUp] = useState(false);
   const [setupRequested, setSetupRequested] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const current = useRef({ section, status, setup });
-  current.current = { section, status, setup };
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const current = useRef({ section, status, setup, setupRequested });
+  current.current = { section, status, setup, setupRequested };
   const alive = useRef(true);
   const epoch = useRef(0);
   const polling = useRef(false);
@@ -51,7 +52,7 @@ export function RemoteChatDialog({
     if (polling.current) return;
     polling.current = true;
     const revision = epoch.current;
-    const tail = current.current.section === "tailscale";
+    const tail = current.current.section === "tailscale" || current.current.setupRequested;
     try {
       const valid = () => alive.current && revision === epoch.current;
       const chat = api
@@ -67,7 +68,9 @@ export function RemoteChatDialog({
         });
       const network = tail
         ? api.tailscaleSetupStatus().then((value) => {
-            if (valid()) setSetup(value);
+            if (valid()) { setSetup(value); setSetupError(null); }
+          }).catch((e) => {
+            if (valid()) setSetupError(String(e));
           })
         : Promise.resolve();
       await Promise.allSettled([chat, network]);
@@ -187,7 +190,6 @@ export function RemoteChatDialog({
       if (!alive.current) return;
       setStatus(value);
       current.current = { ...current.current, status: value };
-
     });
   const copy = (text: string) =>
     void copyText(text)
@@ -267,6 +269,7 @@ export function RemoteChatDialog({
               )}
             </Notice>
           )}
+          {remote && setupError && <Notice tone="error">{setupError}</Notice>}
           {status.error && <Notice tone="error">{status.error}</Notice>}
           <div className="remote-chat-status">
             <Badge tone={ready ? "success" : ""}>
@@ -276,7 +279,7 @@ export function RemoteChatDialog({
                   : "Sharing on local network"
                 : remote
                   ? !setup
-                    ? "Checking Tailscale…"
+                    ? setupError ? "Tailscale status unavailable" : "Checking Tailscale…"
                     : settingUp || setupRequested
                       ? !setup.tailscaleInstalled
                         ? "Installing Tailscale…"

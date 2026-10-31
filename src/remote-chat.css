@@ -16,7 +16,8 @@
 .remote-chat-pairing small { color: var(--muted); font-size: 10px; }
 .remote-chat-devices { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; }
 .remote-chat-device { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
-.remote-chat-device > div { display: grid; gap: 4px; font-size: 12px; }
+.remote-chat-device > div { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+.remote-chat-device > .button, .remote-chat-device > .control-hint { flex-shrink: 0; }
 .remote-chat-device small { color: var(--muted); font-size: 10px; }
 
 html.remote-chat-document, .remote-chat-document body, .remote-chat-document #root { width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }

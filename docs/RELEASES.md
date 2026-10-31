@@ -42,6 +42,7 @@ npm ci
 npm run check
 npm test
 npm run runtime:prepare
+npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run test:runtime
 npm run tauri -- build
@@ -55,17 +56,20 @@ For frontend-only development, `npm run dev` provides the interface. Native file
 
 ## GitHub workflows
 
-`.github/workflows/ci.yml` runs only when manually started from GitHub Actions. Pushes and pull requests do not start CI automatically. Three native jobs run frontend checks, Rust tests, real CPU inference through the bundled runner, and a desktop compile without installers. The Windows job also exercises real SCM registration, authenticated control, Start/Stop and removal; the macOS job exercises a temporary user-domain launchd job:
+The CI and Build release entrypoints are **manual only**. Pushes, pull requests and tags do not start builds automatically. Both entrypoints reuse the same staged workflows:
 
-- Ubuntu 24.04 x64.
-- Windows Server 2022 x64.
-- macOS 15 arm64.
+1. **Release preflight** (release only): check the existing tag and commit, verify all five package/lockfile version entries, and validate updater configuration and perform a real signature with its protected key/password, checking the resulting key ID against the public key. A setup error stops here before native runners start.
+2. **Source checks and frontend**: one Ubuntu job runs TypeScript, frontend/unit tests, build-script tests and the frontend build. The checked desktop and remote-chat assets are reused on every platform instead of rebuilt and retested three times.
+3. **Native tests**: a fail-fast Linux/Windows/macOS matrix checks each OS service helper, runs Rust tests and verifies pinned download resume. Vulkan/llama.cpp compilation has not started yet.
+4. **Inference tests**: only after every native-test job passes, a second fail-fast matrix builds or restores the pinned inference runtime and runs real CPU inference plus CPU fallback tests. Every platform must pass before installer compilation begins. Verified runtime resources are archived with executable permissions preserved and passed to packaging.
+5. **Desktop compile / packaging**: only after all inference jobs pass, a fail-fast matrix compiles the app (CI) or creates installers (release). Real Windows SCM lifecycle and macOS launchd lifecycle checks run against the resulting executable before its artifacts are accepted. Release jobs then sign update assets and generate checksums.
+6. **Draft assembly** (release only): after all three packaging jobs succeed, assemble a draft and signed update manifest. Published releases cannot be overwritten.
 
-The compiled runtime and its build tree are cached by operating system, architecture and the hash of `runtime.lock.json` plus its build script. A UI edit can reuse that exact engine; changing the pinned revision or build recipe produces a new cache key. Runtime resources are still verified before tests and packaging. The pinned smoke model has a separate content-verified cache shared across platforms. Cache misses rebuild or download normally. Each native inference test saves a small validation report as a workflow artifact; no model weights are attached to the release.
+The matrices use `fail-fast: true`: a failing platform cancels queued and running peers in the same stage. Later stages stay skipped. Re-dispatching the same CI ref or release tag cancels its obsolete run. There is no separate CI dispatch needed before a release: its validation stages already cover the same checks. This avoids paying for the entire native pipeline twice.
 
-`.github/workflows/release.yml` runs only when manually dispatched with an existing version tag. Pushing a tag does not start a release build. It verifies that the tag matches `package.json` and the checked-out commit. Each native job builds installers, creates SHA-256 manifests and uploads temporary workflow artifacts. A final job assembles a **draft** GitHub Release after every platform job succeeds. It refuses to overwrite a published release.
+The supported runners are Ubuntu 24.04 x64, Windows Server 2022 x64 and macOS 15 arm64. The native dependency/toolchain setup is shared in `.github/actions/setup-native`; inference SDKs are installed only in the inference stage. Rust dependencies are cached across stages. The compiled inference runtime and its build tree have an OS/architecture cache keyed by `runtime.lock.json` plus its build recipe. Runtime resources are verified before testing and packaging. The pinned, content-verified smoke model has a separate shared cache. Cache misses rebuild or download normally; model weights are never release assets. Native inference reports remain available as workflow artifacts.
 
-The build jobs have read-only repository access; only the final draft assembly job has `contents: write`. Signed app updates require the protected updater signing key and public verification key described in [UPDATES.md](UPDATES.md). No model host keys are required. The workflow must exist in the GitHub repository before it can run; writing these YAML files locally does not execute remote CI or publish a repository.
+The build jobs have read-only repository access; only the final draft assembly job has `contents: write`. Signed app updates require the protected updater signing key and public verification key described in [UPDATES.md](UPDATES.md). No model host keys are required. The workflow must exist in GitHub before it can run; writing YAML files locally does not execute remote CI or publish a repository.
 
 Native jobs avoid cross-architecture confusion between the GUI and its bundled inference executable. Runner labels were checked against [GitHub's supported images](https://github.com/actions/runner-images); availability can change. Intel Macs, Linux ARM64 and Windows ARM64 are not included in this release matrix.
 

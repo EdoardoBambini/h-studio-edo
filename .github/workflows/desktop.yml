@@ -1,0 +1,194 @@
+name: Build desktop
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      release:
+        type: boolean
+        default: false
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    name: Inference tests ${{ matrix.id }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - id: linux-x64
+            os: ubuntu-24.04
+            bundles: deb,appimage
+          - id: windows-x64
+            os: windows-2022
+            bundles: nsis
+          - id: macos-arm64
+            os: macos-15
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      CARGO_TERM_COLOR: always
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: checked-frontend
+      - uses: ./.github/actions/setup-native
+        with:
+          runtime: 'true'
+      - name: Restore bundled runtime cache
+        id: runtime-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            .runtime-build
+            src-tauri/resources/runtimes
+          key: runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'scripts/prepare-runtime.mjs') }}
+      - name: Build and verify bundled llama.cpp runtime
+        run: npm run runtime:prepare && npm run runtime:verify
+      - name: Save bundled runtime cache
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            .runtime-build
+            src-tauri/resources/runtimes
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+      - name: Restore pinned smoke model cache
+        id: model-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: artifacts/models
+          key: smoke-model-v1-${{ hashFiles('scripts/fetch-smoke-model.mjs') }}
+          enableCrossOsArchive: true
+      - name: Exercise bundled inference and CPU fallback
+        run: npm run test:runtime
+      - name: Save pinned smoke model cache
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: artifacts/models
+          key: ${{ steps.model-cache.outputs.cache-primary-key }}
+          enableCrossOsArchive: true
+      - name: Preserve native inference report
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-smoke-${{ matrix.id }}
+          path: artifacts/native-smoke.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Archive the verified inference runtime
+        shell: bash
+        run: tar -czf validated-runtime.tar.gz -C src-tauri/resources runtimes
+      - uses: actions/upload-artifact@v7
+        with:
+          name: validated-runtime-${{ matrix.id }}
+          path: validated-runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    name: ${{ inputs.release && 'Package' || 'Compile' }} ${{ matrix.id }}
+    needs: runtime
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - id: linux-x64
+            os: ubuntu-24.04
+            bundles: deb,appimage
+          - id: windows-x64
+            os: windows-2022
+            bundles: nsis
+          - id: macos-arm64
+            os: macos-15
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      CARGO_TERM_COLOR: always
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: checked-frontend
+      - uses: ./.github/actions/setup-native
+      - uses: actions/download-artifact@v8
+        with:
+          name: validated-runtime-${{ matrix.id }}
+      - name: Restore the verified inference runtime
+        shell: bash
+        run: tar -xzf validated-runtime.tar.gz -C src-tauri/resources
+      - run: npm run runtime:verify
+      - name: Prepare desktop configuration using the checked frontend
+        env:
+          RELEASE_BUILD: ${{ inputs.release }}
+          LLAMA_DECK_UPDATER_PUBLIC_KEY: ${{ vars.LLAMA_DECK_UPDATER_PUBLIC_KEY }}
+          LLAMA_DECK_UPDATE_REPOSITORY: ${{ vars.LLAMA_DECK_UPDATE_REPOSITORY || github.repository }}
+          LLAMA_DECK_UPDATE_MANIFEST_URL: ${{ vars.LLAMA_DECK_UPDATE_MANIFEST_URL }}
+          LLAMA_DECK_UPDATE_ASSET_BASE_URL: ${{ vars.LLAMA_DECK_UPDATE_ASSET_BASE_URL }}
+        run: node scripts/prepare-ci-build.mjs
+      - name: Build native installers
+        if: inputs.release
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri -- build --config .runtime-build/ci-build-config.json --bundles ${{ matrix.bundles }}
+      - name: Compile desktop without installers
+        if: ${{ !inputs.release }}
+        run: npm run tauri -- build --config .runtime-build/ci-build-config.json --no-bundle
+      - name: Verify native Windows service lifecycle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/tests/test-windows-service.ps1 -Executable ./src-tauri/target/release/llama-deck.exe -Resources ./src-tauri/resources
+      - name: Verify native macOS launchd lifecycle
+        if: runner.os == 'macOS'
+        run: node scripts/tests/test-macos-launchd.mjs --release
+      - name: Collect installers and checksums
+        if: inputs.release
+        env:
+          PLATFORM_ID: ${{ matrix.id }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/collect-release-assets.mjs
+      - uses: actions/upload-artifact@v7
+        if: inputs.release
+        with:
+          name: installers-${{ matrix.id }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve Linux source-validation executable
+        if: runner.os == 'Linux' && !inputs.release
+        uses: actions/upload-artifact@v7
+        with:
+          name: source-check-linux-x64
+          path: src-tauri/target/release/llama-deck
+          if-no-files-found: error
+          retention-days: 3

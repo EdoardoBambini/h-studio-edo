@@ -2683,8 +2683,6 @@ textarea:not(:disabled),
 .mini-bar i { transition: width 240ms var(--ease-out); }
 .badge { transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease; }
 
-.connection-health-result { animation: page-content-in 180ms ease-out; }
-
 .select-control { display: inline-flex; width: 100%; min-width: 0; align-items: center; }
 .select-control-fit { width: max-content; max-width: 100%; }
 .select-control-custom { gap: 8px; border: 1px solid var(--border-strong); background: var(--surface-inset); border-radius: var(--control-radius); padding-left: 12px; }

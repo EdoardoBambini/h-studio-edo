@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag, for example v0.1.0
+        description: Existing version tag, for example v0.2.0
         required: true
         type: string
 
@@ -12,183 +12,76 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build ${{ matrix.id }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: linux-x64
-            os: ubuntu-24.04
-            bundles: deb,appimage
-          - id: windows-x64
-            os: windows-2022
-            bundles: nsis
-          - id: macos-arm64
-            os: macos-15
-            bundles: app,dmg
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-      CARGO_TERM_COLOR: always
-      VULKAN_VERSION: 1.4.357.0
+  preflight:
+    name: Release version and signing preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag }}
           fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
-          node-version: "22"
-          cache: npm
-      - name: Verify version and tag
+          node-version: '22'
+      - name: Verify tag, commit and all package versions
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
-          if (process.env.RELEASE_TAG !== `v${version}`) throw new Error('Tag and package version differ');
-          JS
+          node scripts/verify-release-version.mjs
           git rev-parse --verify "refs/tags/$RELEASE_TAG"
           test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$RELEASE_TAG")"
-      - name: Prepare signed update channel
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - name: Verify signing configuration before starting native jobs
         env:
           LLAMA_DECK_UPDATER_PUBLIC_KEY: ${{ vars.LLAMA_DECK_UPDATER_PUBLIC_KEY }}
           LLAMA_DECK_UPDATE_REPOSITORY: ${{ vars.LLAMA_DECK_UPDATE_REPOSITORY || github.repository }}
           LLAMA_DECK_UPDATE_MANIFEST_URL: ${{ vars.LLAMA_DECK_UPDATE_MANIFEST_URL }}
           LLAMA_DECK_UPDATE_ASSET_BASE_URL: ${{ vars.LLAMA_DECK_UPDATE_ASSET_BASE_URL }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
         run: |
           test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo 'Configure the protected update signing key before creating a release.'; exit 1; }
           node scripts/prepare-updater.mjs
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        timeout-minutes: 12
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          # The hosted image's mirror list prefers Azure even when it only trickles data.
-          # Use the official archive directly; keep security stanzas and signing keys intact.
-          test "${GITHUB_ACTIONS:-}" = true
-          sudo python3 - <<'PY'
-          from pathlib import Path
-          source = Path('/etc/apt/sources.list.d/ubuntu.sources')
-          content = source.read_text()
-          for mirror in ('mirror+file:/etc/apt/apt-mirrors.txt', 'http://azure.archive.ubuntu.com/ubuntu', 'https://azure.archive.ubuntu.com/ubuntu'):
-              replacement = 'https://archive.ubuntu.com/ubuntu/' if mirror.startswith('mirror+') else 'https://archive.ubuntu.com/ubuntu'
-              content = content.replace(mirror, replacement)
-          source.write_text(content)
-          PY
-          sudo --preserve-env=DEBIAN_FRONTEND apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
-          sudo --preserve-env=DEBIAN_FRONTEND apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf cmake ninja-build libvulkan-dev glslc spirv-headers libfuse2t64 xdg-utils
-      - name: Windows Vulkan SDK
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $installer = Join-Path $env:RUNNER_TEMP "VulkanSDK-Installer.exe"
-          curl.exe --fail --location --retry 3 --output $installer "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
-          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
-          $signature = Get-AuthenticodeSignature $installer
-          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'LunarG') { throw "Unexpected Vulkan SDK signature" }
-          $install = Start-Process -FilePath $installer -ArgumentList '--accept-licenses','--default-answer','--confirm-command','install' -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "Vulkan SDK installer failed: $($install.ExitCode)" }
-          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - run: npm ci
-      - run: npm run check
-      - run: npm test
-      - run: node --test scripts/tests/updater.test.mjs scripts/tests/linux-desktop-env.test.mjs
-      - name: Restore bundled runtime cache
-        id: runtime-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            .runtime-build
-            src-tauri/resources/runtimes
-          key: runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'scripts/prepare-runtime.mjs') }}
-      - name: Build bundled llama.cpp runtime
-        run: npm run runtime:prepare
-      - name: Verify bundled runtime resources
-        run: npm run runtime:verify
-      - name: Save bundled runtime cache
-        if: steps.runtime-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            .runtime-build
-            src-tauri/resources/runtimes
-          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
-      - name: Build bundled chat interface for native validation
-        run: npm run build:chat
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - name: Verify pinned download resume and no-overwrite behavior
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib verified_network_download_resumes_and_never_overwrites -- --ignored
-      - name: Restore pinned smoke model cache
-        id: model-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: artifacts/models
-          key: smoke-model-v1-${{ hashFiles('scripts/fetch-smoke-model.mjs') }}
-          enableCrossOsArchive: true
-      - name: Exercise bundled runner with native CPU inference
-        run: npm run test:runtime
-      - name: Save pinned smoke model cache
-        if: steps.model-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: artifacts/models
-          key: ${{ steps.model-cache.outputs.cache-primary-key }}
-          enableCrossOsArchive: true
-      - name: Preserve native inference validation report
-        uses: actions/upload-artifact@v7
-        with:
-          name: native-smoke-${{ matrix.id }}
-          path: artifacts/native-smoke.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Build native installers
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri -- build --config .runtime-build/updater-config.json --bundles ${{ matrix.bundles }}
-      - name: Collect installers and checksums
-        env:
-          PLATFORM_ID: ${{ matrix.id }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        shell: bash
-        run: node scripts/collect-release-assets.mjs
-      - uses: actions/upload-artifact@v7
-        with:
-          name: installers-${{ matrix.id }}
-          path: release-assets/*
-          if-no-files-found: error
-          retention-days: 14
+          node scripts/check-release-signing.mjs
+  validate:
+    needs: preflight
+    uses: ./.github/workflows/validate.yml
+    with:
+      ref: ${{ needs.preflight.outputs.commit }}
+  desktop:
+    needs: [preflight, validate]
+    uses: ./.github/workflows/desktop.yml
+    with:
+      ref: ${{ needs.preflight.outputs.commit }}
+      release: true
+    secrets: inherit
 
   draft:
     name: Assemble draft release
-    needs: build
+    needs: [preflight, desktop]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.preflight.outputs.commit }}
       - uses: actions/setup-node@v6
         with:
           node-version: "22"

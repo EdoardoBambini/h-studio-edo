@@ -4,15 +4,9 @@ const DIRECTORY: &str = "/Library/Application Support/Llama Deck Power";
 #[cfg(target_os = "macos")]
 const PLIST: &str = "/Library/LaunchDaemons/app.llamadeck.power.plist";
 
+#[cfg(target_os = "macos")]
 pub fn enabled() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        std::path::Path::new(PLIST).is_file()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
+    std::path::Path::new(PLIST).is_file()
 }
 
 #[cfg(any(target_os = "macos", test))]

@@ -809,34 +809,6 @@ pub async fn chat_remote_pairing(
         .await
 }
 #[tauri::command]
-pub async fn set_chat_tailscale_enabled(
-    remote: TauriState<'_, Arc<ChatRemote>>,
-    enabled: bool,
-) -> Result<ChatRemoteStatus, String> {
-    let _save = remote.core.gui_save_gate.lock().await;
-    let mut next =
-        match crate::service::forward::<Value>(&remote.core.data_dir, "get_settings", json!({}))
-            .await
-        {
-            Some(result) => crate::service::settings_for_write(result?)?,
-            None => remote.core.settings_snapshot()?,
-        };
-    let previous = next.remote_chat.clone();
-    next.remote_chat.tailscale_enabled = enabled;
-    if enabled {
-        assets_root(&remote.core.resources)?;
-        next.validate()?;
-    }
-    remote.persist(next).await?;
-    if let Err(error) = remote.inner().reconcile().await {
-        let mut rollback = remote.core.settings_snapshot()?;
-        rollback.remote_chat = previous;
-        remote.persist(rollback).await?;
-        return Err(error);
-    }
-    remote.status().await
-}
-#[tauri::command]
 pub async fn chat_remote_revoke(
     remote: TauriState<'_, Arc<ChatRemote>>,
     device_id: String,
@@ -1942,12 +1914,25 @@ mod tests {
             .manager
             .rename(session_id, "Renamed on desktop".into())
             .unwrap();
-        let event = tokio::time::timeout(Duration::from_secs(2), events.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&event).contains("session_changed"));
+        // Other concurrently running sessions share this broadcast. SSE frames
+        // may also span TCP chunks; wait for this session's event, not the next
+        // arbitrary chunk/keepalive from the connection.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let mut pending = String::new();
+            while let Some(chunk) = events.next().await {
+                pending.push_str(&String::from_utf8_lossy(&chunk.unwrap()));
+                while let Some(end) = pending.find("\n\n") {
+                    let frame = pending.drain(..end + 2).collect::<String>();
+                    let data = frame.lines().find_map(|line| line.strip_prefix("data: "));
+                    if let Some(event) = data.and_then(|data| serde_json::from_str::<Value>(data).ok()) {
+                        if event["sessionId"] == session_id && event["kind"] == "session_changed" {
+                            return;
+                        }
+                    }
+                }
+            }
+            panic!("SSE ended before the session change arrived");
+        }).await.unwrap();
         drop(events);
         let response = client
             .get(format!("{base}/events"))
@@ -1987,10 +1972,16 @@ mod tests {
                 .status(),
             401
         );
-        assert!(tokio::time::timeout(Duration::from_secs(7), events.next())
-            .await
-            .unwrap()
-            .is_none());
+        let trailing = tokio::time::timeout(Duration::from_secs(7), async {
+            let mut buffered = Vec::new();
+            while let Some(chunk) = events.next().await {
+                buffered.extend_from_slice(&chunk.unwrap());
+            }
+            buffered
+        }).await.unwrap();
+        // Frames already sent before revocation may remain buffered in TCP.
+        // The stream must close without revealing the later private change.
+        assert!(!String::from_utf8_lossy(&trailing).contains("Private after revocation"));
         // Headers may pass the middleware while a JSON body is still arriving.
         // Completing that body after switching sharing off must not dispatch it.
         let new_code = pairing_code().unwrap();

@@ -1,0 +1,79 @@
+name: Validate source
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Source checks and frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: node scripts/verify-release-version.mjs
+      - run: npm run check
+      - run: npm test
+      - run: node --test scripts/tests/*.test.mjs
+      - run: npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checked-frontend
+          path: |
+            dist/
+            dist-chat/
+          if-no-files-found: error
+          retention-days: 3
+
+  native:
+    name: Native tests ${{ matrix.id }}
+    needs: source
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - id: linux-x64
+            os: ubuntu-24.04
+          - id: windows-x64
+            os: windows-2022
+          - id: macos-arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Verify Linux service installer rollback
+        if: runner.os == 'Linux'
+        run: python3 scripts/tests/test-system-service-helper.py
+      - name: Verify macOS service removal
+        if: runner.os == 'macOS'
+        run: python3 scripts/tests/test-macos-service-cleanup.py
+      - name: Verify Windows service permission ownership and removal
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/tests/test-windows-service.ps1 -PermissionsOnly
+      - uses: actions/download-artifact@v8
+        with:
+          name: checked-frontend
+      - uses: ./.github/actions/setup-native
+      - name: Native Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Verify download resume and no-overwrite behavior
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib verified_network_download_resumes_and_never_overwrites -- --ignored

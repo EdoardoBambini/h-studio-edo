@@ -176,6 +176,13 @@ pub async fn setup_tailscale() -> Result<SetupStatus, String> {
         )
         .await?;
         tokio::time::sleep(Duration::from_millis(600)).await;
+        let status = tailscale_setup_status().await?;
+        if matches!(status.tailscale_state.as_str(), "Unavailable" | "NoState") {
+            // macOS may still be waiting for the network-extension prompt.
+            // Keep the user-requested setup pending; status polling resumes the
+            // login flow when the daemon becomes available.
+            return Ok(status);
+        }
     }
     tailscale_connect().await
 }
@@ -264,12 +271,7 @@ async fn open_url(url: &str) -> Result<(), String> {
         Err("Could not open the browser".into())
     }
 }
-#[tauri::command]
-pub async fn open_tailscale_download() -> Result<(), String> {
-    open_url("https://tailscale.com/download").await
-}
-#[tauri::command]
-pub async fn install_tailscale() -> Result<SetupStatus, String> {
+async fn install_tailscale() -> Result<SetupStatus, String> {
     #[cfg(target_os = "linux")]
     {
         // Fixed repository endpoints; apt verifies packages using the vendor key.
@@ -414,8 +416,7 @@ async fn install_macos_tailscale() -> Result<(), String> {
     }
     result
 }
-#[tauri::command]
-pub async fn tailscale_connect() -> Result<SetupStatus, String> {
+async fn tailscale_connect() -> Result<SetupStatus, String> {
     let path = tailscale_path().ok_or("Install Tailscale first, then check again")?;
     // No reset, route advertisement, exit node or SSH policy changes.
     #[allow(unused_mut)]

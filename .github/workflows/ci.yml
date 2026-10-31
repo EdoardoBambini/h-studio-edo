@@ -7,160 +7,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  windows-service-cleanup:
-    name: Check Windows permission cleanup
-    runs-on: windows-2022
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify native service ACL ownership and removal
-        shell: pwsh
-        run: ./scripts/tests/test-windows-service.ps1 -PermissionsOnly
+  validate:
+    uses: ./.github/workflows/validate.yml
+    with:
+      ref: ${{ github.sha }}
   desktop:
-    name: Check ${{ matrix.id }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: linux-x64
-            os: ubuntu-24.04
-          - id: windows-x64
-            os: windows-2022
-          - id: macos-arm64
-            os: macos-15
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
-    env:
-      CARGO_TERM_COLOR: always
-      VULKAN_VERSION: 1.4.357.0
-    steps:
-      - uses: actions/checkout@v7
-      - name: Free unused hosted Linux toolchains
-        if: runner.os == 'Linux'
-        run: |
-          test "${GITHUB_ACTIONS:-}" = true
-          test "${RUNNER_OS:-}" = Linux
-          # Keep room for both native Rust builds and the downloader's real
-          # free-space reserve. These hosted-image SDKs are not used by this app.
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-      - name: Verify service installer rollback without administrator access
-        if: runner.os == 'Linux'
-        run: python3 scripts/tests/test-system-service-helper.py
-      - name: Verify macOS service removal without administrator access
-        if: runner.os == 'macOS'
-        run: python3 scripts/tests/test-macos-service-cleanup.py
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        timeout-minutes: 12
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          # The hosted image's mirror list prefers Azure even when it only trickles data.
-          # Use the official archive directly; keep security stanzas and signing keys intact.
-          test "${GITHUB_ACTIONS:-}" = true
-          sudo python3 - <<'PY'
-          from pathlib import Path
-          source = Path('/etc/apt/sources.list.d/ubuntu.sources')
-          content = source.read_text()
-          for mirror in ('mirror+file:/etc/apt/apt-mirrors.txt', 'http://azure.archive.ubuntu.com/ubuntu', 'https://azure.archive.ubuntu.com/ubuntu'):
-              replacement = 'https://archive.ubuntu.com/ubuntu/' if mirror.startswith('mirror+') else 'https://archive.ubuntu.com/ubuntu'
-              content = content.replace(mirror, replacement)
-          source.write_text(content)
-          PY
-          sudo --preserve-env=DEBIAN_FRONTEND apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
-          sudo --preserve-env=DEBIAN_FRONTEND apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf cmake ninja-build libvulkan-dev glslc spirv-headers
-      - name: Windows Vulkan SDK
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $installer = Join-Path $env:RUNNER_TEMP "VulkanSDK-Installer.exe"
-          curl.exe --fail --location --retry 3 --output $installer "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
-          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
-          $signature = Get-AuthenticodeSignature $installer
-          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'LunarG') { throw "Unexpected Vulkan SDK signature" }
-          $install = Start-Process -FilePath $installer -ArgumentList '--accept-licenses','--default-answer','--confirm-command','install' -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "Vulkan SDK installer failed: $($install.ExitCode)" }
-          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - run: npm ci
-      - run: npm run check
-      - run: npm test
-      - run: node --test scripts/tests/updater.test.mjs scripts/tests/linux-desktop-env.test.mjs
-      - name: Restore bundled runtime cache
-        id: runtime-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            .runtime-build
-            src-tauri/resources/runtimes
-          key: runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'scripts/prepare-runtime.mjs') }}
-      - name: Build bundled llama.cpp runtime
-        run: npm run runtime:prepare
-      - name: Verify bundled runtime resources
-        run: npm run runtime:verify
-      - name: Save bundled runtime cache
-        if: steps.runtime-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            .runtime-build
-            src-tauri/resources/runtimes
-          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
-      - name: Build bundled chat interface for native validation
-        run: npm run build:chat
-      - name: Native Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - name: Verify pinned download resume and no-overwrite behavior
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib verified_network_download_resumes_and_never_overwrites -- --ignored
-      - name: Restore pinned smoke model cache
-        id: model-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: artifacts/models
-          key: smoke-model-v1-${{ hashFiles('scripts/fetch-smoke-model.mjs') }}
-          enableCrossOsArchive: true
-      - name: Exercise bundled runner with native CPU inference
-        run: npm run test:runtime
-      - name: Save pinned smoke model cache
-        if: steps.model-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: artifacts/models
-          key: ${{ steps.model-cache.outputs.cache-primary-key }}
-          enableCrossOsArchive: true
-      - name: Preserve native inference validation report
-        uses: actions/upload-artifact@v7
-        with:
-          name: native-smoke-${{ matrix.id }}
-          path: artifacts/native-smoke.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Compile desktop application
-        run: npm run tauri -- build --no-bundle
-      - name: Verify native Windows service lifecycle
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/tests/test-windows-service.ps1 -Executable ./src-tauri/target/release/llama-deck.exe -Resources ./src-tauri/resources
-      - name: Verify native macOS launchd lifecycle
-        if: runner.os == 'macOS'
-        run: node scripts/tests/test-macos-launchd.mjs --release
-      - name: Preserve Linux source-validation executable
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
-        with:
-          name: source-check-linux-x64
-          path: src-tauri/target/release/llama-deck
-          if-no-files-found: error
-          retention-days: 3
+    needs: validate
+    uses: ./.github/workflows/desktop.yml
+    with:
+      ref: ${{ github.sha }}

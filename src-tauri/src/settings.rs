@@ -173,11 +173,40 @@ impl Default for LanAccessSettings {
 }
 /// The signed-in desktop owns chat sharing; the inference service never starts it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", from = "RemoteChatSettingsInput")]
 pub struct RemoteChatSettings {
     pub enabled: bool,
     pub tailscale_enabled: bool,
     pub port: u16,
+}
+// Older versions persisted LAN and Tailscale separately. Preserve an enabled
+// Chat remotely switch when either route was enabled, and keep both routes in
+// sync for all deserialization paths (desktop, service and settings imports).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RemoteChatSettingsInput {
+    enabled: bool,
+    tailscale_enabled: bool,
+    port: u16,
+}
+impl Default for RemoteChatSettingsInput {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            tailscale_enabled: false,
+            port: 8084,
+        }
+    }
+}
+impl From<RemoteChatSettingsInput> for RemoteChatSettings {
+    fn from(value: RemoteChatSettingsInput) -> Self {
+        let enabled = value.enabled || value.tailscale_enabled;
+        Self {
+            enabled,
+            tailscale_enabled: enabled,
+            port: value.port,
+        }
+    }
 }
 impl Default for RemoteChatSettings {
     fn default() -> Self {
@@ -545,6 +574,30 @@ fn validate_model_path(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_chat_legacy_routes_migrate_to_one_switch() {
+        for input in [
+            serde_json::json!({"enabled": true}),
+            serde_json::json!({"enabled": false, "tailscaleEnabled": true}),
+            serde_json::json!({"enabled": true, "tailscaleEnabled": true}),
+        ] {
+            let migrated: RemoteChatSettings = serde_json::from_value(input).unwrap();
+            assert!(migrated.enabled && migrated.tailscale_enabled);
+            assert_eq!(migrated.port, 8084);
+            let roundtrip: RemoteChatSettings =
+                serde_json::from_value(serde_json::to_value(&migrated).unwrap()).unwrap();
+            assert_eq!(roundtrip, migrated);
+        }
+        let off: RemoteChatSettings = serde_json::from_value(
+            serde_json::json!({"enabled": false, "tailscaleEnabled": false, "port": 9084})
+        )
+        .unwrap();
+        assert!(!off.enabled && !off.tailscale_enabled);
+        assert_eq!(off.port, 9084);
+        let missing: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!missing.remote_chat.enabled && !missing.remote_chat.tailscale_enabled);
+    }
+
     #[test]
     fn app_context_defaults_to_32k_and_explicit_model_limit_survives_reload() {
         assert_eq!(Settings::default().context_size, 32768);
