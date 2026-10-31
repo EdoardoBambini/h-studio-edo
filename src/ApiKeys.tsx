@@ -5,10 +5,12 @@ import { Button, Modal } from "./ui";
 
 export function ApiKeys({
   native,
+  embedded = false,
   onCopy,
   onError,
 }: {
   native: boolean;
+  embedded?: boolean;
   onCopy: (value: string) => void;
   onError?: (message: string) => void;
 }) {
@@ -36,8 +38,8 @@ export function ApiKeys({
     }
   };
   return (
-    <section className="connection-keys">
-      <h3>API keys</h3>
+    <section className={`connection-keys ${embedded ? "embedded" : ""}`}>
+      {!embedded && <h3>API keys</h3>}
       <p className="form-help">
         Keys work over LAN and HTTPS. Use a separate key for each harness. Copy
         a new key before closing its dialog.

@@ -348,11 +348,6 @@
 .connection-client-setup {
   margin-top: 20px;
 }
-.connection-client-heading {
-  margin: 26px 0 14px;
-  font-size: 13px;
-  font-weight: 550;
-}
 .connection-address-input {
   display: flex;
   align-items: flex-end;
@@ -383,11 +378,6 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 108px;
   gap: 14px;
-}
-.connection-address-footer {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
 }
 .connection-keys {
   display: grid;
@@ -457,4 +447,7 @@
   }
 }
 .connection-address-fields > .form-field { margin:0; min-width:0; }
-.connection-address-footer { margin-top:0; }
+/* Setup and harness instructions share the same step typography. */
+.connections-layout .step-copy > h3 { font-size:13px; font-weight:550; margin:2px 0 12px; }
+.connection-keys.embedded { margin:0; }
+.connection-client-setup > .step-row > .step-copy { min-width:0; }

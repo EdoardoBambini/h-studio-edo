@@ -1549,9 +1549,6 @@ export default function App() {
               onSaveLocalPort={apiPort => saveConnections({ apiPort })}
               onSaveConnection={saveConnections}
               onCopy={(text) => void copy(text)}
-              health={accessHealth.https}
-              onCheckAccess={() => checkAccess("https")}
-              checkingAccess={!!busy.healthHttps}
               onExportCa={() => void action("export-ca", async () => { await api.exportRemoteCa(); })}
               onOpenLibrary={() => navigate("library")}
             />

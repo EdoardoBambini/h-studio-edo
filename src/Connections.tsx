@@ -1,10 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   Settings,
   ScannedModel,
   RemoteAccessStatus,
   LanAccessStatus,
-  RemoteHealthCheck,
 } from "./lib/types";
 import {
   connectionAddresses,
@@ -13,8 +12,6 @@ import {
   networkEndpoint,
   lanEndpoint,
   connectionConfig,
-  connectionHealthChecks,
-  connectionHealthPassed,
   profileContext,
   sshTunnelCommand,
   type ConnectionMode,
@@ -108,7 +105,6 @@ export function Connections({
   library = [],
   remoteStatus,
   lanStatus,
-  health,
   hostname,
   serverAddresses = [],
   serverUsername,
@@ -121,15 +117,12 @@ export function Connections({
   onSaveConnection,
   onCopy,
   onOpenLibrary,
-  onCheckAccess,
   onExportCa,
-  checkingAccess = false,
   onError,
 }: {
   settings: Settings;
   library?: ScannedModel[];
   remoteStatus: RemoteAccessStatus | null;
-  health?: RemoteHealthCheck;
   lanStatus?: LanAccessStatus | null;
   hostname?: string;
   serverAddresses?: string[];
@@ -145,9 +138,7 @@ export function Connections({
   ) => Promise<void>;
   onCopy: (text: string) => void;
   onOpenLibrary: () => void;
-  onCheckAccess?: () => void;
   onExportCa?: () => void;
-  checkingAccess?: boolean;
   onError?: (message: string) => void;
 }) {
   const [mode, setMode] = useState<ConnectionMode>("local");
@@ -158,11 +149,6 @@ export function Connections({
   const [operation, setOperation] = useState("");
   const [setup, setSetup] = useState<ConnectionSetupStatus | null>(null);
   const [detectedPublic, setDetectedPublic] = useState("");
-  const [publicPort, setPublicPort] = useState(
-    String(settings.remoteAccess.port),
-  );
-  const [lanHost, setLanHost] = useState(settings.lanAccess.advertisedHost);
-  const [lanPort, setLanPort] = useState(String(settings.lanAccess.port));
   useEffect(() => {
     if (native && mode === "ssh")
       void api
@@ -177,19 +163,7 @@ export function Connections({
         .then(setDetectedPublic)
         .catch(() => {});
   }, [native, route]);
-  useEffect(() => {
-    setPublicPort(String(settings.remoteAccess.port));
-    setLanPort(String(settings.lanAccess.port));
-    setLanHost(settings.lanAccess.advertisedHost);
-  }, [settings.remoteAccess.port, settings.lanAccess]);
   const [advanced, setAdvanced] = useState(false);
-  const [publicHost, setPublicHost] = useState(
-    settings.remoteAccess.advertisedHost,
-  );
-  useEffect(
-    () => setPublicHost(settings.remoteAccess.advertisedHost),
-    [settings.remoteAccess.advertisedHost],
-  );
   const [preferences, setPreferences] = useState(readConnectionPreferences);
   const updatePreference = (key: keyof ConnectionPreferences, value: string) =>
     setPreferences((previous) => ({ ...previous, [key]: value }));
@@ -226,7 +200,8 @@ export function Connections({
   const remotePort = remoteStatus?.running
     ? (remoteStatus.port ?? settings.remoteAccess.port)
     : settings.remoteAccess.port;
-  const networkHost=route === "lan" ? selectedLan : advertisedHost || detectedPublic;
+  const networkHost =
+    route === "lan" ? selectedLan : advertisedHost || detectedPublic;
   const network = mode === "direct";
   const lan = network && route === "lan";
   const secure = network && !lan;
@@ -254,7 +229,8 @@ export function Connections({
   }
   if (secure) {
     if (!networkHost)
-      targetError = "The public IP is unavailable. Enter a public IP or domain.";
+      targetError =
+        "The public IP is unavailable. Enter a public IP or domain.";
     else {
       try {
         targetUrl = networkEndpoint(networkHost, remotePort);
@@ -389,7 +365,7 @@ export function Connections({
       <div className="connections-layout">
         <div className="stack">
           <Panel
-            title="Connect a harness"
+            title="How to connect"
             icon="plug"
             action={
               <Button small icon="settings" onClick={() => setAdvanced(true)}>
@@ -497,274 +473,167 @@ export function Connections({
                   </div>
                   {accessEnabled && (
                     <>
-                      <div className="connection-address-card">
-                        <div className="connection-address-heading">
-                          <strong>
-                            {lan ? "LAN address" : "Public address"}
-                          </strong>
-                        </div>
-                        <div className="connection-address-fields">
-                          <div className="form-field">
-                            <label htmlFor={lan ? "lan-host" : "public-host"}>
-                              {lan ? "Local IP" : "Public IP or domain"}
-                            </label>
-                            <input
-                              id={lan ? "lan-host" : "public-host"}
-                              className="text-input"
-                              value={lan ? lanHost : publicHost}
-                              placeholder={`Leave blank to use ${lan ? selectedLan || "the detected LAN IP" : detectedPublic || "the detected public IP"} (auto-fetched)`}
-                              onBlur={() =>
-                                checkHost(
-                                  lan ? "lan-host" : "public-host",
-                                  lan ? lanHost : publicHost,
-                                  lan ? Number(lanPort) : Number(publicPort),
-                                  !lan,
-                                )
-                              }
-                              onChange={(e) =>
-                                lan
-                                  ? setLanHost(e.target.value)
-                                  : setPublicHost(e.target.value)
-                              }
-                            />
-                          </div>
-                          <div className="form-field">
-                            <label htmlFor={lan ? "lan-port" : "public-port"}>
-                              Port
-                            </label>
-                            <input
-                              id={lan ? "lan-port" : "public-port"}
-                              className="text-input"
-                              type="number"
-                              min={1024}
-                              max={65535}
-                              value={lan ? lanPort : publicPort}
-                              onChange={(e) =>
-                                lan
-                                  ? setLanPort(e.target.value)
-                                  : setPublicPort(e.target.value)
-                              }
-                            />
-                          </div>
-                        </div>
-                        <div className="connection-address-footer">
-                          <Button
-                            small
-                            busy={operation === "address"}
-                            disabled={
-                              !native ||
-                              busySaving ||
-                              !!operation ||
-                              (lan
-                                ? lanHost ===
-                                    settings.lanAccess.advertisedHost &&
-                                  lanPort === String(settings.lanAccess.port)
-                                : publicHost ===
-                                    settings.remoteAccess.advertisedHost &&
-                                  publicPort ===
-                                    String(settings.remoteAccess.port))
-                            }
-                            onClick={() =>
-                              void perform("address", async () => {
-                                const port = Number(lan ? lanPort : publicPort);
-                                const host = (
-                                  lan ? lanHost : publicHost
-                                ).trim();
-                                if (
-                                  !Number.isInteger(port) ||
-                                  port < 1024 ||
-                                  port > 65535
-                                )
-                                  throw new ConnectionFieldError(
-                                    lan ? "lan-port" : "public-port",
-                                    "Enter a whole port number from 1024 to 65535.",
-                                  );
-                                if (host)
-                                  validateHost(
-                                    lan ? "lan-host" : "public-host",
-                                    host,
-                                    port,
-                                    !lan,
-                                  );
-                                if (lan) {
-                                  if (host && !lanAddresses.includes(host))
-                                    throw new ConnectionFieldError(
-                                      "lan-host",
-                                      "Use an IP assigned to this computer’s local network.",
-                                    );
-                                  await onSaveConnection?.({
-                                    lanAccess: {
-                                      ...settings.lanAccess,
-                                      advertisedHost: host,
-                                      port,
-                                    },
-                                  });
-                                } else
-                                  await onSaveRemote?.({
-                                    ...settings.remoteAccess,
-                                    advertisedHost: host,
-                                    port,
-                                  });
-                              })
-                            }
-                          >
-                            Save address
-                          </Button>
-                        </div>
-                        {!lan && (
-                          <p className="form-help">
-                            Forward this HTTPS port on your router to this
-                            computer. Your harness must trust the certificate
-                            below. Automatic detection cannot determine whether
-                            your ISP allows incoming connections.
-                          </p>
-                        )}
-                      </div>
-                      <div className="connection-security-state">
-                        <Icon name={lan ? "plug" : "shield"} />
-                        <span>
-                          {lan
-                            ? "HTTP · LAN only · API key required"
-                            : "HTTPS · API key required"}
-                        </span>
-                        <Badge
-                          tone={
-                            (lan ? lanStatus?.running : remoteStatus?.running)
-                              ? "success"
-                              : "neutral"
+                      <div className="step-list connection-setup-steps">
+                        <Step
+                          n={1}
+                          title={
+                            lan
+                              ? "Set the LAN address and port"
+                              : "Set the public address and port"
                           }
                         >
-                          {(lan ? lanStatus?.running : remoteStatus?.running)
-                            ? "Sharing active"
-                            : accessEnabled
-                              ? "Starts with provider"
-                              : "Sharing off"}
-                        </Badge>
-                      </div>
-                      {lan && (
-                        <p className="form-help">
-                          Keep the LAN HTTP port out of router port-forwarding
-                          rules.
-                        </p>
-                      )}
-                      {secure && (
-                        <Disclosure
-                          key={route}
-                          className="connection-details"
-                          summary="Certificate and connection check"
-                          defaultOpen={accessEnabled && !connectionReady}
-                        >
-                          <div className="step-list connection-setup-steps">
-                            <Step n={1} title="Verify HTTPS">
-                              Start the provider with HTTPS enabled. The check
-                              verifies the listener, certificate and API key.
-                              The certificate must cover the public address
-                              selected above.
-                              <div className="inline-actions connection-actions">
-                                {onCheckAccess && (
-                                  <Button
-                                    small
-                                    icon="refresh"
-                                    busy={checkingAccess}
-                                    disabled={!remoteStatus?.running}
-                                    disabledReason="Start the provider with secure access enabled first."
-                                    onClick={onCheckAccess}
-                                  >
-                                    Check listener
-                                  </Button>
-                                )}
-                              </div>
-                              {remoteStatus?.running &&
-                                health &&
-                                !checkingAccess && (
-                                  <ConnectionHealth health={health} />
-                                )}
-                              {remoteStatus?.running &&
-                                advertisedHost &&
-                                networkHost !== advertisedHost && (
-                                  <p className="form-help">
-                                    Configured certificate address:{" "}
-                                    <code>{advertisedHost}</code>. This route
-                                    uses{" "}
-                                    <code>
-                                      {networkHost ||
-                                        "an address you select above"}
-                                    </code>
-                                    . A listener check verifies the configured
-                                    address; the real client must test the
-                                    selected route.
-                                  </p>
-                                )}
-                            </Step>
-                            <Step
-                              n={2}
-                              title={
-                                managedCa
-                                  ? "Trust the certificate once on the client"
-                                  : "Check the certificate on the client"
+                          <AddressFields
+                            key={lan ? "lan" : "public"}
+                            lan={lan}
+                            host={
+                              lan
+                                ? settings.lanAccess.advertisedHost
+                                : settings.remoteAccess.advertisedHost
+                            }
+                            port={
+                              lan
+                                ? settings.lanAccess.port
+                                : settings.remoteAccess.port
+                            }
+                            fallback={lan ? selectedLan : detectedPublic}
+                            addresses={lanAddresses}
+                            disabled={!native}
+                            saving={busySaving}
+                            onError={onError}
+                            onSave={async (host, port) => {
+                              if (lan)
+                                await onSaveConnection?.({
+                                  lanAccess: {
+                                    ...settings.lanAccess,
+                                    advertisedHost: host,
+                                    port,
+                                  },
+                                });
+                              else
+                                await onSaveRemote?.({
+                                  ...settings.remoteAccess,
+                                  advertisedHost: host,
+                                  port,
+                                });
+                            }}
+                          />
+                          {!lan && (
+                            <p className="form-help">
+                              Forward this HTTPS port on your router to this
+                              computer. Your harness must trust the certificate
+                              below.
+                            </p>
+                          )}
+                          <div className="connection-security-state">
+                            <Icon name={lan ? "plug" : "shield"} />
+                            <span>
+                              {lan
+                                ? "HTTP · LAN only · API key required"
+                                : "HTTPS · API key required"}
+                            </span>
+                            <Badge
+                              tone={
+                                (
+                                  lan
+                                    ? lanStatus?.running
+                                    : remoteStatus?.running
+                                )
+                                  ? "success"
+                                  : "neutral"
                               }
                             >
-                              {managedCa ? (
-                                <>
-                                  Export this installation’s public CA
-                                  certificate, transfer it to the client over a
-                                  trusted channel, and save it as{" "}
-                                  <code>llama-deck-ca.crt</code>. Your client
-                                  must trust this CA as well as send the API
-                                  key.
-                                  <div className="inline-actions connection-actions">
-                                    {onExportCa && (
-                                      <Button
-                                        small
-                                        icon="download"
-                                        disabled={!remoteStatus?.caCertificate}
-                                        disabledReason="Start secure access to generate its public CA."
-                                        onClick={onExportCa}
-                                      >
-                                        Export public CA certificate
-                                      </Button>
-                                    )}
+                              {(
+                                lan ? lanStatus?.running : remoteStatus?.running
+                              )
+                                ? "Sharing active"
+                                : accessEnabled
+                                  ? "Starts with provider"
+                                  : "Sharing off"}
+                            </Badge>
+                          </div>
+                          {lan && (
+                            <p className="form-help">
+                              Keep the LAN HTTP port out of router
+                              port-forwarding rules.
+                            </p>
+                          )}
+                        </Step>
+                        {secure && (
+                          <Step
+                            n={2}
+                            title={
+                              managedCa
+                                ? "Trust the certificate once on the client"
+                                : "Check the certificate on the client"
+                            }
+                          >
+                            {managedCa ? (
+                              <>
+                                Export this installation’s public CA
+                                certificate, transfer it to the client over a
+                                trusted channel, and save it as{" "}
+                                <code>llama-deck-ca.crt</code>. Your client must
+                                trust this CA as well as send the API key.
+                                <div className="inline-actions connection-actions">
+                                  {onExportCa && (
                                     <Button
                                       small
-                                      icon="copy"
+                                      icon="download"
                                       disabled={!remoteStatus?.caCertificate}
                                       disabledReason="Start secure access to generate its public CA."
-                                      onClick={() =>
-                                        remoteStatus?.caCertificate &&
-                                        onCopy(remoteStatus.caCertificate)
-                                      }
+                                      onClick={onExportCa}
                                     >
-                                      Copy public CA
+                                      Export public CA certificate
                                     </Button>
-                                  </div>
-                                  <TrustGuide
-                                    os={clientOs}
-                                    setOs={setClientOs}
-                                    onCopy={onCopy}
-                                  />
-                                  {route === "public" && (
-                                    <p className="form-help">
-                                      This works with either a public IP or a
-                                      domain. To avoid importing a CA on each
-                                      client, use a publicly trusted certificate
-                                      in Connection settings. The app does not
-                                      obtain or renew public certificates.
-                                    </p>
                                   )}
-                                </>
-                              ) : (
-                                <>
-                                  A publicly trusted certificate needs no
-                                  import. For a private CA, import the issuer
-                                  into the client’s trust store and runtime. The
-                                  URL must use a name or IP included in the
-                                  running certificate.
-                                </>
-                              )}
-                            </Step>
-                          </div>
-                        </Disclosure>
-                      )}
+                                  <Button
+                                    small
+                                    icon="copy"
+                                    disabled={!remoteStatus?.caCertificate}
+                                    disabledReason="Start secure access to generate its public CA."
+                                    onClick={() =>
+                                      remoteStatus?.caCertificate &&
+                                      onCopy(remoteStatus.caCertificate)
+                                    }
+                                  >
+                                    Copy public CA
+                                  </Button>
+                                </div>
+                                <TrustGuide
+                                  os={clientOs}
+                                  setOs={setClientOs}
+                                  onCopy={onCopy}
+                                />
+                                {route === "public" && (
+                                  <p className="form-help">
+                                    This works with either a public IP or a
+                                    domain. To avoid importing a CA on each
+                                    client, use a publicly trusted certificate
+                                    in Connection settings. The app does not
+                                    obtain or renew public certificates.
+                                  </p>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                A publicly trusted certificate needs no import.
+                                For a private CA, import the issuer into the
+                                client’s trust store and runtime. The URL must
+                                use a name or IP included in the running
+                                certificate.
+                              </>
+                            )}
+                          </Step>
+                        )}
+                        <Step n={lan ? 2 : 3} title="Create or copy an API key">
+                          <ApiKeys
+                            native={native}
+                            onCopy={onCopy}
+                            onError={onError}
+                            embedded
+                          />
+                        </Step>
+                      </div>
                     </>
                   )}
                 </>
@@ -971,108 +840,227 @@ export function Connections({
                     with Ctrl+C. From outside the LAN, use an SSH address
                     reachable through your VPN or existing remote SSH setup.
                   </Step>
-                  <Step
-                    n={4}
-                    title="Configure the client with the tunnel running"
-                  >
-                    The client connects to its own loopback address. SSH
-                    encrypts the connection to the provider. HTTPS sharing can
-                    remain off for this route; no HTTPS port needs to be
-                    exposed.
-                  </Step>
                 </div>
               )}
               {(!network || accessEnabled) && (
                 <div className="connection-client-setup">
-                  {network && (
-                    <ApiKeys
-                      native={native}
-                      onCopy={onCopy}
-                      onError={onError}
-                    />
-                  )}
-                  <h3 className="connection-client-heading">
-                    Client instructions
-                  </h3>
-                  <div className="tabs connection-modes" aria-label="Client">
-                    {(
-                      [
-                        ["opencode", "OpenCode"],
-                        ["pi", "Pi agent"],
-                        ["other", "Other harnesses"],
-                        ["curl", "Test with cURL"],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        className={`tab ${harness === id ? "active" : ""}`}
-                        onClick={() => setHarness(id)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {!connectionReady ? (
-                    <p className="form-help">
-                      Complete the connection setup above to get the client
-                      instructions.
-                    </p>
-                  ) : !profiles.length ? (
-                    <Empty
-                      icon="layers"
-                      title="No API profiles are exposed"
-                      action={
-                        <Button onClick={onOpenLibrary}>
-                          Open model library
-                        </Button>
-                      }
-                    >
-                      Create and enable an API profile before connecting a
-                      client.
-                    </Empty>
-                  ) : (
-                    <>
-                      <div className="form-field connection-profile-picker">
-                        <label htmlFor="connection-profile">
-                          Example profile
-                        </label>
-                        <Select
-                          id="connection-profile"
-                          value={alias}
-                          onChange={(event) =>
-                            setExampleAlias(event.target.value)
-                          }
+                  <Step
+                    n={mode === "ssh" || secure ? 4 : undefined}
+                    title="Use these settings on the client"
+                  >
+                    <div className="tabs connection-modes" aria-label="Client">
+                      {(
+                        [
+                          ["opencode", "OpenCode"],
+                          ["pi", "Pi agent"],
+                          ["other", "Other harnesses"],
+                          ["curl", "Test with cURL"],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          className={`tab ${harness === id ? "active" : ""}`}
+                          onClick={() => setHarness(id)}
                         >
-                          {profiles.map((profile) => (
-                            <option key={profile.id} value={profile.apiAlias}>
-                              {profile.name || profile.apiAlias} ·{" "}
-                              {profile.apiAlias}
-                            </option>
-                          ))}
-                        </Select>
-                      </div>
-                      {harness === "opencode" && (
-                        <>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {!connectionReady ? (
+                      <p className="form-help">
+                        Complete the connection setup above to get the client
+                        instructions.
+                      </p>
+                    ) : !profiles.length ? (
+                      <Empty
+                        icon="layers"
+                        title="No API profiles are exposed"
+                        action={
+                          <Button onClick={onOpenLibrary}>
+                            Open model library
+                          </Button>
+                        }
+                      >
+                        Create and enable an API profile before connecting a
+                        client.
+                      </Empty>
+                    ) : (
+                      <>
+                        <div className="form-field connection-profile-picker">
+                          <label htmlFor="connection-profile">
+                            Example profile
+                          </label>
+                          <Select
+                            id="connection-profile"
+                            value={alias}
+                            onChange={(event) =>
+                              setExampleAlias(event.target.value)
+                            }
+                          >
+                            {profiles.map((profile) => (
+                              <option key={profile.id} value={profile.apiAlias}>
+                                {profile.name || profile.apiAlias} ·{" "}
+                                {profile.apiAlias}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        {harness === "opencode" && (
+                          <>
+                            <div className="step-list">
+                              <Step
+                                n={1}
+                                title="Add Llama Deck as a custom provider"
+                              >
+                                Choose an OpenAI-compatible custom provider and
+                                enter these fields. If your OpenCode version
+                                uses configuration files, use the configuration
+                                in the next step.
+                                <FieldList>
+                                  <CopyField
+                                    label="Provider ID"
+                                    value="llama-deck"
+                                    onCopy={onCopy}
+                                  />
+                                  <CopyField
+                                    label="Provider name"
+                                    value="Llama Deck"
+                                    onCopy={onCopy}
+                                  />
+                                  <CopyField
+                                    label="Base URL"
+                                    value={config.api}
+                                    onCopy={onCopy}
+                                  />
+                                  {selectedFields}
+                                </FieldList>
+                                <p className="form-help">
+                                  <strong>API key:</strong> {keyHelp}
+                                </p>
+                              </Step>
+                              <Step
+                                n={2}
+                                title="Include context and reasoning metadata"
+                              >
+                                The ready-made configuration below includes the
+                                full profile list and known limits/capabilities.
+                                Merge its <code>provider.llama-deck</code> entry
+                                into the client’s <code>opencode.json</code>,
+                                preserving other providers.{" "}
+                                {network && (
+                                  <>
+                                    Then run <code>/connect</code>, choose{" "}
+                                    <strong>Other</strong>, enter{" "}
+                                    <code>llama-deck</code>, and paste your API
+                                    key. This export uses that stored
+                                    credential.
+                                  </>
+                                )}
+                                <Config
+                                  text={config.opencodeStoredKey}
+                                  onCopy={onCopy}
+                                  title="OpenCode 1.x · ready-made configuration"
+                                />
+                              </Step>
+                              <Step
+                                n={3}
+                                title="Select the profile in your conversation"
+                              >
+                                Open the model picker or run{" "}
+                                <code>/models</code> and select{" "}
+                                <strong>
+                                  Llama Deck → {selected.name || alias}
+                                </strong>
+                                . Adding a provider alone does not switch an
+                                existing conversation’s model.
+                              </Step>
+                            </div>
+                            <p className="form-help">
+                              This export uses the stable OpenCode 1.x schema.
+                              Preview releases may use a different schema.{" "}
+                              <a
+                                href="https://opencode.ai/docs/providers/#custom-provider"
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                Official custom-provider instructions
+                              </a>
+                            </p>
+                            {network && (
+                              <Disclosure
+                                className="connection-details"
+                                summary="Advanced · use an environment variable instead"
+                              >
+                                <p className="form-help">
+                                  Start the client with{" "}
+                                  <code>LLAMA_DECK_API_KEY</code> set. This
+                                  alternative export references that variable
+                                  instead of a saved provider credential.
+                                </p>
+                                <Code text={config.opencode} onCopy={onCopy} />
+                              </Disclosure>
+                            )}
+                          </>
+                        )}
+                        {harness === "pi" && (
                           <div className="step-list">
                             <Step
                               n={1}
-                              title="Add Llama Deck as a custom provider"
+                              title="Save the generated model configuration"
                             >
-                              Choose an OpenAI-compatible custom provider and
-                              enter these fields. If your OpenCode version uses
-                              configuration files, use the configuration in the
-                              next step.
+                              Pi uses a configuration file rather than a
+                              provider form. Merge the{" "}
+                              <code>providers.llama-deck</code> entry into{" "}
+                              <code>~/.pi/agent/models.json</code>, preserving
+                              other providers.
+                              <Config
+                                text={config.pi}
+                                onCopy={onCopy}
+                                title="Pi · models.json"
+                              />
+                            </Step>
+                            <Step n={2} title="Set the credential">
+                              {network ? (
+                                <>
+                                  Set an environment variable named{" "}
+                                  <code>LLAMA_DECK_API_KEY</code> to your API
+                                  key in the process that launches Pi. The
+                                  exported <code>apiKey</code> uses{" "}
+                                  <code>$LLAMA_DECK_API_KEY</code>
+                                  environment interpolation. Pi resolves it and
+                                  sends Bearer authentication.
+                                </>
+                              ) : (
+                                <>
+                                  The exported dummy key <code>local</code> is
+                                  sufficient for loopback.
+                                </>
+                              )}
+                            </Step>
+                            <Step n={3} title="Choose the profile">
+                              Run <code>/model</code> to reload the file and
+                              select <strong>{selected.name || alias}</strong>.{" "}
+                              <a
+                                href="https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md"
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                Official Pi model configuration
+                              </a>
+                            </Step>
+                          </div>
+                        )}
+                        {harness === "other" && (
+                          <div className="step-list">
+                            <Step
+                              n={1}
+                              title="Choose a custom OpenAI-compatible provider"
+                            >
+                              Select <strong>Chat Completions</strong> as the
+                              protocol. This includes clients such as DeepSeek
+                              Harness when they expose a custom provider form;
+                              exact labels depend on the client version.
                               <FieldList>
-                                <CopyField
-                                  label="Provider ID"
-                                  value="llama-deck"
-                                  onCopy={onCopy}
-                                />
-                                <CopyField
-                                  label="Provider name"
-                                  value="Llama Deck"
-                                  onCopy={onCopy}
-                                />
                                 <CopyField
                                   label="Base URL"
                                   value={config.api}
@@ -1084,213 +1072,82 @@ export function Connections({
                                 <strong>API key:</strong> {keyHelp}
                               </p>
                             </Step>
-                            <Step
-                              n={2}
-                              title="Include context and reasoning metadata"
-                            >
-                              The ready-made configuration below includes the
-                              full profile list and known limits/capabilities.
-                              Merge its <code>provider.llama-deck</code> entry
-                              into the client’s <code>opencode.json</code>,
-                              preserving other providers.{" "}
-                              {network && (
+                            <Step n={2} title="Discover the model catalog">
+                              Use the client’s fetch/refresh-models action if
+                              available. Otherwise add the profile IDs listed
+                              here manually using their API profile IDs.{" "}
+                              {contextFor(selected) !== null && (
                                 <>
-                                  Then run <code>/connect</code>, choose{" "}
-                                  <strong>Other</strong>, enter{" "}
-                                  <code>llama-deck</code>, and paste your API
-                                  key. This export uses that stored credential.
+                                  For this profile, the context window is{" "}
+                                  <strong>
+                                    {contextFor(selected)?.toLocaleString()}{" "}
+                                    tokens
+                                  </strong>
+                                  .
                                 </>
                               )}
-                              <Config
-                                text={config.opencodeStoredKey}
-                                onCopy={onCopy}
-                                title="OpenCode 1.x · ready-made configuration"
-                              />
                             </Step>
-                            <Step
-                              n={3}
-                              title="Select the profile in your conversation"
-                            >
-                              Open the model picker or run <code>/models</code>{" "}
-                              and select{" "}
-                              <strong>
-                                Llama Deck → {selected.name || alias}
-                              </strong>
-                              . Adding a provider alone does not switch an
-                              existing conversation’s model.
+                            <Step n={3} title="Select it and send a message">
+                              The provider loads the requested profile
+                              automatically. Configure tools, web search and
+                              file access in your client.
                             </Step>
                           </div>
-                          <p className="form-help">
-                            This export uses the stable OpenCode 1.x schema.
-                            Preview releases may use a different schema.{" "}
-                            <a
-                              href="https://opencode.ai/docs/providers/#custom-provider"
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              Official custom-provider instructions
-                            </a>
-                          </p>
-                          {network && (
-                            <Disclosure
-                              className="connection-details"
-                              summary="Advanced · use an environment variable instead"
-                            >
-                              <p className="form-help">
-                                Start the client with{" "}
-                                <code>LLAMA_DECK_API_KEY</code> set. This
-                                alternative export references that variable
-                                instead of a saved provider credential.
-                              </p>
-                              <Code text={config.opencode} onCopy={onCopy} />
-                            </Disclosure>
-                          )}
-                        </>
-                      )}
-                      {harness === "pi" && (
-                        <div className="step-list">
-                          <Step
-                            n={1}
-                            title="Save the generated model configuration"
-                          >
-                            Pi uses a configuration file rather than a provider
-                            form. Merge the <code>providers.llama-deck</code>{" "}
-                            entry into <code>~/.pi/agent/models.json</code>,
-                            preserving other providers.
-                            <Config
-                              text={config.pi}
-                              onCopy={onCopy}
-                              title="Pi · models.json"
-                            />
-                          </Step>
-                          <Step n={2} title="Set the credential">
-                            {network ? (
-                              <>
-                                Set an environment variable named{" "}
-                                <code>LLAMA_DECK_API_KEY</code> to your API key
-                                in the process that launches Pi. The exported{" "}
-                                <code>apiKey</code> uses{" "}
-                                <code>$LLAMA_DECK_API_KEY</code>
-                                environment interpolation. Pi resolves it and
-                                sends Bearer authentication.
-                              </>
-                            ) : (
-                              <>
-                                The exported dummy key <code>local</code> is
-                                sufficient for loopback.
-                              </>
-                            )}
-                          </Step>
-                          <Step n={3} title="Choose the profile">
-                            Run <code>/model</code> to reload the file and
-                            select <strong>{selected.name || alias}</strong>.{" "}
-                            <a
-                              href="https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md"
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              Official Pi model configuration
-                            </a>
-                          </Step>
-                        </div>
-                      )}
-                      {harness === "other" && (
-                        <div className="step-list">
-                          <Step
-                            n={1}
-                            title="Choose a custom OpenAI-compatible provider"
-                          >
-                            Select <strong>Chat Completions</strong> as the
-                            protocol. This includes clients such as DeepSeek
-                            Harness when they expose a custom provider form;
-                            exact labels depend on the client version.
-                            <FieldList>
-                              <CopyField
-                                label="Base URL"
-                                value={config.api}
-                                onCopy={onCopy}
-                              />
-                              {selectedFields}
-                            </FieldList>
+                        )}
+                        {harness === "curl" && (
+                          <>
                             <p className="form-help">
-                              <strong>API key:</strong> {keyHelp}
+                              Run this on the client. A successful response
+                              confirms that this client can reach inference.{" "}
+                              {network && (
+                                <>
+                                  First set <code>LLAMA_DECK_API_KEY</code> to
+                                  the copied key.{" "}
+                                  {secure && managedCa && (
+                                    <>
+                                      Keep the exported{" "}
+                                      <code>llama-deck-ca.crt</code> in the
+                                      terminal’s current folder; the command
+                                      includes it.
+                                    </>
+                                  )}
+                                </>
+                              )}
                             </p>
-                          </Step>
-                          <Step n={2} title="Discover the model catalog">
-                            Use the client’s fetch/refresh-models action if
-                            available. Otherwise add the profile IDs listed here
-                            manually using their API profile IDs.{" "}
-                            {contextFor(selected) !== null && (
-                              <>
-                                For this profile, the context window is{" "}
-                                <strong>
-                                  {contextFor(selected)?.toLocaleString()}{" "}
-                                  tokens
-                                </strong>
-                                .
-                              </>
-                            )}
-                          </Step>
-                          <Step n={3} title="Select it and send a message">
-                            The provider loads the requested profile
-                            automatically. Configure tools, web search and file
-                            access in your client.
-                          </Step>
-                        </div>
-                      )}
-                      {harness === "curl" && (
-                        <>
-                          <p className="form-help">
-                            Run this on the client. A successful response
-                            confirms that this client can reach inference.{" "}
-                            {network && (
-                              <>
-                                First set <code>LLAMA_DECK_API_KEY</code> to the
-                                copied key.{" "}
-                                {secure && managedCa && (
-                                  <>
-                                    Keep the exported{" "}
-                                    <code>llama-deck-ca.crt</code> in the
-                                    terminal’s current folder; the command
-                                    includes it.
-                                  </>
-                                )}
-                              </>
-                            )}
-                          </p>
-                          <div
-                            className="tabs connection-client-tabs"
-                            aria-label="Command shell"
-                          >
-                            <button
-                              className={`tab ${
-                                clientOs !== "windows" ? "active" : ""
-                              }`}
-                              onClick={() => setClientOs("mac")}
+                            <div
+                              className="tabs connection-client-tabs"
+                              aria-label="Command shell"
                             >
-                              macOS / Linux shell
-                            </button>
-                            <button
-                              className={`tab ${
-                                clientOs === "windows" ? "active" : ""
-                              }`}
-                              onClick={() => setClientOs("windows")}
-                            >
-                              Windows PowerShell
-                            </button>
-                          </div>
-                          <Code
-                            text={config.curlFor(
-                              alias,
-                              clientOs === "windows" ? "powershell" : "posix",
-                              secure && managedCa,
-                            )}
-                            onCopy={onCopy}
-                          />
-                        </>
-                      )}
-                    </>
-                  )}
+                              <button
+                                className={`tab ${
+                                  clientOs !== "windows" ? "active" : ""
+                                }`}
+                                onClick={() => setClientOs("mac")}
+                              >
+                                macOS / Linux shell
+                              </button>
+                              <button
+                                className={`tab ${
+                                  clientOs === "windows" ? "active" : ""
+                                }`}
+                                onClick={() => setClientOs("windows")}
+                              >
+                                Windows PowerShell
+                              </button>
+                            </div>
+                            <Code
+                              text={config.curlFor(
+                                alias,
+                                clientOs === "windows" ? "powershell" : "posix",
+                                secure && managedCa,
+                              )}
+                              onCopy={onCopy}
+                            />
+                          </>
+                        )}
+                      </>
+                    )}
+                  </Step>
                 </div>
               )}
             </div>
@@ -1381,48 +1238,6 @@ export function Connections({
         />
       )}
     </>
-  );
-}
-
-function ConnectionHealth({ health }: { health: RemoteHealthCheck }) {
-  const passed = connectionHealthPassed(health);
-  const missing = connectionHealthChecks(health)
-    .filter(([, verified]) => verified !== true)
-    .map(([label]) => label);
-  const checkedAt = new Date(health.checkedAt);
-  const hasTime = !Number.isNaN(checkedAt.getTime());
-  return (
-    <section
-      className="connection-health-result"
-      role="status"
-      aria-label="Server connection check"
-    >
-      <div className="connection-health-header">
-        <Badge tone={passed ? "success" : "warning"}>
-          {passed ? "Server checks passed" : "Connection needs attention"}
-        </Badge>
-        {hasTime && (
-          <time dateTime={health.checkedAt}>
-            Checked{" "}
-            {checkedAt.toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
-          </time>
-        )}
-      </div>
-      {health.error && <p>{health.error}</p>}
-      {!passed && missing.length > 0 && (
-        <p>Not verified: {missing.join(", ")}.</p>
-      )}
-      {passed && (
-        <p>Listener, TLS identity, API key and inference API verified.</p>
-      )}
-      <p className="connection-health-scope">
-        Checked on the provider computer. Client certificate trust and internet
-        reachability are not tested.
-      </p>
-    </section>
   );
 }
 
@@ -1578,18 +1393,180 @@ function Code({
     </div>
   );
 }
+function AddressFields({
+  lan,
+  host,
+  port,
+  fallback,
+  addresses,
+  disabled,
+  saving,
+  onSave,
+  onError,
+}: {
+  lan: boolean;
+  host: string;
+  port: number;
+  fallback: string;
+  addresses: string[];
+  disabled: boolean;
+  saving: boolean;
+  onSave: (host: string, port: number) => Promise<void>;
+  onError?: (message: string) => void;
+}) {
+  const [draft, setDraft] = useState({ host, port: String(port) });
+  const stored = useRef({ host, port: String(port) });
+  const flight = useRef(false);
+  const failed = useRef("");
+  const mounted = useRef(true);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const latest = useRef({
+    draft,
+    host,
+    port,
+    saving,
+    disabled,
+    onSave,
+    onError,
+    addresses,
+  });
+  latest.current = {
+    draft,
+    host,
+    port,
+    saving,
+    disabled,
+    onSave,
+    onError,
+    addresses,
+  };
+  const attempt = useRef<(report?: boolean) => Promise<void>>(async () => {});
+  attempt.current = async (report = false) => {
+    const next = latest.current;
+    const value = next.draft;
+    const fingerprint = JSON.stringify(value);
+    if (
+      next.disabled ||
+      next.saving ||
+      flight.current ||
+      failed.current === fingerprint
+    )
+      return;
+    const number = Number(value.port),
+      name = value.host.trim();
+    if (name === next.host && number === next.port) return;
+    try {
+      if (!Number.isInteger(number) || number < 1024 || number > 65535)
+        throw new ConnectionFieldError(
+          lan ? "lan-port" : "public-port",
+          "Enter a whole port number from 1024 to 65535.",
+        );
+      if (name)
+        validateHost(lan ? "lan-host" : "public-host", name, number, !lan);
+      if (lan && name && !next.addresses.includes(name))
+        throw new ConnectionFieldError(
+          "lan-host",
+          "Use an IP assigned to this computer’s local network.",
+        );
+    } catch (error) {
+      if (report && error instanceof ConnectionFieldError)
+        reportFieldError(error.field, error.message);
+      return;
+    }
+    flight.current = true;
+    try {
+      await next.onSave(name, number);
+    } catch (error) {
+      failed.current = fingerprint;
+      next.onError?.(error instanceof Error ? error.message : String(error));
+    } finally {
+      flight.current = false;
+      if (JSON.stringify(latest.current.draft) !== fingerprint) {
+        if (mounted.current)
+          timer.current = setTimeout(() => void attempt.current(), 600);
+        else {
+          latest.current.saving = false;
+          void attempt.current();
+        }
+      }
+    }
+  };
+  useEffect(() => {
+    const previous = stored.current;
+    stored.current = { host, port: String(port) };
+    setDraft((value) =>
+      value.host === previous.host && value.port === previous.port
+        ? stored.current
+        : value,
+    );
+  }, [host, port]);
+  useEffect(() => {
+    if (!disabled && !saving)
+      timer.current = setTimeout(() => void attempt.current(), 600);
+    return () => clearTimeout(timer.current);
+  }, [draft.host, draft.port, host, port, disabled, saving]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(timer.current);
+      void attempt.current();
+    };
+  }, []);
+  const change = (key: "host" | "port", value: string) => {
+    failed.current = "";
+    setDraft((previous) => ({ ...previous, [key]: value }));
+  };
+  const blur = () => {
+    clearTimeout(timer.current);
+    void attempt.current(true);
+  };
+  return (
+    <div className="connection-address-fields">
+      <div className="form-field">
+        <label htmlFor={lan ? "lan-host" : "public-host"}>
+          {lan ? "Local IP" : "Public IP or domain"}
+        </label>
+        <input
+          id={lan ? "lan-host" : "public-host"}
+          className="text-input"
+          value={draft.host}
+          disabled={disabled}
+          placeholder={`Leave blank to use ${fallback || (lan ? "the detected LAN IP" : "the detected public IP")} (auto-fetched)`}
+          onChange={(event) => change("host", event.target.value)}
+          onBlur={blur}
+        />
+      </div>
+      <div className="form-field">
+        <label htmlFor={lan ? "lan-port" : "public-port"}>Port</label>
+        <input
+          id={lan ? "lan-port" : "public-port"}
+          className="text-input"
+          type="number"
+          min={1024}
+          max={65535}
+          value={draft.port}
+          disabled={disabled}
+          onChange={(event) => change("port", event.target.value)}
+          onBlur={blur}
+        />
+      </div>
+    </div>
+  );
+}
+
 function Step({
   n,
   title,
   children,
 }: {
-  n: number;
+  n?: number;
   title: string;
   children: ReactNode;
 }) {
   return (
     <div className="step-row">
-      <span className="step-number">{n}</span>
+      {n !== undefined && <span className="step-number">{n}</span>}
       <div className="step-copy">
         <h3>{title}</h3>
         <div className="connection-step-body">{children}</div>
@@ -1661,7 +1638,8 @@ function AdvancedConnections({
   const [localPort, setLocalPort] = useState(String(settings.apiPort));
   const [saving, setSaving] = useState(false);
   const [discard, setDiscard] = useState(false);
-  const dirtyRemote = JSON.stringify(draft) !== JSON.stringify(settings.remoteAccess);
+  const dirtyRemote =
+    JSON.stringify(draft) !== JSON.stringify(settings.remoteAccess);
   const dirtyLocal = localPort !== String(settings.apiPort);
   const dirty = dirtyRemote || dirtyLocal;
   const update = <K extends keyof Settings["remoteAccess"]>(
