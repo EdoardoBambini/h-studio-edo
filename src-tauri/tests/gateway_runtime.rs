@@ -1,7 +1,7 @@
-//! Opt-in real owned engine + authenticated TLS gateway validation.
+//! Opt-in real owned engine + LAN authentication and private tunnel validation.
 use h_studio_lib::{
     remote,
-    settings::{ModelProfile, RemoteAccessSettings, Settings},
+    settings::{LanAccessSettings, ModelProfile, Settings, SshAccessSettings},
     CoreState,
 };
 use reqwest::StatusCode;
@@ -21,7 +21,7 @@ impl Drop for Owned {
 
 #[tokio::test]
 #[ignore = "Requires H_STUDIO_TEST_MODEL and the bundled native runtime"]
-async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
+async fn owned_gateway_checks_lan_authentication_and_private_tunnel() {
     let model =
         PathBuf::from(std::env::var_os("H_STUDIO_TEST_MODEL").expect("smoke model required"))
             .canonicalize()
@@ -35,7 +35,7 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
         std::env::temp_dir().join(format!("h-studio-gateway-smoke-{}", uuid::Uuid::new_v4()));
     let state = CoreState::new(root.clone(), resources).unwrap();
     let _owned = Owned(state.clone());
-    let reservations: Vec<_> = (0..2)
+    let reservations: Vec<_> = (0..3)
         .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
         .collect();
     let ports: Vec<_> = reservations
@@ -54,13 +54,14 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
             model_path: model.to_string_lossy().into(),
             ..Default::default()
         }],
-        remote_access: RemoteAccessSettings {
+        lan_access: LanAccessSettings {
             enabled: true,
             bind_address: "127.0.0.1".into(),
             port: ports[1],
-            advertised_host: "127.0.0.1".into(),
+            advertised_host: String::new(),
             ..Default::default()
         },
+        ssh_access: SshAccessSettings {enabled: true, port: ports[2]},
         ..Default::default()
     };
     drop(reservations);
@@ -85,36 +86,17 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     remote::sync(&state).await.unwrap();
-    assert!(remote::check(&state, "lan")
-        .await
-        .unwrap_err()
-        .contains("Only HTTPS"));
-    let legacy = remote::lan_status(&state).await;
-    assert!(!legacy.running && !legacy.configured && legacy.url.is_none());
-    let https = remote::check(&state, "https").await.unwrap();
-    assert!(
-        https.listener_ready && https.authentication_valid && https.upstream_ready,
-        "{https:?}"
-    );
-    assert_eq!(https.tls_trusted, Some(true));
-    assert_eq!(https.advertised_host_matches, Some(true));
-    assert_eq!(https.external_reachability, "not-tested");
-    let base = format!("https://127.0.0.1:{}", configuration.remote_access.port);
-    assert!(
-        client
-            .get(format!("{base}/v1/models"))
-            .send()
-            .await
-            .is_err(),
-        "A client without the installation's CA must reject managed TLS"
-    );
-    let ca = remote::status(&state).await.ca_certificate.unwrap();
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes()).unwrap())
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap();
+    let lan = remote::lan_status(&state).await;
+    assert!(lan.running && lan.configured, "{lan:?}");
+    let retired = remote::status(&state).await;
+    assert!(!retired.running && !retired.configured);
+    let base = format!("http://127.0.0.1:{}", configuration.lan_access.port);
+    let tunnel = format!("http://127.0.0.1:{}", configuration.ssh_access.port);
+    // This is the loopback endpoint reached *after* OS SSH authentication.
+    // Never install/start a real SSH daemon or change a host firewall in tests.
+    assert_eq!(client.get(format!("{tunnel}/v1/models")).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(client.get(format!("{tunnel}/v1/models")).header("Origin", "https://unrelated.example").send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(client.post(format!("{tunnel}/models/load")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
     let key = remote::reveal_key(&state).await.unwrap();
     assert_eq!(
         client
@@ -171,8 +153,8 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
     let snapshot = state.snapshot().await.unwrap();
     for value in [
         serde_json::to_string(&snapshot).unwrap(),
-        serde_json::to_string(&legacy).unwrap(),
-        serde_json::to_string(&https).unwrap(),
+        serde_json::to_string(&lan).unwrap(),
+        serde_json::to_string(&retired).unwrap(),
         serde_json::to_string(&remote::lan_status(&state).await).unwrap(),
     ] {
         assert!(
@@ -203,15 +185,14 @@ async fn owned_gateway_checks_authentication_tls_and_private_upstream() {
         StatusCode::OK
     );
     let mut changed = state.settings_snapshot().unwrap();
-    changed.remote_access.advertised_host = "wrong.example".into();
+    changed.ssh_access.enabled = false;
     state.persist_settings(changed).unwrap();
-    let wrong_host = remote::check(&state, "https").await.unwrap();
-    assert_eq!(wrong_host.tls_trusted, Some(false));
-    assert_eq!(wrong_host.advertised_host_matches, Some(false));
-    assert!(!wrong_host.authentication_valid);
+    remote::sync(&state).await.unwrap();
+    assert!(client.get(format!("{tunnel}/v1/models")).send().await.is_err());
+    assert!(remote::lan_status(&state).await.running, "Stopping tunnel access must not stop LAN");
     state.stop_runner().unwrap();
     remote::sync(&state).await.unwrap();
-    let stopped = remote::check(&state, "https").await.unwrap();
-    assert!(!stopped.listener_ready && !stopped.upstream_ready);
+    assert!(!remote::lan_status(&state).await.running);
+    assert!(client.get(format!("{base}/v1/models")).send().await.is_err());
     fs::remove_dir_all(root).unwrap();
 }
