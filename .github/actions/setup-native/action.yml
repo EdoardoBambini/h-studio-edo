@@ -1,6 +1,9 @@
 name: Set up native toolchain
 description: Shared Rust and platform dependencies; inference SDKs only for runtime builds.
 inputs:
+  profile:
+    description: Rust dependency profile to cache (debug for tests, release for packaging)
+    default: debug
   runtime:
     description: Install the platform inference build SDK too
     default: 'false'
@@ -11,7 +14,14 @@ runs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src-tauri -> target
-        shared-key: desktop-${{ runner.os }}-${{ runner.arch }}
+        # Keep the existing debug key warm; release builds get their own cache
+        # because immutable cache hits cannot gain release artifacts later.
+        shared-key: desktop-${{ runner.os }}-${{ runner.arch }}${{ inputs.profile == 'release' && '-release' || '' }}
+        # Keep compiled dependencies when an app test fails; workspace app/test
+        # binaries remain excluded by rust-cache's default cleanup policy.
+        cache-on-failure: 'true'
+        cache-workspace-crates: 'false'
+        cache-all-crates: 'false'
     - name: Free unused hosted Linux toolchains
       if: runner.os == 'Linux'
       shell: bash

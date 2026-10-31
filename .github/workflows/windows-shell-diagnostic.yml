@@ -1,0 +1,31 @@
+name: Diagnose Windows shell
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source ref containing the shell diagnostic script
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-shell-diagnostic-${{ inputs.ref }}
+  cancel-in-progress: true
+
+jobs:
+  diagnostic:
+    name: Check PowerShell without a native build
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Exercise native and restricted PowerShell launch paths
+        run: node scripts/diagnostics/windows-shell.mjs

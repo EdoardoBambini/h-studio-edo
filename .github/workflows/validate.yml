@@ -76,6 +76,8 @@ jobs:
           name: checked-frontend
       - uses: ./.github/actions/setup-native
         timeout-minutes: 15
+        with:
+          profile: debug
       - name: Native Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Verify download resume and no-overwrite behavior

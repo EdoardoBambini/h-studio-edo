@@ -54,6 +54,7 @@ jobs:
       - uses: ./.github/actions/setup-native
         timeout-minutes: 15
         with:
+          profile: debug
           runtime: 'true'
       - name: Restore bundled runtime cache
         id: runtime-cache
@@ -141,6 +142,8 @@ jobs:
           name: checked-frontend
       - uses: ./.github/actions/setup-native
         timeout-minutes: 15
+        with:
+          profile: release
       - uses: actions/download-artifact@v8
         with:
           name: validated-runtime-${{ matrix.id }}
