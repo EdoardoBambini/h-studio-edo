@@ -272,7 +272,7 @@ export function Connections({
           ? managedCa
             ? "Restart the provider to include this detected address in its managed certificate. The trusted CA stays the same."
             : "The running custom certificate does not cover this address. Use its configured hostname with local DNS, or supply a certificate that includes this IP."
-          : "The HTTPS listener is bound to a different interface. In Connection settings, select this interface or 0.0.0.0, then restart the provider.";
+          : "The HTTPS listener is bound to a different interface. In Advanced settings, select this interface or 0.0.0.0, then restart the provider.";
     }
   }
   const sshHost = preferences.sshHost.trim() || selectedLan || localHostname;
@@ -383,7 +383,7 @@ export function Connections({
             icon="plug"
             action={
               <Button small icon="settings" onClick={() => setAdvanced(true)}>
-                Connection settings
+                Advanced settings
               </Button>
             }
           >
@@ -600,7 +600,7 @@ export function Connections({
                                     This works with either a public IP or a
                                     domain. To avoid importing a CA on each
                                     client, use a publicly trusted certificate
-                                    in Connection settings. The app does not
+                                    in Advanced settings. The app does not
                                     obtain or renew public certificates.
                                   </p>
                                 )}
@@ -1773,7 +1773,7 @@ function AdvancedConnections({
   if (discard)
     return (
       <Modal
-        title="Unsaved connection changes"
+        title="Unsaved advanced settings changes"
         onClose={() => setDiscard(false)}
         description="Save these changes or discard them before leaving."
         footer={
@@ -1791,19 +1791,16 @@ function AdvancedConnections({
           </>
         }
       >
-        <p className="form-help">
-          Closing this dialog returns to your connection settings.
-        </p>
       </Modal>
     );
   return (
     <Modal
-      title="Connection settings"
+      title="Advanced settings"
       description="Custom addresses, ports and certificates."
       onClose={close}
       footer={
         <>
-          <Button disabled={saving} onClick={close}>
+          <Button disabled={saving} onClick={onClose}>
             Cancel
           </Button>
           <Button
