@@ -400,10 +400,10 @@ trap 'exit 130' INT TERM HUP
             if matches!(name.as_str(), "tailscale" | "tailscaled") {"755"} else {"644"}, path_quote(&runtime.directory.join(name))?, path_quote(&destination)?, path_quote(&destination)?, quote(&digest.to_lowercase())));
     }
     let encoded = base64::engine::general_purpose::STANDARD.encode(&runtime.manifest);
-    script.push_str(&format!("/usr/bin/printf '%s' {} | /usr/bin/base64 -D > \"$STAGE/new-bin/runtime-manifest.json\"\n/usr/sbin/chown root:wheel \"$STAGE/new-bin/runtime-manifest.json\"\n/bin/chmod 644 \"$STAGE/new-bin/runtime-manifest.json\"\n", quote(&encoded)));
+    script.push_str(&format!("/usr/bin/printf '%s' {} | /usr/bin/base64 -d > \"$STAGE/new-bin/runtime-manifest.json\"\n/usr/sbin/chown root:wheel \"$STAGE/new-bin/runtime-manifest.json\"\n/bin/chmod 644 \"$STAGE/new-bin/runtime-manifest.json\"\n", quote(&encoded)));
     let encoded = base64::engine::general_purpose::STANDARD.encode(plist());
     script.push_str(&format!(r##"
-/usr/bin/printf '%s' {encoded} | /usr/bin/base64 -D > "$STAGE/new.plist"
+/usr/bin/printf '%s' {encoded} | /usr/bin/base64 -d > "$STAGE/new.plist"
 /usr/bin/plutil -lint "$STAGE/new.plist" >/dev/null
 # An unrelated manually-started daemon must not be reconfigured or replaced.
 if [ "$WAS_REGISTERED" != 1 ] && [ -S '/var/run/tailscaled.socket' ]; then
@@ -651,6 +651,8 @@ mod tests {
         assert!(verify_runtime(&root).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
+    // This transaction embeds and validates POSIX macOS GUI paths.
+    #[cfg(unix)]
     #[test]
     fn install_transaction_is_scoped_verified_and_rollback_capable() {
         let root = fixture();
