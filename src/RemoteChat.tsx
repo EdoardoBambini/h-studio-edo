@@ -133,13 +133,13 @@ export default function RemoteChat() {
   return <div className={`remote-chat-app${sidebar ? " sidebar-open" : ""}`}>
     <FieldErrors />
     {bootstrap && settings ? <>
-      <header className="remote-chat-header"><Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/><span>{bootstrap.hostName || "H Studio"}</span><small role="status"><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small></header>
+      <header className="remote-chat-header"><Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/><span>{bootstrap.hostName || "hStudio"}</span><small role="status"><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small></header>
       <main className="remote-chat-main" onClickCapture={(event) => { if (window.innerWidth <= 760 && (event.target as HTMLElement).closest(".agent-session-item,.agent-sessions > .button")) setSidebar(false); }}>
         {sidebar && <button className="remote-chat-sidebar-backdrop" aria-label="Close chats" onClick={() => setSidebar(false)}/>}
         <Harness remote externalModelsSnapshot={bootstrap.externalModels} native settings={settings} library={bootstrap.snapshot.library || []} running={running} runner={runner} runnerBusy={starting || runner?.state === "starting" || runner?.state === "stopping"} runnerOperation={starting ? "starting" : null} onStartRunner={() => void start()} onNotify={notify} sidebarOpen={sidebar}/>
       </main>
     </> : <main className="remote-chat-pair-screen"><form className="remote-chat-pair-form" onSubmit={(event) => { event.preventDefault(); void pair(); }}>
-      <div className="remote-chat-pair-icon"><BrandMark/></div><h1>H Studio</h1><p>{checked ? "Enter the pairing code from Chat remotely in the desktop app." : "Connecting to chat…"}</p>
+      <div className="remote-chat-pair-icon"><BrandMark/></div><h1>hStudio</h1><p>{checked ? "Enter the pairing code from Chat remotely in the desktop app." : "Connecting to chat…"}</p>
       {error && <Notice tone="error">{error}</Notice>}
       {checked && <><Field label="Pairing code"><input aria-label="Pairing code" className="text-input remote-chat-code-input" autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Pairing code" autoFocus/></Field><Field label="Device name"><input aria-label="Device name" className="text-input" value={label} maxLength={80} onChange={(event) => setLabel(event.target.value)} autoComplete="off"/></Field><Button type="submit" variant="primary" busy={pairing} disabled={!code.trim()}>Connect</Button></>}
     </form></main>}

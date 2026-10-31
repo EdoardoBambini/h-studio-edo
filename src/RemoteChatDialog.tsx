@@ -274,7 +274,7 @@ export function RemoteChatDialog({
             {setupError && <p className="form-help">Unable to check Tailscale. Retrying…</p>}
           </> : <>
             <div className="remote-chat-status"><Badge tone={ready ? "success" : ""}>{ready ? "Sharing on local network" : "Starting chat sharing…"}</Badge></div>
-            <p>Open the link on a device connected to this local network. Keep H Studio running on this computer.</p>
+            <p>Open the link on a device connected to this local network. Keep hStudio running on this computer.</p>
           </>}
           {ready && (
             <>

@@ -90,7 +90,7 @@ fi
 if [[ -e $lock_directory ]]; then secure_directory "$lock_directory"; fi
 install -d -o root -g root -m 0700 -- "$lock_directory"
 exec 9>"$lock_directory/install-${target_uid}.lock"
-flock -n 9 || { echo 'Another H Studio service operation is in progress.' >&2; exit 2; }
+flock -n 9 || { echo 'Another hStudio service operation is in progress.' >&2; exit 2; }
 
 secure_file() {
   local path=$1 marker=$2 owner permissions
@@ -111,7 +111,7 @@ for index in "${!paths[@]}"; do
   path=${paths[$index]}
   if [[ -e $path || -L $path ]]; then
     if ! secure_file "$path" "${markers[$index]}"; then
-      echo "An existing integration file is not a regular root-owned H Studio file: $path" >&2; exit 2
+      echo "An existing integration file is not a regular root-owned hStudio file: $path" >&2; exit 2
     fi
   fi
 done
@@ -302,7 +302,7 @@ cat > "$transaction/new.0" <<UNIT
 $managed_marker
 $integration_marker
 [Unit]
-Description=H Studio model provider for $username
+Description=hStudio model provider for $username
 After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=$(unit_word "$executable") $(unit_word "$resources") $(unit_word "$data_directory")
@@ -333,7 +333,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 if [[ $# -ne 1 || ( $1 != enable && $1 != disable ) || $(id -u) != 0 || ${PKEXEC_UID:-} != @UID@ ]]; then
-  echo 'Only this H Studio account may change its provider startup.' >&2; exit 2
+  echo 'Only this hStudio account may change its provider startup.' >&2; exit 2
 fi
 unit_name=h-studio-@UID@.service
 unit_path=/etc/systemd/system/h-studio-@UID@.service
@@ -356,7 +356,7 @@ secure_tree() {
 }
 secure_tree "${unit_path%/*}" && secure_tree "${helper_path%/*}" && secure_tree "${lock_directory%/*}" &&
   [[ -f $helper_path && -x $helper_path ]] && secure "$helper_path" && [[ -f $unit_path ]] && secure "$unit_path" || {
-  echo 'The H Studio service installation must be repaired.' >&2; exit 2;
+  echo 'The hStudio service installation must be repaired.' >&2; exit 2;
 }
 # /run is cleared at boot. Recreate only this fixed private lock directory.
 if [[ ! -e $lock_directory && ! -L $lock_directory ]]; then
@@ -366,7 +366,7 @@ secure_tree "$lock_directory" || { echo 'Unsafe provider lock directory.' >&2; e
 IFS= read -r marker < "$unit_path" || true
 [[ $marker == '# H Studio managed service; UID=@UID@' ]] || { echo 'Unexpected provider unit.' >&2; exit 2; }
 exec 9>"$lock_directory/install-@UID@.lock"
-flock -n 9 || { echo 'Another H Studio service operation is in progress.' >&2; exit 2; }
+flock -n 9 || { echo 'Another hStudio service operation is in progress.' >&2; exit 2; }
 systemctl_safe() { /usr/bin/timeout --signal=TERM --kill-after=5s 45s /usr/bin/systemctl "$@"; }
 enabled_state() {
   local state= status=0
@@ -421,8 +421,8 @@ cat > "$transaction/new.2" <<POLICY
 <policyconfig>
 <!-- $integration_marker -->
   <action id="io.hstudio.service.boot-$target_uid">
-    <description>Change H Studio provider startup</description>
-    <message>Change startup for your H Studio provider</message>
+    <description>Change hStudio provider startup</description>
+    <message>Change startup for your hStudio provider</message>
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
     <annotate key="org.freedesktop.policykit.exec.path">$boot_path</annotate>
   </action>

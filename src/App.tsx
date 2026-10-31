@@ -788,7 +788,7 @@ export default function App() {
       </aside>
       <main className="main">
         <div ref={criticalNoticesRef} className="critical-notices" aria-label="Important notices">
-          <Presence show={desktopNeedsRestart} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart H Studio.</div></div></Presence>
+          <Presence show={desktopNeedsRestart} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart hStudio.</div></div></Presence>
           <Presence show={!!error} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>{error}</div><button className="icon-button" aria-label="Dismiss connection error" onClick={() => setError(null)}><Icon name="close" /></button></div></Presence>
           <Presence show={!!importantRunnerError} gap={10}><div className="notice warning critical-notice" role="alert">
             <Icon name={runner?.safetyStopped ? "shield" : "alert"} />
@@ -1962,7 +1962,7 @@ export default function App() {
         catch (e) { setPowerError(message(e)); }
         finally { setPowerBusy(false); }
       }}>{(powerEnabled ?? (gpu?.powerAccess === "enabled")) ? "Remove access" : "Unlock power readings"}</Button>}>
-        <p>The fallback sampler reads GPU power every 10 seconds and remains available after restarting your Mac. Permission is requested once. Your password is handled by macOS and is never saved by H Studio.</p>
+        <p>The fallback sampler reads GPU power every 10 seconds and remains available after restarting your Mac. Permission is requested once. Your password is handled by macOS and is never saved by hStudio.</p>
         <p>You can remove the sampler here. Power readings are estimates and depend on hardware support.</p>
         {powerError && <Notice tone="danger">{powerError}</Notice>}
       </Modal>}

@@ -666,7 +666,7 @@ export function Connections({
                             <div className="step-list">
                               <Step
                                 n={instructionStep(1)}
-                                title="Add H Studio as a custom provider"
+                                title="Add hStudio as a custom provider"
                               >
                                 Choose an OpenAI-compatible custom provider and
                                 enter these fields. If your OpenCode version
@@ -680,7 +680,7 @@ export function Connections({
                                   />
                                   <CopyField
                                     label="Provider name"
-                                    value="H Studio"
+                                    value="hStudio"
                                     onCopy={onCopy}
                                   />
                                   <CopyField
@@ -725,7 +725,7 @@ export function Connections({
                                 Open the model picker or run{" "}
                                 <code>/models</code> and select{" "}
                                 <strong>
-                                  H Studio → {selected.name || alias}
+                                  hStudio → {selected.name || alias}
                                 </strong>
                                 . Adding a provider alone does not switch an
                                 existing conversation’s model.

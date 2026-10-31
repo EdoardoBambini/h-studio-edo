@@ -280,7 +280,7 @@ pub async fn install_app_update(app: tauri::AppHandle, updates: State<'_, Update
     let state = core.inner().clone();
     let _settings_operation = state.gui_save_gate.lock().await;
     state.gui_exit_state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-        .map_err(|_| "H Studio is already preparing to close")?;
+        .map_err(|_| "hStudio is already preparing to close")?;
     state.gui_launch_start_pending.store(false, Ordering::Release);
     updates.change(|status| { status.phase = "installing".into(); status.error = None; });
     // The confirmation in the app explains the interruption before this command is invoked.

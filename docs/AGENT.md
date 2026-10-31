@@ -10,7 +10,7 @@ while the app's runner is stopped.
 ## Model connections
 
 The model selector groups enabled app profiles under **internal** and saved
-connections under **external**. **Add model** connects another H Studio
+connections under **external**. **Add model** connects another hStudio
 instance, a local OpenAI-compatible server, or a hosted compatible API. Enter its
 API base URL and exact model ID; an API key is optional for endpoints that do
 not require authentication or use a custom authentication header. Display name,
@@ -23,7 +23,7 @@ accepted only for `localhost`, loopback or private LAN IP addresses. For local
 HTTP, use the host's private IP rather than an mDNS hostname. Redirects and
 proxy-environment handling are disabled; credentials are sent only to the saved
 endpoint. The client loads public roots and the OS's trusted certificate
-authorities. For another H Studio installation using managed HTTPS, export
+authorities. For another hStudio installation using managed HTTPS, export
 its public CA and trust it on the client computer using the Connect page's
 platform instructions. macOS uses Keychain trust settings, Windows the current
 user's Root store, and Linux its system CA bundle. The endpoint's certificate

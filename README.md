@@ -1,6 +1,6 @@
-# H Studio
+# hStudio
 
-H Studio is a desktop model runner for Linux, Apple Silicon macOS and Windows.
+hStudio is a desktop model runner for Linux, Apple Silicon macOS and Windows.
 It bundles llama.cpp and serves an OpenAI-compatible API to external coding agents.
 It includes an optional agent workspace for chat and project work using those same profiles.
 
@@ -38,18 +38,18 @@ The same Rust core and React interface build natively on the three supported pla
    are files, not harness entries; a draft alone is not a chat model.
 3. Start the runner. Starting the router does not load model weights.
 4. Open **Connect**, choose **This computer**, **Same network**, or **Remote client**, and follow the setup steps.
-5. Select a profile in the external harness, or open **Agent** to work in H Studio.
+5. Select a profile in the external harness, or open **Agent** to work in hStudio.
 
 ## Updating from the previous name
 
 Close the previous app and disable its **Provider before login** and desktop
-autostart entries before installing H Studio. The new package, executable and
+autostart entries before installing hStudio. The new package, executable and
 service identifiers use `h-studio` / `hstudio`.
 
-On first launch, H Studio imports profiles, conversations, download history,
+On first launch, hStudio imports profiles, conversations, download history,
 credentials and paired-device registrations when its new data directory is empty.
 Model files stay at their existing paths and are not copied. Previous data remains
-intact. Startup entries need to be enabled again in H Studio; old service
+intact. Startup entries need to be enabled again in hStudio; old service
 registrations are not copied. Existing LAN keys and remote-chat cookies remain
 accepted. Harness exports now use the provider ID `h-studio`.
 
@@ -65,7 +65,7 @@ Search and new downloads use Hugging Face. No hosted account, license activation
 analytics service, or automatic model/runtime updater is required.
 
 Installing the app does not take over an existing runner or occupied port. Stop
-any competing runner before starting H Studio. Configure boot startup in Settings.
+any competing runner before starting hStudio. Configure boot startup in Settings.
 
 ## Run from source
 

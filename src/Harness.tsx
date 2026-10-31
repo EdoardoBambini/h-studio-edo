@@ -546,7 +546,7 @@ export function Harness({
       verifyPermissionChange(saved, patch.permissionMode);
       if ((saved.externalModelId || null) !== externalModelId)
         throw Error(
-          "The desktop process did not apply the model selection. Rebuild and restart H Studio."
+          "The desktop process did not apply the model selection. Rebuild and restart hStudio."
         );
       if (
         patch.systemPrompt !== undefined &&
@@ -554,7 +554,7 @@ export function Harness({
           saved.config.systemPromptVersion !== 1)
       ) {
         throw new Error(
-          "The desktop process did not save the system prompt. Rebuild and restart H Studio."
+          "The desktop process did not save the system prompt. Rebuild and restart hStudio."
         );
       }
       if (selectedRef.current === id) setSession(saved);

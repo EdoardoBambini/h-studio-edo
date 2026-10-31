@@ -41,7 +41,7 @@ may also try the sibling `/models` used by llama.cpp routers. Only an exact
 matching `id` in the returned `data` or `models` list is inspected. A missing ID
 never falls back to the first model and other entries are never imported.
 
-The reader accepts the versioned H Studio extension and explicit compatible
+The reader accepts the versioned hStudio extension and explicit compatible
 fields: `context_length`, `context_window`, `max_model_len`, `meta.n_ctx`,
 `meta.n_ctx_train`, reasoning-effort arrays/defaults, capability booleans and
 `supported_parameters`. Runtime/profile context wins over a training maximum;

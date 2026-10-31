@@ -274,7 +274,7 @@ fn certificates_with_addresses(
             CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
         parameters
             .distinguished_name
-            .push(DnType::CommonName, "H Studio local certificate authority");
+            .push(DnType::CommonName, "hStudio local certificate authority");
         parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         parameters.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         parameters.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
@@ -308,7 +308,7 @@ fn certificates_with_addresses(
         let mut parameters = CertificateParams::new(names.clone()).map_err(|e| e.to_string())?;
         parameters
             .distinguished_name
-            .push(DnType::CommonName, "H Studio inference API");
+            .push(DnType::CommonName, "hStudio inference API");
         parameters.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         parameters.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);

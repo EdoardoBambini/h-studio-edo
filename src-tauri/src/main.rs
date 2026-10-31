@@ -3,7 +3,7 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.iter().any(|argument| argument == "--headless") {
         if let Err(error) = h_studio_lib::service::run_headless(arguments) {
-            eprintln!("H Studio: {error}");
+            eprintln!("hStudio: {error}");
             std::process::exit(1);
         }
         return;

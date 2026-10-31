@@ -83,7 +83,7 @@ try {
       await requireSuccess([verifyNetwork]);
     }
   }
-  console.log('Starting H Studio from source…');
+  console.log('Starting hStudio from source…');
   process.exitCode = await run([cli, 'dev', '--no-watch', ...process.argv.slice(2)]);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

@@ -156,7 +156,7 @@ impl CoreState {
             .lock()
             .map_err(|_| "Provider state unavailable")?;
         if !runner.running() {
-            return Err("Start the H Studio provider first".into());
+            return Err("Start the hStudio provider first".into());
         }
         runner
             .endpoint
@@ -779,9 +779,9 @@ fn request_app_quit(app: tauri::AppHandle) {
     let active = state.downloads.active_count().unwrap_or(0);
     if active > 0 {
         let message = if active == 1 {
-            "A download is still in progress. Pause it and quit? You can resume it from Discover after reopening H Studio.".into()
+            "A download is still in progress. Pause it and quit? You can resume it from Discover after reopening hStudio.".into()
         } else {
-            format!("{active} downloads are still in progress. Pause them and quit? You can resume them from Discover after reopening H Studio.")
+            format!("{active} downloads are still in progress. Pause them and quit? You can resume them from Discover after reopening hStudio.")
         };
         let callback_app = app.clone();
         app.dialog()
@@ -834,9 +834,9 @@ fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
                 }
                 app.dialog()
                     .message(format!(
-                        "Background work could not be stopped or saved. H Studio will stay open.\n\n{error}"
+                        "Background work could not be stopped or saved. hStudio will stay open.\n\n{error}"
                     ))
-                    .title("Could not quit H Studio")
+                    .title("Could not quit hStudio")
                     .kind(tauri_plugin_dialog::MessageDialogKind::Error)
                     .show(|_| {});
             }
@@ -1118,7 +1118,7 @@ async fn execute_runner_action(state: &CoreState, start: bool) -> Result<(), Str
             .load(std::sync::atomic::Ordering::Acquire)
             != 0
     {
-        return Err("H Studio is stopping the provider before quitting".into());
+        return Err("hStudio is stopping the provider before quitting".into());
     }
     if start {
         service::start(state.clone()).await
@@ -1473,7 +1473,7 @@ async fn start_download(
         .load(std::sync::atomic::Ordering::Acquire)
         != 0
     {
-        return Err("H Studio is preparing to quit".into());
+        return Err("hStudio is preparing to quit".into());
     }
     let directory = state.settings_snapshot()?.download_directory;
     if directory.is_empty() {
@@ -1506,7 +1506,7 @@ async fn resume_download(state: State<'_, CoreState>, id: String) -> Result<Down
         .load(std::sync::atomic::Ordering::Acquire)
         != 0
     {
-        return Err("H Studio is preparing to quit".into());
+        return Err("hStudio is preparing to quit".into());
     }
     let models = state
         .library
@@ -1548,7 +1548,7 @@ pub fn run() {
             let resources = app.path().resource_dir()?;
             let mut state = CoreState::new(data, resources).map_err(std::io::Error::other)?;
             if imported == Some(true) {
-                state.log("warning", "Imported the previous app data. Disable its old provider boot service before setting up Provider before login in H Studio.".into());
+                state.log("warning", "Imported the previous app data. Disable its old provider boot service before setting up Provider before login in hStudio.".into());
             }
             // The visible desktop owns the queue. Headless CoreState instances
             // keep a nonpersistent Downloads value and never overwrite its journal.
@@ -1792,7 +1792,7 @@ pub fn run() {
         ]);
     let app = builder
         .build(tauri::generate_context!())
-        .expect("Could not start H Studio");
+        .expect("Could not start hStudio");
     app.run(|app, event| match event {
         tauri::RunEvent::ExitRequested { api, .. } => {
             if app

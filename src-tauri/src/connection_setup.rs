@@ -608,7 +608,7 @@ fn windows_enable_ssh_script() -> &'static str {
         "$tailAliases = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { $_.InterfaceDescription -match '^Tailscale(?:\\b|$)' } | Select-Object -ExpandProperty Name -Unique);",
         "if($tailAliases.Count -gt 0){",
         "Get-NetFirewallRule -Name HStudio-SSH-Tailscale -ErrorAction SilentlyContinue | Remove-NetFirewallRule;",
-        "New-NetFirewallRule -Name HStudio-SSH-Tailscale -DisplayName 'H Studio SSH (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress '100.64.0.0/10' -InterfaceAlias $tailAliases -Action Allow -Profile Any | Out-Null}",
+        "New-NetFirewallRule -Name HStudio-SSH-Tailscale -DisplayName 'hStudio SSH (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress '100.64.0.0/10' -InterfaceAlias $tailAliases -Action Allow -Profile Any | Out-Null}",
     )
 }
 #[cfg(any(target_os = "windows", test))]

@@ -216,7 +216,7 @@ impl Credentials {
         };
         let pairing = pending
             .as_mut()
-            .ok_or("Create a new pairing link in H Studio on the host computer")?;
+            .ok_or("Create a new pairing link in hStudio on the host computer")?;
         if pairing.expires <= Instant::now() || pairing.failed >= 10 {
             *pending = None;
             return Err(
@@ -233,7 +233,7 @@ impl Credentials {
             return Err("The pairing code is invalid".into());
         }
         if self.devices.len() >= MAX_DEVICES {
-            return Err("Remove a paired device in H Studio before pairing another".into());
+            return Err("Remove a paired device in hStudio before pairing another".into());
         }
         let token = secret()?;
         let now = chrono::Utc::now().to_rfc3339();
@@ -892,7 +892,7 @@ impl From<String> for ApiError {
 fn unauthorized() -> ApiError {
     ApiError(
         StatusCode::UNAUTHORIZED,
-        "Pair this browser with H Studio on the host computer".into(),
+        "Pair this browser with hStudio on the host computer".into(),
     )
 }
 fn cookie(headers: &HeaderMap) -> Option<&str> {

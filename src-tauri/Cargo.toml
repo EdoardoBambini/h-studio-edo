@@ -2,7 +2,7 @@
 name = "h-studio"
 version = "0.2.0"
 description = "An independent local model runner with bundled llama.cpp"
-authors = ["H Studio contributors"]
+authors = ["hStudio contributors"]
 edition = "2021"
 license = "MIT"
 rust-version = "1.90"

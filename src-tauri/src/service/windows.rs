@@ -193,7 +193,7 @@ fn open_service(name: &str, rights: u32) -> Result<Option<ServiceHandle>, String
         if unsafe { GetLastError() } == ERROR_SERVICE_DOES_NOT_EXIST {
             return Ok(None);
         }
-        return Err(os_error("Cannot access the H Studio provider service"));
+        return Err(os_error("Cannot access the hStudio provider service"));
     }
     Ok(Some(ServiceHandle(service)))
 }
@@ -857,7 +857,7 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
     let service_name = name.clone();
     tokio::task::spawn_blocking(move || {
         let service = open_service(&service_name, CONTROL_RIGHTS)?
-            .ok_or("Install the provider service in H Studio first")?;
+            .ok_or("Install the provider service in hStudio first")?;
         let mut status = SERVICE_STATUS::default();
         if start {
             if unsafe { StartServiceW(service.0, 0, ptr::null()) } == 0
@@ -1278,7 +1278,7 @@ pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
 }
 async fn run_service(arguments: Arguments) -> Result<(), String> {
     if !arguments.data.join("settings.json").is_file() {
-        return Err("The controlling account's provider settings are missing. Open H Studio and check provider setup before starting the Windows service.".into());
+        return Err("The controlling account's provider settings are missing. Open hStudio and check provider setup before starting the Windows service.".into());
     }
     let state = CoreState::new(arguments.data, arguments.resources)?;
     let control = ControlState::new(state.clone(), true);

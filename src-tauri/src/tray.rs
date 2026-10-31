@@ -31,12 +31,12 @@ impl Status {
     }
     fn tooltip(self) -> &'static str {
         match self.phase {
-            Phase::Stopped => "H Studio — Provider stopped",
-            Phase::Starting => "H Studio — Provider starting",
-            Phase::Ready => "H Studio — Provider online",
-            Phase::Loaded => "H Studio — Model loaded",
-            Phase::Stopping => "H Studio — Provider stopping",
-            Phase::Error => "H Studio — Provider error",
+            Phase::Stopped => "hStudio — Provider stopped",
+            Phase::Starting => "hStudio — Provider starting",
+            Phase::Ready => "hStudio — Provider online",
+            Phase::Loaded => "hStudio — Model loaded",
+            Phase::Stopping => "hStudio — Provider stopping",
+            Phase::Error => "hStudio — Provider error",
         }
     }
     fn color(self) -> Option<[u8; 3]> {
@@ -123,11 +123,11 @@ async fn status(state: &CoreState) -> Status {
 }
 
 pub(crate) fn install(app: &tauri::App, state: CoreState) -> Result<(), String> {
-    let show = MenuItem::with_id(app, "show", "Open H Studio", true, None::<&str>)
+    let show = MenuItem::with_id(app, "show", "Open hStudio", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let runner = MenuItem::with_id(app, "runner", "Checking provider…", false, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let quit = MenuItem::with_id(app, "quit", "Quit H Studio", true, None::<&str>)
+    let quit = MenuItem::with_id(app, "quit", "Quit hStudio", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let menu =
         tauri::menu::Menu::with_items(app, &[&show, &runner, &quit]).map_err(|e| e.to_string())?;
@@ -138,7 +138,7 @@ pub(crate) fn install(app: &tauri::App, state: CoreState) -> Result<(), String> 
         .menu(&menu)
         .show_menu_on_left_click(false)
         .icon_as_template(false)
-        .tooltip("H Studio")
+        .tooltip("hStudio")
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "show" => show_window(app),
             "quit" => crate::request_app_quit(app.clone()),

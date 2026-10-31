@@ -1,6 +1,6 @@
 # Offline use and reproducible backups
 
-An installed H Studio release, including its bundled inference runtime, and complete GGUF files can run without a catalog connection. Public model discovery and new downloads require Internet access. A remote inference server also requires a network path, even if neither side uses the Internet.
+An installed hStudio release, including its bundled inference runtime, and complete GGUF files can run without a catalog connection. Public model discovery and new downloads require Internet access. A remote inference server also requires a network path, even if neither side uses the Internet.
 
 The app has no required hosted account or license activation. Source availability and a local executable are separate guarantees: keep both when independence matters.
 
@@ -10,9 +10,9 @@ Store these outside this source repository, on a separate backup destination:
 
 | Item | Why it matters |
 |---|---|
-| H Studio installer or application bundle for each target OS/architecture | Reinstall the GUI without a release host. |
+| hStudio installer or application bundle for each target OS/architecture | Reinstall the GUI without a release host. |
 | Exact source archive, git commit, `package-lock.json` and `Cargo.lock` | Identify and inspect the application implementation. |
-| Complete H Studio application bundle, including its runtime resources | GGUF files do not contain the inference engine; copying only the GUI executable is insufficient. |
+| Complete hStudio application bundle, including its runtime resources | GGUF files do not contain the inference engine; copying only the GUI executable is insufficient. |
 | Runner revision, build options and backend information | Reproduce compatible behavior, including GPU and speculative decoding options. |
 | Complete GGUF files and any required projector, shard or draft files | Avoid relying on a model host. |
 | Model cards and license files, repository IDs, pinned revisions, file sizes and SHA-256 manifests | Preserve provenance and verify copied bytes. |
@@ -48,7 +48,7 @@ Building a Mac bundle still needs macOS and its SDK; Windows and Linux have thei
 
 1. Install the OS and the GPU/backend dependencies saved for that platform.
 2. Restore and verify the complete app bundle and model artifacts.
-3. Install H Studio and restore its settings, correcting model paths if necessary.
+3. Install hStudio and restore its settings, correcting model paths if necessary.
 4. Start one runner, check readiness and make a local API request.
 5. Restore the operating system service, login startup and remote SSH forwarding, if used.
 6. Connect external harnesses and run a small real tool task before normal work.

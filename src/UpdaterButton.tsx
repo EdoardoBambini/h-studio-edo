@@ -52,19 +52,19 @@ export function UpdaterButton() {
   };
   return <>
     <Tooltip content={ready ? "Update ready to install" : `Download update ${status.version}`} side="right">
-      <button className="rail-button app-update-button" onClick={() => setOpen(true)} aria-label={`Update H Studio to ${status.version}`}>
+      <button className="rail-button app-update-button" onClick={() => setOpen(true)} aria-label={`Update hStudio to ${status.version}`}>
         {busy ? <span className="spinner" /> : <Icon name="download" />}
         <span className="app-update-dot" />
       </button>
     </Tooltip>
-    {open && createPortal(<Modal title={`H Studio ${status.version}`} className="app-update-modal" onClose={() => { if (!installing) setOpen(false); }}
+    {open && createPortal(<Modal title={`hStudio ${status.version}`} className="app-update-modal" onClose={() => { if (!installing) setOpen(false); }}
       description={ready ? "The update is downloaded and verified." : "An app update is available."}
       footer={<><Button onClick={() => setOpen(false)} disabled={installing}>{busy ? "Run in background" : "Later"}</Button>
         <Button icon={ready ? "refresh" : "download"} variant="update-primary" busy={busy || requesting} onClick={run}>
           {installing ? "Installing…" : downloading ? "Downloading…" : ready ? "Restart and install" : "Download update"}
         </Button></>}>
       {(status.notes && !busy && !ready) && <p className="app-update-notes">{status.notes}</p>}
-      {(ready || installing) && <p>Installation pauses downloads and stops the provider and any active chat. H Studio will reopen when it finishes. Your models and conversations are kept.</p>}
+      {(ready || installing) && <p>Installation pauses downloads and stops the provider and any active chat. hStudio will reopen when it finishes. Your models and conversations are kept.</p>}
       {downloading && <div className="app-update-progress" role="progressbar" aria-label="Update download" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
         <div className={`app-update-track${progress === undefined ? " indeterminate" : ""}`}><i style={progress === undefined ? undefined : {width: `${progress}%`}} /></div>
         <small>{bytes(status.downloadedBytes)}{status.totalBytes ? ` / ${bytes(status.totalBytes)}` : ""}</small>

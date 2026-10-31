@@ -1,4 +1,4 @@
-//! Private, same-user control channel for H Studio's own headless process.
+//! Private, same-user control channel for hStudio's own headless process.
 //! The inference API never exposes this channel or administrator operations.
 use crate::CoreState;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -725,12 +725,12 @@ mod unix {
             }
             Ok(Err(error)) => {
                 return Some(Err(format!(
-                    "Cannot contact the H Studio service: {error}"
+                    "Cannot contact the hStudio service: {error}"
                 )))
             }
             Err(_) => {
                 return Some(Err(
-                    "The H Studio service did not accept the control connection".into(),
+                    "The hStudio service did not accept the control connection".into(),
                 ))
             }
         };
@@ -761,7 +761,7 @@ mod unix {
             match tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(5), result).await {
                 Ok(result) => result,
                 Err(_) => Err(
-                    "The H Studio service operation timed out; check Activity before retrying"
+                    "The hStudio service operation timed out; check Activity before retrying"
                         .into(),
                 ),
             },
@@ -803,7 +803,7 @@ mod unix {
         private_directory(&control_directory(data_dir))?;
         let lock = open_lock(data_dir, true)?;
         fs2::FileExt::try_lock_exclusive(&lock)
-            .map_err(|_| "A H Studio headless process already owns this data directory")?;
+            .map_err(|_| "A hStudio headless process already owns this data directory")?;
         let path = socket_path(data_dir);
         let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
         if path.as_os_str().as_bytes().len() >= address.sun_path.len() {
@@ -848,7 +848,7 @@ mod unix {
         runtime.block_on(async move {
             let state = CoreState::new(arguments.data_dir, arguments.resources)?;
             let owner = bind(&state.data_dir)?;
-            println!("H Studio headless control ready; data directory {}", state.data_dir.display());
+            println!("hStudio headless control ready; data directory {}", state.data_dir.display());
             let control = ControlState::new(state.clone(), true);
             super::control::start_supervisor(control.clone());
             let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
@@ -1862,7 +1862,7 @@ mod linux {
         }
 
         #[test]
-        #[ignore = "Requires an explicitly installed H Studio service for the current Linux user"]
+        #[ignore = "Requires an explicitly installed hStudio service for the current Linux user"]
         fn installed_service_status_is_readable_with_real_polkit() {
             assert_ne!(
                 uid(),

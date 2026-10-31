@@ -1,4 +1,4 @@
-# Invoked by H Studio, with a base64 JSON request. Never accepts a password.
+# Invoked by hStudio, with a base64 JSON request. Never accepts a password.
 # Install/remove/startup-type changes run under the Windows UAC consent dialog;
 # normal Start/Stop use the service's scoped DACL instead.
 param([Parameter(Mandatory=$true)][string]$RequestBase64)
@@ -415,7 +415,7 @@ function Get-ServiceSid([string]$Name) {
     return $match.Value
 }
 $name = [string]$request.name
-if ($name -notmatch '^HStudio-[a-f0-9]{24}$') { throw 'Invalid H Studio service identity' }
+if ($name -notmatch '^HStudio-[a-f0-9]{24}$') { throw 'Invalid hStudio service identity' }
 $ownerSid = [string]$request.ownerSid
 if ($ownerSid -notmatch '^S-1-5-21-(\d+-){3}\d+$' -and $ownerSid -notmatch '^S-1-12-1-(\d+-){3}\d+$') { throw 'The controller must be a local, domain or Microsoft Entra user account' }
 $action = [string]$request.action
@@ -578,7 +578,7 @@ public static class HStudioServiceInstaller {
     }
 }
 '@
-        [HStudioServiceInstaller]::Create($name, "H Studio provider ($($name.Substring(10,6)))", $binaryPath, $account)
+        [HStudioServiceInstaller]::Create($name, "hStudio provider ($($name.Substring(10,6)))", $binaryPath, $account)
         $created = $true
     }
     Invoke-Sc -ScArguments @('sidtype', $name, 'unrestricted')

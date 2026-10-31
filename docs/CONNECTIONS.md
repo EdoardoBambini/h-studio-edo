@@ -26,7 +26,7 @@ Keys are named and can be copied only when created or rotated. Only SHA-256 hash
 
 Enable **Allow remote connections** to start the loopback-only tunnel endpoint (port `8085` by default). Turning it off closes this endpoint and active streams without stopping the shared Tailscale connection or the OS SSH server. SSH authenticates access; no additional API key is required. SSH and Tailscale checks progressively reveal the remaining setup steps.
 
-Remote access uses Tailscale to reach the host and OpenSSH to forward that endpoint. It needs neither a public IP nor a domain, router forwarding or certificate import. This is normal OpenSSH over the Tailscale network; H Studio does not enable Tailscale SSH or modify tailnet access policies.
+Remote access uses Tailscale to reach the host and OpenSSH to forward that endpoint. It needs neither a public IP nor a domain, router forwarding or certificate import. This is normal OpenSSH over the Tailscale network; hStudio does not enable Tailscale SSH or modify tailnet access policies.
 
 1. Use the Tailscale setup action on the host. It installs Tailscale if needed and continues to sign-in. Installation and login begin only after the user chooses the action; status checks and continuation are automatic. Connect and Chat remotely share the same system installation and login.
 2. Install Tailscale on the client and connect it to the same account/network. Tailnet access rules must allow this client to reach the host.
@@ -62,7 +62,7 @@ Clients request **API profile IDs**, not GGUF filenames. All enabled profiles ar
 
 [OpenCode stable 1.x](https://opencode.ai/docs/providers/#custom-provider) uses `provider.h-studio`, `@ai-sdk/openai-compatible` and `options.baseURL`. For LAN, the primary export uses a key saved through the provider form or `/connect` → Other → `h-studio`; it does not force an environment variable. The advanced export uses `{env:H_STUDIO_API_KEY}` instead. Same-computer and SSH-tunneled endpoints use the dummy key `local` when required by the harness. Connecting credentials alone does not register models and selecting a provider does not switch an existing conversation. Preview OpenCode schemas can differ from stable 1.x.
 
-[Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md) uses `~/.pi/agent/models.json`. For LAN, the export uses `$H_STUDIO_API_KEY` interpolation and `authHeader: true`. Same-computer and SSH-tunneled endpoints use `local`. Opening `/model` reloads the catalog. Do not use Pi's separate router-start command: H Studio already owns inference.
+[Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md) uses `~/.pi/agent/models.json`. For LAN, the export uses `$H_STUDIO_API_KEY` interpolation and `authHeader: true`. Same-computer and SSH-tunneled endpoints use `local`. Opening `/model` reloads the catalog. Do not use Pi's separate router-start command: hStudio already owns inference.
 
 Generic OpenAI-compatible harnesses receive field-by-field instructions for the base URL, API key, model ID and Chat Completions protocol. The generated cURL request checks the connection from the client's machine. No client certificate setup is needed for any of these connection modes.
 

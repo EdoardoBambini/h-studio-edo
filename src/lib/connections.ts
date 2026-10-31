@@ -337,7 +337,7 @@ export function connectionConfig(
       provider: {
         "h-studio": {
           npm: "@ai-sdk/openai-compatible",
-          name: "H Studio",
+          name: "hStudio",
           options: {
             baseURL: api,
             apiKey: authenticated ? "{env:H_STUDIO_API_KEY}" : "local",

@@ -313,7 +313,7 @@ fn persistent_paths(state: &CoreState) -> Result<(PathBuf, PathBuf), String> {
             .iter()
             .any(|prefix| value.starts_with(prefix))
         {
-            return Err("Install H Studio in Applications or build from a persistent source folder before setting up its provider service. Temporary folders and mounted disk images cannot host the service.".into());
+            return Err("Install hStudio in Applications or build from a persistent source folder before setting up its provider service. Temporary folders and mounted disk images cannot host the service.".into());
         }
     }
     let mut bundled = state.settings_snapshot()?;
@@ -790,7 +790,7 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
     }
     if existing.active {
         return Err(
-            "Stop the provider from H Studio's tray menu before repairing its service installation"
+            "Stop the provider from hStudio's tray menu before repairing its service installation"
                 .into(),
         );
     }

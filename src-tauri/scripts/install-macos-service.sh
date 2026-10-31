@@ -57,7 +57,7 @@ secure_plist() {
   /usr/bin/grep -Fqx -- "$marker" "$plist"
 }
 if [[ -e $plist || -L $plist ]]; then
-  secure_plist || { echo 'An existing launchd file is not a protected H Studio service.' >&2; exit 2; }
+  secure_plist || { echo 'An existing launchd file is not a protected hStudio service.' >&2; exit 2; }
 fi
 if [[ $mode == remove ]]; then
   for logfile in "$log_directory/launchd.log" "$log_directory/launchd-error.log"; do
@@ -76,7 +76,7 @@ if [[ $before_loaded == true ]]; then
   if /usr/bin/grep -Eq '^[[:space:]]*pid = [1-9][0-9]*$' <<< "$description"; then before_active=true; fi
 fi
 if [[ $mode == prepare && $before_active == true ]]; then
-  echo 'Stop the provider in H Studio before repairing its service installation.' >&2; exit 2
+  echo 'Stop the provider in hStudio before repairing its service installation.' >&2; exit 2
 fi
 # A kernel file lock serializes authorization transactions and is released even
 # after a crash/SIGKILL; a persistent directory lock would strand future setup.

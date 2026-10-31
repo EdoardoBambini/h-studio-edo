@@ -14,7 +14,7 @@ permissions. Enterprise policy can still prevent local scripts from running.
 
 This diagnostic uses the installed AMD display driver's `atiadlxx.dll` from
 System32. It lists AMD adapters and their PCI bus/device/function addresses, then
-reads the same optional PMLog and Overdrive6 sensor APIs used by H Studio.
+reads the same optional PMLog and Overdrive6 sensor APIs used by hStudio.
 It does not start the provider, load a model, install software or change GPU
 settings. It creates a temporary in-process ADL context and releases it on exit.
 

@@ -337,7 +337,7 @@ async fn send_request(
         .load(std::sync::atomic::Ordering::Acquire)
         != 0
     {
-        return Err("H Studio is preparing to quit".into());
+        return Err("hStudio is preparing to quit".into());
     }
     let session = manager.get(&id)?;
     if let Some(external_id) = session.external_model_id.as_deref() {
