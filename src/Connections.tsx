@@ -556,10 +556,12 @@ export function Connections({
                           >
                             {managedCa ? (
                               <>
-                                Use Client certificate setup below to install
-                                this provider’s public CA on the client. The
-                                commands include the certificate; export or copy
-                                it only if you prefer manual setup.
+                                <p className="form-help">
+                                  Use Client certificate setup below to install
+                                  this provider’s public CA on the client. The
+                                  commands include the certificate; export or copy
+                                  it only if you prefer manual setup.
+                                </p>
                                 <div className="inline-actions connection-actions">
                                   {onExportCa && (
                                     <Button
