@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Harness } from "./Harness";
 import { api, DEFAULT_SETTINGS } from "./lib/bridge";
 import { advanceRemoteChatSession, chatResponse } from "./lib/remoteChatTransport";
+import { observeRemoteChatViewport } from "./lib/remoteChatViewport";
 import type { RemoteChatBootstrap } from "./lib/types";
 import { Button, Field, Notice } from "./ui";
 import { Icon } from "./icons";
@@ -86,28 +87,13 @@ export default function RemoteChat() {
     return () => { active.current = false; clearInterval(timer); window.removeEventListener("h-studio-chat-auth-required", auth); window.removeEventListener("h-studio-chat-stream-error", disconnected); window.removeEventListener("h-studio-chat-resync", sync); document.removeEventListener("visibilitychange", visibility); };
   }, [refresh]);
   useEffect(() => {
-    const viewport = window.visualViewport;
     const root = document.documentElement;
     root.classList.add("remote-chat-document");
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      root.style.setProperty("--remote-chat-height", `${viewport?.height || window.innerHeight}px`);
-      root.style.setProperty("--remote-chat-width", `${viewport?.width || window.innerWidth}px`);
-      root.style.setProperty("--remote-chat-top", `${viewport?.offsetTop || 0}px`);
-      root.style.setProperty("--remote-chat-left", `${viewport?.offsetLeft || 0}px`);
-    };
-    const resize = () => { if (!frame) frame = requestAnimationFrame(update); };
-    update(); viewport?.addEventListener("resize", resize); viewport?.addEventListener("scroll", resize);
-    window.addEventListener("resize", resize);
-    return () => {
-      cancelAnimationFrame(frame);
-      viewport?.removeEventListener("resize", resize); viewport?.removeEventListener("scroll", resize);
-      window.removeEventListener("resize", resize);
-      root.classList.remove("remote-chat-document");
-      for (const key of ["height", "width", "top", "left"]) root.style.removeProperty(`--remote-chat-${key}`);
-    };
+    return () => root.classList.remove("remote-chat-document");
   }, []);
+  useEffect(() => {
+    if (bootstrap) return observeRemoteChatViewport();
+  }, [!!bootstrap]);
   const pair = async () => {
     if (pairing) return;
     setPairing(true); setError(null);
@@ -130,7 +116,7 @@ export default function RemoteChat() {
   const settings = bootstrap && {...DEFAULT_SETTINGS, ...bootstrap.settings, remoteChat: {...DEFAULT_SETTINGS.remoteChat, ...bootstrap.settings.remoteChat}};
   const runner = bootstrap?.snapshot.runner;
   const running = !!runner && (runner.active ?? ["ready", "running"].includes(runner.state));
-  return <div className={`remote-chat-app${sidebar ? " sidebar-open" : ""}`}>
+  return <div className={`remote-chat-app${bootstrap ? " is-conversation" : " is-pairing"}${sidebar ? " sidebar-open" : ""}`}>
     <FieldErrors />
     {bootstrap && settings ? <>
       <header className="remote-chat-header"><Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/><span>{bootstrap.hostName || "hStudio"}</span><small role="status"><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small></header>
@@ -141,7 +127,7 @@ export default function RemoteChat() {
     </> : <main className="remote-chat-pair-screen"><form className="remote-chat-pair-form" onSubmit={(event) => { event.preventDefault(); void pair(); }}>
       <div className="remote-chat-pair-icon"><BrandMark/></div><h1>hStudio</h1><p>{checked ? "Enter the pairing code from Chat remotely in the desktop app." : "Connecting to chat…"}</p>
       {error && <Notice tone="error">{error}</Notice>}
-      {checked && <><Field label="Pairing code"><input aria-label="Pairing code" className="text-input remote-chat-code-input" autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Pairing code" autoFocus/></Field><Field label="Device name"><input aria-label="Device name" className="text-input" value={label} maxLength={80} onChange={(event) => setLabel(event.target.value)} autoComplete="off"/></Field><Button type="submit" variant="primary" busy={pairing} disabled={!code.trim()}>Connect</Button></>}
+      {checked && <><Field label="Pairing code"><input aria-label="Pairing code" className="text-input remote-chat-code-input" autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Pairing code"/></Field><Field label="Device name"><input aria-label="Device name" className="text-input" value={label} maxLength={80} onChange={(event) => setLabel(event.target.value)} autoComplete="off"/></Field><Button type="submit" variant="primary" busy={pairing} disabled={!code.trim()}>Connect</Button></>}
     </form></main>}
     <div className="toast-stack" aria-live="polite"><PresenceList items={toasts} gap={9}>{(toast) => <div className={`toast${toast.error ? " error" : ""}`}><Icon name={toast.error ? "alert" : "check"}/><span>{toast.text}</span><button aria-label="Dismiss notification" onClick={() => setToasts((items) => items.filter((item) => item.id !== toast.id))}><Icon name="close" style={{width: 14, height: 14}}/></button></div>}</PresenceList></div>
   </div>;

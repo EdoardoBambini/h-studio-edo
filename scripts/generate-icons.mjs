@@ -16,7 +16,7 @@ if (!viewBox || viewBox.length !== 4 || !viewBox.every(Number.isFinite) || viewB
 const scale = 320 / Math.max(viewBox[2], viewBox[3]);
 const x = (512 - viewBox[2] * scale) / 2 - viewBox[0] * scale;
 const y = (512 - viewBox[3] * scale) / 2 - viewBox[1] * scale;
-const source = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#191919"/><g transform="translate(${x} ${y}) scale(${scale})">${markMatch[2]}</g></svg>\n`;
+const source = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="icon-surface" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38393b"/><stop offset="0.42" stop-color="#252628"/><stop offset="1" stop-color="#151617"/></linearGradient><radialGradient id="icon-light" cx="0.12" cy="0" r="1"><stop offset="0" stop-color="#fff" stop-opacity="0.1"/><stop offset="0.8" stop-color="#fff" stop-opacity="0"/></radialGradient><linearGradient id="icon-edge" x1="0" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.22"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0.07"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#icon-surface)"/><rect width="512" height="512" rx="112" fill="url(#icon-light)"/><rect x="0.75" y="0.75" width="510.5" height="510.5" rx="111.25" fill="none" stroke="url(#icon-edge)" stroke-width="1.5"/><g transform="translate(${x} ${y}) scale(${scale})">${markMatch[2]}</g></svg>\n`;
 await writeFile(path.join(root, 'assets', 'icon.svg'), source);
 const match = source.match(/<svg\b[^>]*viewBox="0 0 512 512"[^>]*>([\s\S]*)<\/svg>\s*$/);
 if (!match) throw Error('The icon source must have a square 512-unit viewBox.');

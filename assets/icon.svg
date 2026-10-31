@@ -1,12 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#191919"/><g transform="translate(96.37706130825953 96) scale(0.1909171181061022)">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="icon-surface" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38393b"/><stop offset="0.42" stop-color="#252628"/><stop offset="1" stop-color="#151617"/></linearGradient><radialGradient id="icon-light" cx="0.12" cy="0" r="1"><stop offset="0" stop-color="#fff" stop-opacity="0.1"/><stop offset="0.8" stop-color="#fff" stop-opacity="0"/></radialGradient><linearGradient id="icon-edge" x1="0" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.22"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0.07"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#icon-surface)"/><rect width="512" height="512" rx="112" fill="url(#icon-light)"/><rect x="0.75" y="0.75" width="510.5" height="510.5" rx="111.25" fill="none" stroke="url(#icon-edge)" stroke-width="1.5"/><g transform="translate(96 96.04257953792512) scale(0.17379403234741428)">
   <defs>
-    <style>
-      .cls-1 {
-        fill: #fff;
-      }
-    </style>
+    <linearGradient id="glass-front" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="0.32" stop-color="#f6f7f8"/>
+      <stop offset="0.58" stop-color="#e3e5e8"/>
+      <stop offset="0.72" stop-color="#f5f6f7"/>
+      <stop offset="1" stop-color="#c9cbd0"/>
+    </linearGradient>
+    <linearGradient id="glass-back" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#f3f4f6"/>
+      <stop offset="1" stop-color="#c3c6cc"/>
+    </linearGradient>
+    <filter id="front-depth" x="-60%" y="-40%" width="220%" height="190%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="180"/>
+      <feOffset dx="35" dy="40"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.22"/></feComponentTransfer>
+    </filter>
   </defs>
-  <polygon id="s-sup" opacity="0.5" class="cls-1" points="1005.68 331.22 1670.82 331.22 1670.82 0 667 0 667 331.22 667 445.84 667 665.4 812.96 665.4 812.96 665.64 1005.67 665.64 1005.67 331.21 1005.68 331.22"/>
-  <polygon id="s-inf" opacity="0.5" class="cls-1" points="1672.17 1337.44 1672.17 665.64 1335.79 665.64 1101 665.64 1005.67 665.64 1005.67 1004.31 1335.8 1004.31 1335.79 1004.32 1335.79 1337.44 1169.59 1337.44 1005.67 1337.44 1005.67 1676.12 1672.17 1676.11 1672.17 1337.44 1672.17 1337.44"/>
-  <polygon id="h" class="cls-1" points="812.96 665.64 812.96 665.39 338.67 665.39 338.67 0 0 0 0 1676.12 338.67 1676.12 338.67 1004.06 667 1004.06 667 1676.12 1005.67 1676.12 1005.67 665.64 812.96 665.64"/>
+  <polygon id="s" opacity="0.5" fill="url(#glass-back)" points="1841.26 1337.44 1841.26 665.64 1504.88 665.64 1270.08 665.64 1174.76 665.64 1174.76 331.21 1174.76 331.22 1839.91 331.22 1839.91 0 836.09 0 836.09 324.92 836.09 331.22 836.09 445.83 836.09 665.39 836.09 1002.71 1077.57 1002.71 1174.76 1002.71 1504.88 1002.71 1504.88 1004.31 1504.89 1004.31 1504.88 1004.32 1504.88 1337.44 1338.67 1337.44 1174.76 1337.44 836.09 1337.44 836.09 1676.12 1508.01 1676.12 1508.01 1676.11 1841.26 1676.11 1841.26 1337.44 1841.26 1337.44"/>
+  <polygon id="h-shadow" fill="#000" filter="url(#front-depth)" points="812.96 830.29 812.96 830.04 338.67 830.04 338.67 164.65 0 164.65 0 1840.77 338.67 1840.77 338.67 1168.71 667 1168.71 667 1840.77 1005.67 1840.77 1005.67 830.29 812.96 830.29"/>
+  <polygon id="h" fill="url(#glass-front)" points="812.96 830.29 812.96 830.04 338.67 830.04 338.67 164.65 0 164.65 0 1840.77 338.67 1840.77 338.67 1168.71 667 1168.71 667 1840.77 1005.67 1840.77 1005.67 830.29 812.96 830.29"/>
 </g></svg>

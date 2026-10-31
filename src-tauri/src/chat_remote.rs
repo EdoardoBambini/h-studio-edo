@@ -370,12 +370,16 @@ impl NetworkPolicy {
             && (tailscale_enabled || !tail_host)
     }
     fn urls(&self, port: u16) -> Vec<String> {
-        let addresses = self
+        // Advertise routable private LAN addresses only. Link-local adapters
+        // remain in the network policy but are not useful client setup links.
+        let mut addresses = self
             .addresses
             .iter()
-            .filter(|(ip, _)| !crate::connection_setup::is_tail_ip(&ip.to_string()))
+            .filter(|(ip, _)| ip.is_private())
             .map(|(ip, _)| ip.to_string())
             .collect::<Vec<_>>();
+        addresses.sort();
+        addresses.dedup();
         let preferred =
             crate::remote::preferred_network_address(&addresses, crate::remote::route_address());
         let mut urls = addresses
@@ -806,6 +810,18 @@ fn stop_running(running: &mut Option<Running>) {
     }
 }
 pub(crate) fn assets_root(resources: &Path) -> Result<PathBuf, String> {
+    // Tauri copies resources when dev starts. A source executable should serve
+    // the current web build, rather than that launch-time copy. Installed apps
+    // and isolated test resources continue to use their own bundled assets.
+    #[cfg(debug_assertions)]
+    if std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .is_some_and(|directory| directory.canonicalize().ok() == resources.canonicalize().ok())
+    {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist-chat");
+        if source.join("index.html").is_file() {
+            return Ok(source);
+        }
+    }
     let bundled = resources.join("chat");
     if bundled.join("index.html").is_file() {
         return Ok(bundled);
@@ -1576,6 +1592,26 @@ mod tests {
             .iter()
             .all(|url| !url.contains("100.80.0.1")));
     }
+    #[test]
+    fn chat_links_exclude_link_local_and_overlay_addresses() {
+        let policy = NetworkPolicy {
+            addresses: vec![
+                ("169.254.74.9".parse().unwrap(), 16),
+                ("192.168.1.42".parse().unwrap(), 24),
+                ("192.168.1.42".parse().unwrap(), 32),
+                ("100.80.0.1".parse().unwrap(), 32),
+            ],
+        };
+        assert_eq!(policy.urls(8084), vec![
+            "http://192.168.1.42:8084/chat/",
+            "http://127.0.0.1:8084/chat/",
+        ]);
+        let link_local_only = NetworkPolicy {
+            addresses: vec![("169.254.74.9".parse().unwrap(), 16)],
+        };
+        assert_eq!(link_local_only.urls(8084), vec!["http://127.0.0.1:8084/chat/"]);
+    }
+
     /// Exercise the actual network stack and middleware, not only auth helpers.
     #[tokio::test]
     async fn sharing_is_independent_of_provider_and_busy_port_does_not_enable_it() {
