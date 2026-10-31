@@ -1,0 +1,121 @@
+name: Recover Windows and Linux packaging
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Unpublished release tag
+        required: true
+        type: string
+      validated_run_id:
+        description: Completed release run with successful source, native, inference and macOS package checks
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: true
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Verify exact source and previously completed checks
+        id: source
+        env:
+          VALIDATED_RUN_ID: ${{ inputs.validated_run_id }}
+        shell: bash
+        run: |
+          [[ "$VALIDATED_RUN_ID" =~ ^[0-9]+$ ]] || { echo 'Invalid run ID'; exit 1; }
+          node scripts/verify-release-version.mjs
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true || { echo 'Recovery requires an unpublished draft'; exit 1; }
+          test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$RELEASE_TAG")"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          gh api "repos/$GH_REPO/actions/runs/$VALIDATED_RUN_ID" > previous-run.json
+          gh api "repos/$GH_REPO/actions/runs/$VALIDATED_RUN_ID/jobs?per_page=100" > previous-jobs.json
+      - name: Read recovery verifier from the workflow revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: recovery-tools
+          persist-credentials: false
+      - name: Validate reusable artifacts
+        env:
+          EXPECTED_SHA: ${{ steps.source.outputs.commit }}
+        run: node recovery-tools/scripts/verify-packaging-recovery.mjs
+      - run: npm ci
+      - name: Verify release signing key before allocating package jobs
+        env:
+          H_STUDIO_UPDATER_PUBLIC_KEY: ${{ vars.H_STUDIO_UPDATER_PUBLIC_KEY }}
+          H_STUDIO_UPDATE_REPOSITORY: ${{ vars.H_STUDIO_UPDATE_REPOSITORY || github.repository }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/check-release-signing.mjs
+  desktop:
+    needs: preflight
+    uses: ./.github/workflows/desktop.yml
+    with:
+      ref: ${{ needs.preflight.outputs.commit }}
+      release: true
+      runtime_run_id: ${{ inputs.validated_run_id }}
+      package_matrix: '[{"id":"linux-x64","os":"ubuntu-24.04","bundles":"deb,appimage"},{"id":"windows-x64","os":"windows-2022","bundles":"nsis"}]'
+    secrets: inherit
+  draft:
+    name: Assemble verified release assets
+    needs: [preflight, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: release-assets
+      - uses: actions/download-artifact@v8
+        with:
+          name: installers-macos-arm64
+          run-id: ${{ inputs.validated_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-assets
+      - name: Update unpublished release and assemble update manifest
+        env:
+          H_STUDIO_UPDATE_ASSET_BASE_URL: ${{ vars.H_STUDIO_UPDATE_ASSET_BASE_URL }}
+        shell: bash
+        run: |
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true || { echo 'Refusing to modify a published release'; exit 1; }
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          release_api="$(gh release view "$RELEASE_TAG" --json apiUrl --jq .apiUrl)"
+          gh api "$release_api" > release-state.json
+          node scripts/build-update-manifest.mjs release-state.json
+          gh release upload "$RELEASE_TAG" release-assets/latest.json --clobber

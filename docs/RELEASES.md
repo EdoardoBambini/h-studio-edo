@@ -89,6 +89,10 @@ Native jobs avoid cross-architecture confusion between the GUI and its bundled i
 
 GitHub CI hosts generally do not expose a suitable dedicated GPU. The native runtime test checks real CPU inference, API context allocation, metrics and shutdown using an isolated configuration and a pinned small model. A passing run is not evidence that a particular GPU/backend, tray implementation or cold boot has been tested.
 
+## Recovering packaging after an environment failure
+
+The manual **Recover Windows and Linux packaging** workflow can finish an unpublished release when its macOS installer is already valid and Windows/Linux packaging failed. It requires the original release run ID and tag. The guard verifies the exact source commit, successful source checks, all three native and inference jobs, and the existing macOS package before allocating builders. It reuses that run's frontend/runtime artifacts, rebuilds only the Windows/Linux packages and assembles all three installers into the draft. The macOS files are preserved byte-for-byte. It cannot be used to bypass failed application checks or recover a different source revision.
+
 ## Signing and distribution limits
 
 The initial workflow produces **unsigned** Windows installers. macOS bundles use **ad-hoc signing** (`signingIdentity: "-"`); they have no Developer ID signature and are **not notarized**. Ad-hoc signing supplies a local code signature, not a trusted publisher identity. Platform trust dialogs may appear. Checksums verify downloaded bytes; they do not supply publisher identity or notarization.

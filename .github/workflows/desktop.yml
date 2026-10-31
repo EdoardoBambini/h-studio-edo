@@ -9,6 +9,13 @@ on:
       release:
         type: boolean
         default: false
+      runtime_run_id:
+        description: Previously validated runtime/frontend run; caller must verify exact source and successful checks
+        type: string
+        default: ''
+      package_matrix:
+        type: string
+        default: '[{"id":"linux-x64","os":"ubuntu-24.04","bundles":"deb,appimage"},{"id":"windows-x64","os":"windows-2022","bundles":"nsis"},{"id":"macos-arm64","os":"macos-15","bundles":"app,dmg"}]'
     secrets:
       TAURI_SIGNING_PRIVATE_KEY:
         required: false
@@ -17,9 +24,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   runtime:
+    if: inputs.runtime_run_id == ''
     name: Inference tests ${{ matrix.id }}
     strategy:
       fail-fast: true
@@ -130,19 +139,11 @@ jobs:
   package:
     name: ${{ inputs.release && 'Package' || 'Compile' }} ${{ matrix.id }}
     needs: runtime
+    if: always() && !cancelled() && (needs.runtime.result == 'success' || inputs.runtime_run_id != '')
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - id: linux-x64
-            os: ubuntu-24.04
-            bundles: deb,appimage
-          - id: windows-x64
-            os: windows-2022
-            bundles: nsis
-          - id: macos-arm64
-            os: macos-15
-            bundles: app,dmg
+        include: ${{ fromJSON(inputs.package_matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     env:
@@ -160,13 +161,20 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: checked-frontend
+          run-id: ${{ inputs.runtime_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: ./.github/actions/setup-native
         timeout-minutes: 15
         with:
           profile: release
+      - name: Install AppImage validation tools
+        if: runner.os == 'Linux' && inputs.release
+        run: sudo apt-get install -y desktop-file-utils
       - uses: actions/download-artifact@v8
         with:
           name: validated-runtime-${{ matrix.id }}
+          run-id: ${{ inputs.runtime_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Restore the verified inference runtime
         shell: bash
         run: tar -xzf validated-runtime.tar.gz -C src-tauri/resources
