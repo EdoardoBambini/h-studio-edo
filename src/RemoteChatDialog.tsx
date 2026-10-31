@@ -30,6 +30,7 @@ export function RemoteChatDialog({
   const [pairing, setPairing] = useState<RemoteChatPairing | null>(null);
   const [busy, setBusy] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
+  const [setupRequested, setSetupRequested] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const current = useRef({ section, status, setup });
   current.current = { section, status, setup };
@@ -120,7 +121,7 @@ export function RemoteChatDialog({
           setSetup(next);
         }
       } catch (e) {
-        if (alive.current) setError(String(e));
+        if (alive.current) { setError(String(e)); setSetupRequested(false); }
       } finally {
         setupPending.current = false;
         if (alive.current) {
@@ -138,10 +139,13 @@ export function RemoteChatDialog({
   const connected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
   const ready = enabled && !!status?.running && (!remote || connected);
   useEffect(() => {
-    if (remote && enabled && setup && !connected && !settingUp)
+    if (connected || !enabled) setSetupRequested(false);
+  }, [connected, enabled]);
+  useEffect(() => {
+    if (setupRequested && enabled && setup && !connected && !settingUp)
       void startSetup();
   }, [
-    remote,
+    setupRequested,
     enabled,
     setup?.tailscaleInstalled,
     setup?.tailscaleState,
@@ -183,7 +187,7 @@ export function RemoteChatDialog({
       if (!alive.current) return;
       setStatus(value);
       current.current = { ...current.current, status: value };
-      if (section === "tailscale") await startSetup(true);
+
     });
   const copy = (text: string) =>
     void copyText(text)
@@ -256,7 +260,7 @@ export function RemoteChatDialog({
                 <Button
                   small
                   disabled={settingUp}
-                  onClick={() => void startSetup(true)}
+                  onClick={() => { setSetupRequested(true); void startSetup(true); }}
                 >
                   Retry setup
                 </Button>
@@ -271,14 +275,26 @@ export function RemoteChatDialog({
                   ? "Available through Tailscale"
                   : "Sharing on local network"
                 : remote
-                  ? !setup?.tailscaleInstalled
-                    ? "Installing Tailscale…"
-                    : settingUp
-                      ? "Connecting Tailscale…"
-                      : "Waiting for Tailscale login…"
+                  ? !setup
+                    ? "Checking Tailscale…"
+                    : settingUp || setupRequested
+                      ? !setup.tailscaleInstalled
+                        ? "Installing Tailscale…"
+                        : "Waiting for Tailscale login…"
+                      : !setup.tailscaleInstalled
+                        ? "Tailscale is not installed"
+                        : "Tailscale is not connected"
                   : "Starting chat sharing…"}
             </Badge>
           </div>
+          {remote && setup && !connected && !error && (
+            <div className="inline-actions">
+              <Button small busy={settingUp} disabled={setupRequested}
+                onClick={() => { setSetupRequested(true); void startSetup(true); }}>
+                {setup.tailscaleInstalled ? "Connect Tailscale" : "Install and connect Tailscale"}
+              </Button>
+            </div>
+          )}
           {remote ? (
             <p>
               Install Tailscale on your phone or other device, sign in to the
