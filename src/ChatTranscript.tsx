@@ -129,6 +129,61 @@ function Turn({
     ? activeWork?.callId || (workingLabel === "Preparing a tool call" ? pendingCalls.at(-1)?.id : pendingCalls[0]?.id)
     : undefined;
   const reasoningWorking = status === "running" && (activeWork?.kind === "reasoning" || (!activeWork && !pendingCalls.length && !!liveMessage?.reasoning && !liveMessage.content));
+  const flow: ReactNode[] = [];
+  let steps: {id: string; node: ReactNode; title: string; category: string; categoryKey: string; unconfirmed?: boolean; working: boolean}[] = [];
+  const flushSteps = (closed: boolean) => {
+    if (!steps.length) return;
+    const batch = steps;
+    steps = [];
+    if (batch.length === 1) { flow.push(batch[0].node); return; }
+    const current = batch.find(step => step.working) || batch.find(step => step.id === activeWork?.callId) || batch.find(step => step.id === pendingCalls[0]?.id) || batch.at(-1)!;
+    const categories = new Map<string, {label: string; unconfirmed: boolean}>();
+    for (const step of batch) {
+      const previous = categories.get(step.categoryKey);
+      categories.set(step.categoryKey, {label: step.category, unconfirmed: !!step.unconfirmed || !!previous?.unconfirmed});
+    }
+    const summary = closed ? [...categories.values()].map(category => `${category.label}${category.unconfirmed ? " · No confirmed result" : ""}`).join(", ") : current.title;
+    flow.push(<Disclosure key={`group:${batch[0].id}`} className="agent-work-detail agent-work-group"
+      shimmer={!closed && batch.some(step => step.working)}
+      summary={<><Icon name="layers" /><span className="agent-work-group-title">{summary}</span></>}>
+      <div className="agent-work-group-items">{batch.map(step => step.node)}</div>
+    </Disclosure>);
+  };
+  for (const message of turn.messages) {
+    if (message.role === "compaction") {
+      flushSteps(true);
+      flow.push(<CompactionStep key={message.id} message={message} active={active} onCopy={onCopy} />);
+      continue;
+    }
+    if (message.role === "tool") {
+      if (!callIds.has(message.toolCallId || "")) steps.push({id: message.id, title: humanTool(message.toolName || "Tool result"), category: toolCategory(message.toolName || ""), categoryKey: message.toolName || "tool", working: false,
+        node: <Disclosure key={message.id} className="agent-work-detail" summary={<><Icon name="terminal" /><span>{humanTool(message.toolName || "Tool result")}</span></>}><pre>{message.content}</pre></Disclosure>});
+      continue;
+    }
+    if (message.reasoning) {
+      const working = reasoningWorking && message === liveMessage;
+      const label = working ? "Reasoning" : "Reasoned";
+      const preview = reasoningSummary(message.reasoning);
+      steps.push({id: `${message.id}:reasoning`, title: `${label} · ${preview}`, category: "Reasoned", categoryKey: "reasoning", working,
+        node: <Disclosure key={`${message.id}:reasoning`} className="agent-reasoning agent-work-detail" shimmer={working}
+          summary={<span className="agent-reasoning-summary"><span className="agent-reasoning-title">{label}</span><span className="agent-reasoning-preview"> · {preview}</span></span>}>
+          <ChatMarkdown text={message.reasoning} onCopy={onCopy} streaming={working} animateInitial={!baseline.get(message.id)?.reasoning} />
+        </Disclosure>});
+    }
+    if (message.content.trim()) {
+      flushSteps(true);
+      if (message !== final) flow.push(<article key={`${message.id}:content`} className="agent-message assistant agent-commentary" onMouseDown={containMessageSelection}>
+        <ChatMarkdown text={message.content} onCopy={onCopy} streaming={message === liveMessage} animateInitial={!baseline.get(message.id)?.content} />
+      </article>);
+    }
+    for (const call of message.toolCalls || []) {
+      const result = results.get(call.id);
+      const presentation = toolPresentation(call, result, active);
+      steps.push({id: call.id, title: presentation.label, category: toolCategory(call.name), categoryKey: call.name, unconfirmed: !result, working: !result && call.id === workingCallId,
+        node: <ToolStep key={call.id} call={call} result={result} presentation={presentation} working={call.id === workingCallId} />});
+    }
+  }
+  flushSteps(!active);
   return (
     <div className={`agent-turn${final ? "" : " has-no-final"}`}>
       {turn.user && <Message message={turn.user} onCopy={onCopy} />}
@@ -150,63 +205,7 @@ function Turn({
           }
         >
           <div className="agent-work-flow">
-            {turn.messages.map((message) =>
-              message.role === "compaction" ? (
-                <CompactionStep key={message.id} message={message} active={active} onCopy={onCopy} />
-              ) : message.role === "tool" ? (
-                callIds.has(message.toolCallId || "") ? null : (
-                  <Disclosure
-                    key={message.id}
-                    className="agent-work-detail"
-                    summary={
-                      <>
-                        <Icon name="terminal" />
-                        <span>
-                          {humanTool(message.toolName || "Tool result")}
-                        </span>
-                      </>
-                    }
-                  >
-                    <pre>{message.content}</pre>
-                  </Disclosure>
-                )
-              ) : (
-                <div
-                  key={message.id}
-                  className="agent-work-step"
-                  onMouseDown={containMessageSelection}
-                >
-                  {message.reasoning && (
-                    <Disclosure
-                      className="agent-reasoning agent-work-detail"
-                      shimmer={reasoningWorking && message === liveMessage}
-                      summary={
-                        <span className="agent-reasoning-summary">
-                          <span className="agent-reasoning-preview">{reasoningSummary(message.reasoning)}</span>
-                          <span className="agent-reasoning-title">Reasoning</span>
-                        </span>
-                      }
-                    >
-                      <ChatMarkdown text={message.reasoning} onCopy={onCopy} streaming={message === liveMessage} animateInitial={!baseline.get(message.id)?.reasoning} />
-                    </Disclosure>
-                  )}
-                  {message !== final && message.content && (
-                    <article className="agent-message assistant agent-commentary">
-                      <ChatMarkdown text={message.content} onCopy={onCopy} streaming={message === liveMessage} animateInitial={!baseline.get(message.id)?.content} />
-                    </article>
-                  )}
-                  {message.toolCalls?.map((call) => (
-                    <ToolStep
-                      key={call.id}
-                      call={call}
-                      result={results.get(call.id)}
-                      active={active}
-                      working={call.id === workingCallId}
-                    />
-                  ))}
-                </div>
-              )
-            )}
+            {flow}
           </div>
         </Disclosure>
       )}
@@ -250,14 +249,43 @@ function TurnError({text, neutral = false}: {text: string; neutral?: boolean}) {
 function ToolStep({
   call,
   result,
-  active,
+  presentation,
   working,
 }: {
   call: AgentToolCall;
   result?: AgentMessage;
-  active: boolean;
+  presentation: ReturnType<typeof toolPresentation>;
   working: boolean;
 }) {
+  const {icons, error, label} = presentation;
+  return (
+    <Disclosure
+      className={`agent-work-detail agent-tool-step${error ? " is-error" : ""}`}
+      shimmer={!result && working}
+      summary={
+        <>
+          <Icon name={icons[call.name] || "bolt"} />
+          <span className="agent-tool-summary">
+            {label}
+          </span>
+          {!result && working && <i className="agent-pulse" />}
+        </>
+      }
+    >
+      <div className="agent-tool-detail">
+        <span>Arguments</span>
+        <pre>{pretty(call.arguments)}</pre>
+        {result && (
+          <>
+            <span>Result</span>
+            <pre>{pretty(result.content)}</pre>
+          </>
+        )}
+      </div>
+    </Disclosure>
+  );
+}
+function toolPresentation(call: AgentToolCall, result: AgentMessage | undefined, active: boolean) {
   let args: Record<string, unknown> = {};
   try {
     const value = JSON.parse(call.arguments);
@@ -311,40 +339,11 @@ function ToolStep({
   const verb = error
     ? `${humanTool(call.name)} failed`
     : verbs[call.name]?.[result ? 0 : 1] || humanTool(call.name);
-  return (
-    <Disclosure
-      className={`agent-work-detail agent-tool-step${error ? " is-error" : ""}`}
-      shimmer={!result && working}
-      summary={
-        <>
-          <Icon name={icons[call.name] || "bolt"} />
-          <span className="agent-tool-summary">
-            {!result && !active
-              ? `${humanTool(call.name)} · No confirmed result`
-              : verb}
-            {detail && (
-              <span className="agent-tool-target">
-                {" "}
-                {detail.replace(/\s+/g, " ")}
-              </span>
-            )}
-          </span>
-          {!result && working && <i className="agent-pulse" />}
-        </>
-      }
-    >
-      <div className="agent-tool-detail">
-        <span>Arguments</span>
-        <pre>{pretty(call.arguments)}</pre>
-        {result && (
-          <>
-            <span>Result</span>
-            <pre>{pretty(result.content)}</pre>
-          </>
-        )}
-      </div>
-    </Disclosure>
-  );
+  const label = `${!result && !active ? `${humanTool(call.name)} · No confirmed result` : verb}${detail ? ` ${detail.replace(/\s+/g, " ")}` : ""}`;
+  return {icons, error, label};
+}
+function toolCategory(name: string): string {
+  return ({shell: "Ran commands", read_file: "Read files", write_file: "Wrote files", edit_file: "Edited files", list_files: "Listed files", search_files: "Searched files", search_web: "Searched the web", fetch_url: "Opened pages", load_skill: "Loaded skills"} as Record<string, string>)[name] || humanTool(name);
 }
 function reasoningSummary(text: string): string {
   return (

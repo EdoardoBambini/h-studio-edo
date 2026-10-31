@@ -134,12 +134,30 @@ impl Default for DraftProfile {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RemoteAccessSettings {
+    // Retain legacy addresses and certificate paths for data compatibility, but
+    // never reactivate the removed public HTTPS listener from saved settings or IPC.
+    #[serde(
+        deserialize_with = "retired_https_enabled",
+        serialize_with = "serialize_retired_https"
+    )]
     pub enabled: bool,
     pub bind_address: String,
     pub port: u16,
     pub advertised_host: String,
     pub certificate_path: String,
     pub private_key_path: String,
+}
+fn retired_https_enabled<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    let _ = bool::deserialize(deserializer)?;
+    Ok(false)
+}
+fn serialize_retired_https<S: serde::Serializer>(
+    _: &bool,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(false)
 }
 impl Default for RemoteAccessSettings {
     fn default() -> Self {
@@ -286,6 +304,7 @@ impl Settings {
             .collect()
     }
     pub fn normalize_profiles(&mut self) {
+        self.remote_access.enabled = false;
         self.model_profiles = self.effective_profiles();
         let mut paths = std::collections::HashSet::new();
         self.exposed_model_paths = self
@@ -485,43 +504,11 @@ fn validate(settings: &Settings) -> Result<(), String> {
             }
         }
     }
-    let remote = &settings.remote_access;
-    if remote.port < 1024 {
-        return Err("Remote HTTPS port must be between 1024 and 65535".into());
-    }
-    if remote.port == settings.api_port {
-        return Err("Remote HTTPS port must differ from the private provider API port".into());
-    }
-    if remote.bind_address.parse::<std::net::IpAddr>().is_err() {
-        return Err("Remote bind address must be an IPv4 or IPv6 address".into());
-    }
-    if !remote.advertised_host.is_empty()
-        && remote.advertised_host.parse::<std::net::IpAddr>().is_err()
-        && (remote.advertised_host.len() > 253
-            || !remote
-                .advertised_host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c)))
-    {
-        return Err(
-            "Advertised host must be a hostname or IP address, without a URL or path".into(),
-        );
-    }
-    if remote.certificate_path.is_empty() != remote.private_key_path.is_empty() {
-        return Err("Provide both a TLS certificate and private key, or leave both blank".into());
-    }
-    for path in [&remote.certificate_path, &remote.private_key_path] {
-        if !path.is_empty() && !Path::new(path).is_absolute() {
-            return Err("TLS certificate and key paths must be absolute".into());
-        }
-    }
     let lan = &settings.lan_access;
     let chat = &settings.remote_chat;
     if chat.port < 1024
         || ((chat.enabled || chat.tailscale_enabled)
-            && (chat.port == settings.api_port
-                || chat.port == remote.port
-                || chat.port == lan.port))
+            && (chat.port == settings.api_port || chat.port == lan.port))
     {
         return Err(
             "Remote chat needs a port between 1024 and 65535, different from the provider ports"
@@ -540,13 +527,8 @@ fn validate(settings: &Settings) -> Result<(), String> {
         {
             return Err("LAN HTTP must bind to a private interface".into());
         }
-        if lan.port < 1024
-            || lan.port == settings.api_port
-            || (remote.enabled && lan.port == remote.port)
-        {
-            return Err(
-                "LAN port must be at least 1024 and different from API and HTTPS ports".into(),
-            );
+        if lan.port < 1024 || lan.port == settings.api_port {
+            return Err("LAN port must be at least 1024 and different from the API port".into());
         }
     }
     Ok(())
@@ -574,6 +556,31 @@ fn validate_model_path(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn public_https_is_retired_without_removing_legacy_configuration() {
+        let legacy = serde_json::json!({"remoteAccess": {
+            "enabled":true, "advertisedHost":"models.example", "port":8443,
+            "certificatePath":"/old/provider.pem", "privateKeyPath":"/old/provider.key"
+        }});
+        let settings: Settings = serde_json::from_value(legacy).unwrap();
+        assert!(!settings.remote_access.enabled);
+        assert_eq!(settings.remote_access.advertised_host, "models.example");
+        assert_eq!(settings.remote_access.certificate_path, "/old/provider.pem");
+        assert_eq!(settings.remote_access.private_key_path, "/old/provider.key");
+        let mut stale = settings.clone();
+        stale.remote_access.enabled = true;
+        let saved = serde_json::to_value(&stale).unwrap();
+        assert_eq!(saved["remoteAccess"]["enabled"], false);
+        assert_eq!(
+            saved["remoteAccess"]["certificatePath"],
+            "/old/provider.pem"
+        );
+        // Retired listener fields no longer reserve ports or block unrelated settings.
+        stale.remote_access.port = stale.api_port;
+        stale.remote_access.bind_address = "retired.invalid".into();
+        assert!(stale.validate().is_ok());
+    }
+
     #[test]
     fn remote_chat_legacy_routes_migrate_to_one_switch() {
         for input in [

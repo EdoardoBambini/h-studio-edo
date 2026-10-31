@@ -1,3 +1,4 @@
+import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, DEFAULT_SETTINGS, isNative } from "./lib/bridge";
 import type {
@@ -5,7 +6,6 @@ import type {
   Settings,
   ScannedModel,
   ModelProfile,
-  RemoteAccessStatus,
   SystemServiceStatus,
 } from "./lib/types";
 import { Icon, type IconName } from "./icons";
@@ -47,6 +47,7 @@ import { memoryPresentation } from "./lib/memory";
 import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 import { RemoteChatDialog } from "./RemoteChatDialog";
+import { migrateTailscaleSshHost } from "./lib/connections";
 import { FieldErrors, reportFieldError, clearFieldError } from "./FieldErrors";
 import { UpdaterButton, UpdateSettings } from "./UpdaterButton";
 import "./styles.css";
@@ -134,9 +135,6 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState<ModelProfile | null>(
     null,
   );
-  const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(
-    null,
-  );
   const [serviceStatus, setServiceStatus] =
     useState<SystemServiceStatus | null>(null);
   const [serviceStatusChecking, setServiceStatusChecking] = useState(native);
@@ -144,6 +142,7 @@ export default function App() {
     null,
   );
   const [confirmServiceRemoval, setConfirmServiceRemoval] = useState(false);
+  const [confirmMacTailscaleBoot, setConfirmMacTailscaleBoot] = useState(false);
   const [serviceRemoving, setServiceRemoving] = useState(false);
   const [serviceRemovalError, setServiceRemovalError] = useState<string | null>(null);
   const notify = useCallback((text: string, error = false) => {
@@ -206,9 +205,6 @@ export default function App() {
             /not found|unknown command|not registered/i.test(String(error))) {
           setDesktopNeedsRestart(true);
         }
-      }),
-      api.getRemoteAccess().then((value) => {
-        if (request === serviceStatusRequest.current) setRemoteStatus(value);
       }),
       api
         .getSystemServiceStatus()
@@ -696,6 +692,34 @@ export default function App() {
       setBusy(value => ({ ...value, settings: false }));
     }
   };
+  const applyBootStartup = (enabled: boolean, migrationConfirmed = false) => action("service", async () => {
+    const previousNetwork = enabled && platform === "mac" ? await api.tailscaleSetupStatus() : null;
+    if (previousNetwork && !migrationConfirmed) {
+      if (previousNetwork.tailscaleInstalled && previousNetwork.tailscaleIp && previousNetwork.tailscaleBeforeLogin !== true) {
+        setConfirmMacTailscaleBoot(true);
+        return;
+      }
+    }
+    let failed = false;
+    let failure: unknown;
+    let result: SystemServiceStatus | undefined;
+    try {
+      result = await api.installSystemService(enabled);
+      if (result) setServiceStatus(result);
+    } catch (error) { failed = true; failure = error; }
+    if (previousNetwork?.tailscaleIp) {
+      const currentNetwork = await api.tailscaleSetupStatus().catch(() => null);
+      migrateTailscaleSshHost(previousNetwork.tailscaleIp, currentNetwork?.tailscaleIp);
+    }
+    try {
+      const updated = await api.getSettings();
+      adoptSettings(updated, false, undefined, updated.runnerBeforeLogin);
+    } catch (error) { if (!failed) throw error; }
+    finally { await refreshServices(); }
+    if (failed) throw failure;
+    if (result?.warning) notify(result.warning, true);
+    else notify(enabled ? "Boot startup enabled." : "Boot startup disabled.");
+  });
   const profileForActive = profiles.find((p) => p.apiAlias === activeModel?.id);
   const context =
     declaredModelContext(activeModel?.contextSize) ??
@@ -1452,9 +1476,7 @@ export default function App() {
             <Connections
               library={library}
               settings={settings}
-              remoteStatus={remoteStatus}
               lanStatus={lanStatus}
-              hostname={snapshot?.system.hostname}
               serverAddresses={serverAddresses}
               serverUsername={serverUsername}
               preferredAddress={preferredAddress}
@@ -1462,11 +1484,9 @@ export default function App() {
               runnerRunning={running || transitioning}
               busySaving={!!busy.settings || !!busy.service || !!busy.runner || transitioning || !settingsReady}
               onError={text => notify(text, true)}
-              onSaveRemote={remoteAccess => saveConnections({ remoteAccess })}
               onSaveLocalPort={apiPort => saveConnections({ apiPort })}
               onSaveConnection={saveConnections}
               onCopy={(text) => void copy(text)}
-              onExportCa={() => void action("export-ca", async () => { await api.exportRemoteCa(); })}
               onOpenLibrary={() => navigate("library")}
             />
           )}
@@ -1532,40 +1552,7 @@ export default function App() {
                       checked={settings.runnerBeforeLogin}
                       disabled={!!bootStartupReason}
                       disabledReason={bootStartupReason}
-                      onChange={() => {
-                        const enabled = !settingsRef.current.runnerBeforeLogin;
-                        void action(
-                          "service",
-                          async () => {
-                            let failed = false;
-                            let failure: unknown;
-                            let result: SystemServiceStatus | undefined;
-                            try {
-                              result = await api.installSystemService(enabled);
-                              if (result) setServiceStatus(result);
-                            } catch (error) {
-                              failed = true;
-                              failure = error;
-                            }
-                            try {
-                              const updated = await api.getSettings();
-                              adoptSettings(
-                                updated,
-                                false,
-                                undefined,
-                                updated.runnerBeforeLogin,
-                              );
-                            } catch (error) {
-                              if (!failed) throw error;
-                            } finally {
-                              await refreshServices();
-                            }
-                            if (failed) throw failure;
-                            if (result?.warning) notify(result.warning, true);
-                            else notify(enabled ? "Boot startup enabled." : "Boot startup disabled.");
-                          },
-                        );
-                      }}
+                      onChange={() => void applyBootStartup(!settingsRef.current.runnerBeforeLogin)}
                     />
                   </Setting>
                   {settings.runnerBeforeLogin && (
@@ -1978,6 +1965,9 @@ export default function App() {
         <p>You can remove the sampler here. Power readings are estimates and depend on hardware support.</p>
         {powerError && <Notice tone="danger">{powerError}</Notice>}
       </Modal>}
+      {confirmMacTailscaleBoot && <TailscaleBeforeLoginDialog
+        onClose={() => setConfirmMacTailscaleBoot(false)}
+        onContinue={() => { setConfirmMacTailscaleBoot(false); void applyBootStartup(true, true); }}/>}
       {pendingNavigation && (
         <Modal
           title="Save your settings?"

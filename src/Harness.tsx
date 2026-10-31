@@ -183,6 +183,7 @@ export function Harness({
   const profile = usesExternal
     ? undefined
     : profiles.find((item) => item.apiAlias === session?.profileAlias);
+  const showStartProvider = !running && !!profile;
   const model = library.find((item) => item.path === profile?.modelPath);
   const context = usesExternal
     ? externalModel?.contextTokens || null
@@ -222,6 +223,9 @@ export function Harness({
   }, [native]);
   const refreshSession = useCallback(
     async (id: string, includeEstimates = true) => {
+      // A completion from another chat must not invalidate the request that
+      // is opening the currently selected conversation.
+      if (selectedRef.current !== id) return;
       const epoch = ++refreshEpoch.current;
       const values = await Promise.all([
         api.agentSession(id),
@@ -328,8 +332,9 @@ export function Harness({
       if (event.kind === "session_changed") {
         void refreshModels().catch(report);
         void refreshList().then((items) => {
-          if (event.sessionId === selectedRef.current && items?.some((item) => item.id === event.sessionId))
-            void refreshSession(event.sessionId, true).catch(report);
+          const id = event.sessionId || selectedRef.current;
+          if (id && id === selectedRef.current && items?.some((item) => item.id === id))
+            void refreshSession(id, true).catch(report);
         }).catch(report);
         return;
       }
@@ -824,10 +829,10 @@ export function Harness({
                               {estimate?.tools.length || ""}
                             </span>
                           </Button>
-                          {(!running || onChatRemotely) && (
+                          {(showStartProvider || onChatRemotely) && (
                             <div className="agent-composer-runner">
                             {onChatRemotely && <Button small icon="globe" onClick={onChatRemotely}>Chat remotely</Button>}
-                            {!running &&
+                            {showStartProvider &&
                               <RunnerControls
                                 runner={
                                   runner ||

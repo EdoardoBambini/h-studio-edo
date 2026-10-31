@@ -1,4 +1,4 @@
-//! A paired browser is another view of the signed-in desktop's agent.
+//! Paired browsers use the active desktop or before-login provider owner.
 //! This listener is deliberately independent of inference/LAN/public gateways.
 use crate::{
     agent::{self, AgentConfig, AgentManager, AgentSession},
@@ -33,7 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
-use tauri::{AppHandle, Emitter, State as TauriState};
+use tauri::{AppHandle, State as TauriState};
 use tokio::{
     sync::{oneshot, Mutex as AsyncMutex},
     task::JoinHandle,
@@ -69,7 +69,7 @@ pub struct Device {
     pub label: String,
     pub paired_at: String,
     pub last_seen_at: String,
-    #[serde(skip_serializing)]
+    #[serde(skip)]
     token_hash: String,
 }
 // Persist hashes separately: the public Device serialization never contains credentials.
@@ -400,7 +400,7 @@ struct Running {
     task: JoinHandle<()>,
     network_task: JoinHandle<()>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRemoteStatus {
     enabled: bool,
@@ -411,7 +411,7 @@ pub struct ChatRemoteStatus {
     error: Option<String>,
     devices: Vec<Device>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingLink {
     code: String,
@@ -438,6 +438,12 @@ impl ChatRemote {
         manager: Arc<AgentManager>,
         app: AppHandle,
     ) -> Result<Arc<Self>, String> {
+        Self::new_with_app(core, manager, Some(app))
+    }
+    pub(crate) fn new_headless(core: CoreState, manager: Arc<AgentManager>) -> Result<Arc<Self>, String> {
+        Self::new_with_app(core, manager, None)
+    }
+    fn new_with_app(core: CoreState, manager: Arc<AgentManager>, app: Option<AppHandle>) -> Result<Arc<Self>, String> {
         let (credentials, credential_error) = match Credentials::load(&core.data_dir) {
             Ok(credentials) => (credentials, None),
             Err(error) => (
@@ -459,11 +465,25 @@ impl ChatRemote {
             server_epoch: AtomicU64::new(0),
             core,
             manager,
-            app: Some(app),
+            app,
             network: Mutex::new(NetworkPolicy::default()),
             running: AsyncMutex::new(None),
             operation: AsyncMutex::new(()),
         }))
+    }
+    pub(crate) fn manager(&self) -> &Arc<AgentManager> { &self.manager }
+    pub(crate) async fn stop_local(&self) { self.shutdown().await; }
+    async fn forward<T: serde::de::DeserializeOwned>(&self, command: &str, params: Value) -> Option<Result<T, String>> {
+        if self.app.is_none() { return None; }
+        if let Some(result) = crate::service::forward(&self.core.data_dir, command, params).await {
+            self.manager.mark_service_owned();
+            return Some(result);
+        }
+        if self.manager.handoff_pending() { return Some(Err("Provider ownership is changing. Wait for setup to finish.".into())); }
+        if self.core.settings_snapshot().is_ok_and(|settings| settings.runner_before_login) {
+            return Some(Err("The provider service is unavailable. Start it or turn off startup before login in Settings.".into()));
+        }
+        None
     }
     pub async fn refresh_network(&self) -> Result<(), String> {
         let policy = tokio::task::spawn_blocking(NetworkPolicy::discover)
@@ -502,11 +522,25 @@ impl ChatRemote {
                 .clone(),
         })
     }
-    /// Called only by interactive GUI startup, never CoreState/service initialization.
+    /// The service owns chat before login; a connected GUI never opens a second listener.
     pub async fn reconcile(self: &Arc<Self>) -> Result<(), String> {
         let _operation = self.operation.lock().await;
-        let config = self.core.settings_snapshot()?.remote_chat;
+        let settings = self.core.settings_snapshot()?;
         let mut running = self.running.lock().await;
+        if self.app.is_some() && (self.manager.handoff_pending() || settings.runner_before_login || crate::service::daemon_available(&self.core.data_dir)) {
+            self.manager.mark_service_owned();
+            if running.is_some() {
+                self.server_epoch.fetch_add(1, Ordering::AcqRel);
+                stop_running(&mut running);
+                if let Ok(mut credentials) = self.credentials.lock() {
+                    credentials.pairing = None;
+                    credentials.tailscale_pairing = None;
+                }
+            }
+            return Ok(());
+        }
+        if self.app.is_some() { self.manager.refresh_after_service()?; }
+        let config = settings.remote_chat;
         if (config.enabled || config.tailscale_enabled)
             && running.as_ref().is_some_and(|r| {
                 r.port == config.port
@@ -528,6 +562,10 @@ impl ChatRemote {
         }
         if let Some(error) = &self.credential_error {
             return Err(error.clone());
+        }
+        // Reload paired devices saved while a before-login owner was active.
+        if self.app.is_some() {
+            *self.credentials.lock().map_err(|_| "Paired devices unavailable")? = Credentials::load(&self.core.data_dir)?;
         }
         let result = self
             .start(config.port, config.enabled, config.tailscale_enabled)
@@ -631,12 +669,10 @@ impl ChatRemote {
             credentials.tailscale_pairing = None;
         }
     }
-    async fn enable(self: &Arc<Self>, enabled: bool) -> Result<ChatRemoteStatus, String> {
+    pub(crate) async fn enable(self: &Arc<Self>, enabled: bool) -> Result<ChatRemoteStatus, String> {
         let _save = self.core.gui_save_gate.lock().await;
-        let mut next =
-            match crate::service::forward::<Value>(&self.core.data_dir, "get_settings", json!({}))
-                .await
-            {
+        let existing = if self.app.is_some() { crate::service::forward::<Value>(&self.core.data_dir, "get_settings", json!({})).await } else { None };
+        let mut next = match existing {
                 Some(result) => crate::service::settings_for_write(result?)?,
                 None => self.core.settings_snapshot()?,
             };
@@ -667,13 +703,8 @@ impl ChatRemote {
         self.status().await
     }
     async fn persist(&self, next: settings::Settings) -> Result<(), String> {
-        let saved = if let Some(result) = crate::service::forward::<settings::Settings>(
-            &self.core.data_dir,
-            "save_settings",
-            json!({"settings":next}),
-        )
-        .await
-        {
+        let forwarded = if self.app.is_some() { crate::service::forward::<settings::Settings>(&self.core.data_dir, "save_settings", json!({"settings":next})).await } else { None };
+        let saved = if let Some(result) = forwarded {
             result?
         } else {
             let core = self.core.clone();
@@ -688,7 +719,7 @@ impl ChatRemote {
     async fn pairing(&self) -> Result<PairingLink, String> {
         self.pairing_for(false).await
     }
-    async fn pairing_for(&self, remote: bool) -> Result<PairingLink, String> {
+    pub(crate) async fn pairing_for(&self, remote: bool) -> Result<PairingLink, String> {
         let status = self.status().await?;
         if !status.running {
             return Err("Enable remote chat before pairing a device".into());
@@ -700,10 +731,12 @@ impl ChatRemote {
             if !status.tailscale_enabled {
                 return Err("Enable Tailscale chat first".into());
             }
-            let (_, state, ip, _, _) = crate::connection_setup::tailscale_status().await;
-            if state != "Running" {
-                return Err("Connect Tailscale first".into());
-            }
+            self.refresh_network().await?;
+            let ip = self.network.lock().map_err(|_| "Chat network unavailable")?.addresses.iter()
+                .map(|(ip, _)| ip.to_string()).find(|ip| crate::connection_setup::is_tail_ip(ip));
+            // The service account may not own the interactive Tailscale CLI
+            // session. The OS tunnel interface is the authority for reachability.
+            if ip.is_none() { return Err("Connect this computer to Tailscale first".into()); }
             Some(format!(
                 "http://{}:{}/chat/",
                 ip.ok_or("No Tailscale address available")?,
@@ -749,7 +782,7 @@ impl ChatRemote {
             expires_at: (chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339(),
         })
     }
-    fn revoke(&self, id: &str) -> Result<(), String> {
+    pub(crate) fn revoke(&self, id: &str) -> Result<(), String> {
         let mut credentials = self
             .credentials
             .lock()
@@ -772,7 +805,7 @@ fn stop_running(running: &mut Option<Running>) {
         running.network_task.abort();
     }
 }
-fn assets_root(resources: &Path) -> Result<PathBuf, String> {
+pub(crate) fn assets_root(resources: &Path) -> Result<PathBuf, String> {
     let bundled = resources.join("chat");
     if bundled.join("index.html").is_file() {
         return Ok(bundled);
@@ -790,6 +823,7 @@ fn assets_root(resources: &Path) -> Result<PathBuf, String> {
 pub async fn chat_remote_status(
     remote: TauriState<'_, Arc<ChatRemote>>,
 ) -> Result<ChatRemoteStatus, String> {
+    if let Some(result) = remote.forward("chat_remote_status", json!({})).await { return result; }
     remote.status().await
 }
 #[tauri::command]
@@ -797,6 +831,7 @@ pub async fn set_chat_remote_enabled(
     remote: TauriState<'_, Arc<ChatRemote>>,
     enabled: bool,
 ) -> Result<ChatRemoteStatus, String> {
+    if let Some(result) = remote.forward("set_chat_remote_enabled", json!({"enabled":enabled})).await { return result; }
     remote.inner().enable(enabled).await
 }
 #[tauri::command]
@@ -804,6 +839,7 @@ pub async fn chat_remote_pairing(
     remote: TauriState<'_, Arc<ChatRemote>>,
     transport: Option<String>,
 ) -> Result<PairingLink, String> {
+    if let Some(result) = remote.forward("chat_remote_pairing", json!({"transport":transport})).await { return result; }
     remote
         .pairing_for(transport.as_deref() == Some("tailscale"))
         .await
@@ -813,6 +849,7 @@ pub async fn chat_remote_revoke(
     remote: TauriState<'_, Arc<ChatRemote>>,
     device_id: String,
 ) -> Result<ChatRemoteStatus, String> {
+    if let Some(result) = remote.forward("chat_remote_revoke", json!({"deviceId":device_id})).await { return result; }
     remote.revoke(&device_id)?;
     remote.status().await
 }
@@ -1066,9 +1103,8 @@ async fn bootstrap(
     settings.remote_access = settings::RemoteAccessSettings::default();
     settings.lan_access = settings::LanAccessSettings::default();
     settings.boot_desktop_startup = None;
-    let mut snapshot: Value = if let Some(result) =
-        crate::service::forward(&core.data_dir, "get_snapshot", json!({})).await
-    {
+    let forwarded = if server.controller.app.is_some() { crate::service::forward(&core.data_dir, "get_snapshot", json!({})).await } else { None };
+    let mut snapshot: Value = if let Some(result) = forwarded {
         result?
     } else {
         core.snapshot().await?
@@ -1113,52 +1149,59 @@ async fn rpc(
     if !args.is_object() {
         return Err("Expected command arguments".to_string().into());
     }
-    let changed_id = args["id"].as_str().unwrap_or_default().to_owned();
     let value = dispatch(&server.controller, &command, args).await?;
-    if [
-        "agent_create",
-        "agent_configure",
-        "agent_rename",
-        "agent_delete",
-    ]
-    .contains(&command.as_str())
-    {
-        if let Some(app) = &server.controller.app {
-            let id = value["id"].as_str().unwrap_or(&changed_id);
-            let _ = app.emit(
-                "agent-event",
-                agent::AgentEvent {
-                    session_id: id.into(),
-                    run_id: String::new(),
-                    kind: "session_changed".into(),
-                    text: Some(
-                        if command == "agent_delete" {
-                            "deleted"
-                        } else {
-                            "updated"
-                        }
-                        .into(),
-                    ),
-                    approval: None,
-                },
-            );
-        }
-    }
     Ok(Json(value))
 }
+
 /// Explicit chat-only surface. Never dispatch arbitrary Tauri commands.
 async fn dispatch(owner: &Arc<ChatRemote>, command: &str, args: Value) -> Result<Value, String> {
+    dispatch_command(owner, command, args, false).await
+}
+pub(crate) async fn dispatch_control(owner: &Arc<ChatRemote>, command: &str, args: Value) -> Result<Value, String> {
+    match command {
+        "agent_command" => {
+            let method: String = field(&args, "command")?;
+            let params = args.get("args").cloned().ok_or("Missing agent arguments")?;
+            dispatch_command(owner, &method, params, true).await
+        }
+        "agent_events" => json_value(agent::events_since(args["after"].as_u64().unwrap_or(0))),
+        "chat_remote_status" => json_value(owner.status().await?),
+        "set_chat_remote_enabled" => json_value(owner.enable(field(&args, "enabled")?).await?),
+        "chat_remote_pairing" => json_value(owner.pairing_for(args["transport"].as_str() == Some("tailscale")).await?),
+        "chat_remote_revoke" => { owner.revoke(&field::<String>(&args, "deviceId")?)?; json_value(owner.status().await?) },
+        _ => Err("This operation is unavailable in the provider service".into()),
+    }
+}
+async fn dispatch_command(owner: &Arc<ChatRemote>, command: &str, args: Value, desktop: bool) -> Result<Value, String> {
+    // Remote and service commands can outlive their HTTP/IPC request while a
+    // blocking file write or metadata fetch completes. Drain them before exit
+    // or desktop/service ownership changes, just like native GUI commands.
+    let _operation = owner.manager.begin_local_operation()?;
+    let changed_id = args["id"].as_str().unwrap_or_default().to_owned();
+    let value = dispatch_inner(owner, command, args, desktop).await?;
+    if ["agent_create", "agent_configure", "agent_rename", "agent_delete", "agent_save_external_model", "agent_delete_external_model"].contains(&command) {
+        let id = value["id"].as_str().unwrap_or(&changed_id);
+        agent::session_changed(owner.app.as_ref(), id, command == "agent_delete");
+    }
+    Ok(value)
+}
+async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, desktop: bool) -> Result<Value, String> {
     let manager = owner.manager.clone();
     match command {
         "agent_draft" => json_value(AgentSession::draft()),
-        "agent_sessions" => blocking(move || json_value(manager.list()?)).await,
+        "agent_sessions" => blocking(move || json_value(manager.list_summaries()?)).await,
+        "agent_sessions_page" if desktop => {
+            let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+            blocking(move || json_value(manager.list_summaries_page(offset)?)).await
+        }
+        "agent_session_ids" if desktop => blocking(move || json_value(manager.list_ids()?)).await,
         "agent_session" => {
             let id = field::<String>(&args, "id")?;
             blocking(move || json_value(manager.get(&id)?)).await
         }
         "agent_create" => {
             let project = field::<String>(&args, "projectDirectory")?;
-            if !project.is_empty() {
+            if !desktop && !project.is_empty() {
                 return Err("Projects can only be added or changed in the desktop app".into());
             }
             let alias = field(&args, "profileAlias")?;
@@ -1173,13 +1216,13 @@ async fn dispatch(owner: &Arc<ChatRemote>, command: &str, args: Value) -> Result
             let external = optional(&args, "externalModelId")?;
             blocking(move || {
                 let current = manager.get(&id)?;
-                if project
+                if !desktop && project
                     .as_ref()
                     .is_some_and(|path| *path != current.project_directory)
                 {
                     return Err("Projects can only be added or changed in the desktop app".into());
                 }
-                json_value(manager.configure_selection(&id, alias, config, None, external)?)
+                json_value(manager.configure_selection(&id, alias, config, if desktop { project } else { None }, external)?)
             })
             .await
         }
@@ -1244,7 +1287,7 @@ async fn dispatch(owner: &Arc<ChatRemote>, command: &str, args: Value) -> Result
         }
         "agent_send" => json_value(
             agent_commands::send_from_client(
-                owner.app.clone().ok_or("The host desktop is unavailable")?,
+                owner.app.clone(),
                 &owner.core,
                 &manager,
                 field(&args, "id")?,
@@ -1638,6 +1681,88 @@ mod tests {
             .await
             .is_err());
         drop(owner);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[tokio::test]
+    async fn before_login_owner_restores_paired_devices_and_runs_chat_without_desktop() {
+        let directory = temporary();
+        let resources = directory.join("resources");
+        std::fs::create_dir_all(resources.join("chat/assets")).unwrap();
+        std::fs::write(resources.join("chat/index.html"), "<!doctype html><title>Boot chat</title>").unwrap();
+        let data = directory.join("data");
+        let core = CoreState::new(data.clone(), resources.clone()).unwrap();
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let mut settings = core.settings_snapshot().unwrap();
+        settings.runner_before_login = true;
+        settings.remote_chat.enabled = true;
+        settings.remote_chat.tailscale_enabled = true;
+        settings.remote_chat.port = port;
+        core.persist_settings(settings).unwrap();
+        let manager = Arc::new(AgentManager::new(&data).unwrap());
+        let first = ChatRemote::new_headless(core, manager).unwrap();
+        let (cookie, tail_token) = {
+            let mut credentials = first.credentials.lock().unwrap();
+            let code = pairing_code().unwrap();
+            credentials.pairing = Some(Pairing {hash: hash(&code), expires: Instant::now() + PAIR_LIFETIME, failed: 0});
+            let token = credentials.pair(&code, "Existing phone", ChatTransport::Lan).unwrap();
+            let tail_code = pairing_code().unwrap();
+            credentials.tailscale_pairing = Some(Pairing {hash: hash(&tail_code), expires: Instant::now() + PAIR_LIFETIME, failed: 0});
+            let tail_token = credentials.pair(&tail_code, "Existing Tailscale phone", ChatTransport::Tailscale).unwrap();
+            (format!("{COOKIE}={token}"), tail_token)
+        };
+        first.reconcile().await.unwrap();
+        first.shutdown().await;
+        drop(first);
+        let core = CoreState::new(data.clone(), resources).unwrap();
+        let manager = Arc::new(AgentManager::new(&data).unwrap());
+        let owner = ChatRemote::new_headless(core, manager.clone()).unwrap();
+        assert!(owner.app.is_none());
+        assert!(owner.credentials.lock().unwrap().authenticate(&tail_token, ChatTransport::Tailscale).is_some());
+        owner.reconcile().await.unwrap();
+        assert_eq!(owner.status().await.unwrap().devices.len(), 2);
+        // IPC status must round-trip public device fields without requiring
+        // the private credential hash omitted from its serialization.
+        let public_status = serde_json::to_value(owner.status().await.unwrap()).unwrap();
+        let decoded: ChatRemoteStatus = serde_json::from_value(public_status).unwrap();
+        assert_eq!(decoded.devices.len(), 2);
+        assert!(decoded.devices.iter().all(|device| device.token_hash.is_empty()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mock = Router::new().route("/v1/chat/completions", post(|| async {
+            ([(header::CONTENT_TYPE, "text/event-stream")], concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from boot\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":4}}\n\n",
+                "data: [DONE]\n\n"
+            ))
+        }));
+        let mock_task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap(); });
+        let external = manager.providers.save(serde_json::from_value(json!({
+            "providerId":"boot-fixture", "providerName":"Boot fixture", "baseUrl":endpoint,
+            "modelId":"fixture", "displayName":"Fixture", "contextTokens":4096
+        })).unwrap()).unwrap();
+        let session = manager.create_selection(String::new(), String::new(), Some(external.id)).unwrap();
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(8)).build().unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+        let bootstrap = client.get(format!("{origin}/chat/api/bootstrap")).header(header::COOKIE, &cookie).send().await.unwrap();
+        assert_eq!(bootstrap.status(), 200);
+        let cursor = agent::event_sequence();
+        let sent = client.post(format!("{origin}/chat/api/agent_send")).header(header::COOKIE, &cookie)
+            .header(header::ORIGIN, &origin).json(&json!({"id":session.id,"text":"Say hello"})).send().await.unwrap();
+        assert_eq!(sent.status(), 200, "{}", sent.text().await.unwrap());
+        tokio::time::timeout(Duration::from_secs(6), async {
+            while manager.get(&session.id).unwrap().status == "running" { tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.unwrap();
+        let completed = manager.get(&session.id).unwrap();
+        assert_eq!(completed.status, "idle", "{:?}", completed.last_error);
+        assert!(completed.messages.iter().any(|message| message.content == "Hello from boot"));
+        let batch = dispatch_control(&owner, "agent_events", json!({"after":cursor})).await.unwrap();
+        assert!(batch["events"].as_array().unwrap().iter().any(|event| event["event"]["sessionId"] == session.id && event["event"]["kind"] == "delta"));
+        owner.shutdown().await;
+        mock_task.abort();
+        drop(owner);
+        drop(manager);
         std::fs::remove_dir_all(directory).unwrap();
     }
     #[tokio::test]

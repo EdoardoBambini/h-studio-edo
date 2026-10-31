@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chatResponse, copyText, remoteChatCall } from "./remoteChatTransport";
+import { advanceRemoteChatSession, chatResponse, copyText, remoteChatCall } from "./remoteChatTransport";
 
 afterEach(() => vi.unstubAllGlobals());
 describe("remote chat transport", () => {
@@ -21,6 +21,18 @@ describe("remote chat transport", () => {
     const dispatchEvent = vi.fn(); vi.stubGlobal("window", {dispatchEvent});
     await expect(chatResponse(new Response('{"error":"Unauthorized"}', {status: 401}))).rejects.toThrow("Pair this device again");
     expect(dispatchEvent.mock.calls[0][0].type).toBe("llama-deck-chat-auth-required");
+  });
+  it("does not revoke a newly paired session when an older request returns unauthorized", async () => {
+    const dispatchEvent = vi.fn(); vi.stubGlobal("window", {dispatchEvent});
+    let release!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => { release = resolve; })));
+    const pending = remoteChatCall("agent_session", {id: "chat-1"});
+    advanceRemoteChatSession();
+    release(new Response(null, {status: 401}));
+    await expect(pending).rejects.toThrow("Pair this device again");
+    expect(dispatchEvent).not.toHaveBeenCalled();
+    await expect(chatResponse(new Response(null, {status: 401}))).rejects.toThrow("Pair this device again");
+    expect(dispatchEvent).toHaveBeenCalledOnce();
   });
   it("preserves a host tool or validation error, and handles successful void commands", async () => {
     await expect(chatResponse(new Response('{"error":"Project folder does not exist"}', {status: 400}))).rejects.toThrow("Project folder does not exist");

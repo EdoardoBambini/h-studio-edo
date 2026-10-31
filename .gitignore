@@ -4,6 +4,8 @@ dist-chat/
 src-tauri/target/
 src-tauri/resources/runtimes/*
 !src-tauri/resources/runtimes/.gitkeep
+src-tauri/resources/tailscale/*
+!src-tauri/resources/tailscale/.gitkeep
 .runtime-build/
 artifacts/
 playwright-report/

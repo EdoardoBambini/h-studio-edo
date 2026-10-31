@@ -755,6 +755,17 @@
   flex-shrink: 0;
   color: #8e8e8e;
 }
+
+.chat-model-trigger > svg[data-icon="chevronDown"],
+.agent-permission-select .chat-permission-trigger > svg[data-icon="chevronDown"] {
+  transform: rotate(0deg);
+  transition: transform 180ms var(--ease-out);
+}
+.chat-model-trigger[aria-expanded="true"] > svg[data-icon="chevronDown"],
+.agent-permission-select .chat-permission-trigger[aria-expanded="true"] > svg[data-icon="chevronDown"] {
+  transform: rotate(180deg);
+}
+
 .chat-model-trigger:hover:not(:disabled),
 .agent-permission-select .chat-permission-trigger:hover:not(:disabled),
 .chat-model-trigger[aria-expanded="true"],
@@ -895,6 +906,8 @@
   .agent-session-item,
   .chat-model-trigger,
   .agent-permission-select .chat-permission-trigger,
+  .chat-model-trigger > svg[data-icon="chevronDown"],
+  .agent-permission-select .chat-permission-trigger > svg[data-icon="chevronDown"],
   .chat-model-menu button,
   .context-usage-fill {
     transition: none;
@@ -1022,7 +1035,6 @@
 }
 .agent-work-detail.is-error > .disclosure-trigger { color: #c48e8e; }
 .agent-commentary.agent-message { padding: 9px 0; }
-.agent-commentary .chat-markdown { font-size: 13px; line-height: 1.75; }
 .agent-turn-final.has-work { padding-top: 18px; border-top: 1px solid var(--line); }
 .agent-turn-work { margin-bottom: 8px; }
 .agent-work-flow > .agent-approval { margin: 5px 0; }
@@ -1030,10 +1042,14 @@
 .agent-turn-work[data-expanded="true"] > .disclosure-trigger { border-bottom: 1px solid var(--line); }
 .agent-work-detail > .disclosure-trigger > .disclosure-label { flex: 0 1 auto; }
 
-.agent-reasoning-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-reasoning-title { display: none; }
+.agent-reasoning-summary { display: flex; min-width: 0; overflow: hidden; white-space: nowrap; }
+.agent-reasoning-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.agent-work-group-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-work-group-items { display: flex; flex-direction: column; gap: 0; }
+.agent-work-group-items > .agent-work-detail > .disclosure-trigger { min-height: 24px; padding: 2px 0; }
+.agent-reasoning-title { flex-shrink: 0; }
 .agent-reasoning[data-expanded="true"] > .disclosure-trigger .agent-reasoning-preview { display: none; }
-.agent-reasoning[data-expanded="true"] > .disclosure-trigger .agent-reasoning-title { display: inline; }
+
 .agent-turn .agent-reasoning > .disclosure-trigger > .disclosure-label { flex: 0 1 auto; min-width: 0; }
 /* The same divider anchors the work log and final answer in both states. */
 .agent-turn-work > .disclosure-trigger { border-bottom: 1px solid var(--line); border-radius: 0; }

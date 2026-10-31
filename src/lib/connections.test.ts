@@ -1,5 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
+  CONNECTION_PREFERENCES_KEY,
+  CONNECTION_PREFERENCES_CHANGED,
+  clearMigratedSshHost,
+  migrateTailscaleSshHost,
   connectionConfig,
   lanEndpoint,
   connectionHealthPassed,
@@ -488,5 +492,45 @@ describe("prepared client CA bundle", () => {
     expect(config.curlFor("model","posix","configured")).toContain('--cacert "$NODE_EXTRA_CA_CERTS"');
     expect(config.curlFor("model","powershell","configured")).toContain('--cacert "$env:NODE_EXTRA_CA_CERTS"');
     expect(config.curlFor("model","posix","configured")).not.toContain("llama-deck-ca.crt");
+  });
+});
+
+
+describe("Tailscale SSH address migration", () => {
+  const preferences = {sshHost: "100.80.0.17", sshUser: "alice", sshPort: "2222", localPort: "18090", identityFile: "~/keys/private", otherPreference: "retained"};
+  it("releases only the old node IP override while retaining other connection preferences", () => {
+    expect(clearMigratedSshHost(preferences, "100.80.0.17", "100.90.0.23"))
+      .toEqual({...preferences, sshHost: ""});
+    expect(preferences.sshHost).toBe("100.80.0.17");
+  });
+  it.each(["host.example.net", "desktop.tailnet.ts.net", "192.168.1.42", "100.80.0.99", ""])("preserves a custom or automatic SSH target: %s", sshHost => {
+    const custom = {...preferences, sshHost};
+    expect(clearMigratedSshHost(custom, "100.80.0.17", "100.90.0.23")).toBe(custom);
+  });
+  it.each([
+    ["100.80.0.17", "100.80.0.17"],
+    ["192.168.1.42", "100.90.0.23"],
+    ["100.80.0.17", "192.168.1.42"],
+    ["100.80.0.17", "100.128.0.1"],
+    ["100.80.0.17", "100.90..23"],
+    ["100.80.0.17", "100.090.0.23"],
+    [null, "100.90.0.23"],
+    ["100.80.0.17", null],
+  ])("keeps preferences for an unchanged or invalid migration (%s → %s)", (previous, next) => {
+    expect(clearMigratedSshHost(preferences, previous, next)).toBe(preferences);
+  });
+  it("persists the narrow migration and notifies an already mounted Connect page", () => {
+    let stored = JSON.stringify(preferences);
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal("window", {dispatchEvent});
+    vi.stubGlobal("localStorage", {getItem: vi.fn(() => stored), setItem: vi.fn((_key, value) => { stored = value; })});
+    try {
+      expect(migrateTailscaleSshHost("100.80.0.17", "100.90.0.23")).toBe(true);
+      expect(JSON.parse(stored)).toEqual({...preferences, sshHost: ""});
+      expect(localStorage.setItem).toHaveBeenCalledWith(CONNECTION_PREFERENCES_KEY, stored);
+      expect(dispatchEvent.mock.calls[0][0].type).toBe(CONNECTION_PREFERENCES_CHANGED);
+      expect(migrateTailscaleSshHost("100.80.0.17", "100.90.0.23")).toBe(false);
+      expect(dispatchEvent).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
   });
 });

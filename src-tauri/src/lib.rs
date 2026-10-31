@@ -1233,9 +1233,18 @@ async fn tailscale_setup_status(
 #[tauri::command]
 async fn setup_tailscale(
     remote: State<'_, Arc<chat_remote::ChatRemote>>,
+    state: State<'_, CoreState>,
 ) -> Result<connection_setup::SetupStatus, String> {
-    let status = connection_setup::setup_tailscale().await?;
+    let before_login = state.settings_snapshot()?.runner_before_login;
+    let mut status = if before_login {
+        connection_setup::setup_tailscale_before_login(&state.resources).await?
+    } else { connection_setup::setup_tailscale().await? };
     if status.tailscale_state == "Running" && status.tailscale_ip.is_some() {
+        let settings = state.settings_snapshot()?;
+        if settings.runner_before_login {
+            connection_setup::prepare_before_login_network(&settings, &state.resources).await?;
+            status = connection_setup::tailscale_setup_status().await?;
+        }
         remote.refresh_network().await?;
     }
     Ok(status)
@@ -1297,12 +1306,15 @@ async fn remove_boot_service(
             None => warning,
         });
     }
-    if let Err(error) = set_login_startup(app, state.settings_snapshot()?.app_autostart).await {
+    if let Err(error) = set_login_startup(app.clone(), state.settings_snapshot()?.app_autostart).await {
         let warning = format!("The system service was removed, but the app's login entry could not be reconciled: {error}");
         status.warning = Some(match status.warning {
             Some(prior) => format!("{prior}. {warning}"),
             None => warning,
         });
+    }
+    if let Some(remote) = app.try_state::<Arc<chat_remote::ChatRemote>>() {
+        if let Err(error) = remote.reconcile().await { state.log("error", error); }
     }
     Ok(status)
 }
@@ -1352,8 +1364,20 @@ async fn install_system_service(
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
+    let local_agent = app.state::<Arc<agent::AgentManager>>().inner().clone();
+    local_agent.prepare_service_handoff()?;
+    if let Err(error) = connection_setup::prepare_before_login_network(&previous, &state.resources).await {
+        let _ = local_agent.cancel_service_handoff();
+        return Err(error);
+    }
     if let Some(enable) = startup_change {
-        set_login_startup(app.clone(), enable).await?;
+        if let Err(error) = set_login_startup(app.clone(), enable).await {
+            let _ = local_agent.cancel_service_handoff();
+            return Err(error);
+        }
+    }
+    if let Some(remote) = app.try_state::<Arc<chat_remote::ChatRemote>>() {
+        remote.stop_local().await;
     }
 
     // Save the user's ordinary startup choices before native setup reconciles
@@ -1369,7 +1393,7 @@ async fn install_system_service(
         Ok(_) => service::install(state.clone(), true).await,
         Err(error) => Err(error),
     };
-    if let Err(failure) = result {
+    if let Err(mut failure) = result {
         let uncertain = state
             .gui_service_uncertain
             .load(std::sync::atomic::Ordering::Acquire);
@@ -1382,9 +1406,15 @@ async fn install_system_service(
                     .map_err(|error| error.to_string())
                     .and_then(|result| result)
             {
-                return Err(format!(
+                failure = format!(
                     "{failure}. Could not restore desktop preferences: {error}"
-                ));
+                );
+            }
+        }
+        if !uncertain && !native.enabled {
+            let _ = local_agent.cancel_service_handoff();
+            if let Some(remote) = app.try_state::<Arc<chat_remote::ChatRemote>>() {
+                if let Err(error) = remote.reconcile().await { state.log("error", error); }
             }
         }
         let restore_login = if uncertain || native.enabled {
@@ -1392,12 +1422,16 @@ async fn install_system_service(
         } else {
             login_was_enabled
         };
-        if let Err(error) = set_login_startup(app, restore_login).await {
+        if let Err(error) = set_login_startup(app.clone(), restore_login).await {
             return Err(format!(
                 "{failure}. Could not restore app login startup: {error}"
             ));
         }
         return Err(failure);
+    }
+    local_agent.finish_service_handoff();
+    if let Some(remote) = app.try_state::<Arc<chat_remote::ChatRemote>>() {
+        if let Err(error) = remote.reconcile().await { state.log("error", error); }
     }
     result
 }
@@ -1542,10 +1576,27 @@ pub fn run() {
                 chat_remote::ChatRemote::new(state.clone(), agent_manager, app.handle().clone())
                     .map_err(std::io::Error::other)?;
             app.manage(chat_remote.clone());
+            agent_commands::relay_service_events(app.handle().clone(), state.clone());
             let chat_state = state.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = chat_remote.reconcile().await {
-                    chat_state.log("error", error);
+                let mut last_error = None;
+                loop {
+                    let Ok(_settings) = chat_state.gui_save_gate.try_lock() else {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        continue;
+                    };
+                    let boot = chat_state.settings_snapshot().is_ok_and(|settings| settings.runner_before_login);
+                    let service_owned = boot || service::daemon_available(&chat_state.data_dir);
+                    if !service_owned {
+                        if let Err(error) = remote::sync(&chat_state).await { chat_state.log("error", error); }
+                    }
+                    let error = chat_remote.reconcile().await.err();
+                    if error != last_error {
+                        if let Some(error) = &error { chat_state.log("error", error.clone()); }
+                        last_error = error;
+                    }
+                    drop(_settings);
+                    tokio::time::sleep(Duration::from_secs(3)).await;
                 }
             });
             app.manage(state.clone());
@@ -1798,6 +1849,7 @@ mod core_tests {
         settings::save(&root.join("settings.json"), &daemon_saved).unwrap();
         state.complete_service_removal().unwrap();
         let mut expected = daemon_saved;
+        expected.remote_access.enabled = false;
         expected.runner_before_login = false;
         expected.app_autostart = false;
         expected.runner_autostart = false;

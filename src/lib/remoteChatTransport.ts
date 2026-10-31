@@ -1,5 +1,7 @@
 // The web entry opts into a small chat API. The desktop preview never invokes it.
 let remote = false;
+let sessionEpoch = 0;
+export const advanceRemoteChatSession = () => { sessionEpoch++; };
 export const enableRemoteChatTransport = () => { remote = true; };
 export const isRemoteChat = () => remote;
 
@@ -11,9 +13,9 @@ export const CHAT_COMMANDS = new Set([
   "agent_cancel", "agent_approve", "start_runner",
 ]);
 
-export async function chatResponse<T>(response: Response): Promise<T> {
+export async function chatResponse<T>(response: Response, requestEpoch = sessionEpoch): Promise<T> {
   if (response.status === 401) {
-    window.dispatchEvent(new Event("llama-deck-chat-auth-required"));
+    if (requestEpoch === sessionEpoch) window.dispatchEvent(new Event("llama-deck-chat-auth-required"));
     throw new Error("Pair this device again to continue.");
   }
   if (!response.ok) {
@@ -29,9 +31,10 @@ export async function chatResponse<T>(response: Response): Promise<T> {
 
 export async function remoteChatCall<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   if (!CHAT_COMMANDS.has(command)) throw new Error("This control is only available in the desktop app.");
+  const requestEpoch = sessionEpoch;
   return chatResponse<T>(await fetch(`/chat/api/${command}`, {
     method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: JSON.stringify(args),
-  }));
+  }), requestEpoch);
 }
 
 export async function copyText(value: string) {

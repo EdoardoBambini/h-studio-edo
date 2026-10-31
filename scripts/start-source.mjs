@@ -75,6 +75,14 @@ try {
     await requireSuccess([path.join(root, 'scripts', 'prepare-runtime.mjs'), '--force']);
     await requireSuccess([verify]);
   }
+  if (process.platform === 'darwin') {
+    const verifyNetwork = path.join(root, 'scripts', 'verify-tailscale-runtime.mjs');
+    if (await run([verifyNetwork], true) !== 0) {
+      console.log('Preparing the bundled macOS networking service…');
+      await requireSuccess([path.join(root, 'scripts', 'prepare-tailscale-runtime.mjs')]);
+      await requireSuccess([verifyNetwork]);
+    }
+  }
   console.log('Starting Llama Deck from source…');
   process.exitCode = await run([cli, 'dev', '--no-watch', ...process.argv.slice(2)]);
 } catch (error) {

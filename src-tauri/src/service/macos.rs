@@ -319,7 +319,31 @@ fn persistent_paths(state: &CoreState) -> Result<(PathBuf, PathBuf), String> {
     let mut bundled = state.settings_snapshot()?;
     bundled.runner_path.clear();
     let runtime = crate::runner::resolve_binary(&bundled, &resources)?;
-    stage_runtime(&state.data_dir, &executable, &runtime)
+    let chat = crate::chat_remote::assets_root(&resources)?;
+    stage_runtime(&state.data_dir, &executable, &runtime, &chat)
+}
+
+fn runtime_file_hash(path: &Path, limit: u64) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > limit {
+        return Err("Invalid managed service file".into());
+    }
+    let mut input = fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 1024 * 1024];
+    let mut total = 0u64;
+    loop {
+        let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
+        if count == 0 { break; }
+        total = total.checked_add(count as u64).ok_or("Managed service file is too large")?;
+        if total > limit { return Err("Managed service file is too large".into()); }
+        hash.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+fn verified_staged_file(path: &Path, expected: &str, limit: u64) -> bool {
+    runtime_file_hash(path, limit).is_ok_and(|hash| hash == expected)
 }
 
 fn source_stamp(executable: &Path, manifest: &[u8]) -> Result<Value, String> {
@@ -336,6 +360,7 @@ fn source_stamp(executable: &Path, manifest: &[u8]) -> Result<Value, String> {
         "executable": executable,
         "length": metadata.len(),
         "modified": modified,
+        "executableSha256": runtime_file_hash(executable, 4 * 1024 * 1024 * 1024)?,
         "manifestSha256": format!("{:x}", Sha256::digest(manifest)),
     }))
 }
@@ -384,15 +409,44 @@ fn copy_runtime_file(
     Ok(())
 }
 
+fn chat_asset_manifest(root: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    use sha2::{Digest, Sha256};
+    if fs::symlink_metadata(root).map_err(|error| error.to_string())?.file_type().is_symlink() {
+        return Err("The remote chat bundle must be a regular directory".into());
+    }
+    let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let mut files = std::collections::BTreeMap::new();
+    let mut total = 0u64;
+    for entry in walkdir::WalkDir::new(&root).follow_links(false).max_depth(8) {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.file_type().is_dir() { continue; }
+        let path = entry.path();
+        if !entry.file_type().is_file() || files.len() >= 2048 || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) {
+            return Err("The remote chat bundle contains an unsupported file".into());
+        }
+        let metadata = entry.metadata().map_err(|error| error.to_string())?;
+        total = total.checked_add(metadata.len()).ok_or("The remote chat bundle is too large")?;
+        if metadata.len() > 16 * 1024 * 1024 || total > 64 * 1024 * 1024 {
+            return Err("The remote chat bundle is too large".into());
+        }
+        let relative = path.strip_prefix(&root).map_err(|error| error.to_string())?;
+        let name = relative.to_str().ok_or("Invalid remote chat asset name")?.to_owned();
+        files.insert(name, format!("{:x}", Sha256::digest(fs::read(path).map_err(|error| error.to_string())?)));
+    }
+    if !files.contains_key("index.html") { return Err("The remote chat bundle is missing its index".into()); }
+    Ok(files)
+}
+
 /// launchd jobs cannot inherit the GUI's Desktop/Documents privacy grant.
 /// A private, versioned copy keeps both source builds and packaged apps usable
 /// without granting a background process access to those personal folders.
-/// Only files declared by the bundled runtime manifest are copied; models and
-/// arbitrary source/resource trees are never traversed.
+/// Only declared runtime files and the bounded chat frontend bundle are copied;
+/// models and arbitrary source/resource trees are never traversed.
 fn stage_runtime(
     data_dir: &Path,
     executable: &Path,
     runtime: &Path,
+    chat: &Path,
 ) -> Result<(PathBuf, PathBuf), String> {
     let service = private_directory(data_dir)?;
     let runtime_root = fs::canonicalize(
@@ -420,7 +474,9 @@ fn stage_runtime(
     {
         return Err("The bundled service runtime must be a verified macOS llama.cpp build".into());
     }
-    let stamp = source_stamp(executable, &bytes)?;
+    let chat_files = chat_asset_manifest(chat)?;
+    let mut stamp = source_stamp(executable, &bytes)?;
+    stamp["chatFiles"] = serde_json::to_value(&chat_files).map_err(|error| error.to_string())?;
     let current = service.join("managed-runtime");
     let generations = service.join("runtime-generations");
     fs::create_dir_all(&generations).map_err(|error| error.to_string())?;
@@ -448,14 +504,10 @@ fn stage_runtime(
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
             if valid_generation
                 && existing_stamp.as_ref() == Some(&stamp)
-                && target.join("llama-deck").is_file()
-                && target.join("resources/runtimes/llama-server").is_file()
-                && target
-                    .join("resources/runtimes/runtime-manifest.json")
-                    .is_file()
-                && files
-                    .keys()
-                    .all(|name| target.join("resources/runtimes").join(name).is_file())
+                && stamp["executableSha256"].as_str().is_some_and(|hash| verified_staged_file(&target.join("llama-deck"), hash, 4 * 1024 * 1024 * 1024))
+                && fs::read(target.join("resources/runtimes/runtime-manifest.json")).is_ok_and(|manifest| manifest == bytes)
+                && files.iter().all(|(name, hash)| hash.as_str().is_some_and(|hash| verified_staged_file(&target.join("resources/runtimes").join(name), hash, 4 * 1024 * 1024 * 1024)))
+                && chat_files.iter().all(|(name, hash)| verified_staged_file(&target.join("resources/chat").join(name), hash, 16 * 1024 * 1024))
             {
                 return Ok((current.join("llama-deck"), current.join("resources")));
             }
@@ -506,7 +558,12 @@ fn stage_runtime(
         }
         fs::write(destination.join("runtime-manifest.json"), &bytes)
             .map_err(|error| error.to_string())?;
-        if source_stamp(executable, &bytes)? != stamp {
+        for (name, hash) in &chat_files {
+            copy_runtime_file(&chat.join(name), &generation.join("resources/chat").join(name), Some(hash), false)?;
+        }
+        let mut after = source_stamp(executable, &bytes)?;
+        after["chatFiles"] = serde_json::to_value(chat_asset_manifest(chat)?).map_err(|error| error.to_string())?;
+        if after != stamp {
             return Err("The source build changed during provider setup. Finish building before retrying setup.".into());
         }
         fs::write(
@@ -524,6 +581,45 @@ fn stage_runtime(
         let _ = fs::remove_dir_all(generation);
     }
     result
+}
+
+fn generation_contains_only_managed_files(root: &Path) -> bool {
+    let read_record = |relative: &str, limit: u64| -> Option<Value> {
+        let path = root.join(relative);
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.uid() != uid() || metadata.len() > limit { return None; }
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    };
+    let Some(manifest) = read_record("resources/runtimes/runtime-manifest.json", 256 * 1024) else { return false; };
+    if manifest["platform"] != "darwin" { return false; }
+    let Some(files) = manifest["files"].as_object().filter(|files| !files.is_empty() && files.len() <= 1024) else { return false; };
+    let Some(stamp) = read_record("source-stamp.json", 1024 * 1024) else { return false; };
+    let mut allowed = std::collections::HashSet::from([
+        PathBuf::from("llama-deck"), PathBuf::from("source-stamp.json"),
+        PathBuf::from("resources/runtimes/runtime-manifest.json"),
+    ]);
+    for (base, names) in [("resources/runtimes", Some(files)), ("resources/chat", stamp["chatFiles"].as_object())] {
+        if let Some(names) = names {
+            if names.len() > 2048 { return false; }
+            for name in names.keys() {
+                let relative = Path::new(name);
+                if relative.as_os_str().is_empty() || !relative.components().all(|part| matches!(part, std::path::Component::Normal(_))) { return false; }
+                allowed.insert(Path::new(base).join(relative));
+            }
+        }
+    }
+    for entry in walkdir::WalkDir::new(root).follow_links(false) {
+        let Ok(entry) = entry else { return false; };
+        if entry.path() == root { continue; }
+        let Ok(relative) = entry.path().strip_prefix(root) else { return false; };
+        if entry.file_type().is_dir() {
+            if !allowed.iter().any(|file| file.starts_with(relative)) { return false; }
+        } else if !entry.file_type().is_file() || !allowed.contains(relative)
+            || relative.extension().is_some_and(|extension| ["gguf", "safetensors", "pt", "pth", "onnx", "pkl"].iter().any(|model| extension.eq_ignore_ascii_case(model))) {
+            return false;
+        }
+    }
+    true
 }
 
 fn prune_generations(root: &Path, current: &Path) {
@@ -547,7 +643,11 @@ fn prune_generations(root: &Path, current: &Path) {
     previous.sort_by(|left, right| right.0.cmp(&left.0));
     // Retain the active generation and one previous generation for recovery.
     for (_, path) in previous.into_iter().skip(1) {
-        let _ = fs::remove_dir_all(path);
+        // An app-generated directory can later contain user-owned data. Keep
+        // that generation intact rather than pruning an unknown file or model.
+        if generation_contains_only_managed_files(&path) {
+            let _ = fs::remove_dir_all(path);
+        }
     }
 }
 
@@ -1040,6 +1140,28 @@ fn cleanup_private_installation(data_dir: &Path) -> Result<(), String> {
                     }
                 }
             }
+            let chat = resources.join("chat");
+            if owned_directory(&chat) {
+                let stamp = generation.join("source-stamp.json");
+                let recorded = fs::symlink_metadata(&stamp).ok().filter(|value| value.is_file() && !value.file_type().is_symlink() && value.uid() == uid() && value.len() <= 1024 * 1024)
+                    .and_then(|_| fs::read(&stamp).ok()).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+                if let Some(names) = recorded.as_ref().and_then(|value| value["chatFiles"].as_object()).filter(|files| files.len() <= 2048) {
+                    for name in names.keys() {
+                        let relative = Path::new(name);
+                        if relative.as_os_str().is_empty() || !relative.components().all(|part| matches!(part, std::path::Component::Normal(_))) || relative.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gguf")) { continue; }
+                        let destination = chat.join(relative);
+                        let mut parent = destination.parent();
+                        let mut safe = true;
+                        while let Some(path) = parent { if path == chat { break; } if !owned_directory(path) { safe = false; break; } parent = path.parent(); }
+                        if safe {
+                            remove_file(&destination)?;
+                            let mut parent = destination.parent();
+                            while let Some(path) = parent { if path == chat { break; } let _ = fs::remove_dir(path); parent = path.parent(); }
+                        }
+                    }
+                }
+                let _ = fs::remove_dir(&chat);
+            }
             remove_file(&manifest_path)?;
             remove_file(&generation.join("llama-deck"))?;
             remove_file(&generation.join("source-stamp.json"))?;
@@ -1233,6 +1355,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ld-runtime-stage-{}", uuid::Uuid::new_v4()));
         let runtime = root.join("source/resources/runtimes");
         fs::create_dir_all(&runtime).unwrap();
+        let chat = root.join("source/resources/chat");
+        fs::create_dir_all(chat.join("assets")).unwrap();
+        fs::write(chat.join("index.html"), b"<html>chat</html>").unwrap();
+        fs::write(chat.join("assets/app.js"), b"console.log('chat')").unwrap();
         let executable = root.join("source/llama-deck");
         fs::write(&executable, b"first app binary").unwrap();
         fs::write(runtime.join("llama-server"), b"runtime binary").unwrap();
@@ -1251,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn staging_verifies_only_runtime_files_and_keeps_two_generations() {
+    fn staging_verifies_only_runtime_files_and_prunes_known_generations() {
         let (root, executable, runtime) = staged_fixture();
         fs::write(
             runtime.parent().unwrap().join("private-model.gguf"),
@@ -1259,37 +1385,42 @@ mod tests {
         )
         .unwrap();
         let data = root.join("data");
-        let (first, resources) = stage_runtime(&data, &executable, &runtime).unwrap();
+        let (first, resources) = stage_runtime(&data, &executable, &runtime, &root.join("source/resources/chat")).unwrap();
         assert_eq!(fs::read(&first).unwrap(), b"first app binary");
         assert_eq!(
             fs::read(resources.join("runtimes/llama-server")).unwrap(),
             b"runtime binary"
         );
         assert!(!resources.join("runtimes/private-model.gguf").exists());
+        assert_eq!(fs::read(resources.join("chat/index.html")).unwrap(), b"<html>chat</html>");
+        assert_eq!(fs::read(resources.join("chat/assets/app.js")).unwrap(), b"console.log('chat')");
         let generation = fs::canonicalize(first.parent().unwrap()).unwrap();
-        stage_runtime(&data, &executable, &runtime).unwrap();
+        stage_runtime(&data, &executable, &runtime, &root.join("source/resources/chat")).unwrap();
         assert_eq!(
             fs::canonicalize(first.parent().unwrap()).unwrap(),
             generation,
             "unchanged builds reuse the verified runtime copy"
         );
         fs::remove_file(resources.join("runtimes/runtime-manifest.json")).unwrap();
-        stage_runtime(&data, &executable, &runtime).unwrap();
+        stage_runtime(&data, &executable, &runtime, &root.join("source/resources/chat")).unwrap();
         assert!(
             resources.join("runtimes/runtime-manifest.json").is_file(),
             "missing private runtime files can be restored without reinstalling the OS job"
         );
         fs::write(&executable, b"second changed app binary").unwrap();
-        stage_runtime(&data, &executable, &runtime).unwrap();
+        stage_runtime(&data, &executable, &runtime, &root.join("source/resources/chat")).unwrap();
         fs::write(&executable, b"third changed app binary again").unwrap();
-        stage_runtime(&data, &executable, &runtime).unwrap();
+        stage_runtime(&data, &executable, &runtime, &root.join("source/resources/chat")).unwrap();
         assert_eq!(fs::read(&first).unwrap(), b"third changed app binary again");
         assert_eq!(
             fs::read_dir(data.join("service/runtime-generations"))
                 .unwrap()
+                .filter(|entry| generation_contains_only_managed_files(&entry.as_ref().unwrap().path()))
                 .count(),
-            2
+            2,
+            "the active and previous fully managed generations are retained"
         );
+        assert!(generation.is_dir(), "an incomplete old generation is preserved when its manifest cannot identify safe removal");
         assert_eq!(
             fs::read(runtime.parent().unwrap().join("private-model.gguf")).unwrap(),
             b"do not copy"
@@ -1298,14 +1429,75 @@ mod tests {
     }
 
     #[test]
+    fn chat_asset_changes_and_missing_files_refresh_the_staged_service() {
+        let (root, executable, runtime) = staged_fixture();
+        let data = root.join("data");
+        let chat = root.join("source/resources/chat");
+        let (_, resources) = stage_runtime(&data, &executable, &runtime, &chat).unwrap();
+        let first = fs::canonicalize(&resources).unwrap();
+        fs::write(chat.join("assets/app.js"), b"updated chat").unwrap();
+        stage_runtime(&data, &executable, &runtime, &chat).unwrap();
+        assert_ne!(fs::canonicalize(&resources).unwrap(), first);
+        assert_eq!(fs::read(resources.join("chat/assets/app.js")).unwrap(), b"updated chat");
+        fs::remove_file(resources.join("chat/index.html")).unwrap();
+        stage_runtime(&data, &executable, &runtime, &chat).unwrap();
+        assert!(resources.join("chat/index.html").is_file());
+        std::os::unix::fs::symlink(&executable, chat.join("private-link")).unwrap();
+        assert!(stage_runtime(&data, &executable, &runtime, &chat).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generation_pruning_preserves_user_models_unknown_files_and_links() {
+        let (root, executable, runtime) = staged_fixture();
+        let data = root.join("data");
+        let chat = root.join("source/resources/chat");
+        let (installed, _) = stage_runtime(&data, &executable, &runtime, &chat).unwrap();
+        let original = fs::canonicalize(installed.parent().unwrap()).unwrap();
+        fs::write(original.join("private-model.gguf"), b"keep this model").unwrap();
+        fs::write(original.join("notes.txt"), b"keep user notes").unwrap();
+        std::os::unix::fs::symlink(&executable, original.join("my-source-link")).unwrap();
+        assert!(!generation_contains_only_managed_files(&original));
+        for version in 2..=4 {
+            fs::write(&executable, format!("changed app version {version}")).unwrap();
+            stage_runtime(&data, &executable, &runtime, &chat).unwrap();
+        }
+        assert_eq!(fs::read(original.join("private-model.gguf")).unwrap(), b"keep this model");
+        assert_eq!(fs::read(original.join("notes.txt")).unwrap(), b"keep user notes");
+        assert!(fs::symlink_metadata(original.join("my-source-link")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&executable).unwrap(), b"changed app version 4");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn staging_repairs_corrupted_cached_executable_runtime_and_chat_assets() {
+        let (root, executable, runtime) = staged_fixture();
+        let data = root.join("data");
+        let chat = root.join("source/resources/chat");
+        let (installed, resources) = stage_runtime(&data, &executable, &runtime, &chat).unwrap();
+        for (path, expected) in [
+            (installed.clone(), b"first app binary".as_slice()),
+            (resources.join("runtimes/llama-server"), b"runtime binary".as_slice()),
+            (resources.join("chat/assets/app.js"), b"console.log('chat')".as_slice()),
+        ] {
+            let previous = fs::canonicalize(installed.parent().unwrap()).unwrap();
+            fs::write(&path, b"damaged cached copy").unwrap();
+            stage_runtime(&data, &executable, &runtime, &chat).unwrap();
+            assert_ne!(fs::canonicalize(installed.parent().unwrap()).unwrap(), previous);
+            assert_eq!(fs::read(path).unwrap(), expected);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn failed_staging_preserves_the_previous_runtime_and_source_files() {
         let (root, executable, runtime) = staged_fixture();
         let data = root.join("data");
-        let (installed, _) = stage_runtime(&data, &executable, &runtime).unwrap();
+        let (installed, _) = stage_runtime(&data, &executable, &runtime, &root.join("source/resources/chat")).unwrap();
         let previous = fs::canonicalize(installed.parent().unwrap()).unwrap();
         fs::write(&executable, b"changed app source").unwrap();
         fs::write(&runtime, b"corrupt runtime").unwrap();
-        assert!(stage_runtime(&data, &executable, &runtime).is_err());
+        assert!(stage_runtime(&data, &executable, &runtime, &root.join("source/resources/chat")).is_err());
         assert_eq!(
             fs::canonicalize(installed.parent().unwrap()).unwrap(),
             previous
@@ -1325,7 +1517,7 @@ mod tests {
     fn removing_private_service_cache_preserves_models_data_and_unknown_files() {
         let (root, executable, runtime) = staged_fixture();
         let data = root.join("data");
-        let (installed, _) = stage_runtime(&data, &executable, &runtime).unwrap();
+        let (installed, _) = stage_runtime(&data, &executable, &runtime, &root.join("source/resources/chat")).unwrap();
         let generation = fs::canonicalize(installed.parent().unwrap()).unwrap();
         let models = data.join("models");
         fs::create_dir_all(&models).unwrap();
@@ -1371,7 +1563,7 @@ mod tests {
     fn private_service_cleanup_removes_an_unmodified_generation_without_following_aliases() {
         let (root, executable, runtime) = staged_fixture();
         let data = root.join("data");
-        stage_runtime(&data, &executable, &runtime).unwrap();
+        stage_runtime(&data, &executable, &runtime, &root.join("source/resources/chat")).unwrap();
         cleanup_private_installation(&data).unwrap();
         assert!(!data.join("service").exists());
         let model_directory = root.join("private-models");

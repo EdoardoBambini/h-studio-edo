@@ -1,4 +1,4 @@
-//! Desktop-owned agent. Tool choices define capabilities; permission mode
+//! Agent shared by the active provider owner. Tool choices define capabilities; permission mode
 //! governs execution. Skill bodies are loaded on demand.
 #[path = "agent_compaction.rs"]
 mod compaction;
@@ -18,11 +18,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     net::{IpAddr, Ipv4Addr},
     path::{Component, Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::Duration,
@@ -235,8 +235,26 @@ pub struct AgentSession {
     #[serde(default)]
     pub project_revision: u64,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentSessionPage {
+    pub(crate) items: Vec<AgentSession>,
+    pub(crate) next_offset: Option<usize>,
+}
+
 impl AgentSession {
     /// An unsaved composer: no session file, model load or execution.
+    pub(crate) fn summary(&self) -> Self {
+        Self {
+            id: self.id.clone(), title: self.title.clone(),
+            project_directory: self.project_directory.clone(), profile_alias: self.profile_alias.clone(),
+            external_model_id: self.external_model_id.clone(), config: self.config.clone(),
+            messages: Vec::new(), status: self.status.clone(),
+            created_at: self.created_at.clone(), updated_at: self.updated_at.clone(),
+            usage: self.usage.clone(), last_error: self.last_error.clone(), send_error: self.send_error.clone(),
+            context_start: self.context_start, context_summary: String::new(), project_revision: self.project_revision,
+        }
+    }
     pub fn draft() -> Self {
         let now = chrono::Utc::now().to_rfc3339();
         Self {
@@ -259,7 +277,7 @@ impl AgentSession {
         }
     }
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentApproval {
     pub id: String,
@@ -267,7 +285,7 @@ pub struct AgentApproval {
     pub arguments: Value,
     pub explanation: String,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentEvent {
     pub session_id: String,
@@ -279,13 +297,30 @@ pub struct AgentEvent {
     pub approval: Option<AgentApproval>,
 }
 /// Desktop IPC and paired browsers observe the same execution, never separate agents.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentBroadcast {
     pub sequence: u64,
     pub event: AgentEvent,
 }
 static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static EVENT_ORDER: Mutex<()> = Mutex::new(());
+static EVENT_HISTORY: Mutex<(usize, VecDeque<(usize, AgentBroadcast)>)> = Mutex::new((0, VecDeque::new()));
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentEventBatch {
+    pub sequence: u64,
+    pub reset: bool,
+    pub events: Vec<AgentBroadcast>,
+}
+pub fn events_since(after: u64) -> AgentEventBatch {
+    let _ordered = EVENT_ORDER.lock().unwrap_or_else(|e| e.into_inner());
+    let history = EVENT_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    let sequence = event_sequence();
+    let reset = after > sequence || history.1.front().map_or(after < sequence, |(_, first)| after.saturating_add(1) < first.sequence);
+    AgentEventBatch { sequence, reset, events: history.1.iter().filter(|(_, event)| event.sequence > after).map(|(_, event)| event.clone()).collect() }
+}
+pub(crate) fn session_changed(app: Option<&AppHandle>, id: &str, deleted: bool) {
+    emit(app, id, "", "session_changed", Some(if deleted { "deleted" } else { "updated" }.into()), None);
+}
 static EVENTS: OnceLock<tokio::sync::broadcast::Sender<AgentBroadcast>> = OnceLock::new();
 pub fn subscribe_events() -> tokio::sync::broadcast::Receiver<AgentBroadcast> {
     EVENTS
@@ -295,7 +330,7 @@ pub fn subscribe_events() -> tokio::sync::broadcast::Receiver<AgentBroadcast> {
 pub fn event_sequence() -> u64 {
     EVENT_SEQUENCE.load(Ordering::Acquire)
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentEstimate {
     pub context_tokens: Option<u32>,
@@ -374,7 +409,7 @@ impl AgentEstimate {
         self
     }
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSkill {
     pub id: String,
@@ -429,12 +464,22 @@ struct ActiveRun {
     approval: Option<(String, oneshot::Sender<bool>, AgentApproval)>,
 }
 pub struct AgentManager {
+    data_dir: PathBuf,
+    service_owned: AtomicBool,
+    handoff_pending: AtomicBool,
+    ownership_gate: Mutex<()>,
+    pending_operations: AtomicUsize,
     directory: PathBuf,
     skills_directory: PathBuf,
     sessions: Mutex<HashMap<String, AgentSession>>,
     active: Mutex<HashMap<String, ActiveRun>>,
     closing: AtomicBool,
     pub providers: crate::agent_providers::ExternalModelStore,
+}
+
+pub(crate) struct LocalAgentOperation(Arc<AgentManager>);
+impl Drop for LocalAgentOperation {
+    fn drop(&mut self) { self.0.pending_operations.fetch_sub(1, Ordering::AcqRel); }
 }
 
 impl AgentManager {
@@ -516,6 +561,11 @@ impl AgentManager {
             sessions.insert(session.id.clone(), session);
         }
         Ok(Self {
+            data_dir: data_dir.into(),
+            service_owned: AtomicBool::new(false),
+            handoff_pending: AtomicBool::new(false),
+            ownership_gate: Mutex::new(()),
+            pending_operations: AtomicUsize::new(0),
             directory,
             skills_directory,
             sessions: Mutex::new(sessions),
@@ -524,6 +574,53 @@ impl AgentManager {
             providers: crate::agent_providers::ExternalModelStore::new(data_dir)?,
         })
     }
+    pub(crate) fn data_dir(&self) -> &Path { &self.data_dir }
+    pub(crate) fn begin_local_operation(self: &Arc<Self>) -> Result<LocalAgentOperation, String> {
+        let _ownership = self.ownership_gate.lock().map_err(|_| "Agent ownership unavailable")?;
+        if self.handoff_pending() || self.service_owned.load(Ordering::Acquire) {
+            return Err("Provider ownership is changing. Wait for setup to finish.".into());
+        }
+        if self.closing.load(Ordering::Acquire) {
+            return Err("Llama Deck is preparing to quit".into());
+        }
+        self.pending_operations.fetch_add(1, Ordering::AcqRel);
+        Ok(LocalAgentOperation(self.clone()))
+    }
+    pub(crate) fn prepare_service_handoff(&self) -> Result<(), String> {
+        let _ownership = self.ownership_gate.lock().map_err(|_| "Agent ownership unavailable")?;
+        if self.pending_operations.load(Ordering::Acquire) != 0 || !self.active.lock().map_err(|_| "Agent state unavailable")?.is_empty() {
+            return Err("Wait for chat operations to finish before changing startup before login".into());
+        }
+        self.handoff_pending.store(true, Ordering::Release);
+        self.service_owned.store(true, Ordering::Release);
+        Ok(())
+    }
+    pub(crate) fn handoff_pending(&self) -> bool { self.handoff_pending.load(Ordering::Acquire) }
+    pub(crate) fn finish_service_handoff(&self) {
+        self.service_owned.store(true, Ordering::Release);
+        self.handoff_pending.store(false, Ordering::Release);
+    }
+    pub(crate) fn cancel_service_handoff(&self) -> Result<(), String> {
+        self.handoff_pending.store(false, Ordering::Release);
+        self.refresh_after_service()
+    }
+    pub(crate) fn mark_service_owned(&self) { self.service_owned.store(true, Ordering::Release); }
+    pub(crate) fn refresh_after_service(&self) -> Result<(), String> {
+        let _ownership = self.ownership_gate.lock().map_err(|_| "Agent ownership unavailable")?;
+        if self.handoff_pending() { return Err("Provider ownership is changing. Wait for setup to finish.".into()); }
+        if self.closing.load(Ordering::Acquire) { return Err("Llama Deck is preparing to quit".into()); }
+        if !self.service_owned.load(Ordering::Acquire) { return Ok(()); }
+        if !self.active.lock().map_err(|_| "Agent state unavailable")?.is_empty() {
+            return Err("Wait for local chat operations to finish before changing ownership".into());
+        }
+        let fresh = Self::new(&self.data_dir)?;
+        *self.sessions.lock().map_err(|_| "Agent state unavailable")? = fresh.sessions.into_inner().map_err(|_| "Agent state unavailable")?;
+        self.providers.reload()?;
+        self.closing.store(false, Ordering::Release);
+        self.service_owned.store(false, Ordering::Release);
+        Ok(())
+    }
+    #[cfg(test)]
     pub fn list(&self) -> Result<Vec<AgentSession>, String> {
         let mut sessions = self
             .sessions
@@ -534,6 +631,37 @@ impl AgentManager {
             .collect::<Vec<_>>();
         sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         Ok(sessions)
+    }
+    pub(crate) fn list_summaries(&self) -> Result<Vec<AgentSession>, String> {
+        let mut sessions = self.sessions.lock().map_err(|_| "Agent state unavailable")?
+            .values().map(AgentSession::summary).collect::<Vec<_>>();
+        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(sessions)
+    }
+    pub(crate) fn list_ids(&self) -> Result<Vec<String>, String> {
+        Ok(self.sessions.lock().map_err(|_| "Agent state unavailable")?.keys().cloned().collect())
+    }
+    pub(crate) fn list_summaries_page(&self, offset: usize) -> Result<AgentSessionPage, String> {
+        self.summary_page_with_budget(offset, 7 * 1024 * 1024)
+    }
+    fn summary_page_with_budget(&self, offset: usize, budget: usize) -> Result<AgentSessionPage, String> {
+        let sessions = self.sessions.lock().map_err(|_| "Agent state unavailable")?;
+        let mut ordered = sessions.values().collect::<Vec<_>>();
+        ordered.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+        if offset > ordered.len() { return Err("Invalid session page offset".into()); }
+        let mut items = Vec::new();
+        let mut bytes = 0;
+        for session in ordered.iter().skip(offset).take(8) {
+            let summary = session.summary();
+            let size = serde_json::to_vec(&summary).map_err(|error| error.to_string())?.len();
+            // One session already obeys the on-disk 8 MiB limit. Include it
+            // alone if its metadata exceeds the smaller paging target.
+            if !items.is_empty() && bytes + size > budget { break; }
+            bytes += size;
+            items.push(summary);
+        }
+        let next = offset + items.len();
+        Ok(AgentSessionPage {items, next_offset: (next < ordered.len()).then_some(next)})
     }
     pub fn get(&self, id: &str) -> Result<AgentSession, String> {
         self.sessions
@@ -938,7 +1066,12 @@ impl AgentManager {
     /// Wait for cancelled tools and their final transcript writes before exit.
     /// The gate remains closed until app exit or an explicit cancelled quit.
     pub async fn prepare_close(&self, timeout: Duration) -> Result<(), String> {
-        self.closing.store(true, Ordering::Release);
+        {
+            // Use the same gate as local command admission so no metadata/file
+            // operation can slip into the queue after shutdown begins.
+            let _ownership = self.ownership_gate.lock().map_err(|_| "Agent ownership unavailable")?;
+            self.closing.store(true, Ordering::Release);
+        }
         self.cancel_all();
         let drain = async {
             loop {
@@ -947,6 +1080,7 @@ impl AgentManager {
                     .lock()
                     .map_err(|_| "Agent state unavailable")?
                     .is_empty()
+                    && self.pending_operations.load(Ordering::Acquire) == 0
                 {
                     return Ok::<(), String>(());
                 }
@@ -980,6 +1114,8 @@ impl AgentManager {
     }
     /// A rejected send stays visible without injecting an unsent message into history.
     pub fn record_send_error(&self, id: &str, error: String) -> Result<(), String> {
+        let _ownership = self.ownership_gate.lock().map_err(|_| "Agent ownership unavailable")?;
+        if self.handoff_pending() || self.service_owned.load(Ordering::Acquire) || self.closing.load(Ordering::Acquire) { return Ok(()); }
         let runs = self.active.lock().map_err(|_| "Agent state unavailable")?;
         if runs.contains_key(id) {
             return Ok(());
@@ -987,13 +1123,12 @@ impl AgentManager {
         self.update(id, |session| session.send_error = Some(error))
             .map(|_| ())
     }
-    pub fn send(
-        self: &Arc<Self>,
-        app: AppHandle,
-        id: String,
-        text: String,
-        target: AgentTarget,
+    pub(crate) fn send(
+        self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, target: AgentTarget,
     ) -> Result<String, String> {
+        if app.is_some() && (self.handoff_pending() || self.service_owned.load(Ordering::Acquire)) {
+            return Err("Provider ownership is changing. Try sending again when setup finishes.".into());
+        }
         if text.trim().is_empty() || text.len() > 128 * 1024 {
             return Err("Enter a message smaller than 128 KiB".into());
         }
@@ -1045,7 +1180,7 @@ impl AgentManager {
         let this = Arc::clone(self);
         let returned = run_id.clone();
         tauri::async_runtime::spawn(async move {
-            let result = this.run(Some(&app), &id, &run_id, target, receiver).await;
+            let result = this.run(app.as_ref(), &id, &run_id, target, receiver).await;
             let error = result.err();
             let cancelled = error.as_deref() == Some("Cancelled");
             let _ = this.update(&id, |s| {
@@ -1061,10 +1196,10 @@ impl AgentManager {
                 runs.remove(&id);
             }
             if let Some(error) = error {
-                emit(Some(&app), &id, &run_id, "error", Some(error), None);
+                emit(app.as_ref(), &id, &run_id, "error", Some(error), None);
             }
             emit(
-                Some(&app),
+                app.as_ref(),
                 &id,
                 &run_id,
                 "status",
@@ -1223,12 +1358,17 @@ fn emit(
         approval,
     };
     let sequence = EVENT_SEQUENCE.fetch_add(1, Ordering::AcqRel) + 1;
-    if let Some(sender) = EVENTS.get() {
-        let _ = sender.send(AgentBroadcast {
-            sequence,
-            event: event.clone(),
-        });
+    let broadcast = AgentBroadcast { sequence, event: event.clone() };
+    {
+        let mut history = EVENT_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = serde_json::to_vec(&broadcast).map_or(0, |value| value.len());
+        history.0 += bytes;
+        history.1.push_back((bytes, broadcast.clone()));
+        while history.1.len() > 512 || history.0 > 2 * 1024 * 1024 {
+            if let Some((bytes, _)) = history.1.pop_front() { history.0 = history.0.saturating_sub(bytes); } else { break; }
+        }
     }
+    if let Some(sender) = EVENTS.get() { let _ = sender.send(broadcast); }
     if let Some(app) = app {
         let _ = app.emit("agent-event", event);
     }
@@ -3683,6 +3823,110 @@ mod tests {
         }
     }
     #[test]
+    fn service_handoff_blocks_active_turns_and_reloads_the_current_owner_store() {
+        let temp = Temp::new();
+        let desktop = Arc::new(AgentManager::new(&temp.0).unwrap());
+        let preparing = desktop.begin_local_operation().unwrap();
+        assert!(desktop.prepare_service_handoff().is_err());
+        drop(preparing);
+        let chat = desktop.create(String::new(), "profile".into()).unwrap();
+        let (cancel, _) = watch::channel(false);
+        desktop.active.lock().unwrap().insert(chat.id.clone(), ActiveRun {id:"fixture".into(),cancel,approval:None});
+        assert!(desktop.prepare_service_handoff().is_err());
+        assert!(!desktop.handoff_pending());
+        desktop.active.lock().unwrap().clear();
+        desktop.prepare_service_handoff().unwrap();
+        assert!(desktop.handoff_pending());
+        assert!(desktop.refresh_after_service().is_err());
+        let service = AgentManager::new(&temp.0).unwrap();
+        service.rename(&chat.id, "Edited before login".into()).unwrap();
+        service.providers.save(serde_json::from_value(json!({
+            "providerId":"test", "providerName":"Test", "baseUrl":"https://example.test/v1",
+            "modelId":"model", "displayName":"Saved by service"
+        })).unwrap()).unwrap();
+        assert_ne!(desktop.get(&chat.id).unwrap().title, "Edited before login");
+        desktop.finish_service_handoff();
+        desktop.refresh_after_service().unwrap();
+        assert_eq!(desktop.get(&chat.id).unwrap().title, "Edited before login");
+        assert_eq!(desktop.providers.list().unwrap().len(), 1);
+        desktop.prepare_service_handoff().unwrap();
+        desktop.cancel_service_handoff().unwrap();
+        assert!(!desktop.handoff_pending());
+    }
+    #[test]
+    fn service_event_reconnect_exposes_a_bounded_replay_and_restart_signal() {
+        let id = Uuid::new_v4().to_string();
+        let after = event_sequence();
+        session_changed(None, &id, false);
+        let batch = events_since(after);
+        assert!(batch.events.iter().any(|event| event.event.session_id == id && event.event.kind == "session_changed"));
+        assert!(batch.events.len() <= 512);
+        assert!(serde_json::to_vec(&batch).unwrap().len() < 3 * 1024 * 1024);
+        assert!(events_since(u64::MAX).reset);
+    }
+    #[test]
+    fn sidebar_summaries_retain_selection_and_usage_without_copying_multi_chat_histories() {
+        let temp = Temp::new();
+        let manager = AgentManager::new(&temp.0).unwrap();
+        let mut ids = Vec::new();
+        for index in 0..3 {
+            let session = manager.create(String::new(), format!("profile-{index}")).unwrap();
+            manager.update(&session.id, |session| {
+                session.title = format!("Long conversation {index}");
+                session.config.system_prompt = "Keep this configured prompt".into();
+                session.config.internet = false;
+                session.usage.prompt_tokens = 42000;
+                session.usage.completion_tokens = 123;
+                session.messages.push(AgentMessage::text("assistant", "x".repeat(3 * 1024 * 1024)));
+                session.context_summary = "Compacted history is only needed when opening this chat".repeat(100);
+            }).unwrap();
+            ids.push(session.id);
+        }
+        let rows = manager.list_summaries().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(serde_json::to_vec(&rows).unwrap().len() < 16 * 1024);
+        for id in ids {
+            let full = manager.get(&id).unwrap();
+            let row = rows.iter().find(|row| row.id == id).unwrap();
+            assert!(row.messages.is_empty() && row.context_summary.is_empty());
+            assert_eq!(row.title, full.title);
+            assert_eq!(row.profile_alias, full.profile_alias);
+            assert_eq!(serde_json::to_value(&row.config).unwrap(), serde_json::to_value(&full.config).unwrap());
+            assert_eq!(serde_json::to_value(&row.usage).unwrap(), serde_json::to_value(&full.usage).unwrap());
+            assert_eq!(full.messages[0].content.len(), 3 * 1024 * 1024);
+            assert!(!full.context_summary.is_empty());
+        }
+    }
+    #[test]
+    fn private_summary_pages_limit_count_and_bytes_and_resume_without_histories() {
+        let temp = Temp::new();
+        let manager = AgentManager::new(&temp.0).unwrap();
+        for index in 0..10 {
+            let session = manager.create(String::new(), format!("profile-{index}")).unwrap();
+            manager.update(&session.id, |session| {
+                session.config.system_prompt = "configured prompt ".repeat(100);
+                session.messages.push(AgentMessage::text("assistant", "Retain this only in the full session".into()));
+            }).unwrap();
+        }
+        let first = manager.list_summaries_page(0).unwrap();
+        assert_eq!(first.items.len(), 8);
+        assert_eq!(first.next_offset, Some(8));
+        let second = manager.list_summaries_page(first.next_offset.unwrap()).unwrap();
+        assert_eq!(second.items.len(), 2);
+        assert!(second.next_offset.is_none());
+        assert!(first.items.iter().chain(&second.items).all(|session| session.messages.is_empty()));
+        assert!(first.items.iter().all(|session| !second.items.iter().any(|other| other.id == session.id)));
+        let size = serde_json::to_vec(&first.items[0]).unwrap().len();
+        let small = manager.summary_page_with_budget(0, size * 2 + 20).unwrap();
+        assert_eq!(small.items.len(), 2);
+        assert_eq!(small.next_offset, Some(2));
+        let next = manager.summary_page_with_budget(2, size * 2 + 20).unwrap();
+        assert_eq!(next.items.len(), 2);
+        assert_eq!(next.items[0].id, first.items[2].id);
+        assert!(manager.list_summaries_page(11).is_err());
+        assert!(manager.get(&first.items[0].id).unwrap().messages.len() == 1);
+    }
+    #[test]
     fn compaction_rows_never_create_orphan_model_tool_results() {
         let mut marker = AgentMessage::text("compaction", "Unusable checkpoint".into());
         marker.tool_calls.push(ToolCall {
@@ -4446,6 +4690,26 @@ mod tests {
         assert!(manager.closing.load(Ordering::Acquire));
         manager.cancel_close();
         assert!(!manager.closing.load(Ordering::Acquire));
+    }
+    #[tokio::test]
+    async fn quit_drains_metadata_operations_and_blocks_new_command_admission() {
+        let data = Temp::new();
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let session = manager.create(String::new(), "profile".into()).unwrap();
+        let operation = manager.begin_local_operation().unwrap();
+        let owner = manager.clone();
+        let close = tokio::spawn(async move { owner.prepare_close(Duration::from_secs(2)).await });
+        while !manager.closing.load(Ordering::Acquire) { tokio::task::yield_now().await; }
+        assert!(!close.is_finished(), "Quit must await the existing metadata operation");
+        assert!(manager.begin_local_operation().err().unwrap().contains("preparing to quit"));
+        assert!(manager.refresh_after_service().unwrap_err().contains("preparing to quit"));
+        manager.record_send_error(&session.id, "late preparation failure".into()).unwrap();
+        assert!(manager.get(&session.id).unwrap().send_error.is_none());
+        drop(operation);
+        close.await.unwrap().unwrap();
+        manager.cancel_close();
+        let resumed = manager.begin_local_operation().unwrap();
+        drop(resumed);
     }
     #[tokio::test]
     async fn quit_timeout_stays_open_and_can_be_retried() {

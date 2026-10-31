@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/tailscale/tailscale.git",
+  "tag": "v1.104.4",
+  "version": "1.104.4",
+  "commit": "27047635f237d1f3e0b08c0f487674757f30d2f7",
+  "license": "BSD-3-Clause",
+  "recipeVersion": 1,
+  "go": {
+    "version": "go1.27.3",
+    "darwinArm64": {
+      "filename": "go1.27.3.darwin-arm64.tar.gz",
+      "sha256": "dd3908cf20959d798c1e06ebe5b72213f0505ce01373b40ce3110975a6cd99c2"
+    }
+  }
+}

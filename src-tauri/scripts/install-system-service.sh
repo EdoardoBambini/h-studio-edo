@@ -289,6 +289,15 @@ if [[ $mode == remove ]]; then
   done
   exit 0
 fi
+# Render nodes are usable without a desktop seat only through stable Unix
+# permissions. Grant the compute device group to this service process, never to
+# the user's account. Older distributions use video instead of render.
+gpu_groups=""
+if getent group render >/dev/null 2>&1; then
+  gpu_groups=render
+elif getent group video >/dev/null 2>&1; then
+  gpu_groups=video
+fi
 cat > "$transaction/new.0" <<UNIT
 $managed_marker
 $integration_marker
@@ -301,6 +310,7 @@ RequiresMountsFor=$(unit_word "$executable") $(unit_word "$resources") $(unit_wo
 [Service]
 Type=simple
 User=$target_uid
+SupplementaryGroups=$gpu_groups
 Environment=$(unit_word "HOME=$home_directory")
 ExecStart=$(unit_word "$executable" exec) --headless --data-dir $(unit_word "$data_directory" exec) --resources $(unit_word "$resources" exec)
 Restart=on-failure

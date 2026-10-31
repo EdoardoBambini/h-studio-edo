@@ -375,8 +375,8 @@
 .connections-layout .connection-form-grid > .form-field { margin:0; }
 .connection-keys.embedded { gap:0; }
 .connection-keys.embedded > .form-help { margin:8px 0 0; }
-.connections-layout .ssh-readiness { margin:0; padding:14px; gap:12px; }
-.connections-layout .ssh-readiness .form-help { margin:8px 0 0; }
+.connections-layout :is(.ssh-readiness, .tailscale-readiness) { margin:0; padding:14px; gap:12px; }
+.connections-layout :is(.ssh-readiness, .tailscale-readiness) .form-help { margin:8px 0 0; }
 .connections-layout .connection-step-body .code-wrap,
 .connections-layout .connection-step-body .connection-details,
 .connections-layout .connection-step-body .connection-field-list { margin:12px 0 0; }

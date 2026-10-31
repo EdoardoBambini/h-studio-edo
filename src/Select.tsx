@@ -120,6 +120,7 @@ export function Select({
     }
   };
   const choose = (index: number) => {
+    if (disabled) return;
     const option = options[index];
     if (!option || option.disabled) return;
     clearFieldError(anchor.current);
@@ -140,6 +141,9 @@ export function Select({
     emittedValue.current = String(value);
     setCustomText(String(value));
   }, [value]);
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {

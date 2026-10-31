@@ -48,6 +48,11 @@ pub struct RemovalError {
     pub registration_removed: bool,
 }
 
+#[cfg(windows)]
+pub(crate) fn credential_principals(data: &Path) -> Result<Option<(String, String)>, String> {
+    windows::credential_principals(data)
+}
+
 pub fn daemon_available(data_dir: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -859,6 +864,7 @@ mod unix {
             }
             control.shutting_down.store(true, Ordering::Release);
             control.desired.store(false, Ordering::Release);
+            control.shutdown_chat().await;
             if let Ok(cancellations) = state.downloads.cancellations.lock() {
                 for flag in cancellations.values() { flag.store(true, std::sync::atomic::Ordering::Relaxed); }
             }
@@ -1141,10 +1147,11 @@ mod unix {
                     .unwrap()
                     .unwrap();
                 assert_eq!(saved["contextSize"], 4096);
-                assert_eq!(saved["remoteAccess"]["enabled"], true);
+                assert_eq!(saved["remoteAccess"]["enabled"], false);
+                assert_eq!(saved["remoteAccess"]["advertisedHost"], "192.168.1.42");
                 assert_eq!(saved["lanAccess"]["enabled"], false);
                 assert!(
-                    crate::settings::load(&root.join("settings.json"))
+                    !crate::settings::load(&root.join("settings.json"))
                         .unwrap()
                         .remote_access
                         .enabled

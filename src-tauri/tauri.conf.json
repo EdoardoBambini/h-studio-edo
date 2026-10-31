@@ -34,7 +34,8 @@
     "resources": {
       "../dist-chat/": "chat/",
       "resources/runtimes/": "runtimes/",
-      "resources/licenses/": "licenses/"
+      "resources/licenses/": "licenses/",
+      "resources/tailscale/": "tailscale/"
     },
     "icon": [
       "icons/32x32.png",

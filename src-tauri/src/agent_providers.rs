@@ -43,7 +43,7 @@ struct SavedModel {
     #[serde(default)]
     context_source: Option<String>,
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalModel {
     pub id: String,
@@ -58,7 +58,7 @@ pub struct ExternalModel {
     pub header_names: Vec<String>,
     pub metadata: Option<ModelDetails>,
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalModelInput {
     pub id: Option<String>,
@@ -170,6 +170,12 @@ impl ExternalModelStore {
             directory,
             models: Mutex::new(models),
         })
+    }
+    pub(crate) fn reload(&self) -> Result<(), String> {
+        let root = self.directory.parent().and_then(Path::parent).ok_or("Invalid provider storage directory")?;
+        let latest = Self::new(root)?;
+        *self.models.lock().map_err(|_| "Provider storage unavailable")? = latest.models.into_inner().map_err(|_| "Provider storage unavailable")?;
+        Ok(())
     }
     pub fn list(&self) -> Result<Vec<ExternalModel>, String> {
         let models = self
@@ -468,6 +474,27 @@ pub(crate) fn private_directory(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|_| "Cannot create private provider storage")?;
     protect_path(path, true)
 }
+#[cfg(any(windows, test))]
+fn credential_data_root(path: &Path, directory: bool) -> Option<&Path> {
+    let folder = if directory { path } else { path.parent()? };
+    if !matches!(folder.file_name()?.to_str()?, "connections" | "remote-chat") { return None; }
+    let agent = folder.parent()?;
+    if agent.file_name()?.to_str()? != "agent" { return None; }
+    agent.parent()
+}
+#[cfg(any(windows, test))]
+fn credential_sddl(directory: bool, principals: Option<(&str, &str)>) -> Result<String, String> {
+    let flags = if directory { "OICI" } else { "" };
+    match principals {
+        Some((owner, service)) => {
+            let sid = |value: &str| value.starts_with("S-1-") && value.len() <= 184 && value.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'S' | b'-'));
+            if !sid(owner) || !sid(service) || owner == service { return Err("Invalid private credential account identity".into()); }
+            Ok(format!("D:P(A;{flags};FA;;;{owner})(A;{flags};FA;;;{service})(A;{flags};FA;;;SY)"))
+        }
+        None => Ok(format!("D:P(A;{flags};FA;;;OW)(A;{flags};FA;;;SY)")),
+    }
+}
+
 pub(crate) fn protect_path(path: &Path, directory: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -490,13 +517,12 @@ pub(crate) fn protect_path(path: &Path, directory: bool) -> Result<(), String> {
                 SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
             },
         };
-        // Owner Rights resolves to the file owner. Inheritance is disabled;
-        // other desktop accounts and the optional runner service get no access.
-        let sddl = if directory {
-            "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)"
-        } else {
-            "D:P(A;;FA;;;OW)(A;;FA;;;SY)"
-        };
+        // Before-login ownership uses a separate virtual account on Windows.
+        // Preserve both that exact account and the original desktop account on
+        // protected stores; neither inheritance nor other Windows users get in.
+        let principals = credential_data_root(path, directory)
+            .map(crate::service::credential_principals).transpose()?.flatten();
+        let sddl = credential_sddl(directory, principals.as_ref().map(|(owner, service)| (owner.as_str(), service.as_str())))?;
         let sddl = sddl.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
         let mut descriptor = ptr::null_mut();
         if unsafe {
@@ -540,6 +566,21 @@ pub(crate) fn protect_path(path: &Path, directory: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn windows_private_credentials_share_only_the_controller_service_and_system() {
+        let owner = "S-1-5-21-1-2-3-1000";
+        let service = "S-1-5-80-1-2-3-4-5";
+        let directory = credential_sddl(true, Some((owner, service))).unwrap();
+        assert_eq!(directory, format!("D:P(A;OICI;FA;;;{owner})(A;OICI;FA;;;{service})(A;OICI;FA;;;SY)"));
+        let file = credential_sddl(false, Some((owner, service))).unwrap();
+        assert!(!file.contains("OICI"));
+        for broad in [";;;BU)", ";;;AU)", ";;;WD)"] { assert!(!file.contains(broad)); }
+        assert!(!credential_sddl(false, None).unwrap().contains(service));
+        assert!(credential_sddl(false, Some((owner, "S-1-5-80-1)(A;;FA;;;WD)"))).is_err());
+        assert_eq!(credential_data_root(Path::new("/data/agent/connections/models.json"), false), Some(Path::new("/data")));
+        assert_eq!(credential_data_root(Path::new("/data/agent/remote-chat"), true), Some(Path::new("/data")));
+        assert!(credential_data_root(Path::new("/data/other/models.json"), false).is_none());
+    }
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {

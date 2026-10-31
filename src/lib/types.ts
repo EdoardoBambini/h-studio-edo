@@ -313,4 +313,4 @@ export interface AppSnapshot {
 
 export interface NetworkApiKey { scope: "lan" | "https"; id: string; name: string; prefix: string; createdAt: string; rotatedAt: string | null }
 export interface IssuedApiKey { key: NetworkApiKey; secret: string }
-export interface ConnectionSetupStatus { sshListening: boolean; sshInstalled: boolean; platform: string; tailscaleInstalled: boolean; tailscaleState: string; tailscaleIp: string | null; tailscaleAuthUrl: string | null; tailscaleError: string | null }
+export interface ConnectionSetupStatus { sshListening: boolean; sshInstalled: boolean; sshTailscaleAllowed?: boolean | null; tailscaleBeforeLogin?: boolean | null; platform: string; tailscaleInstalled: boolean; tailscaleState: string; tailscaleIp: string | null; tailscaleAuthUrl: string | null; tailscaleError: string | null }

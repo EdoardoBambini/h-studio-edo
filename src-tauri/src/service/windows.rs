@@ -159,6 +159,25 @@ fn identity(data: &Path) -> Result<(String, String), String> {
     let owner = current_sid()?;
     Ok((service_name_for(&owner, data), owner))
 }
+/// The trusted desktop account and this installation's virtual service account
+/// share only the app's protected chat/provider credentials. Ordinary model
+/// permissions remain in the installer's reversible grant journal.
+pub(super) fn credential_principals(data: &Path) -> Result<Option<(String, String)>, String> {
+    if let Some(arguments) = DISPATCH_ARGUMENTS.get() {
+        if arguments.data == data {
+            let service = account_sid(&format!(r"NT SERVICE\{}", arguments.name))?;
+            if current_sid()? != service {
+                return Err("The credential owner is not the installed provider service".into());
+            }
+            return Ok(Some((arguments.owner.clone(), service)));
+        }
+    }
+    let (name, owner) = identity(data)?;
+    if !matches!(query(&name, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS), Ok(Some(_))) { return Ok(None); }
+    let service = account_sid(&format!(r"NT SERVICE\{name}"))?;
+    Ok(Some((owner, service)))
+}
+
 fn pipe_name(service: &str) -> String {
     format!(r"\\.\pipe\{service}-control-v1")
 }
@@ -1293,6 +1312,7 @@ async fn run_service(arguments: Arguments) -> Result<(), String> {
             flag.store(true, Ordering::Relaxed);
         }
     }
+    control.shutdown_chat().await;
     let _gate = control.runner_gate.lock().await;
     let owner = state.clone();
     let _ = control::blocking(move || owner.stop_runner()).await;

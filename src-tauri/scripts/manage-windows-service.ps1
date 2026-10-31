@@ -107,6 +107,49 @@ function Add-PathAccess([string]$Path, [string]$Sid, [string]$Permission) {
     Save-Journal
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
+# These protected stores deliberately disable inheritance. They contain the
+# host's paired devices and external-provider credentials, never model files.
+# Repair their per-installation account access during setup and remove every
+# runtime-created reference to that same virtual SID during uninstall.
+function Get-PrivateStoragePaths {
+    $queue=New-Object 'Collections.Generic.Queue[string]'
+    foreach($relative in @('agent\connections','agent\remote-chat')) {
+        $root=Join-Path $data $relative
+        if(Test-Path -LiteralPath $root) { Assert-PlainPath $root; $queue.Enqueue($root) }
+    }
+    $count=0
+    while($queue.Count -gt 0) {
+        $path=$queue.Dequeue(); Assert-PlainPath $path
+        $item=Get-Item -Force -LiteralPath $path
+        $count++
+        if($count -gt 4096) { throw 'Too many private provider files; no further credential permissions were changed' }
+        $item.FullName
+        if($item.PSIsContainer) {
+            foreach($child in Get-ChildItem -Force -LiteralPath $path) {
+                if($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Private provider storage must not contain reparse points' }
+                $queue.Enqueue($child.FullName)
+            }
+        }
+    }
+}
+function Add-PrivateStorageAccess {
+    foreach($path in @(Get-PrivateStoragePaths)) { Add-PathAccess $path $serviceSid 'FullControl' }
+}
+function Remove-PrivateStorageServiceAccess {
+    foreach($path in @(Get-PrivateStoragePaths)) {
+        $acl=Get-Acl -LiteralPath $path
+        $descriptor=New-Object Security.AccessControl.RawSecurityDescriptor($acl.GetSecurityDescriptorBinaryForm(), 0)
+        for($index=$descriptor.DiscretionaryAcl.Count-1; $index -ge 0; $index--) {
+            $ace=$descriptor.DiscretionaryAcl[$index]
+            if($ace -is [Security.AccessControl.CommonAce] -and $ace.SecurityIdentifier.Value -eq $serviceSid) { $descriptor.DiscretionaryAcl.RemoveAce($index) }
+        }
+        $bytes=New-Object byte[] $descriptor.BinaryLength
+        $descriptor.GetBinaryForm($bytes,0)
+        $acl.SetSecurityDescriptorBinaryForm($bytes,[Security.AccessControl.AccessControlSections]::Access)
+        Set-Acl -LiteralPath $path -AclObject $acl
+    }
+}
+
 function Undo-RecordedGrant($Entry) {
     if (-not (Test-Path -LiteralPath $Entry.path)) { return }
     Assert-PlainPath $Entry.path
@@ -398,6 +441,7 @@ if ($action -eq 'access') {
     $script:journal.registrationRemoved=$false
     Save-Journal
     Add-PathAccess $data $serviceSid 'Modify'
+    Add-PrivateStorageAccess
     Add-PathAccess ([string]$request.resources) $serviceSid 'ReadAndExecute'
     Add-PathAccess ([string]$request.executable) $serviceSid 'ReadAndExecute'
     foreach ($path in $request.readPaths) { Add-PathAccess ([string]$path) $serviceSid 'ReadAndExecute' }
@@ -418,7 +462,10 @@ if ($action -eq 'remove') {
         foreach ($path in @($data, [string]$request.resources, [string]$request.executable, [IO.Path]::GetDirectoryName([string]$request.executable)) + @($request.readPaths) + @($request.writePaths)) { Add-LegacyCleanup ([string]$path) }
         Save-Journal
     }
+    # This also returns service-created protected credential files to the
+    # original desktop owner before revoking their explicit service ACEs.
     Restore-ServiceOwnedFiles
+    Remove-PrivateStorageServiceAccess
     # Cleanup precedes DeleteService: if a protected path cannot be restored,
     # the app retains a discoverable installation and can retry the same switch.
     Undo-Journal
@@ -544,6 +591,7 @@ public static class LlamaDeckServiceInstaller {
     Invoke-Sc -ScArguments @('sdset', $name, $sddl)
     $serviceSid = Get-ServiceSid $name
     Add-PathAccess $data $serviceSid 'Modify'
+    Add-PrivateStorageAccess
     Add-PathAccess $resources $serviceSid 'ReadAndExecute'
     Add-PathAccess $exe $serviceSid 'ReadAndExecute'
     foreach ($path in $request.readPaths) { Add-PathAccess ([string]$path) $serviceSid 'ReadAndExecute' }

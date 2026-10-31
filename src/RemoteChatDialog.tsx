@@ -1,3 +1,4 @@
+import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/bridge";
 import type {
@@ -5,6 +6,7 @@ import type {
   RemoteChatPairing,
   RemoteChatStatus,
 } from "./lib/types";
+import { migrateTailscaleSshHost } from "./lib/connections";
 import { copyText } from "./lib/remoteChatTransport";
 import { Badge, Button, Modal, Notice, relativeTime } from "./ui";
 import "./remote-chat.css";
@@ -31,6 +33,9 @@ export function RemoteChatDialog({
   const [busy, setBusy] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [setupRequested, setSetupRequested] = useState(false);
+  const [beforeLogin, setBeforeLogin] = useState(false);
+  const [confirmTailscaleBoot, setConfirmTailscaleBoot] = useState(false);
+  useEffect(() => { let live = true; void api.getSettings().then(settings => { if (live) setBeforeLogin(settings.runnerBeforeLogin); }).catch(() => {}); return () => { live = false; }; }, []);
   const [error, setError] = useState<string | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const current = useRef({ section, status, setup, setupRequested });
@@ -66,7 +71,7 @@ export function RemoteChatDialog({
         .catch((e) => {
           if (valid() && !current.current.status) setError(String(e));
         });
-      const network = tail
+      const network = tail && !setupPending.current
         ? api.tailscaleSetupStatus().then((value) => {
             if (valid()) { setSetup(value); setSetupError(null); }
           }).catch((e) => {
@@ -119,6 +124,7 @@ export function RemoteChatDialog({
       ++epoch.current;
       try {
         const next = await api.setupTailscale();
+        migrateTailscaleSshHost(now.setup?.tailscaleIp, next.tailscaleIp);
         if (alive.current) {
           attemptedState.current = `${next.tailscaleInstalled}:${next.tailscaleState}`;
           setSetup(next);
@@ -140,19 +146,21 @@ export function RemoteChatDialog({
   const enabled =
     !!status && (status.enabled || status.tailscaleEnabled);
   const connected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
+  const startupReady = !beforeLogin || setup?.tailscaleBeforeLogin !== false;
+  const setupComplete = connected && startupReady;
   const ready = enabled && !!status?.running && (!remote || connected);
   useEffect(() => {
-    if (connected || !enabled) setSetupRequested(false);
-  }, [connected, enabled]);
+    if (setupComplete || !enabled) setSetupRequested(false);
+  }, [setupComplete, enabled]);
   useEffect(() => {
-    if (setupRequested && enabled && setup && !connected && !settingUp)
+    if (setupRequested && enabled && setup && !setupComplete && !settingUp)
       void startSetup();
   }, [
     setupRequested,
     enabled,
     setup?.tailscaleInstalled,
     setup?.tailscaleState,
-    connected,
+    setupComplete,
     settingUp,
     startSetup,
   ]);
@@ -216,6 +224,8 @@ export function RemoteChatDialog({
     status?.devices.filter(
       (device) => (device.transport || "lan") === section,
     ) || [];
+  if (confirmTailscaleBoot) return <TailscaleBeforeLoginDialog onClose={() => setConfirmTailscaleBoot(false)}
+    onContinue={() => { setConfirmTailscaleBoot(false); setSetupRequested(true); void startSetup(true); }}/>;
   return (
     <Modal
       title="Chat remotely"
@@ -262,7 +272,7 @@ export function RemoteChatDialog({
                 <Button
                   small
                   disabled={settingUp}
-                  onClick={() => { setSetupRequested(true); void startSetup(true); }}
+                  onClick={() => { if (setup?.platform === "macos" && !startupReady) setConfirmTailscaleBoot(true); else { setSetupRequested(true); void startSetup(true); } }}
                 >
                   Retry setup
                 </Button>
@@ -290,11 +300,12 @@ export function RemoteChatDialog({
                   : "Starting chat sharing…"}
             </Badge>
           </div>
-          {remote && setup && !connected && !error && (
+          {remote && setup && connected && !startupReady && <p className="form-help">{setup.platform === "macos" ? "Set up the included system component to keep Tailscale available before login." : "Tailscale needs unattended access to work before login."}</p>}
+          {remote && setup && (!connected || !startupReady) && !error && (
             <div className="inline-actions">
-              <Button small busy={settingUp} disabled={setupRequested}
-                onClick={() => { setSetupRequested(true); void startSetup(true); }}>
-                {setup.tailscaleInstalled ? "Connect Tailscale" : "Install and connect Tailscale"}
+              <Button small busy={settingUp} disabled={settingUp}
+                onClick={() => { if (setup?.platform === "macos" && !startupReady) setConfirmTailscaleBoot(true); else { setSetupRequested(true); void startSetup(true); } }}>
+                {connected ? "Enable access before login" : setup.tailscaleInstalled ? "Connect Tailscale" : "Install and connect Tailscale"}
               </Button>
             </div>
           )}

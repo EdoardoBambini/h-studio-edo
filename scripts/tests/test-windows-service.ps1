@@ -77,6 +77,18 @@ function Explicit-Acl([string]$Path) {
     $rules=(Get-Acl -LiteralPath $Path).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])
     return (@($rules | ForEach-Object { '{0}|{1}|{2}|{3}|{4}' -f $_.IdentityReference.Value, [int64]$_.FileSystemRights, [int]$_.InheritanceFlags, [int]$_.PropagationFlags, $_.AccessControlType } | Sort-Object) -join "`n")
 }
+# Existing paired devices and external-provider secrets use protected DACLs;
+# an inherited grant on data alone cannot authorize the boot service.
+$privateFolders=@((Join-Path $data 'agent\remote-chat'),(Join-Path $data 'agent\connections'))
+$privateFiles=@((Join-Path $privateFolders[0] 'devices.json'),(Join-Path $privateFolders[1] 'models.json'))
+foreach($folder in $privateFolders) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+foreach($file in $privateFiles) { [IO.File]::WriteAllText($file,'[]') }
+foreach($path in @($privateFolders)+@($privateFiles)) {
+    $acl=Get-Acl -LiteralPath $path; $acl.SetOwner($identity.User)
+    $flags=if((Get-Item -LiteralPath $path).PSIsContainer){'OICI'}else{''}
+    $acl.SetSecurityDescriptorSddlForm(('D:P(A;{0};FA;;;{1})(A;{0};FA;;;SY)' -f $flags,$ownerSid),[Security.AccessControl.AccessControlSections]::Access)
+    Set-Acl -LiteralPath $path -AclObject $acl
+}
 $paths=@($data,$models,$oldModels,(Resolve-Path -LiteralPath $Executable).Path,(Resolve-Path -LiteralPath $Resources).Path,[IO.Path]::GetDirectoryName((Resolve-Path -LiteralPath $Executable).Path))
 $originalAcls=@{}
 foreach ($path in $paths) { $originalAcls[$path]=Explicit-Acl $path }
@@ -161,6 +173,17 @@ try {
     $controller = @($descriptor.DiscretionaryAcl | Where-Object { $_.SecurityIdentifier.Value -eq $ownerSid })
     if ($controller.Count -ne 1 -or $controller[0].AccessMask -ne 0x20035) { throw 'Controller service rights must be limited to query, start, stop and read-control' }
     Manage access
+    foreach($path in @($privateFolders)+@($privateFiles)) {
+        $serviceRules=@((Get-Acl -LiteralPath $path).GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq 'Allow' })
+        if(-not @($serviceRules | Where-Object { ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl }).Count) { throw "The service cannot protect and reuse private chat credentials: $path" }
+    }
+    # Mimic a later protected file written by the service. It was never part
+    # of installation's grant journal; removal must still revoke its service SID.
+    $privateCreated=Join-Path $privateFolders[0] 'service-created.tmp'
+    [IO.File]::WriteAllText($privateCreated,'keep private chat data')
+    $privateAcl=Get-Acl -LiteralPath $privateCreated
+    $privateAcl.SetSecurityDescriptorSddlForm(('D:P(A;;FA;;;{0})(A;;FA;;;{1})(A;;FA;;;SY)' -f $ownerSid,$serviceSid),[Security.AccessControl.AccessControlSections]::Access)
+    Set-Acl -LiteralPath $privateCreated -AclObject $privateAcl
     # A normal Start may authorize a new model folder. Removing it from the
     # catalog must not lose its eventual uninstall cleanup record.
     $request.readPaths=@($models,$oldModels); $request.writePaths=@($models,$oldModels)
@@ -174,6 +197,10 @@ try {
     $restoreFunction=$helperAst.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Enable-OwnershipRestore'},$false)
     Invoke-Expression $restoreFunction.Extent.Text
     Enable-OwnershipRestore
+    $privateAcl=Get-Acl -LiteralPath $privateCreated
+    $privateAcl.SetOwner((New-Object Security.Principal.SecurityIdentifier($serviceSid)))
+    Set-Acl -LiteralPath $privateCreated -AclObject $privateAcl
+    if((Get-Acl -LiteralPath $privateCreated).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $serviceSid) { throw 'The protected credential ownership fixture did not belong to the service' }
     $serviceOwnedFile=Join-Path $oldModels 'service-created-model-cache.bin'
     [IO.File]::WriteAllText($serviceOwnedFile, 'keep the daemon-created file contents')
     $ownedAcl=Get-Acl -LiteralPath $serviceOwnedFile
@@ -263,6 +290,11 @@ try {
     if (-not (Test-Path -LiteralPath $sourceSentinel) -or -not (Test-Path -LiteralPath $oldSentinel) -or -not (Test-Path -LiteralPath $request.executable) -or -not (Test-Path -LiteralPath (Join-Path $data 'settings.json'))) { throw 'Service removal must retain models, settings and application source/build files' }
     if (-not $cleanupPending -and (Test-Path -LiteralPath $journalPath)) { throw 'The completed permissions journal must be removed' }
     if (-not $cleanupPending -and (Test-Path -LiteralPath $operationLockPath)) { throw 'Successful removal left its operation lock file' }
+    foreach($path in @($privateFolders)+@($privateFiles)+@($privateCreated)) {
+        $remaining=@((Get-Acl -LiteralPath $path).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $serviceSid })
+        if($remaining.Count) { throw "Private chat storage still references the uninstalled service: $path" }
+    }
+    if([IO.File]::ReadAllText($privateCreated) -ne 'keep private chat data' -or (Get-Acl -LiteralPath $privateCreated).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $ownerSid) { throw 'Credential cleanup did not restore desktop ownership while preserving private chat data' }
     if ([IO.File]::ReadAllText($serviceOwnedFile) -ne 'keep the daemon-created file contents' -or (Get-Acl -LiteralPath $serviceOwnedFile).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $ownerSid) { throw 'Service-owned file ownership was not restored without changing data' }
     if (-not $cleanupPending -and (Get-CimInstance Win32_UserProfile -Filter "SID='$serviceSid'")) { throw 'The generated virtual service profile reference must be removed' }
     foreach ($path in $paths) {

@@ -1,75 +1,30 @@
+import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   Settings,
   ScannedModel,
-  RemoteAccessStatus,
   LanAccessStatus,
 } from "./lib/types";
 import {
+  CONNECTION_PREFERENCES_KEY,
+  CONNECTION_PREFERENCES_CHANGED,
+  clearMigratedSshHost,
+  migrateTailscaleSshHost,
   connectionAddresses,
   isVpnAddress,
-  listenerCoversAddress,
   networkEndpoint,
   lanEndpoint,
   connectionConfig,
   profileContext,
   sshTunnelCommand,
-  type ConnectionMode,
-  type NetworkRoute,
 } from "./lib/connections";
 import { api } from "./lib/bridge";
-import {
-  clientCertificateSetup,
-  type CertificateSetup,
-} from "./lib/clientCertificates";
 import { ApiKeys } from "./ApiKeys";
 import type { ConnectionSetupStatus } from "./lib/types";
 import { Icon } from "./icons";
 import { Disclosure } from "./Disclosure";
 import { reportFieldError } from "./FieldErrors";
 
-class ConnectionFieldError extends Error {
-  constructor(
-    readonly field: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-function validateHost(
-  field: string,
-  host: string,
-  port: number,
-  publicAddress = false,
-) {
-  try {
-    networkEndpoint(host, port);
-  } catch {
-    throw new ConnectionFieldError(
-      field,
-      "Enter a hostname or IP without a scheme, port or path.",
-    );
-  }
-  if (publicAddress && isLocalHost(host))
-    throw new ConnectionFieldError(
-      field,
-      "Use your router’s public IP or a domain pointing to it. For a private address, choose LAN.",
-    );
-}
-function checkHost(
-  field: string,
-  host: string,
-  port: number,
-  publicAddress = false,
-) {
-  if (!host.trim()) return;
-  try {
-    validateHost(field, host.trim(), port, publicAddress);
-  } catch (error) {
-    if (error instanceof ConnectionFieldError)
-      reportFieldError(error.field, error.message);
-  }
-}
 import {
   Badge,
   Button,
@@ -83,105 +38,129 @@ import {
 } from "./ui";
 import "./connections.css";
 
+class ConnectionFieldError extends Error {
+  constructor(
+    readonly field: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+function validateHost(
+  field: string,
+  host: string,
+  port: number,
+) {
+  try {
+    networkEndpoint(host, port);
+  } catch {
+    throw new ConnectionFieldError(
+      field,
+      "Enter a hostname or IP without a scheme, port or path.",
+    );
+  }
+}
+function checkHost(
+  field: string,
+  host: string,
+  port: number,
+) {
+  if (!host.trim()) return;
+  try {
+    validateHost(field, host.trim(), port);
+  } catch (error) {
+    if (error instanceof ConnectionFieldError)
+      reportFieldError(error.field, error.message);
+  }
+}
 type Harness = "opencode" | "pi" | "other" | "curl";
 type ClientOs = "mac" | "windows" | "linux";
-const isLocalHost = (value: string) => {
-  const host = value.toLowerCase().replace(/^\[|\]$/g, "");
-  return (
-    !!connectionAddresses([host]).length ||
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host === "0.0.0.0" ||
-    host.startsWith("127.") ||
-    host === "::" ||
-    host === "::1" ||
-    /^(fc|fd|fe[89ab])[0-9a-f:]*:/i.test(host)
-  );
-};
-const origin = (host: string, port: number) =>
-  `https://${
-    host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
-  }:${port}`;
 
 export function Connections({
   settings,
   library = [],
-  remoteStatus,
   lanStatus,
-  hostname,
   serverAddresses = [],
   serverUsername,
   preferredAddress,
   native = true,
   busySaving = false,
   runnerRunning = false,
-  onSaveRemote,
   onSaveLocalPort,
   onSaveConnection,
   onCopy,
   onOpenLibrary,
-  onExportCa,
   onError,
 }: {
   settings: Settings;
   library?: ScannedModel[];
-  remoteStatus: RemoteAccessStatus | null;
   lanStatus?: LanAccessStatus | null;
-  hostname?: string;
   serverAddresses?: string[];
   serverUsername?: string;
   preferredAddress?: string;
   native?: boolean;
   busySaving?: boolean;
   runnerRunning?: boolean;
-  onSaveRemote?: (remote: Settings["remoteAccess"]) => Promise<void>;
   onSaveLocalPort?: (port: number) => Promise<void>;
   onSaveConnection?: (
-    patch: Partial<Pick<Settings, "apiPort" | "remoteAccess" | "lanAccess">>,
+    patch: Partial<Pick<Settings, "apiPort" | "lanAccess">>,
   ) => Promise<void>;
   onCopy: (text: string) => void;
   onOpenLibrary: () => void;
-  onExportCa?: () => void;
   onError?: (message: string) => void;
 }) {
-  const [mode, setMode] = useState<ConnectionMode>("local");
-  const [route, setRoute] = useState<NetworkRoute>("lan");
+  const [mode, setMode] = useState<"local" | "lan" | "ssh">("local");
   const [harness, setHarness] = useState<Harness>("opencode");
   const [exampleAlias, setExampleAlias] = useState("");
   const [clientOs, setClientOs] = useState<ClientOs>("mac");
   const [operation, setOperation] = useState("");
   const [setup, setSetup] = useState<ConnectionSetupStatus | null>(null);
-  const [detectedPublic, setDetectedPublic] = useState("");
+  const setupBusy = useRef(false);
+  const operationPending = useRef(false);
+  const [setupRequested, setSetupRequested] = useState(false);
+  const [confirmTailscaleBoot, setConfirmTailscaleBoot] = useState(false);
+  const attemptedSetupState = useRef("");
+  const setupEpoch = useRef(0);
+  const [setupError, setSetupError] = useState("");
   useEffect(() => {
     if (!native || mode !== "ssh") return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    let polling = false;
     const refresh = async () => {
-      try {
-        const value = await api.connectionSetupStatus();
-        if (active) setSetup(value);
-      } catch { /* Retry transient status failures automatically. */ }
-      if (active) timer = setTimeout(refresh, 3000);
+      clearTimeout(timer);
+      if (!active || polling) return;
+      polling = true;
+      const epoch = setupEpoch.current;
+      if (!operationPending.current) {
+        try {
+          const value = await api.connectionSetupStatus();
+          if (active && epoch === setupEpoch.current) { setSetup(value); setSetupError(""); }
+        } catch (error) {
+          if (active && epoch === setupEpoch.current) setSetupError(String(error));
+        }
+      }
+      polling = false;
+      if (active) timer = setTimeout(refresh, 1500);
     };
+    const focus = () => { clearTimeout(timer); void refresh(); };
     void refresh();
-    return () => { active = false; clearTimeout(timer); };
+    window.addEventListener("focus", focus);
+    return () => { active = false; clearTimeout(timer); window.removeEventListener("focus", focus); };
   }, [native, mode]);
-  useEffect(() => {
-    if (native && route === "public")
-      void api
-        .publicIp()
-        .then(setDetectedPublic)
-        .catch(() => {});
-  }, [native, route]);
   const [advanced, setAdvanced] = useState(false);
   const [preferences, setPreferences] = useState(readConnectionPreferences);
+  useEffect(() => {
+    const reload = () => setPreferences(readConnectionPreferences());
+    window.addEventListener(CONNECTION_PREFERENCES_CHANGED, reload);
+    return () => window.removeEventListener(CONNECTION_PREFERENCES_CHANGED, reload);
+  }, []);
   const updatePreference = (key: keyof ConnectionPreferences, value: string) =>
     setPreferences((previous) => ({ ...previous, [key]: value }));
   useEffect(() => {
     try {
       localStorage.setItem(
-        "llama-deck.connections.v1",
+        CONNECTION_PREFERENCES_KEY,
         JSON.stringify(preferences),
       );
     } catch {
@@ -190,9 +169,6 @@ export function Connections({
   }, [preferences]);
   const addresses = connectionAddresses(serverAddresses);
   const lanAddresses = addresses.filter((address) => !isVpnAddress(address));
-  const localHostname = hostname
-    ? hostname.replace(/\.local$/i, "") + ".local"
-    : "";
   const selectedLan =
     lanStatus?.running && lanStatus.url
       ? new URL(lanStatus.url).hostname
@@ -200,82 +176,23 @@ export function Connections({
         (preferredAddress && lanAddresses.includes(preferredAddress)
           ? preferredAddress
           : lanAddresses[0] || "");
-  const remoteUrl =
-    remoteStatus?.url ||
-    (settings.remoteAccess.advertisedHost
-      ? origin(settings.remoteAccess.advertisedHost, settings.remoteAccess.port)
-      : null);
-  const advertisedHost = remoteUrl
-    ? new URL(remoteUrl).hostname.replace(/^\[|\]$/g, "")
-    : settings.remoteAccess.advertisedHost;
-  const remotePort = remoteStatus?.running
-    ? (remoteStatus.port ?? settings.remoteAccess.port)
-    : settings.remoteAccess.port;
-  const networkHost =
-    route === "lan" ? selectedLan : advertisedHost || detectedPublic;
-  const network = mode === "direct";
-  const lan = network && route === "lan";
-  const secure = network && !lan;
-  const accessEnabled = lan
-    ? settings.lanAccess.enabled
-    : settings.remoteAccess.enabled;
-  const managedCa = remoteStatus?.running
-    ? !!remoteStatus.caCertificate
-    : !settings.remoteAccess.certificatePath;
+  const lan = mode === "lan";
+  const network = lan;
+  const accessEnabled = settings.lanAccess.enabled;
+  const tailscaleConnected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
+  const tailscaleStartupReady = !settings.runnerBeforeLogin || setup?.tailscaleBeforeLogin !== false;
+  const sshNeedsSetup = !!setup && (!setup.sshListening || setup.sshTailscaleAllowed === false);
   let targetUrl: string | null = null;
   let targetError = "";
   if (lan) {
     try {
-      const liveHost =
-        lanStatus?.running && lanStatus.url
-          ? new URL(lanStatus.url).hostname
-          : selectedLan;
-      targetUrl = lanEndpoint(
-        `http://${liveHost}:${settings.lanAccess.port}/v1`,
-      );
+      targetUrl = lanEndpoint(`http://${selectedLan}:${settings.lanAccess.port}/v1`);
     } catch (error) {
       targetError = error instanceof Error ? error.message : String(error);
     }
     if (lanStatus?.error) targetError = lanStatus.error;
   }
-  if (secure) {
-    if (!networkHost)
-      targetError =
-        "The public IP is unavailable. Enter a public IP or domain.";
-    else {
-      try {
-        targetUrl = networkEndpoint(networkHost, remotePort);
-      } catch (error) {
-        targetError =
-          error instanceof Error
-            ? error.message
-            : "Enter a valid client address.";
-      }
-    }
-    if (route === "public" && networkHost && isLocalHost(networkHost))
-      targetError =
-        "This is a private address. Enter your router’s public IP or a domain pointing to it, or choose LAN.";
-    if (
-      !targetError &&
-      remoteStatus?.running &&
-      !listenerCoversAddress(
-        networkHost,
-        remoteStatus?.coveredAddresses,
-        remoteStatus?.bindAddress ?? undefined,
-      )
-    ) {
-      targetError = !remoteStatus?.coveredAddresses
-        ? "This provider has not reported certificate coverage. Restart it using the current app to verify this address."
-        : !remoteStatus.coveredAddresses.some(
-              (host) => host.toLowerCase() === networkHost.toLowerCase(),
-            )
-          ? managedCa
-            ? "Restart the provider to include this detected address in its managed certificate. The trusted CA stays the same."
-            : "The running custom certificate does not cover this address. Use its configured hostname with local DNS, or supply a certificate that includes this IP."
-          : "The HTTPS listener is bound to a different interface. In Advanced settings, select this interface or 0.0.0.0, then restart the provider.";
-    }
-  }
-  const sshHost = preferences.sshHost.trim() || selectedLan || localHostname;
+  const sshHost = preferences.sshHost.trim() || (tailscaleConnected ? setup.tailscaleIp! : "");
   const sshUser = preferences.sshUser.trim() || serverUsername || "";
   const sshTarget = sshUser && sshHost ? `${sshUser}@${sshHost}` : "";
   const localPort = Number(preferences.localPort || "18082");
@@ -314,8 +231,8 @@ export function Connections({
     settings.apiPort,
     settings.modelProfiles,
     settings.contextSize,
-    lan ? "lan" : mode,
-    lan ? targetUrl || "http://192.168.1.1:8083/v1" : targetUrl || remoteUrl,
+    mode,
+    targetUrl || "http://192.168.1.1:8083/v1",
     null,
     library,
     Number.isInteger(localPort) && localPort > 0 && localPort <= 65535
@@ -328,6 +245,9 @@ export function Connections({
     profiles[0];
   const alias = selected?.apiAlias || "";
   const perform = async (name: string, action: () => Promise<void>) => {
+    if (operationPending.current) return;
+    operationPending.current = true;
+    ++setupEpoch.current;
     setOperation(name);
     try {
       await action();
@@ -336,29 +256,51 @@ export function Connections({
         reportFieldError(error.field, error.message);
       else onError?.(error instanceof Error ? error.message : String(error));
     } finally {
+      operationPending.current = false;
+      ++setupEpoch.current;
       setOperation("");
     }
   };
-  const toggleSecure = () =>
-    void perform("secure", async () => {
-      if (!onSaveRemote) return;
-
-      await onSaveRemote({
-        ...settings.remoteAccess,
-        enabled: !settings.remoteAccess.enabled,
-        advertisedHost: settings.remoteAccess.advertisedHost,
-        bindAddress: settings.remoteAccess.bindAddress || "0.0.0.0",
-        port: settings.remoteAccess.port || 8443,
-      });
-    });
-  const clientSettingsStep = mode === "ssh" || secure ? 4 : lan ? 3 : undefined;
+  const setupTailscale = async () => {
+    if (setupBusy.current || operationPending.current) return;
+    setupBusy.current = true;
+    operationPending.current = true;
+    ++setupEpoch.current;
+    setOperation("tailscale");
+    const previousAddress = setup?.tailscaleIp;
+    try {
+      const value = await api.setupTailscale();
+      migrateTailscaleSshHost(previousAddress, value.tailscaleIp);
+      setPreferences(current => clearMigratedSshHost(current, previousAddress, value.tailscaleIp));
+      attemptedSetupState.current = `${value.tailscaleInstalled}:${value.tailscaleState}`;
+      setSetup(previous => ({...value, sshInstalled: previous?.sshInstalled ?? false, sshListening: previous?.sshListening ?? false, sshTailscaleAllowed: previous?.sshTailscaleAllowed ?? null}));
+      setSetupError("");
+    } catch (error) {
+      setSetupRequested(false);
+      onError?.(error instanceof Error ? error.message : String(error));
+    } finally {
+      setupBusy.current = false;
+      operationPending.current = false;
+      ++setupEpoch.current;
+      setOperation("");
+    }
+  };
+  const setupState = setup ? `${setup.tailscaleInstalled}:${setup.tailscaleState}` : "";
+  useEffect(() => {
+    if (tailscaleConnected && tailscaleStartupReady) { setSetupRequested(false); return; }
+    if (setupRequested && setupState && !operation && attemptedSetupState.current !== setupState) {
+      attemptedSetupState.current = setupState;
+      void setupTailscale();
+    }
+  }, [setupRequested, setupState, tailscaleConnected, tailscaleStartupReady, operation]);
+  const clientSettingsStep = mode === "ssh" ? 5 : lan ? 3 : 1;
   const instructionStep = (number: number) =>
     clientSettingsStep ? `${clientSettingsStep}.${number}` : number;
   const contextFor = (profile: (typeof profiles)[number]) =>
     profileContext(profile, settings.contextSize, library);
   const keyHelp = network
     ? "Paste a key created in API keys. Existing keys cannot be revealed; rotate a key if you need a new copy."
-    : "Enter local if a key is required. The endpoint stays on this computer; SSH authenticates the encrypted tunnel separately.";
+    : "Enter local if a key is required. No API key is needed for this loopback endpoint.";
   const selectedFields = (
     <>
       <CopyField label="Model ID" value={alias} onCopy={onCopy} />
@@ -395,16 +337,12 @@ export function Connections({
               >
                 {(
                   [
-                    ["local", "Local computer", "Local endpoint"],
-                    ["lan", "LAN", "HTTP · same network"],
-                    ["public", "Public internet", "Remote · router setup"],
-                    ["ssh", "SSH tunnel", "Encrypted forwarding"],
+                    ["local", "This computer", "Local endpoint"],
+                    ["lan", "Same network", "HTTP over LAN"],
+                    ["ssh", "Remote client", "Encrypted SSH + Tailscale"],
                   ] as const
                 ).map(([id, label, description]) => {
-                  const selected =
-                    id === "local" || id === "ssh"
-                      ? mode === id
-                      : mode === "direct" && route === id;
+                  const selected = mode === id;
                   return (
                     <button
                       key={id}
@@ -412,13 +350,7 @@ export function Connections({
                         selected ? "selected" : ""
                       }`}
                       aria-pressed={selected}
-                      onClick={() => {
-                        if (id === "local" || id === "ssh") setMode(id);
-                        else {
-                          setMode("direct");
-                          setRoute(id);
-                        }
-                      }}
+                      onClick={() => setMode(id)}
                     >
                       <strong>{label}</strong>
                       <span>{description}</span>
@@ -431,209 +363,57 @@ export function Connections({
                   For a harness running on this same computer.
                 </p>
               )}
-              {network && (
+              {lan && (
                 <>
                   <div className="connection-access-control">
                     <div>
-                      <strong>
-                        {lan
-                          ? "Allow LAN connections"
-                          : "Allow HTTPS connections"}
-                      </strong>
-                      <p>
-                        {lan
-                          ? "Share inference on this network over HTTP with an API key. Traffic is unencrypted; use a trusted network."
-                          : "Encrypted inference with an API key."}
-                      </p>
+                      <strong>Allow LAN connections</strong>
+                      <p>Share inference on this network over HTTP with an API key. Use a trusted network.</p>
                     </div>
-                    <Switch
-                      label={
-                        lan
-                          ? "Allow LAN connections"
-                          : "Allow HTTPS connections"
-                      }
-                      checked={accessEnabled}
-                      onChange={
-                        lan
-                          ? () =>
-                              void perform("lan", async () => {
-                                if (onSaveConnection)
-                                  await onSaveConnection({
-                                    lanAccess: {
-                                      ...settings.lanAccess,
-                                      enabled: !settings.lanAccess.enabled,
-                                      bindAddress:
-                                        settings.lanAccess.bindAddress ||
-                                        "0.0.0.0",
-                                    },
-                                  });
-                              })
-                          : toggleSecure
-                      }
-                      disabled={
-                        !native ||
-                        busySaving ||
-                        !!operation ||
-                        (lan ? !onSaveConnection : !onSaveRemote)
-                      }
-                      disabledReason={
-                        !native
-                          ? "Open the desktop app to change connection settings."
-                          : busySaving || operation
-                            ? "A connection change is in progress."
-                            : "A provider address must be available before enabling secure access."
-                      }
-                    />
+                    <Switch label="Allow LAN connections" checked={accessEnabled}
+                      onChange={() => void perform("lan", async () => {
+                        await onSaveConnection?.({lanAccess: {...settings.lanAccess, enabled: !settings.lanAccess.enabled, bindAddress: settings.lanAccess.bindAddress || "0.0.0.0"}});
+                      })}
+                      disabled={!native || busySaving || !!operation || !onSaveConnection}
+                      disabledReason={!native ? "Open the desktop app to change connection settings." : "A connection change is in progress."}/>
                   </div>
-                  {accessEnabled && (
-                    <>
-                      <div className="step-list connection-setup-steps">
-                        <Step
-                          n={1}
-                          title={
-                            lan
-                              ? "Set the LAN address and port"
-                              : "Set the public address and port"
-                          }
-                        >
-                          <AddressFields
-                            key={lan ? "lan" : "public"}
-                            lan={lan}
-                            host={
-                              lan
-                                ? settings.lanAccess.advertisedHost
-                                : settings.remoteAccess.advertisedHost
-                            }
-                            port={
-                              lan
-                                ? settings.lanAccess.port
-                                : settings.remoteAccess.port
-                            }
-                            fallback={lan ? selectedLan : detectedPublic}
-                            addresses={lanAddresses}
-                            disabled={!native}
-                            saving={busySaving}
-                            onError={onError}
-                            onSave={async (host, port) => {
-                              if (lan)
-                                await onSaveConnection?.({
-                                  lanAccess: {
-                                    ...settings.lanAccess,
-                                    advertisedHost: host,
-                                    port,
-                                  },
-                                });
-                              else
-                                await onSaveRemote?.({
-                                  ...settings.remoteAccess,
-                                  advertisedHost: host,
-                                  port,
-                                });
-                            }}
-                          />
-                          {!lan && (
-                            <p className="form-help">
-                              Forward this HTTPS port on your router to this
-                              computer. Your harness must trust the certificate
-                              below.
-                            </p>
-                          )}
-                          {lan && (
-                            <p className="form-help">
-                              Keep the LAN HTTP port out of router
-                              port-forwarding rules.
-                            </p>
-                          )}
-                        </Step>
-                        {secure && (
-                          <Step
-                            n={2}
-                            title={
-                              managedCa
-                                ? "Trust the certificate once on the client"
-                                : "Check the certificate on the client"
-                            }
-                          >
-                            {managedCa ? (
-                              <>
-                                <p className="form-help">
-                                  Use Client certificate setup below to install
-                                  this provider’s public CA on the client. The
-                                  commands include the certificate; export or copy
-                                  it only if you prefer manual setup.
-                                </p>
-                                <div className="inline-actions connection-actions">
-                                  {onExportCa && (
-                                    <Button
-                                      small
-                                      icon="download"
-                                      disabled={!remoteStatus?.caCertificate}
-                                      disabledReason="Start secure access to generate its public CA."
-                                      onClick={onExportCa}
-                                    >
-                                      Export public CA certificate
-                                    </Button>
-                                  )}
-                                  <Button
-                                    small
-                                    icon="copy"
-                                    disabled={!remoteStatus?.caCertificate}
-                                    disabledReason="Start secure access to generate its public CA."
-                                    onClick={() =>
-                                      remoteStatus?.caCertificate &&
-                                      onCopy(remoteStatus.caCertificate)
-                                    }
-                                  >
-                                    Copy public CA
-                                  </Button>
-                                </div>
-                                <TrustGuide
-                                  os={clientOs}
-                                  setOs={setClientOs}
-                                  onCopy={onCopy}
-                                  certificate={
-                                    remoteStatus?.caCertificate || null
-                                  }
-                                />
-                                {route === "public" && (
-                                  <p className="form-help">
-                                    This works with either a public IP or a
-                                    domain. To avoid importing a CA on each
-                                    client, use a publicly trusted certificate
-                                    in Advanced settings. The app does not
-                                    obtain or renew public certificates.
-                                  </p>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                A publicly trusted certificate needs no import.
-                                For a private CA, import the issuer into the
-                                client’s trust store and runtime. The URL must
-                                use a name or IP included in the running
-                                certificate.
-                              </>
-                            )}
-                          </Step>
-                        )}
-                        <Step n={lan ? 2 : 3} title="Create or copy an API key">
-                          <ApiKeys
-                            key={lan ? "lan" : "https"}
-                            scope={lan ? "lan" : "https"}
-                            native={native}
-                            onCopy={onCopy}
-                            onError={onError}
-                            embedded
-                          />
-                        </Step>
-                      </div>
-                    </>
-                  )}
+                  {accessEnabled && <div className="step-list connection-setup-steps">
+                    <Step n={1} title="Set the LAN address and port">
+                      <AddressFields host={settings.lanAccess.advertisedHost} port={settings.lanAccess.port}
+                        fallback={selectedLan} addresses={lanAddresses} disabled={!native} saving={busySaving} onError={onError}
+                        onSave={async (host, port) => { await onSaveConnection?.({lanAccess: {...settings.lanAccess, advertisedHost: host, port}}); }}/>
+                      <p className="form-help">Keep this port out of router port-forwarding rules.</p>
+                    </Step>
+                    <Step n={2} title="Create or copy an API key">
+                      <ApiKeys scope="lan" native={native} onCopy={onCopy} onError={onError} embedded/>
+                    </Step>
+                  </div>}
                 </>
               )}
               {mode === "ssh" && (
                 <div className="step-list connection-setup-steps">
-                  <Step n={1} title="Enable SSH on this computer">
+                  <Step n={1} title="Connect this computer to Tailscale">
+                    <section className="connection-address-card tailscale-readiness">
+                      <div>
+                        <strong>Tailscale</strong>
+                        <p className="form-help">{setupError || (!setup ? "Checking this computer…" : tailscaleConnected
+                          ? `Connected · ${setup.tailscaleIp}`
+                          : operation === "tailscale" ? "Setting up Tailscale…"
+                          : setupRequested ? (!setup.tailscaleInstalled ? "Waiting for installation…" : "Waiting for Tailscale login…")
+                          : setup.tailscaleError || (!setup.tailscaleInstalled ? "Tailscale is not installed." : "Tailscale is not connected."))}</p>
+                      </div>
+                      {setup && tailscaleConnected && !tailscaleStartupReady && <p className="form-help">
+                        {setup.platform === "macos" ? "Set up the included system component to keep Tailscale available before login." : "Tailscale needs unattended access to work before login."}
+                      </p>}
+                      {setup && (!tailscaleConnected || !tailscaleStartupReady) && <div className="inline-actions">
+                        <Button small busy={operation === "tailscale"} disabled={!native || !!operation} onClick={() => { if (setup?.platform === "macos" && !tailscaleStartupReady) setConfirmTailscaleBoot(true); else { setSetupRequested(true); void setupTailscale(); } }}>
+                          {tailscaleConnected ? "Enable access before login" : setup.tailscaleInstalled ? "Connect Tailscale" : "Install and connect Tailscale"}
+                        </Button>
+                      </div>}
+                    </section>
+                    <p className="form-help">On the client, <a href="https://tailscale.com/download" target="_blank" rel="noreferrer">install Tailscale</a>, sign in to the same account and connect. If you already set up Tailscale for Chat remotely, it is ready here too.</p>
+                  </Step>
+                  <Step n={2} title="Enable SSH on this computer">
                     <section className="connection-address-card ssh-readiness">
                       <div>
                         <strong>SSH server</strong>
@@ -641,13 +421,15 @@ export function Connections({
                           {!setup
                             ? "Checking this computer…"
                             : setup.sshListening
-                              ? "SSH is accepting connections on port 22. Check that the firewall allows your client."
+                              ? setup.sshTailscaleAllowed === false
+                                ? "SSH is running. Allow connections through the Tailscale adapter."
+                                : "SSH is accepting connections on port 22. Check that the firewall allows your client."
                               : setup.sshInstalled
                                 ? "OpenSSH is installed but is not accepting connections on port 22."
                                 : "OpenSSH Server must be installed and enabled on this computer."}
                         </p>
                       </div>
-                      {setup && !setup.sshListening && <div className="inline-actions">
+                      {sshNeedsSetup && <div className="inline-actions">
                           <Button
                             small
                             busy={operation === "ssh-enable"}
@@ -658,25 +440,23 @@ export function Connections({
                               )
                             }
                           >
-                            Enable SSH
+                            {setup?.sshListening ? "Allow SSH over Tailscale" : "Enable SSH"}
                           </Button>
                       </div>}
-                      {setup && !setup.sshListening && (
+                      {sshNeedsSetup && (
                         <p className="form-help">
                           The system will request administrator permission.{" "}
-                          {setup.platform === "macos"
+                          {setup?.platform === "macos"
                             ? "If macOS blocks this operation, enable Remote Login in System Settings → General → Sharing."
-                            : setup.platform === "windows"
-                              ? "Use a Private network profile. Installing OpenSSH may take a few minutes."
+                            : setup?.platform === "windows"
+                              ? "Installing OpenSSH may take a few minutes. The firewall rule allows Tailscale connections."
                               : "This installs OpenSSH if needed and enables its system service. Your firewall may require a separate SSH rule."}
                         </p>
                       )}
                     </section>
                   </Step>
-                  <Step n={2} title="Choose the provider’s SSH login">
-                    <p className="form-help">The detected address and signed-in desktop account are used
-                    when the fields are empty; edit them if your SSH login
-                    differs.</p>
+                  <Step n={3} title="Choose the provider’s SSH login">
+                    <p className="form-help">The Tailscale address and signed-in desktop account are used when the fields are empty.</p>
                     <div className="connection-form-grid connection-actions">
                       <div className="form-field">
                         <label htmlFor="ssh-host">Provider address</label>
@@ -685,7 +465,7 @@ export function Connections({
                           className="text-input"
                           value={preferences.sshHost}
                           onBlur={() => checkHost("ssh-host", sshHost, 22)}
-                          placeholder={`Leave blank to use ${sshHost || "the detected address"}`}
+                          placeholder={`Leave blank to use ${tailscaleConnected ? setup.tailscaleIp : "the Tailscale address"}`}
                           onChange={(event) =>
                             updatePreference("sshHost", event.target.value)
                           }
@@ -780,7 +560,7 @@ export function Connections({
                     </Disclosure>
                   </Step>
                   <Step
-                    n={3}
+                    n={4}
                     title="Copy the complete command to the client terminal"
                   >
                     <div
@@ -814,9 +594,7 @@ export function Connections({
                     <p className="form-help">
                       Verify the provider’s host-key fingerprint before
                       accepting a first connection. Leave the terminal open;
-                      stop the tunnel with Ctrl+C. From outside the LAN, use an
-                      SSH address reachable through your VPN or existing remote
-                      SSH setup.
+                      stop the tunnel with Ctrl+C. Keep Tailscale connected on both computers. No router port forwarding is needed.
                     </p>
                   </Step>
                 </div>
@@ -1094,13 +872,7 @@ export function Connections({
                                 <>
                                   First set <code>LLAMA_DECK_API_KEY</code> to
                                   the copied key.{" "}
-                                  {secure && managedCa && (
-                                    <>
-                                      Run Client certificate setup in this
-                                      terminal first. This request uses the CA
-                                      bundle configured by that command.
-                                    </>
-                                  )}
+
                                 </>
                               )}
                             </p>
@@ -1129,7 +901,7 @@ export function Connections({
                               text={config.curlFor(
                                 alias,
                                 clientOs === "windows" ? "powershell" : "posix",
-                                secure && managedCa ? "configured" : false,
+                                false,
                               )}
                               onCopy={onCopy}
                             />
@@ -1195,9 +967,7 @@ export function Connections({
               another computer.
             </p>
             <p>
-              <strong>Certificate error:</strong> trust the issuing CA on the
-              client and use the exact hostname in the certificate. Do not
-              disable TLS verification.
+              <strong>SSH login failed:</strong> use the account password or an authorized SSH key on this computer. Confirm that SSH is enabled and both devices are connected to Tailscale.
             </p>
             <p>
               <strong>401:</strong> create a new API key or rotate the key used
@@ -1214,13 +984,14 @@ export function Connections({
           </Disclosure>
         </div>
       </div>
+      {confirmTailscaleBoot && <TailscaleBeforeLoginDialog onClose={() => setConfirmTailscaleBoot(false)}
+        onContinue={() => { setConfirmTailscaleBoot(false); setSetupRequested(true); void setupTailscale(); }}/>}
       {advanced && (
         <AdvancedConnections
           settings={settings}
           runnerRunning={runnerRunning}
           busy={busySaving || !!operation}
           native={native}
-          onSaveRemote={onSaveRemote}
           onSaveLocalPort={onSaveLocalPort}
           onSaveConnection={onSaveConnection}
           onError={onError}
@@ -1231,139 +1002,6 @@ export function Connections({
   );
 }
 
-function TrustGuide({
-  os,
-  setOs,
-  onCopy,
-  certificate,
-}: {
-  os: ClientOs;
-  setOs: (os: ClientOs) => void;
-  onCopy: (value: string) => void;
-  certificate: string | null;
-}) {
-  const [setup, setSetup] = useState<CertificateSetup | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let live = true;
-    setSetup(null);
-    setError("");
-    if (certificate)
-      void clientCertificateSetup(certificate, os)
-        .then((value) => {
-          if (live) setSetup(value);
-        })
-        .catch((error) => {
-          if (live) setError(String(error));
-        });
-    return () => {
-      live = false;
-    };
-  }, [certificate, os]);
-  return (
-    <Disclosure
-      className="connection-details"
-      summary="Client certificate setup"
-    >
-      <div
-        className="tabs connection-client-tabs"
-        aria-label="Client operating system"
-      >
-        {(
-          [
-            ["mac", "macOS"],
-            ["windows", "Windows"],
-            ["linux", "Linux"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            className={`tab ${os === id ? "active" : ""}`}
-            key={id}
-            onClick={() => setOs(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <p className="form-help">
-        Run this on the client computer in{" "}
-        {os === "windows" ? "PowerShell" : "Terminal (bash or zsh)"}. The
-        command already contains this provider’s public CA; you do not need to
-        create or transfer its file manually.
-      </p>
-      {setup ? (
-        <Code text={setup.command} onCopy={onCopy} />
-      ) : (
-        <p className="form-help">
-          {error ||
-            (certificate
-              ? "Preparing setup commands…"
-              : "Start the provider with HTTPS enabled to generate its public CA and these commands.")}
-        </p>
-      )}
-      <p className="form-help">
-        {os === "mac"
-          ? "It saves the CA in your user Library and trusts it for SSL in your login keychain. Approve the macOS keychain prompt if shown. It also configures Node for this terminal and future bash/zsh terminals; existing shell settings are retained and the profile is backed up before editing."
-          : os === "windows"
-            ? "It saves the CA under your local app data and imports it into Current User → Trusted Root Certification Authorities. Approve the Windows certificate confirmation. It also sets NODE_EXTRA_CA_CERTS in this PowerShell session and your user environment; administrator PowerShell is not required for the user store."
-            : "It saves the CA in your user configuration directory and installs it into the system trust store on Debian/Ubuntu, Fedora/RHEL or openSUSE. Enter your sudo password when requested. It also configures Node for this terminal and future bash/zsh terminals, backing up a shell profile before editing it. If no supported system updater is found, Node is still configured and other clients require their own certificate settings."}{" "}
-        Existing additional Node CAs are kept in the combined bundle.
-      </p>
-      <p className="form-help">
-        Close and restart the harness after setup, or launch it from the same
-        terminal. Node reads its extra CA file when it starts. For a desktop
-        harness that uses Node, launch it from this terminal if its launcher
-        does not inherit the new variable. On Windows, signing out and back in
-        refreshes the user environment for all launchers. {os !== "windows" && "Other shells need the equivalent environment setting in their startup configuration."}
-      </p>
-      <Disclosure
-        className="connection-details"
-        summary="Manual setup and clients with their own certificate store"
-      >
-        <p className="form-help">
-          Export the public CA using the button above and transfer it to the
-          client over a trusted channel. Confirm it belongs to this provider
-          before importing it.
-        </p>
-        {os === "mac" ? (
-          <p className="form-help">
-            Open Keychain Access, select the login keychain and import the
-            exported certificate. Double-click it, expand Trust and set Secure
-            Sockets Layer (SSL) to Always Trust. Close the certificate window
-            and approve the prompt. Restart the client afterwards.
-          </p>
-        ) : os === "windows" ? (
-          <p className="form-help">
-            Press Win+R, enter certmgr.msc and open Trusted Root Certification
-            Authorities → Certificates under Current User. Right-click
-            Certificates, choose All Tasks → Import, select the exported
-            certificate and finish the wizard. Confirm the import and restart
-            your harness.
-          </p>
-        ) : (
-          <p className="form-help">
-            In a client with a certificate manager, open its certificate or
-            authorities settings, import the exported CA and allow it to
-            identify websites or TLS servers. For system trust, Debian/Ubuntu
-            use /usr/local/share/ca-certificates and update-ca-certificates;
-            Fedora/RHEL use /etc/pki/ca-trust/source/anchors and update-ca-trust
-            extract; openSUSE uses /etc/pki/trust/anchors and
-            update-ca-certificates. Use your distribution’s certificate tools if
-            it differs.
-          </p>
-        )}
-        <p className="form-help">For a Node client, open a terminal in the folder containing the exported <code>llama-deck-ca.crt</code>, run this setting and start the harness from that same terminal. It applies to this terminal session; the automatic setup above also configures future sessions.</p>
-        <Code text={os === "windows" ? '$env:NODE_EXTRA_CA_CERTS = (Resolve-Path -LiteralPath ".\\llama-deck-ca.crt").Path' : 'export NODE_EXTRA_CA_CERTS="$PWD/llama-deck-ca.crt"'} onCopy={onCopy}/>
-        <p className="form-help">
-          A client with an independent CA store may require this import even
-          after the system commands succeed. Select the public CA file in that
-          client’s TLS settings and restart it. A publicly trusted custom server
-          certificate normally needs no private-CA import.
-        </p>
-      </Disclosure>
-    </Disclosure>
-  );
-}
 function CopyField({
   label,
   value,
@@ -1437,7 +1075,6 @@ function Code({
   );
 }
 function AddressFields({
-  lan,
   host,
   port,
   fallback,
@@ -1447,7 +1084,6 @@ function AddressFields({
   onSave,
   onError,
 }: {
-  lan: boolean;
   host: string;
   port: number;
   fallback: string;
@@ -1501,12 +1137,12 @@ function AddressFields({
     try {
       if (!Number.isInteger(number) || number < 1024 || number > 65535)
         throw new ConnectionFieldError(
-          lan ? "lan-port" : "public-port",
+          "lan-port",
           "Enter a whole port number from 1024 to 65535.",
         );
       if (name)
-        validateHost(lan ? "lan-host" : "public-host", name, number, !lan);
-      if (lan && name && !next.addresses.includes(name))
+        validateHost("lan-host", name, number);
+      if (name && !next.addresses.includes(name))
         throw new ConnectionFieldError(
           "lan-host",
           "Use an IP assigned to this computer’s local network.",
@@ -1567,23 +1203,23 @@ function AddressFields({
   return (
     <div className="connection-address-fields">
       <div className="form-field">
-        <label htmlFor={lan ? "lan-host" : "public-host"}>
-          {lan ? "Local IP" : "Public IP or domain"}
+        <label htmlFor="lan-host">
+          Local IP
         </label>
         <input
-          id={lan ? "lan-host" : "public-host"}
+          id="lan-host"
           className="text-input"
           value={draft.host}
           disabled={disabled}
-          placeholder={`Leave blank to use ${fallback || (lan ? "the detected LAN IP" : "the detected public IP")} (auto-fetched)`}
+          placeholder={`Leave blank to use ${fallback || "the detected LAN IP"}`}
           onChange={(event) => change("host", event.target.value)}
           onBlur={blur}
         />
       </div>
       <div className="form-field">
-        <label htmlFor={lan ? "lan-port" : "public-port"}>Port</label>
+        <label htmlFor="lan-port">Port</label>
         <input
-          id={lan ? "lan-port" : "public-port"}
+          id="lan-port"
           className="text-input"
           type="number"
           min={1024}
@@ -1619,7 +1255,6 @@ function Step({
 }
 
 interface ConnectionPreferences {
-  lanAddress: string;
   sshHost: string;
   sshUser: string;
   localPort: string;
@@ -1628,7 +1263,6 @@ interface ConnectionPreferences {
 }
 function readConnectionPreferences(): ConnectionPreferences {
   const defaults: ConnectionPreferences = {
-    lanAddress: "",
     sshHost: "",
     sshUser: "",
     localPort: "18082",
@@ -1637,7 +1271,7 @@ function readConnectionPreferences(): ConnectionPreferences {
   };
   try {
     const saved: unknown = JSON.parse(
-      localStorage.getItem("llama-deck.connections.v1") || "{}",
+      localStorage.getItem(CONNECTION_PREFERENCES_KEY) || "{}",
     );
     if (!saved || typeof saved !== "object") return defaults;
     return Object.fromEntries(
@@ -1653,228 +1287,67 @@ function readConnectionPreferences(): ConnectionPreferences {
   }
 }
 
-function AdvancedConnections({
-  settings,
-  runnerRunning,
-  busy,
-  native,
-  onSaveRemote,
-  onSaveLocalPort,
-  onSaveConnection,
-  onClose,
-  onError,
-}: {
+function AdvancedConnections({settings, runnerRunning, busy, native, onSaveLocalPort, onSaveConnection, onClose, onError}: {
   settings: Settings;
   runnerRunning: boolean;
   busy: boolean;
   native: boolean;
-  onSaveRemote?: (remote: Settings["remoteAccess"]) => Promise<void>;
   onSaveLocalPort?: (port: number) => Promise<void>;
-  onSaveConnection?: (
-    patch: Partial<Pick<Settings, "apiPort" | "remoteAccess" | "lanAccess">>,
-  ) => Promise<void>;
+  onSaveConnection?: (patch: Partial<Pick<Settings, "apiPort" | "lanAccess">>) => Promise<void>;
   onClose: () => void;
   onError?: (message: string) => void;
 }) {
-  const [draft, setDraft] = useState({ ...settings.remoteAccess });
-  const remotePort = String(settings.remoteAccess.port);
   const [localPort, setLocalPort] = useState(String(settings.apiPort));
+  const [bind, setBind] = useState(settings.lanAccess.bindAddress);
   const [saving, setSaving] = useState(false);
-  const [discard, setDiscard] = useState(false);
-  const dirtyRemote =
-    JSON.stringify(draft) !== JSON.stringify(settings.remoteAccess);
-  const dirtyLocal = localPort !== String(settings.apiPort);
-  const dirty = dirtyRemote || dirtyLocal;
-  const update = <K extends keyof Settings["remoteAccess"]>(
-    key: K,
-    value: Settings["remoteAccess"][K],
-  ) => setDraft((previous) => ({ ...previous, [key]: value }));
-  const close = () => {
-    if (saving) return;
-    if (dirty) setDiscard(true);
-    else onClose();
-  };
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const dirty = localPort !== String(settings.apiPort) || bind !== settings.lanAccess.bindAddress;
   const save = async () => {
     setSaving(true);
     try {
-      const patch: Partial<
-        Pick<Settings, "apiPort" | "remoteAccess" | "lanAccess">
-      > = {};
-      if (dirtyLocal) {
-        const port = Number(localPort);
-        if (!Number.isInteger(port) || port < 1024 || port > 65535)
-          throw new ConnectionFieldError(
-            "local-api-port",
-            "The local API port must be a whole number from 1024 to 65535.",
-          );
-        if (runnerRunning)
-          throw new Error(
-            "Stop the provider before changing its local API port.",
-          );
-        patch.apiPort = port;
-      }
-      if (dirtyRemote) {
-        const port = Number(remotePort);
-        if (!Number.isInteger(port) || port < 1024 || port > 65535)
-          throw new ConnectionFieldError(
-            "remote-port",
-            "The HTTPS port must be a whole number from 1024 to 65535.",
-          );
-        if (draft.advertisedHost.trim())
-          validateHost("remote-host", draft.advertisedHost.trim(), port);
-        const bind = draft.bindAddress.trim();
-        const ipv4 =
-          /^(\d{1,3}\.){3}\d{1,3}$/.test(bind) &&
-          bind.split(".").every((part) => Number(part) <= 255);
-        let ipv6 = false;
-        try {
-          ipv6 = bind.includes(":") && !!new URL(`http://[${bind}]`).hostname;
-        } catch {
-          /* Invalid IPv6. */
-        }
-        if (!ipv4 && !ipv6)
-          throw new ConnectionFieldError(
-            "remote-bind",
-            "Enter an IPv4 or IPv6 interface address.",
-          );
-        patch.remoteAccess = { ...draft, port };
-      }
-      // Validate the entire draft first; the desktop persists one atomic settings update.
+      const port = Number(localPort);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535)
+        throw new ConnectionFieldError("local-api-port", "Enter a whole port number from 1024 to 65535.");
+      if (port !== settings.apiPort && runnerRunning)
+        throw new ConnectionFieldError("local-api-port", "Stop the provider before changing this port.");
+      const address = bind.trim();
+      if (address !== "0.0.0.0" && !connectionAddresses([address]).some(value => !isVpnAddress(value)))
+        throw new ConnectionFieldError("lan-bind", "Use 0.0.0.0 or a private LAN IPv4 address.");
+      const patch: Partial<Pick<Settings, "apiPort" | "lanAccess">> = {};
+      if (port !== settings.apiPort) patch.apiPort = port;
+      if (address !== settings.lanAccess.bindAddress) patch.lanAccess = {...settings.lanAccess, bindAddress: address};
       if (onSaveConnection) await onSaveConnection(patch);
-      else if (
-        patch.apiPort !== undefined &&
-        !patch.remoteAccess &&
-        !patch.lanAccess &&
-        onSaveLocalPort
-      )
-        await onSaveLocalPort(patch.apiPort);
-      else if (
-        patch.remoteAccess &&
-        patch.apiPort === undefined &&
-        !patch.lanAccess &&
-        onSaveRemote
-      )
-        await onSaveRemote(patch.remoteAccess);
-      else
-        throw new Error(
-          "Connection controls are unavailable. Reopen this page using the desktop app.",
-        );
+      else if (patch.apiPort !== undefined && !patch.lanAccess && onSaveLocalPort) await onSaveLocalPort(patch.apiPort);
+      else throw new Error("Connection controls are unavailable. Open the desktop app.");
       onClose();
-    } catch (problem) {
-      if (problem instanceof ConnectionFieldError)
-        reportFieldError(problem.field, problem.message);
-      else
-        onError?.(problem instanceof Error ? problem.message : String(problem));
-      setDiscard(false);
-    } finally {
-      setSaving(false);
-    }
+    } catch (error) {
+      setConfirmDiscard(false);
+      if (error instanceof ConnectionFieldError) reportFieldError(error.field, error.message);
+      else onError?.(error instanceof Error ? error.message : String(error));
+    } finally { setSaving(false); }
   };
-  if (discard)
-    return (
-      <Modal
-        title="Unsaved advanced settings changes"
-        onClose={() => setDiscard(false)}
-        description="Save these changes or discard them before leaving."
-        footer={
-          <>
-            <Button onClick={() => setDiscard(false)}>Keep editing</Button>
-            <Button onClick={onClose}>Discard changes</Button>
-            <Button
-              busy={saving}
-              disabled={busy || saving || !native}
-              validate
-              onClick={() => void save()}
-            >
-              Save changes
-            </Button>
-          </>
-        }
-      >
-      </Modal>
-    );
-  return (
-    <Modal
-      title="Advanced settings"
-      description="Custom addresses, ports and certificates."
-      onClose={close}
-      footer={
-        <>
-          <Button disabled={saving} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            disabled={!native || !dirty || busy || saving}
-            busy={saving}
-            validate
-            onClick={() => void save()}
-          >
-            Save changes
-          </Button>
-        </>
-      }
-    >
-      <div className="stack connection-advanced-form">
-        <div className="connection-form-grid">
-          <div className="form-field">
-            <label htmlFor="local-api-port">Local API port</label>
-            <input
-              id="local-api-port"
-              className="text-input"
-              type="number"
-              min={1024}
-              max={65535}
-              value={localPort}
-              disabled={runnerRunning}
-              onChange={(event) => setLocalPort(event.target.value)}
-            />
-            <p className="form-help">
-              {runnerRunning
-                ? "Stop the provider to change this port."
-                : "Used by local harnesses and SSH tunnels."}
-            </p>
-          </div>
-          <div className="form-field">
-            <label htmlFor="remote-bind">Listen on interface</label>
-            <input
-              id="remote-bind"
-              className="text-input"
-              value={draft.bindAddress}
-              onChange={(event) => update("bindAddress", event.target.value)}
-            />
-            <p className="form-help">
-              HTTPS interface. 0.0.0.0 listens on all IPv4 interfaces.
-            </p>
-          </div>
-        </div>
-        <section className="connection-certificate-fields">
-          <h3>Custom TLS certificate</h3>
-          <p className="form-help">
-            Leave both paths empty to use the app’s certificate. A custom PEM
-            chain must cover the public address used by your harness.
-          </p>
-          <div className="form-field">
-            <label htmlFor="remote-cert">Certificate PEM path</label>
-            <input
-              id="remote-cert"
-              className="text-input"
-              value={draft.certificatePath}
-              onChange={(event) =>
-                update("certificatePath", event.target.value)
-              }
-            />
-          </div>
-          <div className="form-field">
-            <label htmlFor="remote-key">Private key PEM path</label>
-            <input
-              id="remote-key"
-              className="text-input"
-              value={draft.privateKeyPath}
-              onChange={(event) => update("privateKeyPath", event.target.value)}
-            />
-          </div>
-        </section>
+  if (confirmDiscard) return <Modal title="Unsaved advanced settings changes" onClose={() => setConfirmDiscard(false)}
+    description="Save these changes or discard them before leaving." footer={<>
+      <Button onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
+      <Button onClick={onClose}>Discard changes</Button>
+      <Button disabled={!native || busy || saving} busy={saving} validate onClick={() => void save()}>Save changes</Button>
+    </>}/>;
+  return <Modal title="Advanced settings" onClose={() => { if (!saving) { if (dirty) setConfirmDiscard(true); else onClose(); } }} footer={<>
+    <Button disabled={saving} onClick={onClose}>Cancel</Button>
+    <Button disabled={!native || !dirty || busy || saving} busy={saving} validate onClick={() => void save()}>Save changes</Button>
+  </>}>
+    <div className="connection-form-grid connection-advanced-form">
+      <div className="form-field">
+        <label htmlFor="local-api-port">Local API port</label>
+        <input id="local-api-port" className="text-input" type="number" min={1024} max={65535} value={localPort}
+          disabled={runnerRunning} onChange={event => setLocalPort(event.target.value)}/>
+        <p className="form-help">{runnerRunning ? "Stop the provider to change this port." : "Used by local harnesses and SSH tunnels."}</p>
       </div>
-    </Modal>
-  );
+      <div className="form-field">
+        <label htmlFor="lan-bind">LAN listen interface</label>
+        <input id="lan-bind" className="text-input" value={bind} onChange={event => setBind(event.target.value)}/>
+        <p className="form-help">0.0.0.0 listens on all IPv4 interfaces. Only private LAN clients are accepted.</p>
+      </div>
+    </div>
+  </Modal>;
 }

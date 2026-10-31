@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Harness } from "./Harness";
 import { api, DEFAULT_SETTINGS } from "./lib/bridge";
-import { chatResponse } from "./lib/remoteChatTransport";
+import { advanceRemoteChatSession, chatResponse } from "./lib/remoteChatTransport";
 import type { RemoteChatBootstrap } from "./lib/types";
 import { Button, Field, Notice } from "./ui";
 import { Icon } from "./icons";
@@ -52,7 +52,10 @@ export default function RemoteChat() {
     const epoch = generation.current;
     try {
       const response = await fetch("/chat/api/bootstrap", {credentials: "same-origin", cache: "no-store"});
-      if (response.status === 401 && epoch === generation.current) {
+      // Pairing can start a new request while this poll is still in flight.
+      // Its old authentication result must not revoke the new device session.
+      if (!active.current || epoch !== generation.current) return;
+      if (response.status === 401) {
         if (active.current) { setBootstrap(null); setError(null); }
         return;
       }
@@ -61,17 +64,17 @@ export default function RemoteChat() {
         setBootstrap(value); setConnected(true); setError(null);
       }
     } catch (e) {
-      if (active.current) { setConnected(false); setError(e instanceof Error ? e.message : String(e)); }
+      if (active.current && epoch === generation.current) { setConnected(false); setError(e instanceof Error ? e.message : String(e)); }
     } finally {
-      request.current = false;
-      if (active.current) setChecked(true);
+      if (epoch === generation.current) request.current = false;
+      if (active.current && epoch === generation.current) setChecked(true);
     }
   }, []);
   useEffect(() => {
     active.current = true;
     void refresh();
     const timer = setInterval(() => void refresh(), 4000);
-    const auth = () => { generation.current++; setBootstrap(null); setError("This device is no longer paired. Enter a new code from the desktop app."); };
+    const auth = () => { generation.current++; advanceRemoteChatSession(); request.current = false; setBootstrap(null); setError("This device is no longer paired. Enter a new code from the desktop app."); };
     const disconnected = () => setConnected(false);
     const sync = () => { setConnected(true); void refresh(); };
     const visibility = () => { if (!document.hidden) void refresh(); };
@@ -109,7 +112,7 @@ export default function RemoteChat() {
     setPairing(true); setError(null);
     try {
       await chatResponse(await fetch("/chat/pair", {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code: code.trim(), label: label.trim() || browserLabel()})}));
-      setCode(""); generation.current++;
+      setCode(""); generation.current++; advanceRemoteChatSession();
       // A previous unauthenticated poll may still be in flight.
       request.current = false;
       await refresh();

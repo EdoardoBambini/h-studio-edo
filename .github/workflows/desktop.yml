@@ -62,7 +62,8 @@ jobs:
           path: |
             .runtime-build
             src-tauri/resources/runtimes
-          key: runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'scripts/prepare-runtime.mjs') }}
+            src-tauri/resources/tailscale
+          key: runtime-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'scripts/prepare-runtime.mjs', 'tailscale.runtime.lock.json', 'scripts/prepare-tailscale-runtime.mjs', 'scripts/tailscale-runtime.mjs') }}
       - name: Verify restored runtime before using the cache
         if: steps.runtime-cache.outputs.cache-hit == 'true'
         run: npm run runtime:verify
@@ -90,6 +91,7 @@ jobs:
           path: |
             .runtime-build
             src-tauri/resources/runtimes
+            src-tauri/resources/tailscale
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Restore pinned smoke model cache
         id: model-cache
@@ -117,7 +119,7 @@ jobs:
           retention-days: 7
       - name: Archive the verified inference runtime
         shell: bash
-        run: tar -czf validated-runtime.tar.gz -C src-tauri/resources runtimes
+        run: tar -czf validated-runtime.tar.gz -C src-tauri/resources runtimes tailscale
       - uses: actions/upload-artifact@v7
         with:
           name: validated-runtime-${{ matrix.id }}
@@ -193,6 +195,9 @@ jobs:
       - name: Verify native macOS launchd lifecycle
         if: runner.os == 'macOS'
         run: node scripts/tests/test-macos-launchd.mjs --release
+      - name: Normalize and verify packaged AppImage runtime inventory
+        if: runner.os == 'Linux' && inputs.release
+        run: node scripts/normalize-linux-appimage.mjs
       - name: Collect installers and checksums
         if: inputs.release
         env:

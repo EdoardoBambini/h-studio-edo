@@ -1,4 +1,4 @@
-//! The integrated agent belongs to the signed-in desktop, never the boot service.
+//! Desktop commands delegate to the active provider owner, including before-login services.
 use crate::{
     agent::{
         AgentApproval, AgentConfig, AgentEstimate, AgentManager, AgentSession, AgentSkill,
@@ -8,14 +8,71 @@ use crate::{
     library, settings, CoreState,
 };
 use std::sync::Arc;
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use tauri::Emitter;
 use tauri::{Manager, State};
+
+async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command: &str, args: Value) -> Option<Result<T, String>> {
+    if let Some(result) = crate::service::forward(manager.data_dir(), "agent_command", json!({"command":command,"args":args})).await {
+        manager.mark_service_owned();
+        return Some(result);
+    }
+    if manager.handoff_pending() { return Some(Err("Provider ownership is changing. Wait for setup to finish.".into())); }
+    match settings::load(&manager.data_dir().join("settings.json")) {
+        Ok(settings) if settings.runner_before_login => return Some(Err("The provider service is unavailable. Start it or turn off startup before login in Settings.".into())),
+        Err(error) => return Some(Err(error)),
+        _ => {}
+    }
+    let local = manager.clone();
+    match tokio::task::spawn_blocking(move || local.refresh_after_service()).await {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(Err(error)),
+        Err(error) => Some(Err(error.to_string())),
+    }
+}
+/// Relay the daemon's single agent execution into the desktop event stream.
+/// Bounded history handles reconnects; only the daemon executes remote turns.
+pub(crate) fn relay_service_events(app: tauri::AppHandle, core: CoreState) {
+    tauri::async_runtime::spawn(async move {
+        let mut after = 0;
+        let mut connected = false;
+        loop {
+            if core.gui_exit_state.load(std::sync::atomic::Ordering::Acquire) == 2 { break; }
+            if let Some(result) = crate::service::forward::<crate::agent::AgentEventBatch>(&core.data_dir, "agent_events", json!({"after":after})).await {
+                match result {
+                    Ok(batch) => {
+                        let resync = !connected || batch.reset;
+                        if resync {
+                            // A daemon restart or a missed event window refreshes the
+                            // selected session as well as the conversation list.
+                            // A single reset refreshes the list and selected chat.
+                            // Emitting once per stored chat would cause duplicate IPC reads.
+                            let _ = app.emit("agent-event", crate::agent::AgentEvent {session_id:String::new(),run_id:String::new(),kind:"session_changed".into(),text:Some("updated".into()),approval:None});
+                        }
+                        // Replaying deltas after a full session refresh would
+                        // append text the snapshot already contains.
+                        if !resync { for event in batch.events { let _ = app.emit("agent-event", event.event); } }
+                        after = batch.sequence;
+                        connected = true;
+                    }
+                    Err(_) => { connected = false; after = 0; }
+                }
+            } else { connected = false; after = 0; }
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        }
+    });
+}
 
 async fn task<T: Send + 'static>(
     manager: &Arc<AgentManager>,
     f: impl FnOnce(Arc<AgentManager>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let manager = manager.clone();
-    tauri::async_runtime::spawn_blocking(move || f(manager))
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = manager.begin_local_operation()?;
+        f(manager)
+    })
         .await
         .map_err(|error| error.to_string())?
 }
@@ -24,13 +81,31 @@ async fn task<T: Send + 'static>(
 pub async fn agent_sessions(
     manager: State<'_, Arc<AgentManager>>,
 ) -> Result<Vec<AgentSession>, String> {
-    task(&manager, |manager| manager.list()).await
+    let first = forward_agent::<crate::agent::AgentSessionPage>(&manager, "agent_sessions_page", json!({"offset":0})).await;
+    if let Some(first) = first {
+        let mut page = first?;
+        let mut sessions = page.items;
+        let mut offset = 0;
+        while let Some(next) = page.next_offset {
+            if next <= offset || next > 256 { return Err("Invalid service session pagination".into()); }
+            offset = next;
+            page = forward_agent(&manager, "agent_sessions_page", json!({"offset":offset})).await
+                .ok_or("The provider owner changed while loading conversations. Try again.")??;
+            sessions.extend(page.items);
+        }
+        let mut seen = std::collections::HashSet::new();
+        sessions.retain(|session| seen.insert(session.id.clone()));
+        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        return Ok(sessions);
+    }
+    task(&manager, |manager| manager.list_summaries()).await
 }
 #[tauri::command]
 pub async fn agent_session(
     manager: State<'_, Arc<AgentManager>>,
     id: String,
 ) -> Result<AgentSession, String> {
+    if let Some(result) = forward_agent(&manager, "agent_session", json!({"id":id})).await { return result; }
     task(&manager, move |manager| manager.get(&id)).await
 }
 #[tauri::command]
@@ -44,6 +119,7 @@ pub async fn agent_create(
     profile_alias: String,
     external_model_id: Option<String>,
 ) -> Result<AgentSession, String> {
+    if let Some(result) = forward_agent(&manager, "agent_create", json!({"projectDirectory":project_directory,"profileAlias":profile_alias,"externalModelId":external_model_id})).await { return result; }
     task(&manager, move |manager| match external_model_id {
         Some(id) => manager.create_selection(project_directory, profile_alias, Some(id)),
         None => manager.create(project_directory, profile_alias),
@@ -59,6 +135,7 @@ pub async fn agent_configure(
     project_directory: Option<String>,
     external_model_id: Option<String>,
 ) -> Result<AgentSession, String> {
+    if let Some(result) = forward_agent(&manager, "agent_configure", json!({"id":id,"profileAlias":profile_alias,"config":config,"projectDirectory":project_directory,"externalModelId":external_model_id})).await { return result; }
     task(&manager, move |manager| match external_model_id {
         Some(external_id) => manager.configure_selection(
             &id,
@@ -76,6 +153,7 @@ pub async fn agent_configure(
 }
 #[tauri::command]
 pub async fn agent_delete(manager: State<'_, Arc<AgentManager>>, id: String) -> Result<(), String> {
+    if let Some(result) = forward_agent(&manager, "agent_delete", json!({"id":id})).await { return result; }
     task(&manager, move |manager| manager.delete(&id)).await
 }
 #[tauri::command]
@@ -84,12 +162,14 @@ pub async fn agent_rename(
     id: String,
     title: String,
 ) -> Result<AgentSession, String> {
+    if let Some(result) = forward_agent(&manager, "agent_rename", json!({"id":id,"title":title})).await { return result; }
     task(&manager, move |manager| manager.rename(&id, title)).await
 }
 #[tauri::command]
 pub async fn agent_external_models(
     manager: State<'_, Arc<AgentManager>>,
 ) -> Result<Vec<ExternalModel>, String> {
+    if let Some(result) = forward_agent(&manager, "agent_external_models", json!({})).await { return result; }
     task(&manager, move |manager| manager.providers.list()).await
 }
 #[tauri::command]
@@ -97,6 +177,8 @@ pub async fn agent_save_external_model(
     manager: State<'_, Arc<AgentManager>>,
     model: ExternalModelInput,
 ) -> Result<ExternalModel, String> {
+    if let Some(result) = forward_agent(&manager, "agent_save_external_model", json!({"model":model})).await { return result; }
+    let _operation = manager.begin_local_operation()?;
     let saved = task(&manager, move |manager| manager.providers.save(model)).await?;
     manager.providers.refresh_metadata(&saved.id).await
 }
@@ -105,6 +187,7 @@ pub async fn agent_delete_external_model(
     manager: State<'_, Arc<AgentManager>>,
     id: String,
 ) -> Result<(), String> {
+    if let Some(result) = forward_agent(&manager, "agent_delete_external_model", json!({"id":id})).await { return result; }
     task(&manager, move |manager| manager.delete_external_model(&id)).await
 }
 #[tauri::command]
@@ -114,6 +197,7 @@ pub async fn agent_estimate(
     id: Option<String>,
     draft: Option<AgentSession>,
 ) -> Result<AgentEstimate, String> {
+    if let Some(result) = forward_agent(&manager, "agent_estimate", json!({"id":id,"draft":draft})).await { return result; }
     estimate_for_client(&state, &manager, id, draft).await
 }
 pub async fn estimate_for_client(
@@ -156,6 +240,8 @@ pub async fn agent_skills(
     id: Option<String>,
     draft: Option<AgentSession>,
 ) -> Result<Vec<AgentSkill>, String> {
+    if let Some(result) = forward_agent(&manager, "agent_skills", json!({"id":id,"draft":draft})).await { return result; }
+
     task(&manager, move |manager| {
         let session = if let Some(id) = id {
             manager.get(&id)?
@@ -171,10 +257,12 @@ pub async fn agent_pending_approval(
     manager: State<'_, Arc<AgentManager>>,
     id: String,
 ) -> Result<Option<AgentApproval>, String> {
+    if let Some(result) = forward_agent(&manager, "agent_pending_approval", json!({"id":id})).await { return result; }
     manager.pending_approval(&id)
 }
 #[tauri::command]
 pub async fn agent_cancel(manager: State<'_, Arc<AgentManager>>, id: String) -> Result<(), String> {
+    if let Some(result) = forward_agent::<Value>(&manager, "agent_cancel", json!({"id":id})).await { return result.map(|_| ()); }
     manager.cancel(&id)
 }
 #[tauri::command]
@@ -184,6 +272,7 @@ pub async fn agent_approve(
     approval_id: String,
     allow: bool,
 ) -> Result<(), String> {
+    if let Some(result) = forward_agent::<Value>(&manager, "agent_approve", json!({"id":id,"approvalId":approval_id,"allow":allow})).await { return result.map(|_| ()); }
     manager.approve(&id, &approval_id, allow)
 }
 
@@ -212,10 +301,11 @@ pub async fn agent_send(
     id: String,
     text: String,
 ) -> Result<String, String> {
-    send_from_client(app, &state, &manager, id, text).await
+    if let Some(result) = forward_agent(&manager, "agent_send", json!({"id":id,"text":text})).await { return result; }
+    send_from_client(Some(app), &state, &manager, id, text).await
 }
 pub async fn send_from_client(
-    app: tauri::AppHandle,
+    app: Option<tauri::AppHandle>,
     state: &CoreState,
     manager: &Arc<AgentManager>,
     id: String,
@@ -235,12 +325,13 @@ pub async fn send_from_client(
 }
 
 async fn send_request(
-    app: tauri::AppHandle,
+    app: Option<tauri::AppHandle>,
     state: &CoreState,
     manager: &Arc<AgentManager>,
     id: String,
     text: String,
 ) -> Result<String, String> {
+    let _operation = if app.is_some() { Some(manager.begin_local_operation()?) } else { None };
     if state
         .gui_exit_state
         .load(std::sync::atomic::Ordering::Acquire)

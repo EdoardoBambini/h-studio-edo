@@ -1,4 +1,15 @@
 fn main() {
+    // Bind privileged networking resources to this compiled app, including source
+    // builds whose resource directory is writable by the desktop account.
+    let tailscale_manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("resources/tailscale/runtime-manifest.json");
+    println!("cargo:rerun-if-changed={}", tailscale_manifest.display());
+    let manifest_digest = std::fs::read(&tailscale_manifest).map(|bytes| {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(bytes))
+    }).unwrap_or_default();
+    println!("cargo:rustc-env=LLAMA_DECK_TAILSCALE_MANIFEST_SHA256={manifest_digest}");
+
     tauri_build::build();
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")

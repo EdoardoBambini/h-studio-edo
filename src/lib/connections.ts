@@ -2,6 +2,40 @@ import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
 import { resolveModelContext } from "./modelContext";
 export type ConnectionMode = "local" | "ssh" | "direct" | "lan";
 export type NetworkRoute = "lan" | "public";
+export const CONNECTION_PREFERENCES_KEY = "llama-deck.connections.v1";
+export const CONNECTION_PREFERENCES_CHANGED = "llama-deck-connections-changed";
+
+/** Keep custom SSH targets; release only an explicit override of the old node IP. */
+export function clearMigratedSshHost<T extends {sshHost: string}>(
+  preferences: T,
+  previousAddress: string | null | undefined,
+  nextAddress: string | null | undefined,
+): T {
+  const previous = previousAddress?.trim() || "";
+  const next = nextAddress?.trim() || "";
+  const tailIp = (value: string) => isVpnAddress(value)
+    && value.split(".").every(part => String(Number(part)) === part);
+  if (!tailIp(previous) || !tailIp(next) || previous === next || preferences.sshHost.trim() !== previous)
+    return preferences;
+  return {...preferences, sshHost: ""};
+}
+
+/** Synchronize Connect even when the system setup started from another page. */
+export function migrateTailscaleSshHost(
+  previousAddress: string | null | undefined,
+  nextAddress: string | null | undefined,
+): boolean {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(CONNECTION_PREFERENCES_KEY) || "null");
+    if (!saved || typeof saved !== "object" || Array.isArray(saved) || !("sshHost" in saved) || typeof saved.sshHost !== "string") return false;
+    const updated = clearMigratedSshHost(saved as {sshHost: string}, previousAddress, nextAddress);
+    if (updated === saved) return false;
+    localStorage.setItem(CONNECTION_PREFERENCES_KEY, JSON.stringify(updated));
+    if (typeof window !== "undefined") window.dispatchEvent(new Event(CONNECTION_PREFERENCES_CHANGED));
+    return true;
+  } catch { return false; }
+}
+
 /** Interface addresses are candidates, not a promise of reachability from a client. */
 export function isVpnAddress(address: string): boolean {
   const parts = address.split(".").map(Number);

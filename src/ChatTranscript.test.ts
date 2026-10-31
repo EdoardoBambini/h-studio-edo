@@ -148,13 +148,13 @@ const shines = (html: string) => html.match(/class="disclosure-shine"/g)?.length
 describe("active work shine", () => {
   it("highlights the running tool alone rather than every pending call", () => {
     const html = renderWork("running", {kind: "tool", callId: "first"});
-    expect(shines(html)).toBe(2); // turn heading and the executing tool
-    const first = html.indexOf("Writing");
-    expect(html.slice(0, first).lastIndexOf('class="disclosure-shine"')).toBeGreaterThan(html.indexOf("Inspect the file"));
+    expect(shines(html)).toBe(3); // turn, compact group and executing tool
+    expect(html).toContain('class="agent-work-group-title">Writing first.txt</span>');
+    expect(html).not.toContain('class="agent-work-group-title">Running test</span>');
     expect(shines(renderWork("running", {kind: "tool", callId: "first"}, true))).toBe(1);
   });
   it("moves from reasoning to response and pauses during approvals or completion", () => {
-    expect(shines(renderWork("running", {kind: "reasoning"}))).toBe(2);
+    expect(shines(renderWork("running", {kind: "reasoning"}))).toBe(3);
     expect(shines(renderWork("running", {kind: "response"}))).toBe(1);
     expect(shines(renderWork("approval", {kind: "tool", callId: "first"}))).toBe(0);
     expect(shines(renderWork("idle", {kind: "reasoning"}))).toBe(0);
@@ -286,5 +286,77 @@ describe("chat failures in the transcript", () => {
     expect(history.match(/Conversazione interrotta/g)).toHaveLength(1);
     expect(history.indexOf(notice)).toBeLessThan(history.indexOf("Continue"));
     expect(history).toContain("Completed");
+  });
+});
+
+
+describe("consecutive work groups", () => {
+  const chat = (status = "running") => ({id:"group-chat", status, messages:[
+    {id:"u", role:"user", content:"Build a file"},
+    {id:"intro", role:"assistant", content:"Creating a file.", toolCalls:[{id:"write",name:"write_file",arguments:'{"path":"long.txt"}'}]},
+    {id:"written",role:"tool",toolCallId:"write",content:'{"written":true}'},
+    {id:"read1",role:"assistant",content:"",toolCalls:[{id:"r1",name:"read_file",arguments:'{"path":"long.txt"}'}]},
+    {id:"result1",role:"tool",toolCallId:"r1",content:"First chunk"},
+    {id:"read2",role:"assistant",content:"",toolCalls:[{id:"r2",name:"read_file",arguments:'{"path":"next.txt"}'}]},
+  ]} as AgentSession);
+  const render = (value: AgentSession) => renderToStaticMarkup(createElement(ChatTranscript,{session:value,workingLabel:"Reading",activeWork:{kind:"tool",callId:"r2"},onCopy:()=>{}}));
+  it("uses the active substep as the compact group's title and retains every detail", () => {
+    const html=render(chat());
+    expect(html).toContain('agent-work-group" data-expanded="false"');
+    expect(html).toContain('class="agent-work-group-title">Reading next.txt</span>');
+    expect(html.match(/agent-tool-step/g)).toHaveLength(3);
+    expect(html).toContain("First chunk");
+  });
+  it("summarizes completed actions once a new commentary arrives, and separates following work", () => {
+    const value=chat();
+    value.messages.push({id:"result2",role:"tool",toolCallId:"r2",content:"Second chunk"},
+      {id:"comment",role:"assistant",content:"The file is ready.",toolCalls:[{id:"shell1",name:"shell",arguments:'{"command":"wc long.txt"}'},{id:"shell2",name:"shell",arguments:'{"command":"cat long.txt"}'}]});
+    const html=render(value);
+    expect(html).toContain('class="agent-work-group-title">Wrote files, Read files</span>');
+    expect(html.match(/agent-work-group"/g)).toHaveLength(2);
+    expect(html.indexOf("Wrote files, Read files")).toBeLessThan(html.indexOf("The file is ready."));
+    expect(html.indexOf("The file is ready.")).toBeLessThan(html.indexOf('class="agent-work-group-title">Running wc long.txt'));
+  });
+  it("closes the final activity batch on the final answer without claiming unconfirmed work succeeded", () => {
+    const value=chat("idle");
+    value.messages.push({id:"final",role:"assistant",content:"Finished."});
+    const html=render(value);
+    expect(html).toContain('class="agent-work-group-title">Wrote files, Read files · No confirmed result</span>');
+    expect(html).toContain('agent-turn-final has-work');
+  });
+  it("lists each type once even with repeated reasoning and commands", () => {
+    const value=chat("idle");
+    value.messages = [value.messages[0],
+      {id:"reason1",role:"assistant",content:"",reasoning:"First thought",toolCalls:[{id:"s1",name:"shell",arguments:'{"command":"one"}'}]},
+      {id:"done1",role:"tool",toolCallId:"s1",content:"Done"},
+      {id:"reason2",role:"assistant",content:"",reasoning:"Second thought",toolCalls:[{id:"s2",name:"shell",arguments:'{"command":"two"}'}]},
+      {id:"done2",role:"tool",toolCallId:"s2",content:"Done"},
+      {id:"final",role:"assistant",content:"Finished."}];
+    const html=render(value);
+    expect(html).toContain('class="agent-work-group-title">Reasoned, Ran commands</span>');
+    expect(html.match(/agent-reasoning-title/g)).toHaveLength(2);
+    expect(html.match(/agent-tool-step/g)).toHaveLength(2);
+  });
+  it("keeps compaction outside groups and uses it as a boundary on both sides", () => {
+    const value=chat();
+    value.messages.push({id:"result2",role:"tool",toolCallId:"r2",content:"Second chunk"},
+      {id:"compact",role:"compaction",content:"Saved progress",compactionStatus:"completed"},
+      {id:"after",role:"assistant",content:"",toolCalls:[{id:"s1",name:"shell",arguments:'{"command":"one"}'},{id:"s2",name:"shell",arguments:'{"command":"two"}'}]});
+    const html=render(value);
+    expect(html.match(/agent-work-group"/g)).toHaveLength(2);
+    expect(html).toContain('class="agent-work-group-title">Wrote files, Read files</span>');
+    expect(html.indexOf("Conversation compacted")).toBeGreaterThan(html.indexOf("Wrote files, Read files"));
+    expect(html.indexOf("Conversation compacted")).toBeLessThan(html.indexOf('class="agent-work-group-title">Running one'));
+  });
+  it("keeps single steps ungrouped", () => {
+    const value=chat(); value.messages=value.messages.slice(0,3);
+    expect(render(value)).not.toContain('agent-work-group"');
+  });
+  it("prefixes reasoning previews with their actual running or completed state", () => {
+    const running=renderWork("running",{kind:"reasoning"});
+    expect(running).toContain('class="agent-reasoning-title">Reasoning</span>');
+    expect(running).toContain('class="agent-reasoning-preview"> · Inspect the file</span>');
+    const done=renderWork("idle",{kind:"reasoning"});
+    expect(done).toContain('class="agent-reasoning-title">Reasoned</span>');
   });
 });

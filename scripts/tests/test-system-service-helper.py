@@ -54,8 +54,12 @@ def fail_once(label):
 if name == "id":
     assert args == ["-u"]; print(0)
 elif name == "getent":
-    assert args == ["passwd", "501"]
-    print("qa:x:501:20:qa:/fake/home:/bin/bash")
+    if args == ["passwd", "501"]:
+        print("qa:x:501:20:qa:/fake/home:/bin/bash")
+    else:
+        assert len(args) == 2 and args[0] == "group" and args[1] in ("render", "video")
+        if args[1] not in state.get("gpu_groups", []): sys.exit(2)
+        print(f"{args[1]}:x:109:")
 elif name == "stat":
     assert args[:2] in (["-c", "%u"], ["-c", "%a"])
     path = pathlib.Path(args[-1]); assert path.is_absolute()
@@ -235,6 +239,17 @@ def exercise(sandbox: Path) -> list[dict]:
                 if values["enabled"] == "enabled": self.persistent_link.symlink_to(self.unit)
                 elif values["enabled"] == "enabled-runtime": self.runtime_link.symlink_to(self.unit)
             self.state.write_text(json.dumps(state))
+
+    # GPU access belongs only to the managed process and disappears with its
+    # unit. It must not rely on logind's temporary desktop-session ACLs.
+    for label, groups, expected in (("render", ["render", "video"], "render"), ("legacy-video", ["video"], "video"), ("no-gpu-group", [], "")):
+        item = Scenario(f"prepare-gpu-{label}")
+        item.set_state(gpu_groups=groups)
+        item.run()
+        assert f"SupplementaryGroups={expected}\n" in item.unit.read_text()
+        item.run(operation="remove")
+        assert not item.unit.exists()
+    assert "usermod" not in source and "gpasswd" not in source
 
     for label, previous, enabled, active in (("prepare-new", False, "disabled", False), ("prepare-migrate-stopped", True, "disabled", False), ("prepare-migrate-active", True, "enabled", True), ("prepare-runtime-enabled", True, "enabled-runtime", True)):
         item = Scenario(label, previous=previous, enabled=enabled, active=active)

@@ -14,7 +14,8 @@ use std::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub(crate) const IPC_VERSION: u32 = 1;
 pub(crate) const REQUEST_LIMIT: usize = 2 * 1024 * 1024;
-pub(crate) const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
+// A complete persisted chat may occupy 8 MiB before its protocol envelope.
+pub(crate) const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,6 +82,8 @@ pub(crate) struct ControlState {
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) exit_after_reply: Arc<tokio::sync::Notify>,
     pub(crate) runner_gate: Arc<tokio::sync::Mutex<()>>,
+    chat: Arc<tokio::sync::OnceCell<Arc<crate::chat_remote::ChatRemote>>>,
+    chat_gate: Arc<tokio::sync::Mutex<()>>,
 }
 impl ControlState {
     pub(crate) fn new(core: CoreState, desired: bool) -> Self {
@@ -90,6 +93,32 @@ impl ControlState {
             shutting_down: Arc::new(AtomicBool::new(false)),
             exit_after_reply: Arc::new(tokio::sync::Notify::new()),
             runner_gate: Arc::new(tokio::sync::Mutex::new(())),
+            chat: Arc::new(tokio::sync::OnceCell::new()),
+            chat_gate: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+    pub(crate) async fn chat(&self) -> Result<Arc<crate::chat_remote::ChatRemote>, String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("The provider service is shutting down".into());
+        }
+        self.chat.get_or_try_init(|| async {
+            let data = self.core.data_dir.clone();
+            let manager = blocking(move || crate::agent::AgentManager::new(&data)).await?;
+            crate::chat_remote::ChatRemote::new_headless(self.core.clone(), Arc::new(manager))
+        }).await.cloned()
+    }
+    pub(crate) async fn reconcile_chat(&self) -> Result<(), String> {
+        let _operation = self.chat_gate.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) { return Ok(()); }
+        self.chat().await?.reconcile().await
+    }
+    pub(crate) async fn shutdown_chat(&self) {
+        let _operation = self.chat_gate.lock().await;
+        if let Some(chat) = self.chat.get() {
+            chat.stop_local().await;
+            if chat.manager().prepare_close(Duration::from_secs(8)).await.is_err() {
+                self.core.log("warning", "Remote chat operations were cancelled but did not finish within the service shutdown timeout".into());
+            }
         }
     }
     pub(crate) async fn runner_action(&self, requested: Option<bool>) -> Result<(), String> {
@@ -126,6 +155,7 @@ impl ControlState {
     pub(crate) async fn shutdown(&self) -> Result<(), String> {
         self.shutting_down.store(true, Ordering::Release);
         self.desired.store(false, Ordering::Release);
+        self.shutdown_chat().await;
         let _operation = self.runner_gate.lock().await;
         let core = self.core.clone();
         blocking(move || core.stop_runner()).await
@@ -160,6 +190,7 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             if let Err(error) = crate::remote::sync(&state).await {
                 state.log("error", error);
             }
+            if let Err(error) = control.reconcile_chat().await { state.log("error", error); }
             serde_json::to_value(saved).map_err(|e| e.to_string())
         }
         "dismiss_runner_error" => {
@@ -203,6 +234,11 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
                 state.log("error", error);
             }
             result.map(|()| Value::Null)
+        }
+        "agent_command" | "agent_events" | "chat_remote_status" | "set_chat_remote_enabled"
+        | "chat_remote_pairing" | "chat_remote_revoke" => {
+            let chat = control.chat().await?;
+            crate::chat_remote::dispatch_control(&chat, &request.method, request.params).await
         }
         "get_remote_access" => {
             serde_json::to_value(crate::remote::status(&state).await).map_err(|e| e.to_string())
@@ -396,31 +432,99 @@ pub(crate) fn arguments(values: Vec<String>) -> Result<Arguments, String> {
 }
 
 pub(crate) fn start_supervisor(supervisor: ControlState) {
+    let scan = supervisor.core.clone();
+    tokio::spawn(async move { let _ = blocking(move || scan.scan()).await; });
     tokio::spawn(async move {
-        let scan = supervisor.core.clone();
-        let _ = blocking(move || scan.scan()).await;
         let mut retry = 5u64;
+        let mut next_retry = tokio::time::Instant::now();
+        let mut last_network_error = None;
+        let mut last_chat_error = None;
         loop {
-            if supervisor.shutting_down.load(Ordering::Acquire) {
-                break;
+            if supervisor.shutting_down.load(Ordering::Acquire) { break; }
+            // Chat and its durable pairings belong to the service, even while
+            // inference is starting or recovering. A late network must not
+            // require opening the desktop app to start sharing.
+            let chat_error = supervisor.reconcile_chat().await.err();
+            if chat_error != last_chat_error {
+                if let Some(error) = &chat_error { supervisor.core.log("error", format!("Remote chat: {error}")); }
+                last_chat_error = chat_error;
             }
             if supervisor.desired.load(Ordering::Acquire)
+                && tokio::time::Instant::now() >= next_retry
                 && supervisor.core.runner_transition.load(Ordering::Acquire) == 0
                 && !supervisor.core.is_runner_running()
             {
-                let result = supervisor.runner_action(None).await;
-                if let Err(error) = result {
-                    supervisor.core.log("error", format!("Provider start failed: {error}. Automatic retry in {retry}s; Stop provider cancels retries."));
-                    tokio::time::sleep(Duration::from_secs(retry)).await;
-                    retry = (retry * 2).min(60);
-                    continue;
+                match supervisor.runner_action(None).await {
+                    Err(error) => {
+                        supervisor.core.log("error", format!("Provider start failed: {error}. Automatic retry in {retry}s; Stop provider cancels retries."));
+                        next_retry = tokio::time::Instant::now() + Duration::from_secs(retry);
+                        retry = (retry * 2).min(60);
+                    }
+                    Ok(()) => { retry = 5; next_retry = tokio::time::Instant::now(); }
                 }
-                retry = 5;
-                if let Err(error) = crate::remote::sync(&supervisor.core).await {
-                    supervisor.core.log("error", error);
-                }
+            }
+            if supervisor.shutting_down.load(Ordering::Acquire) { break; }
+            let network_error = crate::remote::sync(&supervisor.core).await.err();
+            if network_error != last_network_error {
+                if let Some(error) = &network_error { supervisor.core.log("error", error.clone()); }
+                last_network_error = network_error;
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn boot_chat_retries_after_a_busy_port_and_never_restarts_after_shutdown() {
+        let _network = crate::remote::TEST_GATEWAY_LOCK.lock().await;
+        let root = std::env::temp_dir().join(format!("llama-deck-boot-chat-{}", uuid::Uuid::new_v4()));
+        let resources = root.join("resources");
+        std::fs::create_dir_all(resources.join("chat")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(resources.join("chat/index.html"), "<!doctype html><title>Chat</title>").unwrap();
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        let mut settings = crate::settings::Settings::default();
+        settings.download_directory = root.join("models").to_string_lossy().into();
+        settings.model_directories = vec![settings.download_directory.clone()];
+        settings.runner_before_login = true;
+        settings.remote_chat.enabled = true;
+        settings.remote_chat.tailscale_enabled = true;
+        settings.remote_chat.port = port;
+        crate::settings::save(&root.join("data/settings.json"), &settings).unwrap();
+        let core = CoreState::new(root.join("data"), resources).unwrap();
+        let control = ControlState::new(core, false);
+        start_supervisor(control.clone());
+        let timeout = tokio::time::Instant::now() + Duration::from_secs(6);
+        loop {
+            if control.chat.get().is_some() { break; }
+            assert!(tokio::time::Instant::now() < timeout, "headless chat was never initialized");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let chat = control.chat().await.unwrap();
+        loop {
+            let initial = crate::chat_remote::dispatch_control(&chat, "chat_remote_status", json!({})).await.unwrap();
+            assert_eq!(initial["running"], false);
+            if initial["error"].as_str().is_some_and(|message| message.contains("Cannot open remote chat")) { break; }
+            assert!(tokio::time::Instant::now() < timeout, "occupied port was never detected");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!control.core.is_runner_running());
+        drop(occupied);
+        loop {
+            let status = crate::chat_remote::dispatch_control(&chat, "chat_remote_status", json!({})).await.unwrap();
+            if status["running"] == true { break; }
+            assert!(tokio::time::Instant::now() < timeout, "chat did not recover after its port became available: {status}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        control.shutdown().await.unwrap();
+        control.reconcile_chat().await.unwrap();
+        assert!(control.chat().await.err().unwrap().contains("shutting down"));
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

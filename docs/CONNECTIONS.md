@@ -1,67 +1,79 @@
 # Connections
 
-Llama Deck has a private loopback API, optional LAN HTTP sharing, and an optional HTTPS gateway for public connections. Each network listener accepts its own named API keys managed in Connect. LAN HTTP is off by default and binds to a private IPv4 interface; it accepts private peers and inference routes only.
+Connect exposes API profiles to a harness. Choose where the harness runs:
 
-| Client location                 | Connection                                 | Setup                                                                                                                                                                                         |
-| ------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Same computer                   | `http://127.0.0.1:<api-port>/v1`           | Start the runner. A dummy key `local` satisfies clients that require one.                                                                                                                     |
-| Another computer on the LAN     | `http://<runner-lan-ip>:8083/v1` | Select **LAN**, enable **Allow LAN connections**, and copy the URL and API key. No certificate setup is required.                                                                                                   |
-| Client with existing SSH access | `http://127.0.0.1:18082/v1` on the client  | Forward the runner's loopback API through SSH; the network segment is encrypted and authenticated by SSH.                                                                                     |
+| Card | Subtitle | Harness endpoint | Setup |
+| --- | --- | --- | --- |
+| **This computer** | Local endpoint | `http://127.0.0.1:<api-port>/v1` | Start the provider. Use `local` if the harness requires an API key. |
+| **Same network** | HTTP over LAN | `http://<provider-lan-ip>:8083/v1` | Enable LAN access and create a named API key. Use a trusted network. |
+| **Remote client** | Encrypted SSH + Tailscale | `http://127.0.0.1:18082/v1` on the client | Connect both devices to Tailscale, then run the generated SSH tunnel command on the client. |
 
-The Connect page owns all connection settings, keys, trust and client instructions; these controls are not duplicated in Settings. One panel combines the selected route, its setup and client instructions. The endpoint appears only in the selected client’s manual fields, configuration or command. Client setup can be prepared while the provider is stopped; sharing status is shown neutrally. The catalog stays beside it. Connection settings opens from the panel heading and contains the local API port, HTTPS bind interface and custom TLS paths. Route address cards own the LAN/HTTPS ports. Disabled sharing hides its address, keys and harness instructions. SSH setup checks the local SSH banner and offers a native administrative setup action before the address/login step. Empty SSH fields use the detected LAN address and desktop username.
+The page combines each connection's setup and harness instructions. The API profile catalog stays beside it. **Advanced settings** contains the local API port and the LAN listen interface. Change the local API port while the provider is stopped. LAN address and port changes save after a short typing pause or when leaving the field. Incomplete or invalid values are not saved, and edits typed during an earlier save are retained for the next save. Validation appears beside the affected field and clears when it changes.
 
-API keys are named, shown once on creation or rotation, and stored as SHA-256 hashes. Separate lists apply to LAN and HTTPS; a key is accepted only by its own listener. Deleting or rotating a key affects new requests immediately without restarting the provider. The old installation key migrates to **Existing harnesses** under HTTPS, removing its plaintext file. Earlier named keys without a scope also become HTTPS-only. LAN harnesses must use newly created LAN keys. Self-checks use a separate private credential that is not exposed through app or service commands.
+## This computer
 
-Direct public HTTPS accepts either a reachable public IP or a DNS name. A domain is optional. The address field is in the main route flow, and private LAN addresses are identified instead of being presented as internet addresses. The user must arrange router forwarding and firewall rules themselves. Llama Deck does not imply that a green local self-check proves internet reachability.
+The provider binds its private API to loopback. A harness running on the same computer can use it without network sharing. The app exports the actual local API port and all enabled API profiles. Selecting a profile in a harness determines which model serves its request.
 
-## HTTPS certificate trust
+## Same network
 
-Managed TLS creates a private certificate authority for this installation. Its leaf certificate covers the advertised hostname and detected private/VPN IPv4 interface addresses. The default-route LAN IP is selected automatically and shown separately from the configured public/DNS hostname. Interface address changes renew the leaf at listener startup while preserving the CA. The displayed URL is usable only when the actual running certificate and bind interface cover it; another device still has to test reachability. Export only its public CA certificate to the client; never share the CA's private key or server private key. The API key is a separate secret.
+LAN sharing is off by default. Enable **Allow LAN connections**, use the detected local address or choose an address assigned to this computer, then create an API key. The default LAN port is `8083`. Disabling sharing hides its setup and harness instructions.
 
-The client must trust the issuer and use a name covered by the certificate. A custom certificate must cover the selected public address. The page includes macOS Keychain, Windows current-user root store and Linux guidance. Node agents may use their own CA store: [`NODE_EXTRA_CA_CERTS`](https://nodejs.org/api/cli.html#node_extra_ca_certsfile) must be set before the process starts. GUI clients must inherit the relevant runtime setting too. A custom certificate from a publicly trusted issuer generally avoids this import step. Certificate verification is never disabled in client instructions.
+LAN HTTP accepts private peers and inference routes only. It does not encrypt prompts or credentials. Keep this port out of router forwarding and use a trusted private network. The private engine remains bound to loopback.
 
-The health action checks the listener, issuing CA, advertised name, rejection of anonymous requests, API key, catalog and private runner. It deliberately reports outside reachability as not tested. A request from the actual client is the reachability/trust test.
+Keys are named and can be copied only when created or rotated. Only SHA-256 hashes are stored. Rotate a key to get a new secret, or delete it to revoke it. New requests use the updated key list immediately; an already accepted inference stream is not revoked. Keys do not appear in exported configurations. Legacy HTTPS keys are not accepted by the LAN listener.
+
+## Remote client
+
+Remote access uses Tailscale to reach the host and OpenSSH to forward the host's loopback API. It needs neither a public IP nor a domain, router forwarding or certificate import. This is normal OpenSSH over the Tailscale network; Llama Deck does not enable Tailscale SSH or modify tailnet access policies.
+
+1. Use the Tailscale setup action on the host. It installs Tailscale if needed and continues to sign-in. Installation and login begin only after the user chooses the action; status checks and continuation are automatic. Connect and Chat remotely share the same system installation and login.
+2. Install Tailscale on the client and connect it to the same account/network. Tailnet access rules must allow this client to reach the host.
+3. Enable the host's SSH server using the native setup action if needed. The app checks SSH status automatically. A host firewall may require an SSH rule.
+4. Copy the generated SSH command to the client terminal. Empty login fields use the detected Tailscale address and signed-in desktop username. Override them if the SSH account differs. Optional settings cover a different SSH port, a client tunnel port or a private-key path on the client.
+5. Keep the terminal open and use the displayed loopback URL in the harness. Stop the tunnel with Ctrl+C.
+
+On Windows, the SSH setup action also creates a firewall rule limited to TCP/22, Tailscale peer addresses and the detected Tailscale adapters. It works even when Windows classifies that adapter as Public. If SSH is already running but this rule needs setup, the page offers **Allow SSH over Tailscale**. Status checks do not request administrator permission.
+
+The complete command binds the client listener to `127.0.0.1`, fails if its port is occupied, and includes liveness checks. Harness exports use the selected client tunnel port. Verify the host's SSH host-key fingerprint before accepting the first connection. The app does not launch or update tunnels silently and does not store SSH passwords or private-key contents.
+
+Linux first-time setup combines package installation and the Tailscale operator permission in one administrative action so connection can continue without a second elevation. macOS can separately require its own VPN or system-extension approval; that OS consent is distinct from installer authorization. Existing Tailscale connections are reused.
+
+The former public HTTPS route is removed and its listener is disabled. Existing certificate and key data are retained, but they do not expose a public endpoint. Users who previously configured router forwarding should remove those old forwarding rules themselves.
+
+## Startup availability
+
+**Provider before login** starts the provider from its system service and restores enabled LAN sharing before the desktop app opens. The service retries startup failures and refreshes network-dependent listeners when the network becomes available. Model files and storage must be accessible to the service identity; encrypted or disconnected storage still requires its normal OS unlock/mount procedure.
+
+For remote harnesses, SSH and Tailscale must also be available before login. The provider startup setting checks these dependencies and offers any required setup before enabling pre-login operation. Boot itself never starts an installer or an interactive login. The same Tailscale connection is shared with browser chat.
+
+The explicit setup enables configured Linux Tailscale/OpenSSH units and, on Windows, Tailscale **Run unattended** plus automatic Tailscale/SSH service startup. On macOS, **Provider before login** and **Enable access before login** in Connect or Chat remotely can set up the bundled system Tailscale component: confirm the change, authorize its launch daemon once and complete sign-in in the browser. The installed app needs no Homebrew, Go or terminal setup. A supported existing system daemon is reused. Setup retains the old GUI profile and restores the prior runtime, state and GUI connection if installation or authentication fails.
+
+The first macOS switch from GUI Tailscale to its system component can register a new tailnet device and change the provider's address. Connect refreshes its detected address and generated SSH command; update any client command using the old IP. Browser chat may need a new pairing at the new address. Subsequent boots reuse the saved system profile and node identity.
+
+With only **Open the app at login** and **Start the provider with the app**, sharing starts after the user signs in and the app launches. With **Start the provider with the app** alone, it starts when the user opens the app.
+
+An SSH tunnel runs on the harness device. A host restart can end that client process; reconnect using the generated command or a client-side reconnect mechanism. The host restores its SSH server and inference endpoint, but cannot restart a tunnel process on another device. The client must also be connected to Tailscale. Browser chat uses its own paired connection and needs no SSH tunnel.
 
 ## Client setup and exports
 
 Clients request **API profile IDs**, not GGUF filenames. All enabled profiles are exported together; profiles retain separate limits and capabilities. Profiles inherit the app context by default (32K initially); selecting Model limit resolves to the model's declared maximum. An unknown maximum remains unknown and numeric context/output limits are omitted. The generic output budget in exports is a client allocation policy, not an output maximum claimed from GGUF metadata.
 
-[OpenCode stable 1.x](https://opencode.ai/docs/providers/#custom-provider) uses `provider.llama-deck`, `@ai-sdk/openai-compatible` and `options.baseURL`. The primary export uses a key saved through the provider form or `/connect` → Other → `llama-deck`; it does not force an environment variable. The advanced export uses `{env:LLAMA_DECK_API_KEY}` instead. The guide explains that connecting credentials alone does not register models and selecting a provider does not switch an existing conversation. Preview OpenCode schemas can differ from stable 1.x.
+[OpenCode stable 1.x](https://opencode.ai/docs/providers/#custom-provider) uses `provider.llama-deck`, `@ai-sdk/openai-compatible` and `options.baseURL`. For LAN, the primary export uses a key saved through the provider form or `/connect` → Other → `llama-deck`; it does not force an environment variable. The advanced export uses `{env:LLAMA_DECK_API_KEY}` instead. Local and SSH-tunneled endpoints use the dummy key `local`. Connecting credentials alone does not register models and selecting a provider does not switch an existing conversation. Preview OpenCode schemas can differ from stable 1.x.
 
-[Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md) uses `~/.pi/agent/models.json`. The export uses `$LLAMA_DECK_API_KEY` interpolation and `authHeader: true` for LAN HTTP and HTTPS, per its current official configuration resolver. Older Pi versions with a different credential-value resolver should follow their version's documentation. Opening `/model` reloads the catalog. Do not use Pi's separate router-start command: Llama Deck already owns inference.
+[Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md) uses `~/.pi/agent/models.json`. For LAN, the export uses `$LLAMA_DECK_API_KEY` interpolation and `authHeader: true`. Local and SSH-tunneled endpoints use `local`. Opening `/model` reloads the catalog. Do not use Pi's separate router-start command: Llama Deck already owns inference.
 
-Generic OpenAI-compatible clients get field-by-field instructions for the base URL, API key, model ID and Chat Completions protocol. Client-specific screens are not invented where unverified. The cURL example is a direct check from the client's machine; managed HTTPS needs the exported CA via `--cacert` unless it is already in that client's trust store.
+Generic OpenAI-compatible harnesses receive field-by-field instructions for the base URL, API key, model ID and Chat Completions protocol. The generated cURL request checks the connection from the client's machine. No client certificate setup is needed for any of these connection modes.
+
+Setup guides and harness instructions share the numbered flow. Nested client steps use their parent number, such as `3.1` and `3.2`, while retaining the selected harness's instructions.
 
 ## Security boundaries
 
-Both network gateways accept authenticated inference only. Runner settings, model loading controls, file operations, downloads and administration remain loopback-only. Browser origins are rejected. API keys are compared using constant-time hashes, do not appear in status/configuration exports, and are not forwarded to the inference engine. Rotation invalidates old credentials immediately.
+The LAN gateway accepts authenticated inference only. Provider settings, model-loading controls, file operations, downloads and administration remain loopback-only. Browser origins are rejected by the LAN gateway. API-key hashes are compared in constant time, and keys are not forwarded to the inference engine.
 
-The SSH guide shows a complete `ssh -N -L ... username@detected-host` command. It prefills the desktop login and default LAN IP when available, allows editing SSH and client ports and an optional client key path, and keeps exported harness URLs synchronized with the tunnel port. SSH forwarding explicitly binds the client listener to `127.0.0.1`, fails if its port is occupied, and has liveness checks. SSH must already be configured; verify the runner's SSH host key before accepting a first connection. The app does not create or update tunnels automatically.
-
-## Public IP, domain, and certificates
-
-A public router IP is sufficient with Llama Deck's managed private CA. The client imports that CA and connects using exactly the configured IP. A domain is more convenient when the ISP changes the IP: dynamic DNS can keep the name pointing to the router, while clients retain the same URL. Neither choice bypasses CGNAT, router forwarding, or a host firewall. Test from another network; a host self-check deliberately does not claim public reachability.
-
-For clients that should not import a private CA, supply a publicly trusted PEM certificate and key under Connection settings. The app does not run an ACME client or renew those certificates. Publicly trusted IP certificates are now possible: [Let's Encrypt's January 2026 announcement](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/) specifies IPv4/IPv6 and 160-hour certificates, so reliable automated renewal is essential. [Certbot IP support](https://letsencrypt.org/2026/03/11/shorter-certs-certbot/) also requires deployment hooks to reload the serving process. A domain is therefore convenient, rather than an absolute TLS requirement.
-
-The dedicated VPN route is removed from Connect. Public harness connection redesign is deferred. Tailscale setup in Chat remotely applies to the browser chat, independently of these inference gateways.
-
-References checked against provider documentation: [LM Studio LAN serving](https://lmstudio.ai/docs/developer/core/server/serve-on-network) and [server settings](https://lmstudio.ai/docs/developer/core/server/settings) provide LAN binding and API-token controls. [Ollama's FAQ](https://docs.ollama.com/faq) documents network binding, reverse proxies, and third-party tunnels; [its authentication documentation](https://docs.ollama.com/api/authentication) distinguishes its unauthenticated local API from authenticated hosted services. These are separate from making a home router reachable.
+An SSH tunnel forwards the existing loopback API and authenticates access through the host's SSH account. Grant SSH access only to trusted accounts. Tailscale and SSH policies, host firewalls and the host's online state still determine reachability; a local status check cannot prove connectivity from another device.
 
 ## Chat remotely
 
-Chat remotely shares the desktop chat application and agent, independently of inference API sharing. Its switch is in Settings and its pairing/device modal opens from the chat composer, including while sharing is disabled. Connect remains exclusively for external clients using the inference APIs. See the remote-chat documentation for pairing and lifecycle details.
+Chat remotely shares the desktop chat application and agent, independently of inference API sharing. Its switch is in Settings and its pairing/device modal opens from the chat composer, including while sharing is disabled. Connect remains for harnesses using inference APIs. Sharing the Tailscale installation does not link these enable switches: remote harness setup works with Chat remotely disabled. See [CHAT_REMOTE.md](CHAT_REMOTE.md) for browser pairing and lifecycle details.
 
-Input validation is shown in a small anchored popover at the affected field and clears when that field changes. It does not create a persistent warning panel. Operational failures use notifications; certificate self-check results remain in their dedicated health view.
-
-Empty LAN address fields follow the detected local interface; overrides must be assigned to this computer. An empty public address follows the public IPv4 address detected over HTTPS using api.ipify.org (cached for five minutes). Detection runs only when the public route is selected or an enabled HTTPS listener starts. The certificate includes the resolved address; its configuration stays automatic rather than saving the detected IP as a permanent override. A changed WAN IP requires clients to use the new address and the app to refresh its listener; no DDNS service is installed.
-
-The How to connect panel uses a shared numbered setup guide. LAN has address/port and API-key steps followed by client settings as step 3. Public internet adds certificate trust as step 2 and client settings as step 4. SSH client settings are step 4 of its existing guide. Local client settings are unnumbered. Nested client-instruction steps retain their original content and layout and use parent numbers, such as 3.1 / 3.2 for LAN and 4.1 / 4.2 for HTTPS and SSH. Address and port edits autosave after a short typing pause or when leaving a field; invalid/incomplete values are not persisted. Changes typed during an earlier save remain in the field and are saved afterwards.
-
-## Generated client certificate commands
-
-Client certificate setup embeds the public CA directly in OS-specific commands, so the user need not transfer a separate file. Certificate filenames include the CA SHA-256 identity to keep different installations distinct. macOS uses user-domain SSL trust in the login keychain; Windows imports into CurrentUser\Root and sets a user environment variable; Linux selects Debian/Ubuntu, Fedora/RHEL or openSUSE trust tools, requesting sudo only for system-store operations. If no system updater is available, Node setup still works and the text describes manual import for other clients.
-
-The commands keep existing additional Node CAs in a combined user bundle. bash/zsh startup changes are additive and backed up, and the current terminal is configured after successful setup. Windows configures both the current PowerShell environment and the user environment. Desktop launchers and independent client trust stores may still need manual action; the guide details these steps. Generated cURL examples use this same configured bundle. Commands are generated only from a single bounded public PEM certificate; private keys or executable text are rejected.
-
-References: the macOS `security help add-trusted-cert` command documents the default user domain and SSL policy; [Microsoft Import-Certificate](https://learn.microsoft.com/en-us/powershell/module/pki/import-certificate), [Ubuntu update-ca-certificates](https://manpages.ubuntu.com/manpages/noble/man8/update-ca-certificates.8.html), [Red Hat shared certificates](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/securing_networks/using-shared-system-certificates_securing-networks) and [Node extra CAs](https://nodejs.org/api/cli.html#node_extra_ca_certsfile) document the other stores and startup behavior.
+References: [Tailscale installation](https://tailscale.com/docs/install), [Tailscale operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission), and [OpenSSH forwarding](https://man.openbsd.org/ssh).

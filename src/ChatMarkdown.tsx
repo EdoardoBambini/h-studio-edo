@@ -105,7 +105,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   }), [onCopy]);
   return (
     <StreamingContext.Provider value={{live: streaming, animateNewNodes: mounted.current || animateInitial}}>
-      <div className="agent-markdown chat-markdown">
+      <div className="agent-markdown chat-markdown" onMouseDown={containMessageSelection}>
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           rehypePlugins={hasStreamed.current

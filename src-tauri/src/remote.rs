@@ -1,4 +1,5 @@
-//! Authenticated LAN HTTP and HTTPS inference gateways. Administration stays on loopback.
+//! Authenticated LAN HTTP inference gateway. Administration stays on loopback.
+//! Legacy TLS data is retained; public HTTPS listeners are no longer started.
 use crate::{settings::RemoteAccessSettings, CoreState};
 use axum::{
     body::{to_bytes, Body},
@@ -394,7 +395,7 @@ pub async fn status(state: &CoreState) -> RemoteStatus {
             url: active_url,
             certificate_fingerprint,
             ca_certificate,
-            configured: settings.remote_access.enabled,
+            configured: false,
             covered_addresses,
             bind_address: Some(bind_address),
             port: Some(port),
@@ -425,7 +426,7 @@ pub async fn status(state: &CoreState) -> RemoteStatus {
         url: url(&settings.remote_access),
         certificate_fingerprint: certificate.as_deref().and_then(pem_fingerprint),
         ca_certificate: ca,
-        configured: settings.remote_access.enabled,
+        configured: false,
         covered_addresses: vec![],
         bind_address: None,
         port: None,
@@ -841,6 +842,14 @@ pub async fn check(state: &CoreState, transport: &str) -> Result<RemoteHealthChe
 
 async fn sync_https(state: &CoreState) -> Result<RemoteStatus, String> {
     let mut settings = state.settings_snapshot()?;
+    settings.remote_access.enabled = false;
+    sync_https_with_settings(state, settings).await
+}
+
+async fn sync_https_with_settings(
+    state: &CoreState,
+    mut settings: crate::settings::Settings,
+) -> Result<RemoteStatus, String> {
     if settings.remote_access.enabled
         && settings.remote_access.advertised_host.is_empty()
         && state.endpoint().is_ok()
@@ -1657,7 +1666,9 @@ mod tests {
                 runner.child = Some(child);
                 runner.endpoint = Some(format!("http://{backend_address}"));
             }
-            let live = sync(&state).await.unwrap();
+            let live = sync_https_with_settings(&state, state.settings_snapshot().unwrap())
+                .await
+                .unwrap();
             assert!(live.running && live.ca_certificate.is_none());
             assert_eq!(
                 live.covered_addresses,
@@ -1681,7 +1692,9 @@ mod tests {
                         .contains("include issuer certificates"));
                 }
                 state.stop_runner().unwrap();
-                sync(&state).await.unwrap();
+                sync_https_with_settings(&state, state.settings_snapshot().unwrap())
+                    .await
+                    .unwrap();
                 backend_task.abort();
                 drop(state);
                 fs::remove_dir_all(root).unwrap();
@@ -1738,8 +1751,23 @@ mod tests {
             let wrong = check(&state, "https").await.unwrap();
             assert_eq!(wrong.advertised_host_matches, Some(false));
             assert!(!wrong.authentication_valid && wrong.error.is_some());
+            // Normal runtime synchronization retires even an already running
+            // legacy listener while preserving its credential/certificate files.
+            let retired = sync(&state).await.unwrap();
+            assert!(!retired.running && !retired.configured);
+            assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+            assert_eq!(
+                fs::read_to_string(&certificate).unwrap(),
+                "a replacement pending restart"
+            );
+            assert_eq!(
+                fs::read_to_string(&private_key).unwrap(),
+                "a private replacement pending restart"
+            );
             state.stop_runner().unwrap();
-            sync(&state).await.unwrap();
+            sync_https_with_settings(&state, state.settings_snapshot().unwrap())
+                .await
+                .unwrap();
             backend_task.abort();
             drop(state);
             fs::remove_dir_all(root).unwrap();
