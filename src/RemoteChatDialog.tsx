@@ -19,7 +19,6 @@ export function RemoteChatDialog({
   onClose: () => void;
   onEnabledChange: (
     enabled: boolean,
-    transport?: Section,
   ) => Promise<RemoteChatStatus>;
   onNotify: (text: string, error?: boolean) => void;
   initialSection?: Section;
@@ -135,7 +134,7 @@ export function RemoteChatDialog({
   );
   const remote = section === "tailscale";
   const enabled =
-    !!status && (remote ? status.tailscaleEnabled : status.enabled);
+    !!status && (status.enabled || status.tailscaleEnabled);
   const connected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
   const ready = enabled && !!status?.running && (!remote || connected);
   useEffect(() => {
@@ -180,7 +179,7 @@ export function RemoteChatDialog({
   };
   const enable = () =>
     void operation(async () => {
-      const value = await onEnabledChange(true, section);
+      const value = await onEnabledChange(true);
       if (!alive.current) return;
       setStatus(value);
       current.current = { ...current.current, status: value };
@@ -217,7 +216,7 @@ export function RemoteChatDialog({
       className="remote-chat-dialog"
       onClose={onClose}
     >
-      <div className="tabs remote-chat-tabs">
+      {enabled && <div className="tabs remote-chat-tabs">
         <button
           className={`tab ${!remote ? "active" : ""}`}
           onClick={() => select("lan")}
@@ -230,7 +229,7 @@ export function RemoteChatDialog({
         >
           Remote · Tailscale
         </button>
-      </div>
+      </div>}
       {!status ? (
         error ? (
           <Notice tone="error">
@@ -245,7 +244,7 @@ export function RemoteChatDialog({
       ) : !enabled ? (
         <div className="remote-chat-enable">
           <Button variant="primary" icon="globe" busy={busy} onClick={enable}>
-            {remote ? "Enable remote chat" : "Enable LAN chat"}
+            Enable remote chat
           </Button>
         </div>
       ) : (

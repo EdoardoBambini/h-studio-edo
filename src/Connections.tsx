@@ -154,11 +154,18 @@ export function Connections({
   const [setup, setSetup] = useState<ConnectionSetupStatus | null>(null);
   const [detectedPublic, setDetectedPublic] = useState("");
   useEffect(() => {
-    if (native && mode === "ssh")
-      void api
-        .connectionSetupStatus()
-        .then(setSetup)
-        .catch((e) => onError?.(String(e)));
+    if (!native || mode !== "ssh") return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const value = await api.connectionSetupStatus();
+        if (active) setSetup(value);
+      } catch { /* Retry transient status failures automatically. */ }
+      if (active) timer = setTimeout(refresh, 3000);
+    };
+    void refresh();
+    return () => { active = false; clearTimeout(timer); };
   }, [native, mode]);
   useEffect(() => {
     if (native && route === "public")
@@ -638,20 +645,7 @@ export function Connections({
                                 : "OpenSSH Server must be installed and enabled on this computer."}
                         </p>
                       </div>
-                      <div className="inline-actions">
-                        <Button
-                          small
-                          busy={operation === "ssh-setup"}
-                          disabled={!native || !!operation}
-                          onClick={() =>
-                            void perform("ssh-setup", async () =>
-                              setSetup(await api.connectionSetupStatus()),
-                            )
-                          }
-                        >
-                          Check again
-                        </Button>
-                        {setup && !setup.sshListening && (
+                      {setup && !setup.sshListening && <div className="inline-actions">
                           <Button
                             small
                             busy={operation === "ssh-enable"}
@@ -664,8 +658,7 @@ export function Connections({
                           >
                             Enable SSH
                           </Button>
-                        )}
-                      </div>
+                      </div>}
                       {setup && !setup.sshListening && (
                         <p className="form-help">
                           The system will request administrator permission.{" "}
@@ -679,9 +672,9 @@ export function Connections({
                     </section>
                   </Step>
                   <Step n={2} title="Choose the provider’s SSH login">
-                    The detected address and signed-in desktop account are used
+                    <p className="form-help">The detected address and signed-in desktop account are used
                     when the fields are empty; edit them if your SSH login
-                    differs.
+                    differs.</p>
                     <div className="connection-form-grid connection-actions">
                       <div className="form-field">
                         <label htmlFor="ssh-host">Provider address</label>
@@ -742,9 +735,6 @@ export function Connections({
                               updatePreference("localPort", event.target.value)
                             }
                           />
-                          <p className="form-help">
-                            Changes the client URL below too.
-                          </p>
                         </div>
                         <div className="form-field">
                           <label htmlFor="ssh-port">SSH server port</label>

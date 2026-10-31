@@ -2,7 +2,7 @@
 .remote-chat-dialog .modal-body { display:grid; gap:14px; padding:12px 20px 20px; }
 .remote-chat-dialog p { margin:0; color:var(--muted); font-size:12px; line-height:1.7; }
 .remote-chat-dialog h3 { margin:0; font-size:12px; font-weight:550; }
-.remote-chat-enable { display:grid; justify-items:start; }
+.remote-chat-enable { display:flex; justify-content:center; padding:24px 0; }
 .remote-chat-status { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .remote-chat-addresses { display: grid; gap: 15px; }
 .remote-chat-address { display: flex; align-items: center; gap: 15px; }

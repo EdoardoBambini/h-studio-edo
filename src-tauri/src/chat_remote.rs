@@ -642,6 +642,7 @@ impl ChatRemote {
             };
         let previous = next.remote_chat.clone();
         next.remote_chat.enabled = enabled;
+        next.remote_chat.tailscale_enabled = enabled;
         // Missing web assets are a build error, not a working sharing preference.
         if enabled {
             if let Some(error) = &self.credential_error {
@@ -1597,7 +1598,7 @@ mod tests {
         assert!(!owner.status().await.unwrap().running);
         drop(occupied);
         let status = owner.enable(true).await.unwrap();
-        assert!(status.enabled && status.running);
+        assert!(status.enabled && status.tailscale_enabled && status.running);
         assert!(!owner.core.is_runner_running());
         let pairing = owner.pairing().await.unwrap();
         assert_eq!(pairing.code.len(), 10);
@@ -1636,6 +1637,7 @@ mod tests {
             String::from_utf8_lossy(&events.chunk().await.unwrap().unwrap()).contains("resync")
         );
         let off = owner.enable(false).await.unwrap();
+        assert!(!off.enabled && !off.tailscale_enabled);
         assert!(!off.enabled && !off.running);
         assert!(owner.credentials.lock().unwrap().pairing.is_none());
         tokio::task::yield_now().await;
