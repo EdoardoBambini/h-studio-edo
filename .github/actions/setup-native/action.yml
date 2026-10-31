@@ -1,12 +1,9 @@
 name: Set up native toolchain
-description: Shared Rust and platform dependencies; inference SDKs only for runtime builds.
+description: Shared Rust toolchain, dependency cache and native desktop prerequisites.
 inputs:
   profile:
     description: Rust dependency profile to cache (debug for tests, release for packaging)
     default: debug
-  runtime:
-    description: Install the platform inference build SDK too
-    default: 'false'
 runs:
   using: composite
   steps:
@@ -48,21 +45,4 @@ runs:
         source.write_text(content)
         PY
         sudo --preserve-env=DEBIAN_FRONTEND apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
-        sudo --preserve-env=DEBIAN_FRONTEND apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2t64 xdg-utils
-    - name: Linux inference SDK
-      if: runner.os == 'Linux' && inputs.runtime == 'true'
-      shell: bash
-      run: sudo --preserve-env=DEBIAN_FRONTEND apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y cmake ninja-build libvulkan-dev glslc spirv-headers
-    - name: Windows Vulkan SDK
-      if: runner.os == 'Windows' && inputs.runtime == 'true'
-      shell: pwsh
-      run: |
-        $installer = Join-Path $env:RUNNER_TEMP "VulkanSDK-Installer.exe"
-        curl.exe --fail --location --retry 3 --output $installer "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
-        if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
-        $signature = Get-AuthenticodeSignature $installer
-        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'LunarG') { throw "Unexpected Vulkan SDK signature" }
-        $install = Start-Process -FilePath $installer -ArgumentList '--accept-licenses','--default-answer','--confirm-command','install' -Wait -PassThru
-        if ($install.ExitCode -ne 0) { throw "Vulkan SDK installer failed: $($install.ExitCode)" }
-        "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-        "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        sudo --preserve-env=DEBIAN_FRONTEND apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2t64 xdg-utils libvulkan1

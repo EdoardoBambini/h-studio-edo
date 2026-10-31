@@ -1,0 +1,28 @@
+name: Set up inference build SDK
+description: Install Vulkan/CMake for runtime builds or a missing Windows Vulkan loader.
+inputs:
+  vulkan-version:
+    description: Official LunarG Windows Vulkan SDK version
+    default: '1.4.357.0'
+runs:
+  using: composite
+  steps:
+    - name: Linux inference SDK
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo --preserve-env=DEBIAN_FRONTEND apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y cmake ninja-build libvulkan-dev glslc spirv-headers
+    - name: Windows Vulkan SDK
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        VULKAN_VERSION: ${{ inputs.vulkan-version }}
+      run: |
+        $installer = Join-Path $env:RUNNER_TEMP "VulkanSDK-Installer.exe"
+        curl.exe --fail --location --retry 3 --output $installer "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+        if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
+        $signature = Get-AuthenticodeSignature $installer
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'LunarG') { throw "Unexpected Vulkan SDK signature" }
+        $install = Start-Process -FilePath $installer -ArgumentList '--accept-licenses','--default-answer','--confirm-command','install' -Wait -PassThru
+        if ($install.ExitCode -ne 0) { throw "Vulkan SDK installer failed: $($install.ExitCode)" }
+        "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
