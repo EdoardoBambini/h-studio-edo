@@ -56,7 +56,20 @@ async fn idle_sleep_waits_for_nonstreaming_work_and_dashboard_does_not_keep_it_a
     let request_url = format!("{base}/v1/chat/completions");
     let request_id = id.clone();
     let inference = tokio::spawn(async move {
-        client.post(request_url).json(&json!({"model":request_id,"messages":[{"role":"user","content":"Count numbers."}],"max_tokens":2048,"ignore_eos":true,"temperature":0,"stream":false}))
+        // Exercise real nonstreaming work past the one-second idle threshold,
+        // without making duration depend on hosted CPU throughput. The pinned
+        // runtime's generation-time budget stops only at a newline, so the
+        // grammar guarantees frequent safe stopping points.
+        client.post(request_url).json(&json!({
+            "model":request_id,
+            "messages":[{"role":"user","content":"Write x on each line."}],
+            "grammar":"root ::= (\"x\\n\")+",
+            "max_tokens":3072,
+            "t_max_predict_ms":3000,
+            "ignore_eos":true,
+            "temperature":0,
+            "stream":false
+        }))
             .timeout(Duration::from_secs(120)).send().await.unwrap()
     });
     let mut active_since = None;
@@ -97,6 +110,8 @@ async fn idle_sleep_waits_for_nonstreaming_work_and_dashboard_does_not_keep_it_a
     let status = response.status();
     let output: Value = response.json().await.unwrap();
     assert!(status.is_success(), "{status}: {output}");
+    assert!(output["usage"]["completion_tokens"].as_u64().unwrap_or(0) > 0);
+    eprintln!("Idle fixture completed real nonstreaming generation: {}", output["usage"]);
     assert!(
         observed_active_past_timeout,
         "The CPU fixture must exercise work longer than the one-second idle timeout"

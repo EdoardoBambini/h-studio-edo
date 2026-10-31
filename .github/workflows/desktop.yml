@@ -108,11 +108,12 @@ jobs:
           key: ${{ steps.model-cache.outputs.cache-primary-key }}
           enableCrossOsArchive: true
       - name: Preserve native inference report
+        if: always() && !cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: native-smoke-${{ matrix.id }}
           path: artifacts/native-smoke.json
-          if-no-files-found: error
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
           retention-days: 7
       - name: Archive the verified inference runtime
         shell: bash

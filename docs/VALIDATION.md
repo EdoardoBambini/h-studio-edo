@@ -8,6 +8,8 @@ Local validation passed: 163 frontend tests, production desktop/chat bundles, al
 
 A Windows diagnostic reproduced the old shell timeouts without a native build: cleaned-environment cmdlet autoload took 23–28 seconds serially and timed out under parallel startup. Prioritizing the running Windows PowerShell’s own built-in module directory reduced warm cmdlet startup to 250–280 ms and passed the parallel comparison. The shared scoped/unscoped launcher retains its environment allowlist, containment and cancellation; a real cmdlet regression test exercises the corrected path.
 
+The idle-model smoke fixture now uses the pinned runtime’s three-second generation budget with newline-constrained output. It still requires real nonstreaming inference beyond the idle threshold, successful output, sleeping under passive dashboard polling and subsequent reload, without making CI duration depend on generating a fixed 2,048 tokens. Actual runs passed on macOS and Linux CPU.
+
 Release Actions now gate source/frontend, native tests, real inference, installers and draft assembly in order. Matrices cancel sibling jobs on failure. Frontend assets and verified runtime archives are reused; version/signing checks happen before native jobs. Both CI and release remain manual to avoid consuming minutes on each push.
 
 ## Chat rendering, structured tools and external models, 29 October 2026
