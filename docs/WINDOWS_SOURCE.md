@@ -9,6 +9,19 @@ Install Node.js 22.15+, Git and Rust 1.90+ with the MSVC toolchain. Native sourc
 
 See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and [runtime build prerequisites](RELEASES.md).
 
+## Update and launch
+
+From the checkout, use `npm start`. Before updating or rebuilding Rust, stop the
+provider and close the existing app. If **Provider before login** is enabled,
+turn it off from Settings first: stopping inference alone leaves its system
+chat/control owner running and can keep Windows from replacing the executable.
+After reopening the rebuilt app, enable before-login mode again if needed.
+
+```powershell
+git pull --ff-only
+npm start
+```
+
 ## Cargo not found
 
 `failed to run cargo metadata: program not found` means Cargo is unavailable. Install Rust with the default MSVC toolchain:
@@ -46,4 +59,4 @@ An npm warning about the user configuration key `python` is separate from a CMak
 
 The nested Vulkan shader build can exceed the path length supported by MSBuild's file tracker. The underlying `FTK1011` error can be followed by `MSB8066` and a missing batch label `VCEnd`.
 
-The runtime preparation script uses a short build directory under `%LOCALAPPDATA%\ld-build`, separated by checkout, architecture and backend. Run `npm start` again after updating the script; it automatically configures the new directory. The old `.runtime-build/build-win32-*` directory is no longer used. Runtime sources remain in `.runtime-build/llama.cpp`.
+The runtime preparation script uses a short build directory under `%LOCALAPPDATA%\h-studio-build`, separated by checkout, architecture and backend. Runtime sources stay in `.runtime-build/llama.cpp`. Both are generated caches, not source files.

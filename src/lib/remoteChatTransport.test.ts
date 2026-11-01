@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { advanceRemoteChatSession, chatResponse, copyText, remoteChatCall } from "./remoteChatTransport";
+import { advanceRemoteChatSession, chatResponse, copyText, remoteChatCall, remoteChatLimitation } from "./remoteChatTransport";
 
 afterEach(() => vi.unstubAllGlobals());
 describe("remote chat transport", () => {
@@ -38,6 +38,21 @@ describe("remote chat transport", () => {
     await expect(chatResponse(new Response('{"error":"Project folder does not exist"}', {status: 400}))).rejects.toThrow("Project folder does not exist");
     await expect(chatResponse(new Response(null, {status: 204}))).resolves.toBeUndefined();
     await expect(chatResponse(new Response("null"))).resolves.toBeNull();
+  });
+  it("routes a blocking host storage failure to the unavailable page instead of treating it as a chat result", async () => {
+    const dispatchEvent = vi.fn(); vi.stubGlobal("window", {dispatchEvent});
+    const issue = {title: "Chat storage is unavailable", message: "Restore write access on TEST-HOST.", guideUrl: "https://help.ubuntu.com/stable/ubuntu-help/nautilus-file-properties-permissions.html", hostName: "TEST-HOST"};
+    await expect(chatResponse(new Response(JSON.stringify({unavailable: issue})))).rejects.toThrow(issue.message);
+    expect(dispatchEvent).toHaveBeenCalledOnce();
+    expect(dispatchEvent.mock.calls[0][0].type).toBe("h-studio-chat-unavailable");
+    expect(dispatchEvent.mock.calls[0][0].detail).toEqual(issue);
+  });
+  it("never renders unsafe guide links from an error response", () => {
+    for (const guideUrl of ["javascript:alert(1)", "file:///etc/passwd", "https://user:password@example.com/"]) {
+      expect(remoteChatLimitation({unavailable: {title: "Unavailable", message: "Locked", guideUrl}})?.guideUrl).toBeNull();
+    }
+    expect(remoteChatLimitation({unavailable: {title: null, message: "Locked"}})).toBeNull();
+    expect(remoteChatLimitation({settings: {}})).toBeNull();
   });
   it("can copy from an HTTP LAN page without the secure clipboard API", async () => {
     vi.stubGlobal("navigator", {});

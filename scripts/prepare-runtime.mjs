@@ -21,7 +21,7 @@ const generator=process.platform==='win32'?null:(spawnSync('ninja',['--version']
 // compiler checks. Keep Windows build trees short and separate per checkout.
 function buildDirectory(selectedBackend) {
  return process.platform==='win32'
-  ? path.join(process.env.LOCALAPPDATA || tmpdir(),'ld-build',createHash('sha256').update(root).digest('hex').slice(0,8),`${process.arch}-${selectedBackend}`)
+  ? path.join(process.env.LOCALAPPDATA || tmpdir(),'h-studio-build',createHash('sha256').update(root).digest('hex').slice(0,8),`${process.arch}-${selectedBackend}`)
   : path.join(cache,`build-${process.platform}-${process.arch}-${selectedBackend}-${generator==='Ninja'?'ninja':'make'}`);
 }
 const needsCpuFallback=backend==='vulkan';

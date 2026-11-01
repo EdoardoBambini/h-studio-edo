@@ -20,6 +20,10 @@ const data = path.join(temporary, 'data');
 const activation = path.join(temporary, 'a.sock');
 const socket = path.join(data, 'service/control.sock');
 const label = `io.hstudio.qa.${process.pid}`;
+// Use the same failure-only policy with a shorter throttle in this isolated
+// fixture; production uses 10 seconds to bound repeated crash recovery.
+const throttleSeconds = 2;
+const restartWindowMs = throttleSeconds * 1000 + 500;
 const domain = [`gui/${process.getuid()}`, `user/${process.getuid()}`].find(value => spawnSync('/bin/launchctl', ['print', value], { stdio: 'ignore' }).status === 0);
 assert.ok(domain, 'The current macOS account must have an active launchd user domain');
 const job = `${domain}/${label}`;
@@ -82,8 +86,8 @@ function bootout() {
 async function stop() {
   await request('stop_runner');
   await until(async () => !pid(), 'launchd to reap the stopped service');
-  await sleep(400);
-  assert.equal(pid(), null, 'Stop must not restart a KeepAlive or queued activation');
+  await sleep(restartWindowMs);
+  assert.equal(pid(), null, 'Successful Stop must not restart after the KeepAlive throttle or queued activation');
 }
 try {
   // Desktop/Documents source checkouts are protected by macOS TCC. A temporary
@@ -94,7 +98,7 @@ try {
   await mkdir(path.join(data, 'service'), { recursive: true, mode: 0o700 });
   await writeFile(path.join(data, 'settings.json'), JSON.stringify({
     apiPort: 19082, modelDirectories: [], downloadDirectory: path.join(data, 'models'),
-    modelProfiles: [], exposedModelPaths: [], runnerBeforeLogin: false,
+    modelProfiles: [], runnerBeforeLogin: false,
     runnerAutostart: false, appAutostart: false,
   }));
   const values = [executable, '--headless', '--launchd-managed', '--data-dir', data, '--resources', path.join(temporary, 'resources')];
@@ -102,8 +106,8 @@ try {
     <key>Label</key><string>${label}</string>
     <key>ProgramArguments</key><array>${values.map(value => `<string>${xml(value)}</string>`).join('')}</array>
     <key>EnvironmentVariables</key><dict><key>HOME</key><string>${xml(data)}</string></dict>
-    <key>RunAtLoad</key><true/><key>KeepAlive</key><false/>
-    <key>ThrottleInterval</key><integer>1</integer>
+    <key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>${throttleSeconds}</integer>
     <key>StandardOutPath</key><string>${xml(path.join(temporary, 'out.log'))}</string>
     <key>StandardErrorPath</key><string>${xml(path.join(temporary, 'err.log'))}</string>
     <key>Sockets</key><dict><key>Activation</key><dict>
@@ -114,8 +118,8 @@ try {
   bootstrap();
   await until(async () => (await readFile(path.join(data, 'service/launchd-boot-check'), 'utf8')).trim(), 'the initial RunAtLoad boot check to execute');
   await until(async () => !pid(), 'disabled boot check to exit');
-  await sleep(500);
-  assert.equal(pid(), null, 'installing a job with boot preference off must not run inference');
+  await sleep(restartWindowMs);
+  assert.equal(pid(), null, 'installing a job with boot preference off must not run inference after the restart throttle');
   const first = await activate();
   assert.ok(first.pid > 1);
   // Late redundant Start must be drained instead of becoming a restart event.
@@ -125,11 +129,32 @@ try {
   assert.notEqual(second.pid, first.pid, 'Start must launch the same registered service again');
   await stop();
   bootout();
+  const bootSettings = JSON.parse(await readFile(path.join(data, 'settings.json'), 'utf8'));
+  bootSettings.runnerBeforeLogin = true;
+  await writeFile(path.join(data, 'settings.json'), JSON.stringify(bootSettings));
   await writeFile(path.join(data, 'service/run-at-boot'), '1\n', { mode: 0o600 });
   bootstrap();
-  assert.ok((await until(() => request('ping'), 'enabled RunAtLoad boot check')).pid > 1);
-  await stop();
-  console.log('PASS: boot disabled, explicit Start, redundant Start drain, Stop, restart and enabled boot check through real launchd.');
+  const boot = await until(() => request('ping'), 'enabled RunAtLoad boot check');
+  assert.ok(boot.pid > 1);
+  // Simulate a whole-owner crash. Poll only launchd/the live control socket:
+  // never connect the activation socket, which would hide missing recovery.
+  process.kill(boot.pid, 'SIGKILL');
+  const recovered = await until(async () => {
+    const replacement = pid();
+    if (!replacement || replacement === boot.pid) return null;
+    const running = await request('ping');
+    return running.pid === replacement ? running : null;
+  }, 'failed owner to restart without desktop or socket activation');
+  assert.notEqual(recovered.pid, boot.pid, 'A failed owner must be replaced automatically');
+  await request('stop_runner');
+  assert.equal((await request('get_runner_status')).active, false, 'Stop disables inference');
+  await sleep(400);
+  assert.equal((await request('ping')).pid, recovered.pid, 'Before-login Stop retains the same chat/control owner');
+  await request('shutdown_owner');
+  await until(async () => !pid(), 'explicit shutdown to release the boot owner');
+  await sleep(restartWindowMs);
+  assert.equal(pid(), null, 'Successful explicit shutdown must stay stopped even with the boot marker enabled');
+  console.log('PASS: boot disabled, explicit Start, graceful Stop stays stopped, whole-owner crash recovery without desktop activation, boot inference Stop retaining one owner, and explicit shutdown through real launchd.');
 } catch (error) {
   const errors = await readFile(path.join(temporary, 'err.log'), 'utf8').catch(() => '');
   console.error(errors);

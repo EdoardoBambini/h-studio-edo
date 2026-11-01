@@ -40,6 +40,7 @@ export type IconName =
   | "harddrive"
   | "clock"
   | "info"
+  | "help"
   | "alert"
   | "minus"
   | "sun"
@@ -48,6 +49,7 @@ export type IconName =
   | "trash"
   | "edit";
 const paths: Record<IconName, React.ReactNode> = {
+  help: <><circle cx="12" cy="12" r="9" /><path d="M9.5 9a2.5 2.5 0 1 1 4.1 1.9c-1 .7-1.6 1.1-1.6 2.6" /><path d="M12 17h.01" /></>,
   eye: <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
   home: <><path d="m3 10 9-7 9 7v10H3V10Z" /><path d="M9 20v-7h6v7" /></>,
   panelLeft: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></>,

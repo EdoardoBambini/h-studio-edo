@@ -13,6 +13,11 @@ use serde_json::{json, Value};
 use tauri::Emitter;
 use tauri::{Manager, State};
 
+/// Passive chat inspection remains available while the optional boot provider
+/// is stopped. Mutations still belong to that provider until it is restarted.
+fn read_only_agent_command(command: &str) -> bool {
+    matches!(command, "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval")
+}
 async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command: &str, args: Value) -> Option<Result<T, String>> {
     if let Some(result) = crate::service::forward(manager.data_dir(), "agent_command", json!({"command":command,"args":args})).await {
         manager.mark_service_owned();
@@ -20,7 +25,7 @@ async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command
     }
     if manager.handoff_pending() { return Some(Err("Provider ownership is changing. Wait for setup to finish.".into())); }
     match settings::load(&manager.data_dir().join("settings.json")) {
-        Ok(settings) if settings.runner_before_login => return Some(Err("The provider service is unavailable. Start it or turn off startup before login in Settings.".into())),
+        Ok(settings) if settings.runner_before_login && !read_only_agent_command(command) => return Some(Err("The provider service is unavailable. Start it or turn off startup before login in Settings.".into())),
         Err(error) => return Some(Err(error)),
         _ => {}
     }
@@ -77,6 +82,17 @@ async fn task<T: Send + 'static>(
         .map_err(|error| error.to_string())?
 }
 
+// Read-only snapshots cannot race a service restart into a second writer.
+// Do not route these through the mutation gate: the remote-chat supervisor may
+// mark service ownership again between the IPC probe and this local read.
+async fn read_task<T: Send + 'static>(
+    manager: &Arc<AgentManager>,
+    f: impl FnOnce(Arc<AgentManager>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let manager = manager.clone();
+    tauri::async_runtime::spawn_blocking(move || f(manager)).await.map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 pub async fn agent_sessions(
     manager: State<'_, Arc<AgentManager>>,
@@ -98,7 +114,7 @@ pub async fn agent_sessions(
         sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         return Ok(sessions);
     }
-    task(&manager, |manager| manager.list_summaries()).await
+    read_task(&manager, |manager| manager.list_summaries()).await
 }
 #[tauri::command]
 pub async fn agent_session(
@@ -106,7 +122,7 @@ pub async fn agent_session(
     id: String,
 ) -> Result<AgentSession, String> {
     if let Some(result) = forward_agent(&manager, "agent_session", json!({"id":id})).await { return result; }
-    task(&manager, move |manager| manager.get(&id)).await
+    read_task(&manager, move |manager| manager.get(&id)).await
 }
 #[tauri::command]
 pub fn agent_draft() -> AgentSession {
@@ -170,7 +186,7 @@ pub async fn agent_external_models(
     manager: State<'_, Arc<AgentManager>>,
 ) -> Result<Vec<ExternalModel>, String> {
     if let Some(result) = forward_agent(&manager, "agent_external_models", json!({})).await { return result; }
-    task(&manager, move |manager| manager.providers.list()).await
+    read_task(&manager, move |manager| manager.providers.list()).await
 }
 #[tauri::command]
 pub async fn agent_save_external_model(
@@ -208,7 +224,7 @@ pub async fn estimate_for_client(
 ) -> Result<AgentEstimate, String> {
     // Settings/header reads only: model endpoints can wake sleeping children.
     let settings = state.settings_snapshot()?;
-    task(&manager, move |manager| {
+    read_task(manager, move |manager| {
         let session = if let Some(id) = id {
             manager.get(&id)?
         } else {
@@ -242,7 +258,7 @@ pub async fn agent_skills(
 ) -> Result<Vec<AgentSkill>, String> {
     if let Some(result) = forward_agent(&manager, "agent_skills", json!({"id":id,"draft":draft})).await { return result; }
 
-    task(&manager, move |manager| {
+    read_task(&manager, move |manager| {
         let session = if let Some(id) = id {
             manager.get(&id)?
         } else {
@@ -362,6 +378,10 @@ async fn send_request(
     let (settings, profile, context) = tauri::async_runtime::spawn_blocking(move || {
         let settings = owner.settings_snapshot()?;
         let profile = settings.effective_profiles().into_iter().find(|p| p.enabled && p.api_alias == alias).ok_or("Enable this API profile in Model library first")?;
+        if let Some(issue) = crate::boot_diagnostics::current_access(&owner.data_dir, &settings, Some(&alias), vec![])
+            .issues.into_iter().find(|issue| issue.scope == crate::boot_diagnostics::BootScope::Models && issue.blocks_now) {
+            return Err(issue.message);
+        }
         let metadata = crate::gguf::read(std::path::Path::new(&profile.model_path)).ok();
         validate_reasoning(&config, metadata.as_ref())?;
         if metadata.as_ref().is_some_and(|m| m.capabilities.tool_calls == Some(false)) {
@@ -471,54 +491,6 @@ fn desktop_username() -> Option<String> {
     None
 }
 
-#[cfg(test)]
-mod identity_tests {
-    use super::*;
-    #[test]
-    fn desktop_identity_is_read_without_a_service_or_environment_guess() {
-        let username = desktop_username().expect("The OS should resolve its signed-in test user");
-        assert!(valid_username(&username));
-        assert!(!valid_username(""));
-        assert!(!valid_username("alice\ncommand"));
-        assert!(!valid_username(&"a".repeat(257)));
-    }
-}
-
-#[tauri::command]
-pub async fn export_remote_ca(
-    app: tauri::AppHandle,
-    state: State<'_, CoreState>,
-) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let status = if let Some(result) =
-        crate::service::forward(&state.data_dir, "get_remote_access", serde_json::json!({})).await
-    {
-        result?
-    } else {
-        crate::remote::status(&state).await
-    };
-    let certificate = status
-        .ca_certificate
-        .ok_or("Start secure access first to generate its public certificate")?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(path) = app
-            .dialog()
-            .file()
-            .set_title("Save public trust certificate")
-            .set_file_name("h-studio-ca.crt")
-            .add_filter("Certificate", &["crt", "pem"])
-            .blocking_save_file()
-            .and_then(|path| path.into_path().ok())
-        else {
-            return Ok(None);
-        };
-        std::fs::write(&path, certificate.as_bytes()).map_err(|error| error.to_string())?;
-        Ok(Some(path.to_string_lossy().into_owned()))
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
 pub fn cancel_all(app: &tauri::AppHandle) {
     if let Some(manager) = app.try_state::<Arc<AgentManager>>() {
         manager.cancel_all();
@@ -540,5 +512,53 @@ pub async fn prepare_close(app: &tauri::AppHandle) -> Result<(), String> {
 pub fn cancel_close(app: &tauri::AppHandle) {
     if let Some(manager) = app.try_state::<Arc<AgentManager>>() {
         manager.cancel_close();
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    #[tokio::test]
+    async fn stopped_boot_provider_allows_passive_chat_inspection_without_starting_it() {
+        let path = std::env::temp_dir().join(format!("h-studio-passive-agent-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        let manager = Arc::new(AgentManager::new(&path).unwrap());
+        let session = manager.create(String::new(), "profile".into()).unwrap();
+        let settings = settings::Settings { runner_before_login: true, ..settings::Settings::default() };
+        settings::save(&path.join("settings.json"), &settings).unwrap();
+        manager.mark_service_owned();
+        for command in ["agent_sessions_page", "agent_session", "agent_external_models", "agent_estimate", "agent_skills", "agent_pending_approval"] {
+            assert!(forward_agent::<Value>(&manager, command, json!({})).await.is_none(), "{command}");
+        }
+        // Reconciliation can observe boot ownership between the probe and read.
+        manager.mark_service_owned();
+        let sessions = read_task(&manager, |manager| manager.list_summaries()).await.unwrap();
+        assert_eq!(sessions[0].id, session.id);
+        let saved = std::fs::read(path.join("agent/sessions").join(format!("{}.json", session.id))).unwrap();
+        for command in ["agent_send", "agent_create", "agent_configure", "agent_delete", "agent_rename", "agent_save_external_model", "agent_delete_external_model", "agent_cancel", "agent_approve"] {
+            let error = forward_agent::<Value>(&manager, command, json!({})).await.unwrap().unwrap_err();
+            assert!(error.contains("provider service is unavailable"), "{command}: {error}");
+        }
+        assert_eq!(saved, std::fs::read(path.join("agent/sessions").join(format!("{}.json", session.id))).unwrap());
+        assert!(!crate::service::daemon_available(&path));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    #[tokio::test]
+    async fn passive_chat_does_not_hide_invalid_configuration_or_a_pending_handoff() {
+        let path = std::env::temp_dir().join(format!("h-studio-passive-agent-error-{}", uuid::Uuid::new_v4()));
+        let manager = Arc::new(AgentManager::new(&path).unwrap());
+        std::fs::write(path.join("settings.json"), "invalid json").unwrap();
+        assert!(forward_agent::<Value>(&manager, "agent_sessions_page", json!({})).await.unwrap().unwrap_err().contains("Settings file is invalid"));
+        manager.prepare_service_handoff().unwrap();
+        assert!(forward_agent::<Value>(&manager, "agent_sessions_page", json!({})).await.unwrap().unwrap_err().contains("ownership is changing"));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn desktop_identity_is_read_without_a_service_or_environment_guess() {
+        let username = desktop_username().expect("The OS should resolve its signed-in test user");
+        assert!(valid_username(&username));
+        assert!(!valid_username(""));
+        assert!(!valid_username("alice\ncommand"));
+        assert!(!valid_username(&"a".repeat(257)));
     }
 }

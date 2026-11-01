@@ -1,8 +1,7 @@
-import { reportFieldError } from "./FieldErrors";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
-import { Button, Field, Modal, Panel, Tooltip, bytes } from "./ui";
+import { Button, Modal, Panel, Tooltip, bytes } from "./ui";
 import { isNative } from "./lib/bridge";
 import { appUpdates, publishUpdateStatus, updateProgress, type AppUpdateStatus } from "./lib/updates";
 import "./UpdaterButton.css";
@@ -74,46 +73,30 @@ export function UpdaterButton() {
   </>;
 }
 
-/** Release-only update access. Private repositories require the user's own read credential. */
+/** Packaged builds use the public signed release channel. */
 export function UpdateSettings() {
   const [status, setStatus] = useState<AppUpdateStatus | null>(null);
-  const [credentialOpen, setCredentialOpen] = useState(false);
-  const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (isNative() && !import.meta.env.DEV) void appUpdates.status().then(setStatus).catch(() => {});
   }, []);
   if (!status?.packaged) return null;
-  const run = async (operation: () => Promise<AppUpdateStatus>) => {
+  const check = async () => {
     setBusy(true); setError(null);
-    try { const value = await operation(); setStatus(value); publishUpdateStatus(value); }
-    catch (failure) { if (credentialOpen) reportFieldError("github-token", String(failure)); else setError(String(failure)); }
+    try { const value = await appUpdates.check(); setStatus(value); publishUpdateStatus(value); }
+    catch (failure) { setError(String(failure)); }
     finally { setBusy(false); }
   };
   return <Panel title="App updates" icon="download" className="app-update-settings">
     <div className="panel-body">
-    {!status.enabled ? <p>Automatic updates are not configured in this build.</p> : <>
-      <div className="app-update-settings-row"><div>
-        <strong>{status.version ? `Version ${status.version} is available` : "Check for a newer version"}</strong>
-        <small>{status.repository ? `GitHub · ${status.repository}` : "Signed HTTPS update channel"}</small>
-      </div><Button small busy={busy} icon="refresh" onClick={() => run(appUpdates.check)}>Check for updates</Button></div>
-      {status.repository && <div className="app-update-settings-row"><div>
-        <strong>Private release access</strong><small>{status.hasCredential ? "A GitHub credential is saved on this computer." : "Only needed for a private repository."}</small>
-      </div><div className="app-update-settings-actions">{status.hasCredential && <Button small onClick={() => run(() => appUpdates.setCredential(null))} disabled={busy}>Remove credential</Button>}
-        <Button small onClick={() => setCredentialOpen(true)} disabled={busy}>{status.hasCredential ? "Change token" : "Add token"}</Button></div></div>}
-      {(error || status.error) && <p className="app-update-error" role="alert">{error || status.error}</p>}
-    </>}
-    {credentialOpen && createPortal(<Modal title="Private release access" className="app-update-modal" onClose={() => { if (!busy) { setCredentialOpen(false); setToken(""); } }}
-      description="Use your own GitHub token to read releases you can access."
-      footer={<><Button disabled={busy} onClick={() => {setCredentialOpen(false); setToken("");}}>Cancel</Button><Button busy={busy} disabled={!token.trim()} onClick={() => run(async () => {
-        await appUpdates.setCredential(token.trim()); setToken(""); setCredentialOpen(false); return appUpdates.check();
-      })}>Save token</Button></>}>
-      <p>In GitHub Settings → Developer settings → Fine-grained personal access tokens, select <strong>{status.repository}</strong> and allow read access to <strong>Contents</strong>.</p>
-      <Field label="GitHub token"><input id="github-token" className="text-input" type="password" autoComplete="off" spellCheck={false} value={token} onChange={event => setToken(event.target.value)} placeholder="github_pat_…" /></Field>
-      <p>The token is saved in protected local storage. It is never included in the app or sent to a model.</p>
-      {error && <p className="app-update-error" role="alert">{error}</p>}
-    </Modal>, document.body)}
+      {!status.enabled ? <p>Automatic updates are not configured in this build.</p> : <>
+        <div className="app-update-settings-row"><div>
+          <strong>{status.version ? `Version ${status.version} is available` : "Check for a newer version"}</strong>
+          <small>Updates are downloaded and verified before installation.</small>
+        </div><Button small busy={busy} icon="refresh" onClick={() => void check()}>Check for updates</Button></div>
+        {(error || status.error) && <p className="app-update-error" role="alert">{error || status.error}</p>}
+      </>}
     </div>
   </Panel>;
 }

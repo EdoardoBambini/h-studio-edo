@@ -52,8 +52,6 @@ pub enum AgentPermissionMode {
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentConfig {
     pub system_prompt: String,
-    #[serde(default)]
-    pub system_prompt_version: u8,
     pub project_files: bool,
     pub edit_files: bool,
     pub shell: bool,
@@ -69,7 +67,6 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             system_prompt: CORE_PROMPT.to_owned(),
-            system_prompt_version: 1,
             project_files: true,
             edit_files: true,
             shell: true,
@@ -80,20 +77,6 @@ impl Default for AgentConfig {
             reasoning_effort: None,
             skill_directories: vec![],
             permission_mode: AgentPermissionMode::Ask,
-        }
-    }
-}
-impl AgentConfig {
-    // Preserve explicit tool choices while migrating the original prompt default.
-    fn normalize(&mut self) {
-        if ["Llama Deck", "H Studio"].iter().any(|name| self.system_prompt == CORE_PROMPT.replace("hStudio", name)) {
-            self.system_prompt = CORE_PROMPT.to_owned();
-        }
-        if self.system_prompt_version == 0 {
-            if self.system_prompt.trim().is_empty() {
-                self.system_prompt = CORE_PROMPT.to_owned();
-            }
-            self.system_prompt_version = 1;
         }
     }
 }
@@ -523,7 +506,6 @@ impl AgentManager {
             let Ok(mut session) = serde_json::from_slice::<AgentSession>(&bytes) else {
                 continue;
             };
-            session.config.normalize();
             session.usage.normalize_accounting();
             if Uuid::parse_str(&session.id).is_err()
                 || path.file_stem().is_none_or(|s| s != session.id.as_str())
@@ -548,14 +530,6 @@ impl AgentManager {
                 session.last_error = Some("The app closed during this turn. Send a message to continue; no commands are replayed automatically.".into());
                 if let Some(user) = session.messages.iter_mut().rev().find(|m| m.role == "user") {
                     user.turn_error = session.last_error.clone();
-                }
-            }
-            // Retain older session-level failures on their turn before a retry clears last_error.
-            if matches!(session.status.as_str(), "error" | "interrupted") {
-                if let Some(user) = session.messages.iter_mut().rev().find(|m| m.role == "user") {
-                    if user.turn_error.is_none() {
-                        user.turn_error = session.last_error.clone();
-                    }
                 }
             }
             // A crash can leave a tool call without its matching result. Do not
@@ -736,7 +710,7 @@ impl AgentManager {
         &self,
         id: &str,
         profile_alias: String,
-        mut config: AgentConfig,
+        config: AgentConfig,
         project_directory: Option<String>,
         external_model_id: Option<String>,
     ) -> Result<AgentSession, String> {
@@ -749,7 +723,6 @@ impl AgentManager {
         if let Some(id) = external_model_id.as_deref() {
             self.providers.get(id)?;
         }
-        config.normalize();
         validate_config(&config)?;
         let project = project_directory
             .as_deref()
@@ -3208,7 +3181,7 @@ async fn public_https_client(
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(25))
         .user_agent(concat!(
-            "H-Studio/",
+            "hStudio/",
             env!("CARGO_PKG_VERSION"),
             " (desktop agent; public pages only)"
         ))
@@ -3976,6 +3949,7 @@ mod tests {
             .update(&chat.id, |s| {
                 let mut user = AgentMessage::start_turn("Run the check".into());
                 user.finish_turn(Duration::from_secs(2), "error");
+                user.turn_error = Some("Provider disconnected".into());
                 s.messages.push(user);
                 s.status = "error".into();
                 s.last_error = Some("Provider disconnected".into());
@@ -5559,13 +5533,6 @@ mod tests {
             .config
             .system_prompt
             .is_empty());
-        let mut legacy: AgentConfig = serde_json::from_value(json!({"systemPrompt":""})).unwrap();
-        legacy.normalize();
-        assert_eq!(legacy.system_prompt, CORE_PROMPT);
-        assert_eq!(legacy.system_prompt_version, 1);
-        let mut previous_name = AgentConfig { system_prompt: CORE_PROMPT.replace("hStudio", "Llama Deck"), ..Default::default() };
-        previous_name.normalize();
-        assert_eq!(previous_name.system_prompt, CORE_PROMPT);
         assert!(validate_config(&AgentConfig {
             system_prompt: "x".repeat(65537),
             ..Default::default()

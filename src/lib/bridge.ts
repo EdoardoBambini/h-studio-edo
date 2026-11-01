@@ -4,15 +4,14 @@ import { listen } from "@tauri-apps/api/event";
 import { remoteChatCall, isRemoteChat } from "./remoteChatTransport";
 import type {
   AppSnapshot,
+  BootDiagnostics,
   Settings,
   ScannedModel,
   HubSearchPage,
   HubFile,
   ModelMemoryMetadata,
   DownloadJob,
-  RemoteAccessStatus,
   LanAccessStatus,
-  RemoteHealthCheck,
   SystemServiceStatus,
   RemoteChatStatus,
   RemoteChatPairing,
@@ -41,17 +40,19 @@ export async function listenAgentEvents(handler: (event: AgentEvent) => void): P
   return () => stream.close();
 }
 export const api = {
+  chatStorageAccess: () => call<BootDiagnostics>("chat_storage_access"),
+  bootDiagnostics: () => call<BootDiagnostics>("boot_diagnostics"),
+  resolveBootIssue: (id: string) => call<void>("resolve_boot_issue", {id}),
   chatRemoteStatus: () => call<RemoteChatStatus>("chat_remote_status"),
   setChatRemoteEnabled: (enabled: boolean) => call<RemoteChatStatus>("set_chat_remote_enabled", {enabled}),
   chatRemotePairing: (transport: "lan" | "tailscale" = "lan") => call<RemoteChatPairing>("chat_remote_pairing", {transport}),
-  connectionSetupStatus: () => call<ConnectionSetupStatus>("connection_setup_status"),
-  enableSshServer: () => call<ConnectionSetupStatus>("enable_ssh_server"),
+  connectionSetupStatus: (sshHost = "", sshPort = 22) => call<ConnectionSetupStatus>("connection_setup_status", {sshHost, sshPort}),
+  enableSshServer: (sshHost = "", sshPort = 22) => call<ConnectionSetupStatus>("enable_ssh_server", {sshHost, sshPort}),
   tailscaleSetupStatus: () => call<ConnectionSetupStatus>("tailscale_setup_status"),
   setupTailscale: () => call<ConnectionSetupStatus>("setup_tailscale"),
-  publicIp: () => call<string>("public_ip"),
-  listApiKeys: (scope: "lan" | "https") => call<NetworkApiKey[]>("list_api_keys", {scope}),
-  issueApiKey: (scope: "lan" | "https", name: string, id: string | null = null) => call<IssuedApiKey>("issue_api_key", {scope,name,id}),
-  revokeApiKey: (scope: "lan" | "https", id: string) => call<void>("revoke_api_key", {scope,id}),
+  listApiKeys: (scope: "lan") => call<NetworkApiKey[]>("list_api_keys", {scope}),
+  issueApiKey: (scope: "lan", name: string, id: string | null = null) => call<IssuedApiKey>("issue_api_key", {scope,name,id}),
+  revokeApiKey: (scope: "lan", id: string) => call<void>("revoke_api_key", {scope,id}),
   chatRemoteRevoke: (deviceId: string) => call<RemoteChatStatus>("chat_remote_revoke", {deviceId}),
   dismissRunnerError: (expected: string) => call<void>("dismiss_runner_error", {expected}),
   setPowerAccess: (enabled: boolean) => call<void>("set_power_access", {enabled}),
@@ -73,7 +74,6 @@ export const api = {
   agentCancel: (id: string) => call<void>("agent_cancel", {id}),
   agentApprove: (id: string, approvalId: string, allow: boolean) => call<void>("agent_approve", {id, approvalId, allow}),
   chooseAgentDirectory: () => call<string | null>("choose_agent_directory"),
-  exportRemoteCa: () => call<string | null>("export_remote_ca"),
   getSnapshot: () => call<AppSnapshot>("get_snapshot"),
   getSettings: () => call<Settings>("get_settings"),
   saveSettings: (settings: Settings) =>
@@ -106,10 +106,7 @@ export const api = {
     call<DownloadJob>("start_download", { repo, file, revision }),
   resumeDownload: (id: string) => call<DownloadJob>("resume_download", { id }),
   cancelDownload: (id: string) => call<void>("cancel_download", { id }),
-  getRemoteAccess: () => call<RemoteAccessStatus>("get_remote_access"),
   getLanAccess: () => call<LanAccessStatus>("get_lan_access"),
-  checkRemoteAccess: (transport: "https" | "lan") =>
-    call<RemoteHealthCheck>("check_remote_access", { transport }),
   getSystemServiceStatus: () =>
     call<SystemServiceStatus>("system_service_status"),
   uninstallRunnerService: () =>
@@ -135,16 +132,7 @@ export const DEFAULT_SETTINGS: Settings = {
   gpuLayers: "all",
   device: "",
   amdVulkanWorkaround: false,
-  exposedModelPaths: [],
   modelProfiles: [],
-  remoteAccess: {
-    enabled: false,
-    bindAddress: "0.0.0.0",
-    port: 8443,
-    advertisedHost: "",
-    certificatePath: "",
-    privateKeyPath: "",
-  },
   lanAccess: {
     enabled: false,
     bindAddress: "0.0.0.0",

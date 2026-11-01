@@ -7,17 +7,12 @@ static LOCK: Mutex<()> = Mutex::new(());
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApiKeyScope {
-    Lan,
-    // Read keys from the short-lived remote-key setup without invalidating LAN storage.
-    #[serde(rename = "ssh")]
-    RetiredSsh,
     #[default]
-    Https,
+    Lan,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiKey {
-    #[serde(default)]
     pub scope: ApiKeyScope,
     pub id: String,
     pub name: String,
@@ -43,13 +38,13 @@ fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 fn valid_secret(value: &str) -> bool {
-    value.len() == 67 && (value.starts_with("hs_") || value.starts_with("ld_"))
+    value.len() == 67 && value.starts_with("hs_") && value[3..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 fn load(data: &Path) -> Result<Vec<ApiKey>, String> {
     let directory = data.join("remote-access");
     crate::agent_providers::private_directory(&directory)?;
     let path = directory.join("keys.json");
-    let mut keys = if path.exists() {
+    let keys = if path.exists() {
         let metadata = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err("Invalid API key storage".into());
@@ -58,40 +53,25 @@ fn load(data: &Path) -> Result<Vec<ApiKey>, String> {
         if metadata.len() > 128 * 1024 {
             return Err("Invalid API key storage".into());
         }
-        let saved: Vec<Stored> =
+        let saved: Vec<serde_json::Value> =
             serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
                 .map_err(|_| "Cannot read API keys")?;
-        saved
-            .into_iter()
-            .map(|mut item| {
-                item.metadata.hash = item.hash;
-                item.metadata
+        // A shared credential catalog may contain scopes this endpoint does not
+        // support. They never authorize LAN requests or require an import step.
+        saved.into_iter()
+            .filter(|item| item["metadata"]["scope"].as_str() == Some("lan"))
+            .map(|item| {
+                let mut item: Stored = serde_json::from_value(item).map_err(|_| "Cannot read LAN API keys")?;
+                if item.hash.len() != 64 || !item.hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err("Invalid LAN API key hash".to_string());
+                }
+                item.metadata.hash = item.hash.to_ascii_lowercase();
+                Ok(item.metadata)
             })
-            .collect()
+            .collect::<Result<Vec<_>, String>>()?
     } else {
         Vec::new()
     };
-    let legacy = directory.join("api-key");
-    if legacy.exists() {
-        let value = std::fs::read_to_string(&legacy).map_err(|e| e.to_string())?;
-        if !valid_secret(&value) {
-            return Err("Invalid legacy API key".into());
-        }
-        let hash = digest(&value);
-        if !keys.iter().any(|key| key.hash == hash) {
-            keys.push(ApiKey {
-                scope: ApiKeyScope::Https,
-                id: uuid::Uuid::new_v4().to_string(),
-                name: "Existing harnesses".into(),
-                prefix: value[..11].into(),
-                created_at: chrono::Utc::now().to_rfc3339(),
-                rotated_at: None,
-                hash,
-            });
-            save(data, &keys)?;
-        }
-        std::fs::remove_file(legacy).map_err(|e| e.to_string())?;
-    }
     Ok(keys)
 }
 fn save(data: &Path, keys: &[ApiKey]) -> Result<(), String> {
@@ -126,9 +106,6 @@ pub fn issue(
     let name = name.trim().to_string();
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err("Enter a key name of 1–80 characters".into());
-    }
-    if scope == ApiKeyScope::RetiredSsh {
-        return Err("SSH tunnels use SSH authentication and do not require API keys".into());
     }
     let _guard = LOCK.lock().map_err(|_| "API keys unavailable")?;
     let mut keys = load(data)?;
@@ -189,78 +166,42 @@ pub fn accepts(data: &Path, value: &str, scope: ApiKeyScope) -> Result<bool, Str
 mod tests {
     use super::*;
     #[test]
-    fn retired_remote_keys_do_not_break_lan_credentials_or_allow_new_remote_keys() {
-        let dir = std::env::temp_dir().join(format!("keys-retired-{}", uuid::Uuid::new_v4()));
-        let lan = issue(&dir, ApiKeyScope::Lan, "LAN".into(), None).unwrap();
-        let old = issue(&dir, ApiKeyScope::Https, "Old remote".into(), None).unwrap();
+    fn unsupported_scopes_are_not_authorized_and_do_not_corrupt_lan_keys() {
+        let dir = std::env::temp_dir().join(format!("keys-{}", uuid::Uuid::new_v4()));
+        let key = issue(&dir, ApiKeyScope::Lan, "Laptop".into(), None).unwrap();
         let path = dir.join("remote-access/keys.json");
-        let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        saved[1]["metadata"]["scope"] = "ssh".into();
-        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
-        assert!(accepts(&dir, &lan.secret, ApiKeyScope::Lan).unwrap());
-        assert!(!accepts(&dir, &old.secret, ApiKeyScope::Lan).unwrap());
-        assert_eq!(list(&dir).unwrap().len(), 2);
-        assert!(issue(&dir, ApiKeyScope::RetiredSsh, "Remote".into(), None).is_err());
-        revoke(&dir, ApiKeyScope::RetiredSsh, &old.key.id).unwrap();
-        assert!(accepts(&dir, &lan.secret, ApiKeyScope::Lan).unwrap());
+        let mut catalog: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut unknown = catalog[0].clone();
+        unknown["metadata"]["scope"] = "unsupported-provider".into();
+        catalog.push(unknown);
+        let original = serde_json::to_vec(&catalog).unwrap();
+        std::fs::write(&path, &original).unwrap();
+        assert_eq!(list(&dir).unwrap().len(), 1);
+        assert!(accepts(&dir, &key.secret, ApiKeyScope::Lan).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), original, "Passive reads never rewrite the catalog");
+        catalog[0]["hash"] = "corrupt".into();
+        std::fs::write(&path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+        assert!(list(&dir).err().unwrap().contains("hash"));
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn scoped_keys_are_hashed_and_cannot_cross_transports_or_management() {
+    fn named_lan_keys_are_hashed_rotatable_and_revocable() {
         let dir = std::env::temp_dir().join(format!("keys-{}", uuid::Uuid::new_v4()));
-        let a = issue(&dir, ApiKeyScope::Lan, "Laptop".into(), None).unwrap();
-        let b = issue(&dir, ApiKeyScope::Https, "Remote".into(), None).unwrap();
-        assert_ne!(a.secret, b.secret);
-        assert!(accepts(&dir, &a.secret, ApiKeyScope::Lan).unwrap());
-        assert!(!accepts(&dir, &a.secret, ApiKeyScope::Https).unwrap());
-        assert!(accepts(&dir, &b.secret, ApiKeyScope::Https).unwrap());
-        assert!(!accepts(&dir, &b.secret, ApiKeyScope::Lan).unwrap());
-        assert_eq!(list_for(&dir, ApiKeyScope::Lan).unwrap().len(), 1);
-        assert_eq!(list_for(&dir, ApiKeyScope::Https).unwrap().len(), 1);
-        assert!(issue(
-            &dir,
-            ApiKeyScope::Https,
-            "Laptop".into(),
-            Some(a.key.id.clone())
-        )
-        .is_err());
-        assert!(revoke(&dir, ApiKeyScope::Https, &a.key.id).is_err());
-        assert!(
-            !std::fs::read_to_string(dir.join("remote-access/keys.json"))
-                .unwrap()
-                .contains(&a.secret)
-        );
-        assert!(!serde_json::to_string(&list(&dir).unwrap())
-            .unwrap()
-            .contains("hash"));
-        let rotated = issue(&dir, ApiKeyScope::Lan, "Laptop".into(), Some(a.key.id)).unwrap();
-        assert!(!accepts(&dir, &a.secret, ApiKeyScope::Lan).unwrap());
+        let first = issue(&dir, ApiKeyScope::Lan, "Laptop".into(), None).unwrap();
+        let other = issue(&dir, ApiKeyScope::Lan, "Other".into(), None).unwrap();
+        assert!(accepts(&dir, &first.secret, ApiKeyScope::Lan).unwrap());
+        assert!(!accepts(&dir, "invalid", ApiKeyScope::Lan).unwrap());
+        assert!(!accepts(&dir, &format!("hs_{}", "z".repeat(64)), ApiKeyScope::Lan).unwrap());
+        assert!(!std::fs::read_to_string(dir.join("remote-access/keys.json")).unwrap().contains(&first.secret));
+        assert!(!serde_json::to_string(&list_for(&dir, ApiKeyScope::Lan).unwrap()).unwrap().contains("hash"));
+        let rotated = issue(&dir, ApiKeyScope::Lan, "Laptop".into(), Some(first.key.id)).unwrap();
+        assert!(!accepts(&dir, &first.secret, ApiKeyScope::Lan).unwrap());
         assert!(accepts(&dir, &rotated.secret, ApiKeyScope::Lan).unwrap());
         revoke(&dir, ApiKeyScope::Lan, &rotated.key.id).unwrap();
         assert!(!accepts(&dir, &rotated.secret, ApiKeyScope::Lan).unwrap());
-        assert!(accepts(&dir, &b.secret, ApiKeyScope::Https).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn legacy_shared_credentials_become_https_only() {
-        let dir = std::env::temp_dir().join(format!("keys-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("remote-access")).unwrap();
-        let old = format!("ld_{}", "a".repeat(64));
-        std::fs::write(dir.join("remote-access/api-key"), &old).unwrap();
-        assert!(accepts(&dir, &old, ApiKeyScope::Https).unwrap());
-        assert!(!accepts(&dir, &old, ApiKeyScope::Lan).unwrap());
-        assert!(!dir.join("remote-access/api-key").exists());
-        // Previous named-key files had no scope field either.
-        let path = dir.join("remote-access/keys.json");
-        let mut saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        saved[0]["metadata"]
-            .as_object_mut()
-            .unwrap()
-            .remove("scope");
-        std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
-        assert!(accepts(&dir, &old, ApiKeyScope::Https).unwrap());
-        assert!(!accepts(&dir, &old, ApiKeyScope::Lan).unwrap());
+        assert!(accepts(&dir, &other.secret, ApiKeyScope::Lan).unwrap());
+        assert!(revoke(&dir, ApiKeyScope::Lan, "missing").is_err());
+        assert!(issue(&dir, ApiKeyScope::Lan, " ".into(), None).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

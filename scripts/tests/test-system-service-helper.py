@@ -20,8 +20,8 @@ import xml.etree.ElementTree as ET
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 HELPER = REPOSITORY / "src-tauri/scripts/install-system-service.sh"
-MARKER = "# H Studio managed service; UID=501\n"
-INTEGRATION = "# H Studio service integration; UID=501; version=2"
+MARKER = "# hStudio managed service; UID=501\n"
+INTEGRATION = "# hStudio service integration; UID=501; version=2"
 PREVIOUS_UNIT = MARKER + "[Service]\nUser=501\nExecStart=/old/binary\n[Install]\nWantedBy=multi-user.target\n"
 MOCK = r'''
 import json, os, pathlib, shutil, sys, tempfile
@@ -69,7 +69,7 @@ elif name == "stat":
 elif name == "flock":
     assert args == ["-n", "9"]
 elif name == "realpath":
-    assert args[:2] == ["-e", "--"]; path = inside(args[-1]); assert path.exists(); print(path.resolve())
+    assert args[:2] in (["-e", "--"], ["-m", "--"]); path = inside(args[-1]); assert args[0] == "-m" or path.exists(); print(path.resolve())
 elif name == "install":
     paths = []; directory = False; mode = None; index = 0
     while index < len(args):
@@ -239,6 +239,19 @@ def exercise(sandbox: Path) -> list[dict]:
                 if values["enabled"] == "enabled": self.persistent_link.symlink_to(self.unit)
                 elif values["enabled"] == "enabled-runtime": self.runtime_link.symlink_to(self.unit)
             self.state.write_text(json.dumps(state))
+
+    # Model/project mounts are explicit dependencies even when a model file is
+    # on a currently unavailable volume. Values cannot create unit directives.
+    item = Scenario("model-mount-dependencies")
+    mount = item.directory / 'separate disk/model.gguf'
+    project = item.directory / 'project'
+    item.run(arguments=["prepare", "501", str(item.executable), str(item.directory / "resources"), str(item.directory / "data"), str(mount), str(project)])
+    unit = item.unit.read_text()
+    assert '"' + str(mount) + '"' in unit and '"' + str(project) + '"' in unit
+    item.run(operation="remove")
+    item = Scenario("resource-path-newline")
+    item.run(arguments=["prepare", "501", str(item.executable), str(item.directory / "resources"), str(item.directory / "data"), str(item.directory / "model\n[Service]")], expected=2)
+    assert not item.unit.exists()
 
     # GPU access belongs only to the managed process and disappears with its
     # unit. It must not rely on logind's temporary desktop-session ACLs.
@@ -437,7 +450,7 @@ if(ask('io.hstudio.service.boot-501','another',{program})!==undefined) throw Err
     item.run()
     item.executable.unlink()
     shutil.rmtree(item.directory / "resources")
-    final = item.run(operation="remove", arguments=["remove", "501", "/missing/app", "/missing/resources", "/missing/data"])
+    final = item.run(operation="remove")
     assert not any(path.exists() for path in item.paths) and not final["active"]
     assert (item.directory / "data").exists()
 

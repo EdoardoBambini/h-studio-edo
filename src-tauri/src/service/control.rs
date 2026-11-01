@@ -198,58 +198,92 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             blocking(move || state.clear_runner_error(&expected)).await?;
             Ok(Value::Null)
         }
+        "boot_access" => {
+            let settings = state.settings_snapshot()?;
+            let storage_only = request.params["storageOnly"].as_bool().unwrap_or(false);
+            blocking(move || {
+                let projects = if storage_only { vec![] } else { crate::boot_diagnostics::configured_project_directories(&state.data_dir) };
+                serde_json::to_value(crate::boot_diagnostics::current_access(&state.data_dir, &settings, storage_only.then_some(""), projects)).map_err(|error| error.to_string())
+            }).await
+        }
         "get_snapshot" => {
             let mut snapshot = state.snapshot().await?;
             // An owned service remains stoppable while its engine is
             // starting or being recovered after an unexpected failure.
             // Keep Stop available until the owned tree is confirmed stopped,
             // including retries after a failed protective termination.
-            snapshot["runner"]["active"] = json!(snapshot["runner"]["safetyStopped"] != true);
+            let retrying = control.desired.load(Ordering::Acquire) && snapshot["runner"]["safetyStopped"] != true;
+            snapshot["runner"]["active"] = json!(snapshot["runner"]["active"] == true || retrying);
             Ok(snapshot)
         }
         "get_runner_status" => {
             let mut status = state.runner_status().await;
             let safety_stopped = !status.active && state.memory_safety_blocked();
-            if status.phase == crate::tray::Phase::Stopped && !safety_stopped {
+            let retrying = control.desired.load(Ordering::Acquire) && !safety_stopped;
+            if status.phase == crate::tray::Phase::Stopped && retrying {
                 status.phase = crate::tray::Phase::Starting;
             }
-            status.active = !safety_stopped;
+            status.active |= retrying;
             serde_json::to_value(status).map_err(|error| error.to_string())
         }
         "scan_models" => {
             serde_json::to_value(blocking(move || state.scan()).await?).map_err(|e| e.to_string())
         }
-        "start_runner" => {
-            if !state.is_runner_running() {
-                control.runner_action(Some(true)).await?;
+        "delete_model" => {
+            let id = string_param(&request.params, "id")?.to_owned();
+            let size = request.params["expectedSizeBytes"].as_u64().ok_or("Missing expected model size")?;
+            let modified = request.params["expectedModifiedAt"].as_str().map(String::from);
+            // Serialize against start and watchdog retries, matching the same
+            // stopped-engine guard used by desktop deletion.
+            let _operation = control.runner_gate.lock().await;
+            if control.desired.load(Ordering::Acquire) || state.is_runner_running() {
+                return Err("Stop the provider before deleting a model".into());
             }
+            blocking(move || {
+                // GUI downloads and imported files can appear after the owner's
+                // startup scan. Refresh before checking the confirmed fingerprint.
+                state.scan()?;
+                state.delete_model_files(&id, size, modified)
+            }).await
+        }
+        "start_runner" => {
+            control.runner_action(Some(true)).await?;
             if let Err(error) = crate::remote::sync(&state).await {
                 state.log("error", error);
             }
             Ok(Value::Null)
         }
         "stop_runner" => {
-            let result = control.shutdown().await;
+            // Before-login mode keeps the one chat/control owner alive while
+            // inference is off. Ordinary desktop shutdown semantics stay intact.
+            let result = if state.settings_snapshot()?.runner_before_login {
+                control.runner_action(Some(false)).await
+            } else {
+                control.shutdown().await
+            };
             if let Err(error) = crate::remote::sync(&state).await {
                 state.log("error", error);
             }
             result.map(|()| Value::Null)
+        }
+        "shutdown_owner" => {
+            if request.params["requireIdle"].as_bool().unwrap_or(false) {
+                // Admission closes under the same gate that checks runs/writes.
+                // A mode switch cannot cancel a still-working external chat.
+                control.chat().await?.manager().prepare_service_handoff()?;
+            }
+            control.shutdown().await?;
+            if let Err(error) = crate::remote::sync(&state).await { state.log("error", error); }
+            Ok(Value::Null)
         }
         "agent_command" | "agent_events" | "chat_remote_status" | "set_chat_remote_enabled"
         | "chat_remote_pairing" | "chat_remote_revoke" => {
             let chat = control.chat().await?;
             crate::chat_remote::dispatch_control(&chat, &request.method, request.params).await
         }
-        "get_remote_access" => {
-            serde_json::to_value(crate::remote::status(&state).await).map_err(|e| e.to_string())
-        }
         "get_lan_access" => {
             serde_json::to_value(crate::remote::lan_status(&state).await).map_err(|e| e.to_string())
         }
-        "check_remote_access" => serde_json::to_value(
-            crate::remote::check(&state, string_param(&request.params, "transport")?).await?,
-        )
-        .map_err(|e| e.to_string()),
         "inspect_repository_file" => {
             crate::downloads::inspect_repository_file(
                 &state.client,
@@ -356,7 +390,7 @@ pub(crate) async fn serve_client<S: AsyncRead + AsyncWrite + Unpin>(
     let mut stop_request = false;
     let result = match serde_json::from_slice::<Request>(&bytes) {
         Ok(request) => {
-            stop_request = request.method == "stop_runner";
+            stop_request = matches!(request.method.as_str(), "stop_runner" | "shutdown_owner");
             match tokio::time::timeout(REQUEST_TIMEOUT, dispatch(state.clone(), request)).await {
                 Ok(result) => result,
                 Err(_) => {
@@ -479,6 +513,129 @@ mod startup_tests {
     use super::*;
 
     #[tokio::test]
+    async fn idle_owner_deletes_a_new_model_without_overwriting_desktop_download_history() {
+        use crate::downloads::{DownloadJob, Downloads};
+        let root = std::env::temp_dir().join(format!("h-studio-owner-delete-{}", uuid::Uuid::new_v4()));
+        let data = root.join("data");
+        let models = root.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let owner = CoreState::new(data.clone(), root.join("resources")).unwrap();
+        let mut settings = owner.settings_snapshot().unwrap();
+        settings.model_directories = vec![models.to_string_lossy().into()];
+        settings.download_directory = models.to_string_lossy().into();
+        settings.runner_before_login = true;
+        owner.persist_settings(settings).unwrap();
+        assert!(owner.scan().unwrap().is_empty());
+        // The file arrives after the service's initial scan, through the GUI.
+        let mut header = b"GGUF".to_vec();
+        header.extend(3u32.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        std::fs::write(models.join("new.gguf"), &header).unwrap();
+        let mut desktop = CoreState::new(data.clone(), root.join("resources")).unwrap();
+        desktop.downloads = Arc::new(Downloads::load(&data).unwrap());
+        let model = desktop.scan().unwrap().remove(0);
+        let finished = DownloadJob {id:"finished".into(),repo:"owner/model".into(),file:"new.gguf".into(),revision:"1".repeat(40),destination:model.path.clone(),status:"completed".into(),downloaded_bytes:header.len() as u64,total_bytes:header.len() as u64,bytes_per_second:0.0,sha256:"a".repeat(64),error:None};
+        let pending = DownloadJob {id:"pending".into(),file:"other.gguf".into(),destination:models.join("other.gguf").to_string_lossy().into(),status:"paused".into(),downloaded_bytes:7,..finished.clone()};
+        desktop.downloads.jobs.lock().unwrap().insert(finished.id.clone(), finished.clone());
+        desktop.downloads.jobs.lock().unwrap().insert(pending.id.clone(), pending.clone());
+        desktop.downloads.persist().unwrap();
+        let journal = std::fs::read(data.join("downloads.json")).unwrap();
+        let control = ControlState::new(owner, false);
+        let _files = desktop.downloads.file_gate.lock().await;
+        let downloads = desktop.model_deletion_downloads(&model.id).unwrap();
+        let request = |size| Request {version:IPC_VERSION,method:"delete_model".into(),params:json!({"id":model.id,"expectedSizeBytes":size,"expectedModifiedAt":model.modified_at})};
+        assert!(dispatch(control.clone(), request(model.size_bytes + 1)).await.unwrap_err().contains("changed"));
+        assert!(std::path::Path::new(&model.path).is_file());
+        let result = dispatch(control, request(model.size_bytes)).await.unwrap();
+        assert!(!std::path::Path::new(&model.path).exists());
+        assert_eq!(std::fs::read(data.join("downloads.json")).unwrap(), journal,
+            "The service must not replace the GUI's download journal");
+        desktop.finish_model_deletion(result, &downloads).unwrap();
+        let jobs = desktop.downloads.jobs.lock().unwrap();
+        assert!(!jobs.contains_key("finished"));
+        assert_eq!(serde_json::to_value(jobs.get("pending").unwrap()).unwrap(), serde_json::to_value(pending).unwrap());
+        drop(jobs);
+        let saved: Value = serde_json::from_slice(&std::fs::read(data.join("downloads.json")).unwrap()).unwrap();
+        assert_eq!(saved["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["jobs"][0]["job"]["id"], "pending");
+        assert_eq!(saved["jobs"][0]["job"]["downloadedBytes"], 7);
+        drop(_files);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn boot_provider_can_stop_inference_and_complete_external_chat_on_the_same_owner() {
+        use axum::{http::header, routing::post, Router};
+        let _network = crate::remote::TEST_GATEWAY_LOCK.lock().await;
+        let root = std::env::temp_dir().join(format!("h-studio-idle-owner-{}", uuid::Uuid::new_v4()));
+        let core = CoreState::new(root.clone(), root.join("resources")).unwrap();
+        let mut settings = core.settings_snapshot().unwrap();
+        settings.runner_before_login = true;
+        core.persist_settings(settings).unwrap();
+        let control = ControlState::new(core, true);
+        let call = |method: &str, params| Request {version:IPC_VERSION, method:method.into(), params};
+        dispatch(control.clone(), call("stop_runner", json!({}))).await.unwrap();
+        assert!(!control.desired.load(Ordering::Acquire));
+        assert!(!control.shutting_down.load(Ordering::Acquire));
+        for _ in 0..3 { control.runner_action(None).await.unwrap(); }
+        assert!(!control.core.is_runner_running());
+        let status = dispatch(control.clone(), call("get_runner_status", json!({}))).await.unwrap();
+        assert_eq!(status["active"], false);
+        assert_eq!(status["phase"], "stopped");
+        let snapshot = dispatch(control.clone(), call("get_snapshot", json!({}))).await.unwrap();
+        assert_eq!(snapshot["runner"]["active"], false);
+        let delete = dispatch(control.clone(), call("delete_model", json!({"id":"not-a-model","expectedSizeBytes":0}))).await.unwrap_err();
+        assert!(!delete.contains("Stop the provider"), "An idle owner must allow guarded model management: {delete}");
+        let chat = control.chat().await.unwrap();
+        assert!(Arc::ptr_eq(&chat, &control.chat().await.unwrap()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mock = Router::new().route("/v1/chat/completions", post(|| async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            ([(header::CONTENT_TYPE, "text/event-stream")], concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"External reply while provider is off\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":6}}\n\n",
+                "data: [DONE]\n\n"
+            ))
+        }));
+        let mock_task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap(); });
+        let command = |command: &str, args| call("agent_command", json!({"command":command,"args":args}));
+        let model = dispatch(control.clone(), command("agent_save_external_model", json!({"model":{
+            "providerId":"idle-fixture", "providerName":"Fixture", "baseUrl":endpoint,
+            "modelId":"fixture", "displayName":"Fixture", "contextTokens":4096
+        }}))).await.unwrap();
+        let session = dispatch(control.clone(), command("agent_create", json!({"projectDirectory":"","profileAlias":"","externalModelId":model["id"]}))).await.unwrap();
+        let id = session["id"].as_str().unwrap();
+        dispatch(control.clone(), command("agent_send", json!({"id":id,"text":"Say hello"}))).await.unwrap();
+        assert_eq!(chat.manager().get(id).unwrap().status, "running");
+        let switch_error = dispatch(control.clone(), call("shutdown_owner", json!({"requireIdle":true}))).await.unwrap_err();
+        assert!(switch_error.contains("chat operations"));
+        assert!(!control.shutting_down.load(Ordering::Acquire));
+        dispatch(control.clone(), call("stop_runner", json!({}))).await.unwrap();
+        assert_eq!(chat.manager().get(id).unwrap().status, "running", "Stopping inference must not cancel an external turn");
+        tokio::time::timeout(Duration::from_secs(6), async {
+            while chat.manager().get(id).unwrap().status == "running" { tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.unwrap();
+        let completed = chat.manager().get(id).unwrap();
+        assert_eq!(completed.status, "idle", "{:?}", completed.last_error);
+        assert!(completed.messages.iter().any(|message| message.content == "External reply while provider is off"));
+        assert!(!control.desired.load(Ordering::Acquire));
+        assert!(!control.core.is_runner_running());
+        // Explicit Start changes only inference intent; a missing model/runtime
+        // is a real error, and Stop cancels subsequent watchdog retries.
+        assert!(dispatch(control.clone(), call("start_runner", json!({}))).await.is_err());
+        assert!(control.desired.load(Ordering::Acquire));
+        dispatch(control.clone(), call("stop_runner", json!({}))).await.unwrap();
+        control.runner_action(None).await.unwrap();
+        assert!(!control.desired.load(Ordering::Acquire));
+        assert!(Arc::ptr_eq(&chat, &control.chat().await.unwrap()));
+        dispatch(control.clone(), call("shutdown_owner", json!({"requireIdle":true}))).await.unwrap();
+        assert!(control.chat().await.is_err());
+        mock_task.abort();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
     async fn boot_chat_retries_after_a_busy_port_and_never_restarts_after_shutdown() {
         let _network = crate::remote::TEST_GATEWAY_LOCK.lock().await;
         let root = std::env::temp_dir().join(format!("h-studio-boot-chat-{}", uuid::Uuid::new_v4()));
@@ -493,7 +650,6 @@ mod startup_tests {
         settings.model_directories = vec![settings.download_directory.clone()];
         settings.runner_before_login = true;
         settings.remote_chat.enabled = true;
-        settings.remote_chat.tailscale_enabled = true;
         settings.remote_chat.port = port;
         crate::settings::save(&root.join("data/settings.json"), &settings).unwrap();
         let core = CoreState::new(root.join("data"), resources).unwrap();

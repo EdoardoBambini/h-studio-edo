@@ -14,7 +14,7 @@ use std::os::unix::net::UnixListener;
 
 const INSTALLER: &str = include_str!("../../scripts/install-macos-service.sh");
 const WARNING: &str = "Keep model folders accessible at their configured paths. Stop the provider before rebuilding source. FileVault still requires the disk to be unlocked at startup.";
-const MARKER: &str = "H Studio launchd service";
+const MARKER: &str = "hStudio launchd service";
 
 fn uid() -> u32 {
     unsafe { libc::geteuid() }
@@ -928,7 +928,7 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
             }
         }).await.map_err(|_| "The provider service did not open its control channel. Check Activity for the launchd startup error.".to_string())?
     } else {
-        if let Some(result) = forward::<()>(&state.data_dir, "stop_runner", json!({})).await {
+        if let Some(result) = super::forward_owner_shutdown(&state.data_dir).await {
             result?;
         } else if let Some(pid) = launchd_description().await.as_deref().and_then(job_pid) {
             // A crashed/unresponsive startup still belongs to the normal user;
@@ -1152,7 +1152,8 @@ fn cleanup_private_installation(data_dir: &Path) -> Result<(), String> {
                         let destination = chat.join(relative);
                         let mut parent = destination.parent();
                         let mut safe = true;
-                        while let Some(path) = parent { if path == chat { break; } if !owned_directory(path) { safe = false; break; } parent = path.parent(); }
+                        while let Some(path) = parent { if path == chat { break; }
+            if !owned_directory(path) { safe = false; break; } parent = path.parent(); }
                         if safe {
                             remove_file(&destination)?;
                             let mut parent = destination.parent();
@@ -1579,11 +1580,13 @@ mod tests {
     }
 
     #[test]
-    fn macos_installer_never_runs_the_engine_as_root_or_enables_keepalive() {
+    fn macos_installer_uses_normal_user_and_restarts_only_unsuccessful_owner_exits() {
         assert!(INSTALLER.contains("<key>UserName</key>"));
         assert!(INSTALLER.contains("<key>SockPathOwner</key><integer>$target_uid</integer>"));
         assert!(INSTALLER.contains("<key>SockPathMode</key><integer>384</integer>"));
-        assert!(INSTALLER.contains("<key>KeepAlive</key><false/>"));
+        assert!(INSTALLER.contains("<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>"));
+        assert!(INSTALLER.contains("<key>ThrottleInterval</key><integer>10</integer>"));
+        assert!(!INSTALLER.contains("<key>KeepAlive</key><true/>"));
         assert!(INSTALLER.contains("<key>RunAtLoad</key><true/>"));
         assert!(!INSTALLER.contains("NOPASSWD"));
     }

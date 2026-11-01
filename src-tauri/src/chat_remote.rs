@@ -369,6 +369,12 @@ impl NetworkPolicy {
             && self.accepts_host(host, port)
             && (tailscale_enabled || !tail_host)
     }
+    fn tailscale_url(&self, address: Option<&str>, port: u16) -> Option<String> {
+        let address = address?.parse::<Ipv4Addr>().ok()?;
+        (crate::connection_setup::is_tail_ip(&address.to_string())
+            && self.addresses.iter().any(|(ip, _)| *ip == address))
+        .then(|| format!("http://{address}:{port}/chat/"))
+    }
     fn urls(&self, port: u16) -> Vec<String> {
         // Advertise routable private LAN addresses only. Link-local adapters
         // remain in the network policy but are not useful client setup links.
@@ -408,7 +414,6 @@ struct Running {
 #[serde(rename_all = "camelCase")]
 pub struct ChatRemoteStatus {
     enabled: bool,
-    tailscale_enabled: bool,
     running: bool,
     port: u16,
     urls: Vec<String>,
@@ -478,7 +483,7 @@ impl ChatRemote {
     pub(crate) fn manager(&self) -> &Arc<AgentManager> { &self.manager }
     pub(crate) async fn stop_local(&self) { self.shutdown().await; }
     async fn forward<T: serde::de::DeserializeOwned>(&self, command: &str, params: Value) -> Option<Result<T, String>> {
-        if self.app.is_none() { return None; }
+        self.app.as_ref()?;
         if let Some(result) = crate::service::forward(&self.core.data_dir, command, params).await {
             self.manager.mark_service_owned();
             return Some(result);
@@ -506,7 +511,6 @@ impl ChatRemote {
         let port = live.map(|r| r.port).unwrap_or(settings.remote_chat.port);
         Ok(ChatRemoteStatus {
             enabled: settings.remote_chat.enabled,
-            tailscale_enabled: settings.remote_chat.tailscale_enabled,
             running: live.is_some(),
             port,
             urls: if live.is_some() {
@@ -545,11 +549,11 @@ impl ChatRemote {
         }
         if self.app.is_some() { self.manager.refresh_after_service()?; }
         let config = settings.remote_chat;
-        if (config.enabled || config.tailscale_enabled)
+        if config.enabled
             && running.as_ref().is_some_and(|r| {
                 r.port == config.port
                     && r.lan_enabled == config.enabled
-                    && r.tailscale_enabled == config.tailscale_enabled
+                    && r.tailscale_enabled == config.enabled
                     && !r.task.is_finished()
             })
         {
@@ -561,7 +565,7 @@ impl ChatRemote {
             credentials.pairing = None;
             credentials.tailscale_pairing = None;
         }
-        if !config.enabled && !config.tailscale_enabled {
+        if !config.enabled {
             return Ok(());
         }
         if let Some(error) = &self.credential_error {
@@ -572,7 +576,7 @@ impl ChatRemote {
             *self.credentials.lock().map_err(|_| "Paired devices unavailable")? = Credentials::load(&self.core.data_dir)?;
         }
         let result = self
-            .start(config.port, config.enabled, config.tailscale_enabled)
+            .start(config.port, config.enabled, config.enabled)
             .await;
         match result {
             Ok(next) => {
@@ -682,7 +686,6 @@ impl ChatRemote {
             };
         let previous = next.remote_chat.clone();
         next.remote_chat.enabled = enabled;
-        next.remote_chat.tailscale_enabled = enabled;
         // Missing web assets are a build error, not a working sharing preference.
         if enabled {
             if let Some(error) = &self.credential_error {
@@ -732,20 +735,22 @@ impl ChatRemote {
             return Err("Enable LAN chat first".into());
         }
         let remote_address = if remote {
-            if !status.tailscale_enabled {
+            if !status.enabled {
                 return Err("Enable Tailscale chat first".into());
             }
             self.refresh_network().await?;
-            let ip = self.network.lock().map_err(|_| "Chat network unavailable")?.addresses.iter()
-                .map(|(ip, _)| ip.to_string()).find(|ip| crate::connection_setup::is_tail_ip(ip));
-            // The service account may not own the interactive Tailscale CLI
-            // session. The OS tunnel interface is the authority for reachability.
-            if ip.is_none() { return Err("Connect this computer to Tailscale first".into()); }
-            Some(format!(
-                "http://{}:{}/chat/",
-                ip.ok_or("No Tailscale address available")?,
-                status.port
-            ))
+            // The OS can retain an old adapter after a daemon/profile change.
+            // Only advertise the node reported by the current live daemon,
+            // corroborated by its assigned system interface.
+            let (_, state, address, _, error) = crate::connection_setup::tailscale_status().await;
+            if state != "Running" {
+                return Err(
+                    error.unwrap_or_else(|| "Connect this computer to Tailscale first".into())
+                );
+            }
+            Some(self.network.lock().map_err(|_| "Chat network unavailable")?
+                .tailscale_url(address.as_deref(), status.port)
+                .ok_or("Tailscale's current address is not active on this computer. Reconnect Tailscale first.")?)
         } else {
             None
         };
@@ -918,8 +923,7 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         .ok()?
         .split(';')
         .find_map(|part| part.trim().strip_prefix(&format!("{COOKIE}=")))
-        .or_else(|| headers.get(header::COOKIE)?.to_str().ok()?.split(';')
-            .find_map(|part| part.trim().strip_prefix("llama_deck_chat=")))
+
 }
 fn authenticate(
     server: &HttpState,
@@ -978,7 +982,7 @@ async fn guard(
         .controller
         .core
         .settings_snapshot()
-        .map(|s| s.remote_chat.tailscale_enabled)
+        .map(|s| s.remote_chat.enabled)
         .unwrap_or(false);
     let allowed = server
         .controller
@@ -1106,19 +1110,31 @@ async fn pair(
     );
     Ok(response)
 }
+async fn unavailable(owner: &Arc<ChatRemote>) -> Result<Option<Value>, String> {
+    let data = owner.core.data_dir.clone();
+    let settings = owner.core.settings_snapshot()?;
+    blocking(move || {
+        let report = crate::boot_diagnostics::current_access(&data, &settings, Some(""), vec![]);
+        Ok(report.issues.into_iter().find(|issue| issue.blocks_now).map(|issue| {
+            let guide = issue.guide_url.or_else(|| issue.action.filter(|action| action.kind == crate::boot_diagnostics::BootActionKind::Guide).map(|action| action.url));
+            json!({"unavailable":{"title":issue.title,"message":issue.message,"guideUrl":guide,"hostName":report.host_name}})
+        }))
+    }).await
+}
 async fn bootstrap(
     State(server): State<HttpState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> HttpResult {
     authenticate(&server, &headers, ChatTransport::from_peer(peer.ip()))?;
+    let result = async {
+    if let Some(blocked) = unavailable(&server.controller).await? { return Ok(Json(blocked)); }
     let core = &server.controller.core;
     let mut settings = core.settings_snapshot()?;
     // The browser needs model capabilities; it gets no connection secrets or admin configuration.
     settings.runner_path.clear();
     settings.model_directories.clear();
     settings.download_directory.clear();
-    settings.remote_access = settings::RemoteAccessSettings::default();
     settings.lan_access = settings::LanAccessSettings::default();
     settings.boot_desktop_startup = None;
     let forwarded = if server.controller.app.is_some() { crate::service::forward(&core.data_dir, "get_snapshot", json!({})).await } else { None };
@@ -1135,9 +1151,17 @@ async fn bootstrap(
     snapshot["runner"]["runtimePath"] = Value::Null;
     let external = server.controller.manager.providers.list()?;
     let host = snapshot["system"]["hostname"].clone();
-    Ok(Json(
+    Ok::<_, String>(Json(
         json!({"settings":settings,"snapshot":snapshot,"externalModels":external,"hostName":host}),
     ))
+    }.await;
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let host = sysinfo::System::host_name().unwrap_or_else(|| "the provider computer".into());
+            Ok(Json(json!({"unavailable":{"title":"Chat is unavailable","message":format!("{host} could not open chat: {error}. Open hStudio on {host} to review its configuration and resource access."),"hostName":host}})))
+        }
+    }
 }
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -1166,6 +1190,9 @@ async fn rpc(
     authenticate(&server, &headers, ChatTransport::from_peer(peer.ip()))?;
     if !args.is_object() {
         return Err("Expected command arguments".to_string().into());
+    }
+    if matches!(command.as_str(), "agent_send" | "agent_create" | "agent_configure" | "agent_rename" | "agent_delete" | "agent_save_external_model" | "agent_delete_external_model") {
+        if let Some(blocked) = unavailable(&server.controller).await? { return Ok(Json(blocked)); }
     }
     let value = dispatch(&server.controller, &command, args).await?;
     Ok(Json(value))
@@ -1538,6 +1565,22 @@ mod tests {
         }
     }
     #[test]
+    fn pairing_uses_the_current_daemon_address_instead_of_the_first_old_adapter() {
+        let policy = NetworkPolicy {
+            addresses: vec![
+                (Ipv4Addr::new(100, 80, 0, 1), 32),
+                (Ipv4Addr::new(100, 90, 0, 17), 32),
+            ],
+        };
+        assert_eq!(
+            policy.tailscale_url(Some("100.90.0.17"), 8084).as_deref(),
+            Some("http://100.90.0.17:8084/chat/")
+        );
+        assert!(policy.tailscale_url(None, 8084).is_none());
+        assert!(policy.tailscale_url(Some("100.100.0.9"), 8084).is_none());
+        assert!(policy.tailscale_url(Some("192.168.1.42"), 8084).is_none());
+    }
+    #[test]
     fn tailnet_chat_requires_opt_in_assigned_host_and_an_allowed_peer() {
         let policy = NetworkPolicy {
             addresses: vec![
@@ -1614,6 +1657,34 @@ mod tests {
 
     /// Exercise the actual network stack and middleware, not only auth helpers.
     #[tokio::test]
+    async fn unavailable_page_is_reserved_for_chat_storage_and_recovers_after_repair() {
+        let directory = temporary();
+        let core = CoreState::new(directory.join("data"), directory.join("resources")).unwrap();
+        let mut configuration = core.settings_snapshot().unwrap();
+        configuration.model_profiles.push(settings::ModelProfile {
+            id: "missing".into(), api_alias: "missing".into(), name: "Missing".into(),
+            model_path: directory.join("not-mounted/model.gguf").display().to_string(), ..Default::default()
+        });
+        core.persist_settings(configuration).unwrap();
+        let manager = Arc::new(AgentManager::new(&core.data_dir).unwrap());
+        let owner = ChatRemote::new_headless(core.clone(), manager).unwrap();
+        // A broken individual model leaves the picker and external chat usable.
+        assert!(unavailable(&owner).await.unwrap().is_none());
+        let sessions = core.data_dir.join("agent/sessions");
+        let saved = core.data_dir.join("agent/sessions-saved");
+        std::fs::rename(&sessions, &saved).unwrap();
+        std::fs::write(&sessions, "An unavailable storage mount").unwrap();
+        let blocked = unavailable(&owner).await.unwrap().unwrap();
+        assert_eq!(blocked["unavailable"]["title"], "Chat storage is unavailable");
+        assert!(blocked["unavailable"]["message"].as_str().unwrap().contains("sessions"));
+        assert!(!core.is_runner_running());
+        std::fs::remove_file(&sessions).unwrap();
+        std::fs::rename(saved, sessions).unwrap();
+        assert!(unavailable(&owner).await.unwrap().is_none());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn sharing_is_independent_of_provider_and_busy_port_does_not_enable_it() {
         let directory = temporary();
         let resources = directory.join("resources");
@@ -1651,7 +1722,7 @@ mod tests {
         assert!(!owner.status().await.unwrap().running);
         drop(occupied);
         let status = owner.enable(true).await.unwrap();
-        assert!(status.enabled && status.tailscale_enabled && status.running);
+        assert!(status.enabled && status.running);
         assert!(!owner.core.is_runner_running());
         let pairing = owner.pairing().await.unwrap();
         assert_eq!(pairing.code.len(), 10);
@@ -1690,7 +1761,7 @@ mod tests {
             String::from_utf8_lossy(&events.chunk().await.unwrap().unwrap()).contains("resync")
         );
         let off = owner.enable(false).await.unwrap();
-        assert!(!off.enabled && !off.tailscale_enabled);
+        assert!(!off.enabled);
         assert!(!off.enabled && !off.running);
         assert!(owner.credentials.lock().unwrap().pairing.is_none());
         tokio::task::yield_now().await;
@@ -1735,7 +1806,7 @@ mod tests {
         let mut settings = core.settings_snapshot().unwrap();
         settings.runner_before_login = true;
         settings.remote_chat.enabled = true;
-        settings.remote_chat.tailscale_enabled = true;
+        settings.remote_chat.enabled = true;
         settings.remote_chat.port = port;
         core.persist_settings(settings).unwrap();
         let manager = Arc::new(AgentManager::new(&data).unwrap());
@@ -1963,7 +2034,7 @@ mod tests {
             .unwrap();
         assert_eq!(bootstrap.status(), 200);
         let bootstrap: Value = bootstrap.json().await.unwrap();
-        assert_eq!(bootstrap["settings"]["remoteAccess"]["privateKeyPath"], "");
+        assert!(bootstrap["settings"].get("remoteAccess").is_none());
         assert_eq!(bootstrap["snapshot"]["logs"], json!([]));
         for command in [
             "save_settings",

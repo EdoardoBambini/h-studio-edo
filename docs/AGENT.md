@@ -23,14 +23,11 @@ accepted only for `localhost`, loopback or private LAN IP addresses. For local
 HTTP, use the host's private IP rather than an mDNS hostname. Redirects and
 proxy-environment handling are disabled; credentials are sent only to the saved
 endpoint. The client loads public roots and the OS's trusted certificate
-authorities. For another hStudio installation using managed HTTPS, export
-its public CA and trust it on the client computer using the Connect page's
-platform instructions. macOS uses Keychain trust settings, Windows the current
-user's Root store, and Linux its system CA bundle. The endpoint's certificate
-must also cover the hostname or IP used in the URL. There is no skip-verification
-option. A new chat turn creates a client with current trust settings;
-an in-progress turn is not reconnected. An external server may instead be
-reached through a user-managed local SSH forward using a loopback HTTP URL.
+authorities. The endpoint's certificate must cover the hostname or IP used in
+the URL. There is no skip-verification option. A new chat turn creates a client
+with current trust settings; an in-progress turn is not reconnected. Another
+hStudio provider can be reached using its Connect instructions and a loopback
+HTTP URL through SSH over Tailscale.
 
 These connections use the OpenAI-compatible Chat Completions protocol. Native
 Anthropic or Gemini request formats are not translated; use a compatible
@@ -51,7 +48,9 @@ under the app's per-user data folder. Unix files use mode `0600` inside a `0700`
 directory; Windows uses a protected owner/System ACL. This is permission-protected
 storage, not an encrypted credential vault. Session files and frontend model
 summaries contain a connection identifier and non-secret metadata, not API keys
-or custom header values. Removing a connection removes its saved credentials;
+or custom header values. Changing the URL origin clears saved credentials unless
+new values are explicitly supplied; changing a model or path on the same origin
+preserves them. Removing a connection removes its saved credentials;
 existing chat transcripts remain. A connection cannot be removed while a chat
 is actively using it.
 
@@ -80,8 +79,7 @@ approval. Earlier messages do not grant permission to change a previous project.
 The model selection belongs to that chat, including changes between internal
 and external models. Sending a conversation to an external model sends its
 current instructions, retained conversation and required tool results to that
-endpoint. File and terminal tools still execute on the computer running the
-desktop app, with that chat's permission mode.
+endpoint. File and terminal tools still execute on the computer hosting hStudio, with that chat's permission mode.
 
 File reading, file editing, terminal and internet tools are enabled by default,
 including chats without a selected project, and can be disabled independently
@@ -98,7 +96,7 @@ both permission modes.
 
 ## Permissions
 
-New chats and older chats without a permission mode use **Ask for approval**:
+New chats use **Ask for approval**:
 
 - File reads, directory listings and text searches use the account's OS access
   without asking for approval.
@@ -138,7 +136,7 @@ PowerShell before permitting automatic execution. Unsupported OS builds or
 unusable sessions request approval; a failed sandbox never silently runs the
 command unrestricted. MXC is linked into the app and needs no separately
 installed SDK, service, extra account, administrator setup or host ACL grants.
-Full access also stays within the signed-in account's OS permissions.
+Full access also stays within the active provider account's OS permissions.
 
 Windows PowerShell uses UTF-8 and process-local execution-policy settings;
 no persistent PowerShell policy is changed. Cloud/API-token environment
@@ -149,17 +147,19 @@ clipboard, input injection and external UI resource access remain denied.
 The SDK is pinned to 1.0.1. Its stable JSON execution contract is used through
 the SDK's in-process raw adapter to explicitly set
 `fallback.allowDaclMutation=false`; the typed request API does not expose this
-control. Only the native `base-container` tier is accepted. No legacy ACL-mutating
+control. Only the native `base-container` tier is accepted. No ACL-mutating
 or unrestricted fallback is enabled. The app probes the equivalent typed policy
 and the actual execution request remains fail-closed if native support changes.
 
-Windows background service / SSH session 0 has an upstream limitation for
-USER32-importing workloads: PowerShell can fail during initialization even when
-the API probe advertises support. The actual shell probe detects that failure
-and requires approval there. Normal desktop chat runs in the interactive user
-session. See [MXC issue 1465](https://github.com/microsoft/mxc/issues/1465),
-[Windows support](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/os-version-support.md)
-and [network enforcement](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/networking.md).
+The Windows before-login provider uses the same Windows account as the desktop
+app. Its fixed system bootstrap creates a passwordless logon, reduces the token to
+normal-user privileges and starts the whole provider on a private noninteractive
+desktop. The provider and its tools never run as SYSTEM. Model, project and user
+folders retain their existing permissions; no broad service ACL is added.
+Encrypted personal EFS/DPAPI data and mapped drives can still need an interactive
+sign-in. See [startup access](STARTUP_ACCESS.md) for the detected restrictions.
+The native sandbox is probed in that actual session before automatic execution;
+a failed probe continues to require approval.
 
 Windows unconfined/approved commands are created suspended, assigned to a
 kill-on-close Job Object, then resumed through documented Win32 APIs. This
@@ -198,8 +198,7 @@ New chats contain the app’s default system prompt in the editable System promp
 field. Saving an empty field sends no system-role message, including no hidden
 app-default or operational prompt. Tool permissions are still enforced by the
 app. Optional skill discovery and compacted conversation context use ordinary
-user-role context when the system prompt is empty. Existing chats that used the
-old implicit default are migrated once; explicitly cleared prompts stay empty
+user-role context when the system prompt is empty. Explicitly cleared prompts stay empty
 after reopening.
 
 The core instruction is deliberately short. Only enabled tool schemas are
@@ -394,8 +393,7 @@ and configuration survive page changes within the app, and send retries reuse
 the created chat while retaining unsent text on failure.
 
 Turn failures remain visible after the work flow, outside its disclosure.
-`turnError` persists with each user turn, including interrupted turns and older
-session-level errors migrated on load. Rejected sends persist separately as
+`turnError` persists with each user turn, including interrupted turns. Rejected sends persist separately as
 `sendError`, without adding an unsent message to model history or changing an
 active turn. An accepted send clears that error. These UI metadata fields stay
 out of inference requests; cancellation is not shown as an error. Toasts remain.

@@ -11,11 +11,16 @@ use std::{
 use tokio::process::Command;
 
 pub(crate) const LABEL: &str = "com.hstudio.tailscaled";
-pub(crate) const ROOT: &str = "/Library/Application Support/H Studio/Tailscale";
+pub(crate) const ROOT: &str = "/Library/Application Support/hStudio/Tailscale";
 pub(crate) const PLIST: &str = "/Library/LaunchDaemons/com.hstudio.tailscaled.plist";
-pub(crate) const CLI: &str = "/Library/Application Support/H Studio/Tailscale/bin/tailscale";
-const DAEMON: &str = "/Library/Application Support/H Studio/Tailscale/bin/tailscaled";
+pub(crate) const CLI: &str = "/Library/Application Support/hStudio/Tailscale/bin/tailscale";
+const DAEMON: &str = "/Library/Application Support/hStudio/Tailscale/bin/tailscaled";
 const SOCKET: &str = "/var/run/tailscaled.socket";
+#[cfg(target_os = "macos")]
+pub(crate) fn daemon_socket_exists() -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::symlink_metadata(SOCKET).is_ok_and(|value| value.file_type().is_socket())
+}
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -188,14 +193,21 @@ fn allowed_gui(path: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 pub(crate) async fn managed_cli() -> Option<PathBuf> {
+    managed_cli_at(Path::new(ROOT)).await
+}
+#[cfg(target_os = "macos")]
+async fn managed_cli_at(root: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
+    let parent = root.parent()?;
+    let cli = root.join("bin/tailscale");
+    let daemon = root.join("bin/tailscaled");
     for path in [
         Path::new("/Library/Application Support"),
-        Path::new("/Library/Application Support/H Studio"),
-        Path::new(ROOT),
+        parent,
+        root,
         Path::new(PLIST),
-        Path::new(CLI),
-        Path::new(DAEMON),
+        &cli,
+        &daemon,
     ] {
         let metadata = std::fs::symlink_metadata(path).ok()?;
         if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 || metadata.file_type().is_symlink()
@@ -209,16 +221,16 @@ pub(crate) async fn managed_cli() -> Option<PathBuf> {
     )
     .await
     .ok()?;
+    let text = String::from_utf8_lossy(&registered.stdout);
     (registered.status.success()
-        && String::from_utf8_lossy(&registered.stdout).contains("state = running"))
-    .then(|| PathBuf::from(CLI))
+        && text.contains("state = running")
+        && text.contains(daemon.to_str()?))
+    .then_some(cli)
 }
 #[cfg(target_os = "macos")]
 async fn cli_status(path: &Path) -> Option<Value> {
-    let mut command = Command::new(path);
-    command
-        .env("TAILSCALE_BE_CLI", "1")
-        .args(["status", "--json"]);
+    let mut command = super::tailscale_command(path);
+    command.args(["status", "--json"]);
     let output = super::output(&mut command, 8).await.ok()?;
     serde_json::from_slice(&output.stdout).ok()
 }
@@ -299,7 +311,7 @@ parent_alive() {{
 parent_alive || {{ echo 'Tailscale setup was cancelled before authorization completed.' >&2; exit 1; }}
 /bin/launchctl print "system/$LABEL" >/dev/null 2>&1 && WAS_REGISTERED=1 || true
 # Never replace another installation or follow a user-controlled install path.
-for item in '/Library/Application Support' '/Library/Application Support/H Studio' "$ROOT" /Library/LaunchDaemons; do
+for item in '/Library/Application Support' '/Library/Application Support/hStudio' "$ROOT" /Library/LaunchDaemons; do
  if [ -L "$item" ]; then echo 'Refusing a symbolic-link installation directory.' >&2; exit 1; fi
  if [ -e "$item" ]; then
   [ "$(/usr/bin/stat -f %u "$item")" = 0 ] || {{ echo 'Tailscale system paths must belong to root.' >&2; exit 1; }}
@@ -351,7 +363,7 @@ bounded_command() (
  /bin/cat "$STAGE/cli.out"
  exit "$result"
 )
-bounded_cli() {{ bounded_command "$CLI" "$@"; }}
+bounded_cli() {{ bounded_command "$CLI" --socket=/var/run/tailscaled.socket "$@"; }}
 cleanup() {{
  result=$?
  if [ "$COMMITTED" != 1 ] && [ "$CHANGED" = 1 ]; then
@@ -384,7 +396,7 @@ trap 'exit 130' INT TERM HUP
             .map(path_quote)
             .transpose()?
             .unwrap_or_else(|| "''".into()),
-        restore = if restore_gui { 1 } else { 0 }
+        restore = if restore_gui { 1 } else { 0 },
     );
     // Build paths and expected digests in Rust. Root verifies the copied bytes,
     // so a resource changed after app-side verification is never executed.
@@ -414,7 +426,8 @@ parent_alive || {{ echo 'Tailscale setup was cancelled.' >&2; exit 1; }}
 if [ "$RESTORE_GUI" = 1 ]; then GUI_STOPPED=1; run_gui down; fi
 CHANGED=1
 /bin/launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
-if [ -f "$ROOT/state/tailscaled.state" ]; then /usr/bin/install -o root -g wheel -m 600 "$ROOT/state/tailscaled.state" "$STAGE/old.state"; HAD_STATE=1; fi
+if [ -f "$ROOT/state/tailscaled.state" ]; then /usr/bin/install -o root -g wheel -m 600 "$ROOT/state/tailscaled.state" "$STAGE/old.state"; HAD_STATE=1;
+fi
 if [ -e "$ROOT/bin" ]; then [ ! -L "$ROOT/bin" ] || exit 1; /bin/mv "$ROOT/bin" "$STAGE/old-bin"; HAD_BIN=1; fi
 if [ -e "$PLIST" ]; then [ ! -L "$PLIST" ] || exit 1; /bin/mv "$PLIST" "$STAGE/old.plist"; HAD_PLIST=1; fi
 /bin/mv "$STAGE/new-bin" "$ROOT/bin"; NEW_BIN=1
@@ -445,7 +458,7 @@ while [ "$(/bin/date +%s)" -lt "$login_deadline" ]; do
 done
 echo 'Tailscale sign-in did not finish. The previous connection was restored.' >&2
 exit 1
-"##, encoded=quote(&encoded), operator=quote(uid)));
+"##, encoded=quote(&encoded), operator=quote(user)));
     Ok(script)
 }
 
@@ -468,7 +481,11 @@ async fn open_auth(status: &Value, opened: &mut String) -> Result<(), String> {
     Ok(())
 }
 #[cfg(target_os = "macos")]
-async fn connect_existing(gui: Option<&Path>, gui_running: bool) -> Result<Option<String>, String> {
+async fn connect_existing(
+    cli: &Path,
+    gui: Option<&Path>,
+    gui_running: bool,
+) -> Result<Option<String>, String> {
     if gui_running {
         let path = gui.ok_or("The desktop Tailscale connection is unavailable")?;
         let out = super::output(
@@ -485,7 +502,7 @@ async fn connect_existing(gui: Option<&Path>, gui_running: bool) -> Result<Optio
     let result = async {
         // No flags: Tailscale treats a bare up as resuming the same profile.
         // Killing this waiting CLI after 8s does not cancel daemon-side login.
-        let attempt = super::output(Command::new(CLI).arg("up"), 8).await;
+        let attempt = super::output(super::tailscale_command(cli).arg("up"), 8).await;
         if let Ok(out) = attempt {
             if !out.status.success() && String::from_utf8_lossy(&out.stderr).to_lowercase().contains("access denied") {
                 return Err("This account cannot manage the Tailscale system daemon. Repair its setup from the account that installed it.".into());
@@ -494,7 +511,7 @@ async fn connect_existing(gui: Option<&Path>, gui_running: bool) -> Result<Optio
         let until = tokio::time::Instant::now() + Duration::from_secs(300);
         let mut opened = String::new();
         loop {
-            if let Some(status) = cli_status(Path::new(CLI)).await {
+            if let Some(status) = cli_status(cli).await {
                 let (state, address, _) = super::parse_tailscale_status(&status);
                 if state == "Running" && address.is_some() { return Ok(address); }
                 open_auth(&status, &mut opened).await?;
@@ -504,7 +521,7 @@ async fn connect_existing(gui: Option<&Path>, gui_running: bool) -> Result<Optio
         }
     }.await;
     if result.is_err() {
-        let _ = super::output(Command::new(CLI).arg("down"), 8).await;
+        let _ = super::output(super::tailscale_command(cli).arg("down"), 8).await;
         if gui_running {
             if let Some(path) = gui {
                 let _ = super::output(Command::new(path).env("TAILSCALE_BE_CLI", "1").arg("up"), 8)
@@ -539,14 +556,19 @@ pub(crate) async fn ensure(resources: &Path) -> Result<SetupOutcome, String> {
         if !restore_gui && address.is_some() {
             previous_address = address.clone();
         }
-        let installed = std::fs::read(Path::new(ROOT).join("bin/runtime-manifest.json")).ok();
+        let installed = std::fs::read(
+            cli.parent()
+                .ok_or("Invalid Tailscale CLI path")?
+                .join("runtime-manifest.json"),
+        )
+        .ok();
         if installed.as_deref() == Some(verified.manifest.as_slice()) {
             let old = previous_address.or_else(|| address.clone());
             let connected =
                 if status["BackendState"] == "Running" && address.is_some() && !restore_gui {
                     address
                 } else {
-                    connect_existing(gui.as_deref(), restore_gui).await?
+                    connect_existing(&cli, gui.as_deref(), restore_gui).await?
                 };
             return Ok(SetupOutcome {
                 connected: connected.is_some(),
@@ -592,7 +614,7 @@ pub(crate) async fn ensure(resources: &Path) -> Result<SetupOutcome, String> {
                     started_login = true;
                     // Bare up preserves all previously configured preferences.
                     // A bounded client lifetime still lets the daemon continue login.
-                    let _ = super::output(Command::new(CLI).arg("up"), 8).await;
+                    let _ = super::output(super::tailscale_command(Path::new(CLI)).arg("up"), 8).await;
                 }
                 if let Some(status) = cli_status(Path::new(CLI)).await {
                     open_auth(&status, &mut opened_auth).await?;
@@ -673,7 +695,8 @@ mod tests {
         assert!(script.contains("run_gui up >/dev/null"));
         assert!(script.contains("login_deadline="));
         assert!(script.contains("bounded_cli status --json"));
-        assert!(script.contains("set --operator='501'"));
+        assert!(script.contains("bounded_command \"$CLI\" --socket=/var/run/tailscaled.socket \"$@\""));
+        assert!(script.contains(&format!("set --operator={}", quote("name' $(not-a-command)"))));
         assert!(!script.contains("logout"));
         assert!(!script.contains("security delete"));
         assert!(!script.contains("sudoers"));
@@ -702,7 +725,7 @@ mod tests {
         assert!(text.contains("<key>RunAtLoad</key><true/>"));
         assert!(text.contains("<key>KeepAlive</key><true/>"));
         assert!(text.contains(
-            "--state=/Library/Application Support/H Studio/Tailscale/state/tailscaled.state"
+            "--state=/Library/Application Support/hStudio/Tailscale/state/tailscaled.state"
         ));
         assert!(!text.contains("UserName"));
         assert!(!text.contains("gui/"));
@@ -722,7 +745,7 @@ mod tests {
         let source = base.join("source");
         let mock = base.join("mock");
         let library = base.join("Library");
-        let managed = library.join("Application Support/H Studio/Tailscale");
+        let managed = library.join("Application Support/hStudio/Tailscale");
         let launchd = library.join("LaunchDaemons");
         for path in [
             &source,
@@ -752,11 +775,12 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$SANDBOX/gui-actions\"\n",
         );
         let cli = r##"#!/bin/sh
+case "$1" in --socket=*) shift;; esac
 case "$1" in
  set) if [ "$SCENARIO" = stalled ]; then exec /bin/sleep 30; fi; printf 'operator\n' >> "$SANDBOX/actions";;
  status)
   if [ "$SCENARIO" = success ]; then echo '{"BackendState":"Running"}'
-  else printf 'new-state-during-login' > "$SANDBOX/Library/Application Support/H Studio/Tailscale/state/tailscaled.state"; echo '{"BackendState":"NeedsLogin"}'; fi;;
+  else printf 'new-state-during-login' > "$SANDBOX/Library/Application Support/hStudio/Tailscale/state/tailscaled.state"; echo '{"BackendState":"NeedsLogin"}'; fi;;
 esac
 "##;
         executable(&source.join("tailscale"), cli);
@@ -878,6 +902,10 @@ else /bin/cp "$1" "$2"; /bin/chmod "$mode" "$2"; fi
             assert_eq!(actions, "down\n");
             assert!(!managed.join("bin/old-marker").exists());
             assert!(managed.join("bin/tailscale").is_file());
+            assert_eq!(
+                std::fs::read(managed.join("state/tailscaled.state")).unwrap(),
+                b"previous-private-keys"
+            );
         } else {
             assert!(!out.status.success());
             assert_eq!(

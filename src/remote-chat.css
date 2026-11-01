@@ -49,6 +49,9 @@ html.remote-chat-document { height: auto; min-height: 100%; overflow: visible; -
 .remote-chat-pair-form .field { margin: 0; }
 .remote-chat-pair-form .text-input { width: 100%; font-size: 16px; }
 .remote-chat-pair-form > .button { justify-content: center; }
+.remote-chat-unavailable.remote-chat-pair-screen { grid-template-columns: minmax(0, 1fr); align-items: center; }
+.remote-chat-unavailable .remote-chat-pair-form { grid-template-columns: minmax(0, 1fr); width: min(100%, 460px); min-width: 0; text-align: center; overflow-wrap: anywhere; }
+.remote-chat-unavailable .remote-chat-pair-form > a { color: var(--muted); font-size: 12px; line-height: 1.6; text-underline-offset: 3px; }
 .remote-chat-pair-icon { color: var(--muted); display: grid; place-items: center; }
 .remote-chat-code-input { font-family: ui-monospace, monospace; letter-spacing: .08em; }
 .remote-chat-host-folder { margin-bottom: 16px; }

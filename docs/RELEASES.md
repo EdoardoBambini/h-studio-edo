@@ -99,6 +99,6 @@ The initial workflow produces **unsigned** Windows installers. macOS bundles use
 
 For normal public distribution, configure Developer ID signing and Apple notarization on macOS, and an appropriate Authenticode signing process on Windows. Keep certificates and passwords in protected repository/environment secrets, never in source or build logs. No signing identities have been provisioned by this repository. See [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/) and [Windows signing](https://v2.tauri.app/distribute/sign/windows/).
 
-The dedicated updater signing key is provisioned separately; it authenticates update packages and their versions, and does not substitute for those OS publisher identities. See [native app updates and private repository access](UPDATES.md).
+The dedicated updater signing key is provisioned separately; it authenticates update packages and their versions, and does not substitute for those OS publisher identities. See [native app updates](UPDATES.md).
 
 The pipeline is designed to create installable assets from one source tree. It does not promise bit-for-bit reproducible binaries: hosted runner images, stable Rust, SDKs and packaging tools evolve. Preserve build logs, exact toolchain versions and checksums for each released artifact. For a reinstall without Internet, archive the installers, complete model files and platform prerequisites described in [OFFLINE.md](OFFLINE.md).

@@ -442,7 +442,10 @@ mod tests {
             api_port: port,
             runner_path: binary.to_string_lossy().to_string(),
             model_directories: vec![root.to_string_lossy().to_string()],
-            exposed_model_paths: vec![model.to_string_lossy().to_string()],
+            model_profiles: vec![crate::settings::ModelProfile {
+                id: "fixture".into(), api_alias: crate::library::model_id(&model),
+                model_path: model.to_string_lossy().into_owned(), ..Default::default()
+            }],
             ..Settings::default()
         };
         let mut runner = Runner::default();

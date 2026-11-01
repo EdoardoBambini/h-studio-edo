@@ -805,7 +805,10 @@ mod tests {
         std::fs::write(&first, &header).unwrap();
         let settings = Settings {
             model_directories: vec![root.to_string_lossy().to_string()],
-            exposed_model_paths: vec![first.to_string_lossy().to_string()],
+            model_profiles: vec![crate::settings::ModelProfile {
+                id: "fixture".into(), api_alias: crate::library::model_id(&first),
+                model_path: first.to_string_lossy().into_owned(), ..Default::default()
+            }],
             ..Settings::default()
         };
         assert!(scan(&settings).models[0]

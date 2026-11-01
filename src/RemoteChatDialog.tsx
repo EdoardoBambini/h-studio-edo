@@ -113,7 +113,7 @@ export function RemoteChatDialog({
     async (force = false) => {
       if (setupPending.current) return;
       const now = current.current;
-      if (!now.status?.tailscaleEnabled) return;
+      if (!now.status?.enabled) return;
       const state = now.setup
         ? `${now.setup.tailscaleInstalled}:${now.setup.tailscaleState}`
         : "initial";
@@ -145,7 +145,7 @@ export function RemoteChatDialog({
   );
   const remote = section === "tailscale";
   const enabled =
-    !!status && (status.enabled || status.tailscaleEnabled);
+    !!status && status.enabled;
   const connected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
   const startupReady = !beforeLogin || setup?.tailscaleBeforeLogin !== false;
   const setupComplete = connected && startupReady;
@@ -179,7 +179,7 @@ export function RemoteChatDialog({
           current.current.status &&
           (current.current.section === "lan"
             ? current.current.status.enabled
-            : current.current.status.tailscaleEnabled)
+            : current.current.status.enabled)
         )
           setError(String(e));
         else onNotify(String(e), true);

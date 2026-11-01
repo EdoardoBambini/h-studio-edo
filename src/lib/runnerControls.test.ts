@@ -21,20 +21,29 @@ const runner = (state: string, active = false): AppSnapshot["runner"] => ({
 
 describe("provider service controls", () => {
   it("keeps a live service stoppable after its inference engine fails", () => {
-    expect(runnerControlState(runner("error"), { active: true })).toEqual({
+    expect(runnerControlState(runner("error", true), { active: true })).toEqual({
       running: true,
       runnerReady: false,
       transitioning: false,
     });
   });
 
-  it("keeps Stop available before a restarting service opens its control channel", () => {
-    expect(runnerControlState(runner("stopped"), { active: true })).toEqual({
-      running: true,
+  it("uses actual inference state even while the chat service is retained", () => {
+    expect(runnerControlState({...runner("stopped"), ownerConnected: true}, { active: true })).toEqual({
+      running: false,
       runnerReady: false,
       transitioning: false,
     });
     expect(runnerControlState(null, { active: true }).running).toBe(true);
+    expect(runnerControlState(runner("error"), { active: true }).running).toBe(false);
+  });
+
+  it("keeps Stop available when the native service is live but its control channel cannot be reached", () => {
+    expect(runnerControlState({...runner("stopped"), ownerConnected: false}, {active: true})).toEqual({
+      running: true,
+      runnerReady: false,
+      transitioning: false,
+    });
   });
 
   it("returns to Start only when both the service and engine have stopped", () => {

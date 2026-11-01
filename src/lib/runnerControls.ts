@@ -14,13 +14,15 @@ export function hasDesktopStartupDraft(saved: DesktopStartup, draft: DesktopStar
   return DESKTOP_STARTUP_FIELDS.some((field) => saved[field] !== draft[field]);
 }
 
-/** Service ownership survives a failed engine or an unavailable control channel. */
+/** An idle boot service can own chat while inference remains stopped. */
 export function runnerControlState(
   runner: AppSnapshot["runner"] | null | undefined,
   service: Pick<SystemServiceStatus, "active"> | null | undefined,
 ) {
   const readyState = ["running", "ready"].includes(runner?.state || "");
-  const running = !runner?.safetyStopped && !!((runner?.active ?? readyState) || service?.active);
+  const running = !runner?.safetyStopped && !!(runner
+    ? ((runner.active ?? readyState) || (runner.ownerConnected === false && service?.active))
+    : service?.active);
   return {
     running,
     runnerReady: running && readyState,

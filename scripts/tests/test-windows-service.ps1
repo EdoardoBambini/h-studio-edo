@@ -1,355 +1,157 @@
-# Native Windows SCM smoke test. Run after compiling the app and preparing its
-# bundled runtime. Hosted Windows CI is already elevated; no user password is
-# collected, persisted or passed by this test.
-param(
-    [string]$Executable,
-    [string]$Resources,
-    [switch]$PermissionsOnly
-)
-$ErrorActionPreference = 'Stop'
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-if (-not ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'This native service integration test requires an elevated Windows CI account' }
-$ownerSid = $identity.User.Value
-$root = Join-Path ([IO.Path]::GetTempPath()) ('h-studio-service-smoke-' + [Guid]::NewGuid().ToString('N'))
-$data = Join-Path $root 'User data with spaces'
-$models = Join-Path $root 'Models with spaces'
-New-Item -ItemType Directory -Path $data,$models,(Join-Path $data 'service') -Force | Out-Null
-if ($PermissionsOnly) {
-    $application=Join-Path $root 'Application'
-    $Resources=Join-Path $root 'Runtime resources'
-    New-Item -ItemType Directory -Path $application,$Resources | Out-Null
-    $Executable=Join-Path $application 'fixture.exe'
-    # A tiny real SCM process makes this fast native test exercise automatic
-    # virtual profile creation/unloading as well as ACLs, without a Rust/runtime
-    # build. It performs no inference and writes no model/application data.
-    $fixtureSource=Join-Path $application 'fixture.cs'
-    [IO.File]::WriteAllText($fixtureSource, @'
+# Isolated native SCM/bootstrap/normal-user-owner verification. Requires an
+# elevated Windows test account; never changes a real hStudio installation.
+param([string]$Executable,[string]$Resources,[switch]$PermissionsOnly,[string]$Bootstrap,[string]$Session0Script,[string]$ModelPath,[string]$EvidencePath)
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+if(-not([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'The isolated Windows startup test requires administrator approval'}
+$ownerSid=$identity.User.Value
+$root=Join-Path ([IO.Path]::GetTempPath()) ('h-studio-service-smoke-'+[Guid]::NewGuid().ToString('N'))
+$data=Join-Path $root 'User data with spaces'
+$models=Join-Path $root 'Models with spaces'
+New-Item -ItemType Directory -Path $data,$models|Out-Null
+foreach($path in @($root,$data,$models)){$acl=Get-Acl -LiteralPath $path;$acl.SetOwner($identity.User);Set-Acl -LiteralPath $path -AclObject $acl}
+try {
+if(-not $Bootstrap){
+ $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+ $vs=& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+ if(-not $vs){throw 'Visual C++ tools are needed to compile the isolated bootstrap fixture'}
+ $source=(Resolve-Path (Join-Path $PSScriptRoot '../../src-tauri/src/service/windows_bootstrap.cpp')).Path
+ $Bootstrap=Join-Path $root 'h-studio-bootstrap.exe'
+ $vcvars=Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+ $compile='call "'+$vcvars+'" >nul && cl.exe /nologo /O2 /MT /GS /guard:cf /std:c++17 /EHsc /DUNICODE /D_UNICODE "'+$source+'" /Fe:"'+$Bootstrap+'" /Fo:"'+(Join-Path $root 'bootstrap.obj')+'" /Fd:"'+(Join-Path $root 'bootstrap.pdb')+'" /link /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT /GUARD:CF /DEPENDENTLOADFLAG:0x800 advapi32.lib secur32.lib userenv.lib user32.lib shell32.lib ole32.lib kernel32.lib'
+ & $env:ComSpec /d /s /c $compile
+ if($LASTEXITCODE -ne 0){throw 'The isolated native bootstrap did not compile'}
+}
+if($PermissionsOnly){
+ $Resources=Join-Path $root 'Runtime resources';New-Item -ItemType Directory -Path $Resources|Out-Null
+ $Executable=Join-Path $root 'worker.exe'
+ $fixture=Join-Path $root 'worker.cs'
+ [IO.File]::WriteAllText($fixture,@'
 using System;
-using System.ServiceProcess;
-public sealed class Fixture : ServiceBase {
-    public Fixture(string name) { ServiceName=name; AutoLog=false; }
-    protected override void OnStart(string[] args) { var path=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); }
-    protected override void OnStop() { }
-    public static void Main(string[] args) {
-        string name=null;
-        for(int i=0;i+1<args.Length;i++) if(args[i]=="--service-name") name=args[++i];
-        if(name==null) throw new ArgumentException("Missing scoped test service name");
-        ServiceBase.Run(new Fixture(name));
-    }
+using System.IO;
+using System.Text;
+using System.Security.Principal;
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class Worker {
+ [DllImport("advapi32.dll",SetLastError=true)]static extern IntPtr OpenSCManager(string machine,string database,uint access);
+ [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr OpenService(IntPtr manager,string name,uint access);
+ [DllImport("advapi32.dll")]static extern bool CloseServiceHandle(IntPtr handle);
+ public static void Main(string[] args){
+  string data=null,name=null;for(int i=0;i+1<args.Length;i++){if(args[i]=="--data-dir")data=args[++i];else if(args[i]=="--service-name")name=args[++i];}
+  if(data==null||name==null)throw new Exception("Missing fixture scope");
+  var identity=WindowsIdentity.GetCurrent();bool admin=new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+  File.WriteAllText(Path.Combine(data,"worker.txt"),identity.User.Value+"\n"+identity.Name+"\n"+Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)+"\n"+admin+"\n"+System.Diagnostics.Process.GetCurrentProcess().Id);
+  if(admin)throw new Exception("Provider unexpectedly has administrator rights");
+  File.WriteAllText(Path.Combine(data,"user-created.txt"),"normal-user file");
+  IntPtr manager=OpenSCManager(null,null,1);if(manager==IntPtr.Zero)throw new Exception("Cannot open SCM");
+  try{IntPtr controls=OpenService(manager,name,0x35);if(controls==IntPtr.Zero)throw new Exception("Owner cannot query/start/stop its bootstrap");CloseServiceHandle(controls);IntPtr configure=OpenService(manager,name,2);if(configure!=IntPtr.Zero){CloseServiceHandle(configure);throw new Exception("Normal owner unexpectedly has SERVICE_CHANGE_CONFIG");}}finally{CloseServiceHandle(manager);}
+  File.WriteAllText(Path.Combine(data,"ready.txt"),"ready");
+  while(true)Thread.Sleep(500);
+ }
 }
 '@)
-    $framework=Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319'
-    & (Join-Path $framework 'csc.exe') /nologo /target:exe "/out:$Executable" "/reference:$(Join-Path $framework 'System.ServiceProcess.dll')" $fixtureSource
-    if($LASTEXITCODE -ne 0) { throw 'Cannot compile the native temporary SCM fixture' }
-} elseif (-not $Executable -or -not $Resources) { throw 'Supply the compiled executable and resources for the native runner lifecycle test' }
-# Elevated CI otherwise defaults ownership to BUILTIN\Administrators. Actual
-# desktop installs create these folders as the normal controlling user.
-foreach ($path in @($root,$data,$models)) {
-    $acl = Get-Acl -LiteralPath $path
-    $acl.SetOwner($identity.User)
-    Set-Acl -LiteralPath $path -AclObject $acl
+ $framework=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319'
+ & (Join-Path $framework 'csc.exe') /nologo /target:exe "/out:$Executable" $fixture
+ if($LASTEXITCODE -ne 0){throw 'The normal-user fixture did not compile'}
+}elseif(-not $Executable -or -not $Resources){throw 'Supply the built app and Windows resources'}
+$Executable=(Resolve-Path -LiteralPath $Executable).Path
+$Resources=(Resolve-Path -LiteralPath $Resources).Path
+$Bootstrap=(Resolve-Path -LiteralPath $Bootstrap).Path
+$sha=[Security.Cryptography.SHA256]::Create()
+$digest=$sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($ownerSid+[char]0+$data.ToLowerInvariant()))
+$name='HStudio-'+(($digest[0..11]|ForEach-Object{$_.ToString('x2')})-join '')
+$stage=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ('hStudio\Services\'+$name)
+$helper=(Resolve-Path (Join-Path $PSScriptRoot '../../src-tauri/scripts/manage-windows-service.ps1')).Path
+$sentinel=Join-Path $models 'preserve.gguf';[IO.File]::WriteAllText($sentinel,'keep user model bytes')
+$before=(Get-Acl -LiteralPath $models).Sddl
+# Explicit isolated defaults keep the app constructor out of real user data.
+$settings=@{modelDirectories=@($models);downloadDirectory=$models;runnerBeforeLogin=$true;runnerAutostart=$false;appAutostart=$false;apiPort=19283;lanAccess=@{enabled=$false};sshAccess=@{enabled=$false};remoteChat=@{enabled=$false;tailscaleEnabled=$false}}
+[IO.File]::WriteAllText((Join-Path $data 'settings.json'),($settings|ConvertTo-Json -Depth 9))
+# Reproduce an elevated desktop's first run: NTFS owner may be Administrators,
+# while the private store must explicitly grant the actual user SID. The later
+# normal-token provider must reopen and update this same store successfully.
+if(-not $PermissionsOnly){
+ $connections=Join-Path $data 'agent/connections'
+ New-Item -ItemType Directory -Path $connections -Force|Out-Null
+ $store=Join-Path $connections 'models.json';[IO.File]::WriteAllText($store,'[]')
+ foreach($path in @($connections,$store)){
+  $directory=Test-Path -LiteralPath $path -PathType Container
+  $acl=if($directory){New-Object Security.AccessControl.DirectorySecurity}else{New-Object Security.AccessControl.FileSecurity}
+  $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+  $acl.SetAccessRuleProtection($true,$false)
+  foreach($sid in @($ownerSid,'S-1-5-18')){$principal=New-Object Security.Principal.SecurityIdentifier($sid);$rule=if($directory){New-Object Security.AccessControl.FileSystemAccessRule($principal,'FullControl','ContainerInherit,ObjectInherit','None','Allow')}else{New-Object Security.AccessControl.FileSystemAccessRule($principal,'FullControl','Allow')};$acl.AddAccessRule($rule)}
+  Set-Acl -LiteralPath $path -AclObject $acl
+ }
 }
-$sourceSentinel = Join-Path $models 'preserve-model.txt'
-[IO.File]::WriteAllText($sourceSentinel, 'keep this local model data')
-$settings = @{ downloadDirectory=$models; modelDirectories=@($models); runnerBeforeLogin=$false; runnerAutostart=$false; appAutostart=$false; apiPort=19283 }
-[IO.File]::WriteAllText((Join-Path $data 'settings.json'), ($settings | ConvertTo-Json -Depth 8))
-$sha = [Security.Cryptography.SHA256]::Create()
-$key = $ownerSid + [char]0 + $data.ToLowerInvariant()
-$digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($key))
-$name = 'HStudio-' + (($digest[0..11] | ForEach-Object { $_.ToString('x2') }) -join '')
-# Preexisting ACLs for the same future SID and an unrelated identity must
-# survive both setup and removal. No user data is stored in the journal.
-$sidOutput = & "$env:SystemRoot\System32\sc.exe" showsid $name
-$serviceSid = [Regex]::Match(($sidOutput -join "`n"), 'S-1-5-80-(?:[0-9]+-){4}[0-9]+').Value
-if (-not $serviceSid) { throw 'Cannot determine the temporary service SID' }
-$preexistingAcl = Get-Acl -LiteralPath $models
-$preexistingRule = New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($serviceSid)), 'ReadAttributes', 'Allow')
-$preexistingAcl.AddAccessRule($preexistingRule)
-$otherRule = New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')), 'ReadAttributes', 'Allow')
-$preexistingAcl.AddAccessRule($otherRule)
-Set-Acl -LiteralPath $models -AclObject $preexistingAcl
-$oldModels = Join-Path $root 'Old model folder removed from settings'
-New-Item -ItemType Directory -Path $oldModels | Out-Null
-$acl=Get-Acl -LiteralPath $oldModels; $acl.SetOwner($identity.User); Set-Acl -LiteralPath $oldModels -AclObject $acl
-$oldSentinel=Join-Path $oldModels 'keep-old-model.gguf'
-[IO.File]::WriteAllText($oldSentinel, 'older local model data')
-function Explicit-Acl([string]$Path) {
-    $rules=(Get-Acl -LiteralPath $Path).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])
-    return (@($rules | ForEach-Object { '{0}|{1}|{2}|{3}|{4}' -f $_.IdentityReference.Value, [int64]$_.FileSystemRights, [int]$_.InheritanceFlags, [int]$_.PropagationFlags, $_.AccessControlType } | Sort-Object) -join "`n")
+$bytes=[IO.File]::ReadAllBytes($Bootstrap)
+$request=@{action='install';operationId=[Guid]::NewGuid().ToString();name=$name;ownerSid=$ownerSid;executable=$Executable;dataDir=$data;resources=$Resources;enabled=$false;bootstrapBase64=[Convert]::ToBase64String($bytes);bootstrapSha256=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
+function Invoke-Helper{
+ $json=[Text.Encoding]::UTF8.GetBytes(($request|ConvertTo-Json -Depth 8 -Compress))
+ $path=Join-Path $root ('windows-request-'+[Guid]::NewGuid().ToString()+'.json')
+ [IO.File]::WriteAllBytes($path,$json)
+ $acl=New-Object Security.AccessControl.FileSecurity;$acl.SetOwner($identity.User);$acl.SetAccessRuleProtection($true,$false)
+ foreach($sid in @($ownerSid,'S-1-5-18','S-1-5-32-544')){$principal=New-Object Security.Principal.SecurityIdentifier($sid);$right=if($sid -eq $ownerSid){'FullControl'}else{'Read'};$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($principal,$right,'Allow')))}
+ Set-Acl -LiteralPath $path -AclObject $acl
+ try{& $helper -RequestBase64 ([Convert]::ToBase64String($json)) -RequestPath $path}finally{Remove-Item -LiteralPath $path -Force}
 }
-# Existing paired devices and external-provider secrets use protected DACLs;
-# an inherited grant on data alone cannot authorize the boot service.
-$privateFolders=@((Join-Path $data 'agent\remote-chat'),(Join-Path $data 'agent\connections'))
-$privateFiles=@((Join-Path $privateFolders[0] 'devices.json'),(Join-Path $privateFolders[1] 'models.json'))
-foreach($folder in $privateFolders) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
-foreach($file in $privateFiles) { [IO.File]::WriteAllText($file,'[]') }
-foreach($path in @($privateFolders)+@($privateFiles)) {
-    $acl=Get-Acl -LiteralPath $path; $acl.SetOwner($identity.User)
-    $flags=if((Get-Item -LiteralPath $path).PSIsContainer){'OICI'}else{''}
-    $acl.SetSecurityDescriptorSddlForm(('D:P(A;{0};FA;;;{1})(A;{0};FA;;;SY)' -f $flags,$ownerSid),[Security.AccessControl.AccessControlSections]::Access)
-    Set-Acl -LiteralPath $path -AclObject $acl
+function Wait-Ready{
+ $deadline=[DateTime]::UtcNow.AddSeconds(40)
+ $lastControlError=''
+ while([DateTime]::UtcNow -lt $deadline){
+  if($PermissionsOnly){if(Test-Path -LiteralPath (Join-Path $data 'ready.txt')){return}}
+  else{try{$reply=Control 'ping' @{};if($reply){return}}catch{$lastControlError=$_.Exception.ToString()}}
+  $service=Get-Service -Name $name
+  if($service.Status -eq 'Stopped'){$errorPath=Join-Path $stage 'last-error.txt';$detail=if(Test-Path -LiteralPath $errorPath){[IO.File]::ReadAllText($errorPath)}else{'No native diagnostic'};throw "The isolated bootstrap stopped: $detail"}
+  Start-Sleep -Milliseconds 200
+ }
+ $processes=Get-CimInstance Win32_Process|Where-Object{$_.Name -eq 'h-studio.exe'}|Select-Object ProcessId,ParentProcessId,SessionId,CommandLine
+ $pipes=@(Get-ChildItem '\\.\pipe\'|Where-Object{$_.Name -like '*HStudio*'}|ForEach-Object{$_.Name})
+ throw ('The isolated provider did not become ready. Last control error: '+$lastControlError+' Processes: '+($processes|ConvertTo-Json -Compress)+' Pipes: '+($pipes-join ','))
 }
-$paths=@($data,$models,$oldModels,(Resolve-Path -LiteralPath $Executable).Path,(Resolve-Path -LiteralPath $Resources).Path,[IO.Path]::GetDirectoryName((Resolve-Path -LiteralPath $Executable).Path))
-$originalAcls=@{}
-foreach ($path in $paths) { $originalAcls[$path]=Explicit-Acl $path }
-$helper = Join-Path $PSScriptRoot '../../src-tauri/scripts/manage-windows-service.ps1'
-$request = @{ action='install'; name=$name; ownerSid=$ownerSid; executable=(Resolve-Path -LiteralPath $Executable).Path; dataDir=$data; resources=(Resolve-Path -LiteralPath $Resources).Path; enabled=$false; readPaths=@($models); writePaths=@($models) }
-function Manage([string]$Action, [bool]$Enabled=$false) {
-    $request.action = $Action
-    $request.enabled = $Enabled
-    $base64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($request | ConvertTo-Json -Depth 8)))
-    # A separate process reproduces the helper's actual `exit` semantics.
-    $output = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $helper -RequestBase64 $base64 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Runner helper '$Action' failed with code ${LASTEXITCODE}: $($output -join "`n")" }
-    foreach($line in $output) { Write-Host $line }
+function Control([string]$Method,$Parameters){
+ $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',($name+'-control-v1'),[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::None,[Security.Principal.TokenImpersonationLevel]::Identification)
+ try{$pipe.Connect(1000);$payload=[Text.Encoding]::UTF8.GetBytes((@{version=1;method=$Method;params=$Parameters}|ConvertTo-Json -Depth 9 -Compress));$length=[BitConverter]::GetBytes([uint32]$payload.Length);[Array]::Reverse($length);$pipe.Write($length,0,4);$pipe.Write($payload,0,$payload.Length);$pipe.Flush();$size=New-Object byte[] 4;$count=$pipe.Read($size,0,4);if($count -ne 4){throw 'Missing native reply'};[Array]::Reverse($size);$bytes=New-Object byte[] ([BitConverter]::ToUInt32($size,0));$offset=0;while($offset -lt $bytes.Length){$n=$pipe.Read($bytes,$offset,$bytes.Length-$offset);if($n -le 0){throw 'Truncated native reply'};$offset+=$n};$reply=[Text.Encoding]::UTF8.GetString($bytes)|ConvertFrom-Json;if($reply.error){throw $reply.error};return $reply.result}finally{$pipe.Dispose()}
 }
-function Remove-OrPendingProfile {
-    try { Manage remove; return $false }
-    catch {
-        if($_.Exception.Message -notmatch 'Win32 (?:32|170):') { throw }
-        $pending=[IO.File]::ReadAllText($journalPath) | ConvertFrom-Json
-        if($pending.registrationRemoved -ne $true -or @($pending.grants).Count -ne 0 -or (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'A Windows profile refusal did not retain proof of committed native/ACL removal' }
-        $profilePath=Join-Path "$env:SystemRoot\ServiceProfiles" $name
-        if(-not (Get-CimInstance Win32_UserProfile -Filter "SID='$serviceSid'") -and -not (Test-Path -LiteralPath $profilePath) -and -not (Test-Path -LiteralPath "Registry::HKEY_USERS\$serviceSid")) { throw 'The profile refusal was not acknowledged by a remaining OS reference' }
-        Write-Host 'Verified: Windows retained the stopped service profile (sharing/in-use error). Registration and added ACLs are removed; cleanup remains pending until restart and an explicit app retry. This test does not perform a real reboot.'
-        return $true
-    }
+try{
+ # A request cannot claim another user just by changing its JSON SID/name.
+ # The native request handle must actually be owned by that same account.
+ $fakeOwner=$ownerSid.Substring(0,$ownerSid.LastIndexOf('-')+1)+'4294967294'
+ $fakeDigest=$sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($fakeOwner+[char]0+$data.ToLowerInvariant()))
+ $fakeName='HStudio-'+(($fakeDigest[0..11]|ForEach-Object{$_.ToString('x2')})-join '')
+ $request.ownerSid=$fakeOwner;$request.name=$fakeName
+ $rejected=$false
+ try{Invoke-Helper}catch{if($_.Exception.Message -like '*another Windows account*'){$rejected=$true}else{throw}}
+ if(-not $rejected -or (Get-Service -Name $fakeName -ErrorAction SilentlyContinue)){throw 'Startup setup accepted a forged owner identity'}
+ $request.ownerSid=$ownerSid;$request.name=$name
+ Invoke-Helper
+ $native=Get-CimInstance Win32_Service -Filter "Name='$name'"
+ if($native.StartName -ne 'LocalSystem' -or $native.StartMode -ne 'Manual'){throw 'The fixed bootstrap registration is wrong'}
+ $descriptor=(Get-Acl -LiteralPath $stage)
+ if($descriptor.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @('S-1-5-18','S-1-5-32-544')){throw 'The bootstrap stage is not administratively owned'}
+ $request.action='startup';$request.enabled=$true;Invoke-Helper
+ if((Get-CimInstance Win32_Service -Filter "Name='$name'").StartMode -ne 'Auto'){throw 'Startup was not enabled'}
+ $request.enabled=$false;Invoke-Helper
+ Start-Service -Name $name;Wait-Ready
+ if($PermissionsOnly){$facts=[IO.File]::ReadAllLines((Join-Path $data 'worker.txt'));if($facts[0] -ne $ownerSid -or $facts[3] -ne 'False'){throw 'Worker identity or privilege is wrong'};if($facts[2] -ne $env:USERPROFILE){throw 'Worker default home differs from the desktop user'}}
+ else{if($Session0Script){. $Session0Script;Test-HStudioSession0Gpu -Name $name -ModelPath $ModelPath -EvidencePath $EvidencePath;if(Get-Command Test-HStudioSession0Agent -ErrorAction SilentlyContinue){New-Item -ItemType Directory -Path (Join-Path $root 'Agent project') -Force|Out-Null;Test-HStudioSession0Agent -Name $name -ProjectPath (Join-Path $root 'Agent project') -EvidencePath ([IO.Path]::Combine([IO.Path]::GetDirectoryName($EvidencePath),'session0-agent-evidence.json')) -Resources $Resources}};$reply=Control 'get_settings' @{};if($reply.downloadDirectory -ne $models){throw 'The owner used a different data directory'};Control 'shutdown_owner' @{}|Out-Null}
+ $service=Get-Service -Name $name
+ if($service.Status -ne 'Stopped'){Stop-Service -Name $name;$service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))}
+ # Graceful shutdown/explicit Stop must not trigger crash recovery after its
+ # initial five-second restart delay.
+ Start-Sleep -Seconds 6
+ if((Get-Service -Name $name).Status -ne 'Stopped'){throw 'A stopped provider was restarted by crash recovery'}
+ foreach($file in @('worker.txt','ready.txt')){Remove-Item -LiteralPath (Join-Path $data $file) -Force -ErrorAction SilentlyContinue}
+ Start-Service -Name $name;Wait-Ready
+ if(-not $PermissionsOnly){Control 'shutdown_owner' @{}|Out-Null}
+ $request.action='remove';Invoke-Helper
+ if((Get-Service -Name $name -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $stage)){throw 'Startup uninstall left a service or protected bootstrap files'}
+ if([IO.File]::ReadAllText($sentinel) -ne 'keep user model bytes' -or (Get-Acl -LiteralPath $models).Sddl -ne $before){throw 'Startup setup changed user model data or permissions'}
+ Write-Output 'Native Windows bootstrap passed: fixed SYSTEM launcher, same-user non-admin owner, real home, scoped controls, repeated start/stop, automatic startup, complete removal and untouched model data/permissions.'
+}finally{
+ if((Get-Service -Name $name -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $stage)){$request.action='remove';Invoke-Helper}
+ if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
 }
-function Read-Exactly([IO.Stream]$Stream, [int]$Count) {
-    $buffer = New-Object byte[] $Count
-    $offset = 0
-    while ($offset -lt $Count) {
-        $pending = $Stream.ReadAsync($buffer, $offset, $Count-$offset)
-        if (-not $pending.Wait(20000)) { throw 'The runner control reply timed out' }
-        $read = $pending.Result
-        if ($read -eq 0) { throw 'The service closed its control channel before replying' }
-        $offset += $read
-    }
-    return ,$buffer
-}
-function Control([string]$Method) {
-    $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', "$name-control-v1", [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous, [Security.Principal.TokenImpersonationLevel]::Identification)
-    try {
-        $pipe.Connect(15000)
-        $body = [Text.Encoding]::UTF8.GetBytes((@{version=1;method=$Method;params=@{}} | ConvertTo-Json -Compress))
-        $prefix = [BitConverter]::GetBytes([Net.IPAddress]::HostToNetworkOrder([int]$body.Length))
-        $pipe.Write($prefix,0,4); $pipe.Write($body,0,$body.Length); $pipe.Flush()
-        $size = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32((Read-Exactly $pipe 4),0))
-        if ($size -le 0 -or $size -gt 8388608) { throw 'Invalid runner reply frame length' }
-        $reply = [Text.Encoding]::UTF8.GetString((Read-Exactly $pipe $size)) | ConvertFrom-Json
-        if ($reply.version -ne 1 -or $reply.error) { throw "Runner control failed: $($reply.error)" }
-        return $reply.result
-    } finally { $pipe.Dispose() }
-}
-try {
-    # Namespace prefixes must never turn an external UNC/object target into an
-    # apparently internal relative path. Exercise the shared resolver directly.
-    $parseTokens=$null; $parseErrors=$null
-    $managementAst=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $helper).Path,[ref]$parseTokens,[ref]$parseErrors)
-    $resolveFunction=$managementAst.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Resolve-LocalLinkTarget'},$false)
-    Invoke-Expression $resolveFunction.Extent.Text
-    foreach($external in @('\\?\UNC\server\share','\??\UNC\server\share','\\server\share','\\?\GLOBALROOT\Device\HarddiskVolume1','C:relative','\rooted')) {
-        if(Resolve-LocalLinkTarget $external $data) { throw "External namespace link was accepted: $external" }
-    }
-    if((Resolve-LocalLinkTarget 'relative-file' $data) -ne (Join-Path $data 'relative-file')) { throw 'Ordinary relative link resolution failed' }
-    $extended='\\?\'+$data+'\relative-file'
-    if((Resolve-LocalLinkTarget $extended $data) -ne (Join-Path $data 'relative-file')) { throw 'Absolute local DOS namespace link resolution failed' }
-    # A timed-out elevated child may still be running. A second process must
-    # fail without touching SCM/ACLs while the shared private lock is held.
-    $operationLockPath=Join-Path $data 'service/windows-operation.lock'
-    $heldLock=[IO.File]::Open($operationLockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
-    $blocked=$false
-    try { try { Manage install } catch { $blocked=$true } } finally { $heldLock.Dispose() }
-    if(-not $blocked -or (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'Concurrent runner setup did not fail before creating a service' }
-    foreach($path in $paths) { if((Explicit-Acl $path) -ne $originalAcls[$path]) { throw "Concurrent runner setup changed permissions on $path" } }
-    Manage install
-    $service = Get-Service -Name $name
-    if ($service.Status -ne 'Stopped') { throw 'Installation must not start inference' }
-    $native = Get-CimInstance Win32_Service -Filter "Name='$name'"
-    if ($native.StartName -ne "NT SERVICE\$name" -or $native.StartMode -ne 'Manual') { throw 'The service must be manual by default and use its passwordless virtual account' }
-    $security = & "$env:SystemRoot\System32\sc.exe" sdshow $name
-    $sddl = ($security | Where-Object { $_ -match '^[OGDS]:' } | Select-Object -First 1)
-    $descriptor = New-Object Security.AccessControl.RawSecurityDescriptor($sddl)
-    $controller = @($descriptor.DiscretionaryAcl | Where-Object { $_.SecurityIdentifier.Value -eq $ownerSid })
-    if ($controller.Count -ne 1 -or $controller[0].AccessMask -ne 0x20035) { throw 'Controller service rights must be limited to query, start, stop and read-control' }
-    Manage access
-    foreach($path in @($privateFolders)+@($privateFiles)) {
-        $serviceRules=@((Get-Acl -LiteralPath $path).GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq 'Allow' })
-        if(-not @($serviceRules | Where-Object { ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl }).Count) { throw "The service cannot protect and reuse private chat credentials: $path" }
-    }
-    # Mimic a later protected file written by the service. It was never part
-    # of installation's grant journal; removal must still revoke its service SID.
-    $privateCreated=Join-Path $privateFolders[0] 'service-created.tmp'
-    [IO.File]::WriteAllText($privateCreated,'keep private chat data')
-    $privateAcl=Get-Acl -LiteralPath $privateCreated
-    $privateAcl.SetSecurityDescriptorSddlForm(('D:P(A;;FA;;;{0})(A;;FA;;;{1})(A;;FA;;;SY)' -f $ownerSid,$serviceSid),[Security.AccessControl.AccessControlSections]::Access)
-    Set-Acl -LiteralPath $privateCreated -AclObject $privateAcl
-    # A normal Start may authorize a new model folder. Removing it from the
-    # catalog must not lose its eventual uninstall cleanup record.
-    $request.readPaths=@($models,$oldModels); $request.writePaths=@($models,$oldModels)
-    Manage access
-    $request.readPaths=@($models); $request.writePaths=@($models)
-    # The daemon can create settings/log/cache files owned by its virtual SID.
-    # Uninstall must return that ownership to the controller without deleting
-    # content, including a writable model folder since removed from settings.
-    $restoreTokens=$null; $restoreErrors=$null
-    $helperAst=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $helper).Path,[ref]$restoreTokens,[ref]$restoreErrors)
-    $restoreFunction=$helperAst.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Enable-OwnershipRestore'},$false)
-    Invoke-Expression $restoreFunction.Extent.Text
-    Enable-OwnershipRestore
-    $privateAcl=Get-Acl -LiteralPath $privateCreated
-    $privateAcl.SetOwner((New-Object Security.Principal.SecurityIdentifier($serviceSid)))
-    Set-Acl -LiteralPath $privateCreated -AclObject $privateAcl
-    if((Get-Acl -LiteralPath $privateCreated).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $serviceSid) { throw 'The protected credential ownership fixture did not belong to the service' }
-    $serviceOwnedFile=Join-Path $oldModels 'service-created-model-cache.bin'
-    [IO.File]::WriteAllText($serviceOwnedFile, 'keep the daemon-created file contents')
-    $ownedAcl=Get-Acl -LiteralPath $serviceOwnedFile
-    $ownedAcl.SetOwner((New-Object Security.Principal.SecurityIdentifier($serviceSid)))
-    Set-Acl -LiteralPath $serviceOwnedFile -AclObject $ownedAcl
-    # A later manual grant for the same SID is not ours to remove. This also
-    # exercises preserving access bits coalesced into an existing allow ACE.
-    $changedAcl=Get-Acl -LiteralPath $oldModels
-    $manualRule=New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($serviceSid)), 'ChangePermissions', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-    $changedAcl.AddAccessRule($manualRule)
-    Set-Acl -LiteralPath $oldModels -AclObject $changedAcl
-    $expectedOld=Get-Acl -LiteralPath $oldModels
-    foreach ($rule in @($expectedOld.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]))) { if($rule.IdentityReference.Value -eq $serviceSid) { $expectedOld.RemoveAccessRuleSpecific($rule) } }
-    $expectedOld.AddAccessRule($manualRule)
-    $expectedOldRules=$expectedOld.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier])
-    $originalAcls[$oldModels]=(@($expectedOldRules | ForEach-Object { '{0}|{1}|{2}|{3}|{4}' -f $_.IdentityReference.Value, [int64]$_.FileSystemRights, [int]$_.InheritanceFlags, [int]$_.PropagationFlags, $_.AccessControlType } | Sort-Object) -join "`n")
-    $journalPath=Join-Path $data 'service/windows-acl-journal.json'
-    $journal=[IO.File]::ReadAllText($journalPath) | ConvertFrom-Json
-    if (-not @($journal.grants | Where-Object { $_.path -eq $oldModels }).Count) { throw 'The permissions journal must retain historical model paths' }
-    if ($PermissionsOnly) {
-        Start-Service -Name $name
-        $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
-        Stop-Service -Name $name
-        $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-    }
-    if (-not $PermissionsOnly) {
-        Start-Service -Name $name
-        $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
-        $ping = Control ping
-        if ($ping.pid -ne (Get-CimInstance Win32_Service -Filter "Name='$name'").ProcessId) { throw 'The control channel does not belong to the SCM process' }
-        Control stop_runner | Out-Null
-        $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-    }
-    if (-not (Get-Service -Name $name -ErrorAction SilentlyContinue) -or -not (Test-Path -LiteralPath $journalPath)) { throw 'Ordinary Stop must preserve the service and its permission journal' }
-    if (-not (Get-CimInstance Win32_UserProfile -Filter "SID='$serviceSid'")) { throw 'Ordinary Stop must retain the virtual account profile' }
-    Manage startup $true
-    if ((Get-CimInstance Win32_Service -Filter "Name='$name'").StartMode -ne 'Auto') { throw 'Before-login startup was not enabled' }
-    if ((Get-Service -Name $name).Status -ne 'Stopped') { throw 'Changing startup must not implicitly start a stopped service' }
-    Manage startup $false
-    if ((Get-CimInstance Win32_Service -Filter "Name='$name'").StartMode -ne 'Manual') { throw 'Before-login startup was not disabled' }
-    if (-not $PermissionsOnly) {
-        Start-Service -Name $name
-        $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
-        Control ping | Out-Null
-        Stop-Service -Name $name
-        $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-    }
-    # Release native ServiceController handles before requesting DeleteService.
-    $service.Dispose(); $service = $null
-    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-    $crashedRequest=Join-Path $data ('service/windows-request-'+[Guid]::NewGuid().ToString()+'.json')
-    $crashedJournal=Join-Path $data ('service/windows-acl-journal.json.'+[Guid]::NewGuid().ToString('N')+'.tmp')
-    $unmanagedData=Join-Path $data 'service/preserve-user-file.txt'
-    foreach($path in @($crashedRequest,$crashedJournal,$unmanagedData)) { [IO.File]::WriteAllText($path, 'preserve unrelated data; remove only app artifacts') }
-    # Unknown non-model payload is not generated Windows scaffolding even
-    # when it resides in the exact virtual-account profile. Refusal after SCM
-    # deletion must preserve it and a retryable journal, not silently succeed.
-    $profileBeforeRemoval=Get-CimInstance Win32_UserProfile -Filter "SID='$serviceSid'"
-    if(-not $profileBeforeRemoval) { throw 'The started native fixture did not create a service profile' }
-    # Report copied/generated binary-cache names together if a new Windows
-    # image needs review. Enumerate metadata only and never follow links.
-    $profileInventory=New-Object 'Collections.Generic.Queue[string]'
-    $profileInventory.Enqueue($profileBeforeRemoval.LocalPath)
-    while($profileInventory.Count -gt 0) {
-        foreach($entry in Get-ChildItem -Force -LiteralPath $profileInventory.Dequeue()) {
-            if($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-            if($entry.PSIsContainer) { $profileInventory.Enqueue($entry.FullName) }
-            elseif($entry.Extension -eq '.bin') { Write-Output ('Service-profile binary scaffold: '+$entry.FullName.Substring($profileBeforeRemoval.LocalPath.Length+1)) }
-        }
-    }
-    $profilePayload=Join-Path $profileBeforeRemoval.LocalPath 'h-studio-user-note.txt'
-    [IO.File]::WriteAllText($profilePayload, 'preserve unfamiliar profile payload')
-    $profileBlocked=$false
-    try { Manage remove } catch { $profileBlocked=$_.Exception.Message.Contains('h-studio-user-note.txt') }
-    if(-not $profileBlocked -or [IO.File]::ReadAllText($profilePayload) -ne 'preserve unfamiliar profile payload' -or -not (Test-Path -LiteralPath $journalPath)) { throw 'Unknown service-profile data was deleted or cleanup was not kept retryable' }
-    if(-not (Test-Path -LiteralPath $sourceSentinel) -or -not (Test-Path -LiteralPath $oldSentinel)) { throw 'Refused profile cleanup affected model data' }
-    $pendingCleanup=[IO.File]::ReadAllText($journalPath) | ConvertFrom-Json
-    if($pendingCleanup.registrationRemoved -ne $true -or @($pendingCleanup.grants).Count -ne 0 -or $pendingCleanup.protectedPaths -notcontains $oldModels -or $pendingCleanup.writableRoots -notcontains $oldModels) { throw 'Historical model/data protection was lost when ACL cleanup finished before a retry' }
-    [IO.File]::Delete($profilePayload) # Remove only our intentional test payload.
-    $cleanupPending=Remove-OrPendingProfile
-    if (-not $cleanupPending -and (Test-Path -LiteralPath $crashedRequest)) { throw 'An interrupted app request file was retained' }
-    if (-not $cleanupPending -and (Test-Path -LiteralPath $crashedJournal)) { throw 'An interrupted app journal transaction was retained' }
-    if (-not (Test-Path -LiteralPath $unmanagedData)) { throw 'Unrelated data in the service metadata directory must be retained' }
-    $modelFileRules=(Get-Acl -LiteralPath $sourceSentinel).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
-    if (@($modelFileRules | Where-Object {$_.IdentityReference.Value -eq $serviceSid}).Count) { throw 'Inherited app-created permissions remained on a model file' }
-    if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'Runner service removal did not finish' }
-    if (-not (Test-Path -LiteralPath $sourceSentinel) -or -not (Test-Path -LiteralPath $oldSentinel) -or -not (Test-Path -LiteralPath $request.executable) -or -not (Test-Path -LiteralPath (Join-Path $data 'settings.json'))) { throw 'Service removal must retain models, settings and application source/build files' }
-    if (-not $cleanupPending -and (Test-Path -LiteralPath $journalPath)) { throw 'The completed permissions journal must be removed' }
-    if (-not $cleanupPending -and (Test-Path -LiteralPath $operationLockPath)) { throw 'Successful removal left its operation lock file' }
-    foreach($path in @($privateFolders)+@($privateFiles)+@($privateCreated)) {
-        $remaining=@((Get-Acl -LiteralPath $path).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $serviceSid })
-        if($remaining.Count) { throw "Private chat storage still references the uninstalled service: $path" }
-    }
-    if([IO.File]::ReadAllText($privateCreated) -ne 'keep private chat data' -or (Get-Acl -LiteralPath $privateCreated).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $ownerSid) { throw 'Credential cleanup did not restore desktop ownership while preserving private chat data' }
-    if ([IO.File]::ReadAllText($serviceOwnedFile) -ne 'keep the daemon-created file contents' -or (Get-Acl -LiteralPath $serviceOwnedFile).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $ownerSid) { throw 'Service-owned file ownership was not restored without changing data' }
-    if (-not $cleanupPending -and (Get-CimInstance Win32_UserProfile -Filter "SID='$serviceSid'")) { throw 'The generated virtual service profile reference must be removed' }
-    foreach ($path in $paths) {
-        if ((Explicit-Acl $path) -ne $originalAcls[$path]) { throw "Service removal did not restore only its own ACL additions on $path" }
-    }
-    # Repeating enable/disable must preserve the original explicit service SID
-    # grant, rather than treating an empty/new journal as a legacy install.
-    Manage install $true
-    if ((Get-CimInstance Win32_Service -Filter "Name='$name'").StartMode -ne 'Auto') { throw 'First enable must install automatic startup in one transaction' }
-    $reinstalled=[IO.File]::ReadAllText($journalPath) | ConvertFrom-Json
-    if($reinstalled.registrationRemoved -ne $false) { throw 'Reinstallation retained a stale committed-removal marker' }
-    $cleanupPending=Remove-OrPendingProfile
-    $cleanupPending=Remove-OrPendingProfile
-    foreach ($path in $paths) { if ((Explicit-Acl $path) -ne $originalAcls[$path]) { throw "Repeated setup/removal changed preexisting ACLs on $path" } }
-    # A separate synthetic, never-loaded Windows profile tests actual complete
-    # DeleteProfileW cleanup without pretending the hosted worker was rebooted.
-    # It uses a new random data-scoped service SID and an absent private path;
-    # no existing user/profile registration is modified and its hive never loads.
-    $originalRequest=$request
-    $freshData=Join-Path $root 'Never started service data'
-    New-Item -ItemType Directory -Path $freshData,(Join-Path $freshData 'service') | Out-Null
-    $freshAcl=Get-Acl -LiteralPath $freshData; $freshAcl.SetOwner($identity.User); Set-Acl -LiteralPath $freshData -AclObject $freshAcl
-    $freshDigest=$sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($ownerSid+[char]0+$freshData.ToLowerInvariant()))
-    $freshName='HStudio-'+(($freshDigest[0..11] | ForEach-Object { $_.ToString('x2') }) -join '')
-    $freshSidOutput=& "$env:SystemRoot\System32\sc.exe" showsid $freshName
-    $freshSid=[Regex]::Match(($freshSidOutput -join "`n"), 'S-1-5-80-(?:[0-9]+-){4}[0-9]+').Value
-    if(-not $freshSid) { throw 'Cannot determine the unloaded fixture private service SID' }
-    $freshProfile=Join-Path "$env:SystemRoot\ServiceProfiles" $freshName
-    $freshProfileKey="Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$freshSid"
-    if((Get-Service -Name $freshName -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $freshProfile) -or (Test-Path -LiteralPath $freshProfileKey) -or (Test-Path -LiteralPath "Registry::HKEY_USERS\$freshSid")) { throw 'The synthetic unloaded profile fixture must not reuse an existing identity/path' }
-    $request=@{action='install';name=$freshName;ownerSid=$ownerSid;executable=$originalRequest.executable;dataDir=$freshData;resources=$originalRequest.resources;enabled=$false;readPaths=@($models);writePaths=@($models)}
-    try {
-        Manage install
-        $default=(Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -Name Default).Default
-        $default=[Environment]::ExpandEnvironmentVariables([string]$default)
-        New-Item -ItemType Directory -Path $freshProfile | Out-Null
-        Copy-Item -LiteralPath (Join-Path $default 'NTUSER.DAT') -Destination (Join-Path $freshProfile 'NTUSER.DAT')
-        New-Item -Path $freshProfileKey | Out-Null
-        New-ItemProperty -LiteralPath $freshProfileKey -Name ProfileImagePath -PropertyType ExpandString -Value $freshProfile | Out-Null
-        foreach($property in @('Flags','State','RefCount')) { New-ItemProperty -LiteralPath $freshProfileKey -Name $property -PropertyType DWord -Value 0 | Out-Null }
-        $freshSidValue=New-Object Security.Principal.SecurityIdentifier($freshSid)
-        $freshSidBytes=New-Object byte[] $freshSidValue.BinaryLength
-        $freshSidValue.GetBinaryForm($freshSidBytes,0)
-        New-ItemProperty -LiteralPath $freshProfileKey -Name Sid -PropertyType Binary -Value $freshSidBytes | Out-Null
-        $unloaded=Get-CimInstance Win32_UserProfile -Filter "SID='$freshSid'"
-        if(-not $unloaded -or $unloaded.Loaded -or $unloaded.LocalPath -ne $freshProfile) { throw 'The synthetic Windows profile fixture must be registered and genuinely unloaded' }
-        Manage remove
-        if((Get-Service -Name $freshName -ErrorAction SilentlyContinue) -or (Get-CimInstance Win32_UserProfile -Filter "SID='$freshSid'") -or (Test-Path -LiteralPath $freshProfile) -or (Test-Path -LiteralPath $freshProfileKey) -or (Test-Path -LiteralPath (Join-Path $freshData 'service/windows-acl-journal.json')) -or (Test-Path -LiteralPath (Join-Path $freshData 'service/windows-operation.lock'))) { throw 'Synthetic unloaded profile removal left managed Windows references' }
-        Manage remove
-        Write-Host 'Verified: actual DeleteProfileW completely removed a separate synthetic, unloaded private profile and its native service/ACL/journal references.'
-    } finally { $request=$originalRequest }
-    if ($PermissionsOnly) { Write-Output 'PASS: Native Windows ACL journal, historical paths, preexisting permissions, data preservation, native pending-profile handling and synthetic unloaded-profile cleanup' }
-    else { Write-Output 'PASS: Windows install, scoped controls, named-pipe authentication, Start/Stop, before-login startup, historical ACL cleanup, preexisting permission/data preservation, native pending-profile handling and synthetic unloaded-profile cleanup' }
-} finally {
-    if ($service) { $service.Dispose() }
-    if (Get-Service -Name $name -ErrorAction SilentlyContinue) { Manage remove }
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
-}
+
+}finally{if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}}

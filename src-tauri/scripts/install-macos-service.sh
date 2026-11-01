@@ -24,7 +24,7 @@ plist="/Library/LaunchDaemons/$label.plist"
 activation_directory="/private/var/db/h-studio-$target_uid"
 activation_socket="$activation_directory/activation.sock"
 log_directory="/private/var/log/h-studio-$target_uid"
-marker="<!-- H Studio launchd service; UID=$target_uid; version=1 -->"
+marker="<!-- hStudio launchd service; UID=$target_uid; version=1 -->"
 
 secure_directory() {
   local directory=$1 owner permissions
@@ -221,8 +221,8 @@ $marker
   </dict>
   <key>WorkingDirectory</key><string>$(xml "$data_directory")</string>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><false/>
-  <key>ThrottleInterval</key><integer>1</integer>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
   <key>ExitTimeOut</key><integer>30</integer>
   <key>Umask</key><integer>63</integer>
   <key>ProcessType</key><string>Background</string>

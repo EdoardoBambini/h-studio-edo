@@ -27,14 +27,6 @@ export interface ModelProfile {
   device: string | null;
   draft: DraftProfile | null;
 }
-export interface RemoteAccessSettings {
-  enabled: boolean;
-  bindAddress: string;
-  port: number;
-  advertisedHost: string;
-  certificatePath: string;
-  privateKeyPath: string;
-}
 export interface LanAccessSettings {
   enabled: boolean;
   bindAddress: string;
@@ -43,7 +35,6 @@ export interface LanAccessSettings {
 }
 export interface RemoteChatSettings {
   enabled: boolean;
-  tailscaleEnabled?: boolean;
   port: number;
 }
 export interface RemoteChatDevice {
@@ -55,7 +46,6 @@ export interface RemoteChatDevice {
 }
 export interface RemoteChatStatus {
   enabled: boolean;
-  tailscaleEnabled: boolean;
   running: boolean;
   port: number;
   urls: string[];
@@ -68,6 +58,18 @@ export interface RemoteChatPairing {
   qrSvg: string;
   expiresAt: string;
 }
+export interface BootIssue {
+  id: string;
+  title: string;
+  message: string;
+  scope: "startup" | "models" | "projects" | "storage";
+  blocksNow: boolean;
+  resourcePath?: string | null;
+  guideUrl?: string | null;
+  action?: {kind: "settings" | "guide" | "repair"; label: string; url: string} | null;
+}
+export interface BootDiagnostics { hostName: string; issues: BootIssue[] }
+export interface RemoteChatUnavailable { title: string; message: string; guideUrl?: string | null; hostName?: string }
 export interface RemoteChatBootstrap {
   settings: Settings;
   snapshot: AppSnapshot;
@@ -92,26 +94,12 @@ export interface Settings {
   gpuLayers: string;
   device: string;
   amdVulkanWorkaround: boolean;
-  exposedModelPaths: string[];
   modelProfiles: ModelProfile[];
-  remoteAccess: RemoteAccessSettings;
   lanAccess: LanAccessSettings;
   sshAccess: {enabled: boolean; port: number};
   remoteChat: RemoteChatSettings;
   runnerBeforeLogin: boolean;
   bootDesktopStartup?: Pick<Settings, "appAutostart" | "startMinimized" | "runnerAutostart" | "closeToTray"> | null;
-}
-export interface RemoteAccessStatus {
-  running: boolean;
-  error: string | null;
-  url: string | null;
-  certificateFingerprint: string | null;
-  caCertificate: string | null;
-  configured: boolean;
-  /** Names/IPs verified against the identity currently served, not a file preview. */
-  coveredAddresses?: string[];
-  bindAddress?: string | null;
-  port?: number | null;
 }
 export interface LanAccessStatus {
   running: boolean;
@@ -122,17 +110,6 @@ export interface LanAccessStatus {
   preferredAddress?: string | null;
 }
 export type LanStatus = LanAccessStatus;
-export interface RemoteHealthCheck {
-  checkedAt: string;
-  transport: "https" | "lan";
-  listenerReady: boolean;
-  tlsTrusted: boolean | null;
-  authenticationValid: boolean;
-  upstreamReady: boolean;
-  advertisedHostMatches: boolean | null;
-  externalReachability: "not-tested";
-  error: string | null;
-}
 export interface ModelDefaults {
   temperature: number | null;
   topP: number | null;
@@ -277,6 +254,7 @@ export interface AppSnapshot {
   runner: {
     state: string;
     active?: boolean;
+    ownerConnected?: boolean;
     safetyStopped?: boolean;
     endpoint: string;
     version: string | null;
@@ -314,4 +292,4 @@ export interface AppSnapshot {
 
 export interface NetworkApiKey { scope: "lan" | "https"; id: string; name: string; prefix: string; createdAt: string; rotatedAt: string | null }
 export interface IssuedApiKey { key: NetworkApiKey; secret: string }
-export interface ConnectionSetupStatus { sshListening: boolean; sshInstalled: boolean; sshTailscaleAllowed?: boolean | null; tailscaleBeforeLogin?: boolean | null; platform: string; tailscaleInstalled: boolean; tailscaleState: string; tailscaleIp: string | null; tailscaleAuthUrl: string | null; tailscaleError: string | null }
+export interface ConnectionSetupStatus { sshListening: boolean; sshInstalled: boolean; sshMode?: "tailscale" | "openssh" | "unavailable"; sshSetupSupported?: boolean; sshError?: string | null; sshTailscaleAllowed?: boolean | null; tailscaleBeforeLogin?: boolean | null; platform: string; tailscaleInstalled: boolean; tailscaleState: string; tailscaleIp: string | null; tailscaleAuthUrl: string | null; tailscaleError: string | null }

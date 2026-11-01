@@ -19,6 +19,11 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(windows)]
+pub(crate) fn current_windows_user_sid() -> Result<String, String> {
+    windows::current_sid()
+}
+
 #[cfg(target_os = "linux")]
 const SERVICE_WARNING: &str = "Keep this app binary, its runtime resources and model folders at their configured paths. Stop the provider before rebuilding source. An encrypted system disk still requires its boot passphrase.";
 
@@ -46,11 +51,6 @@ pub struct RemovalError {
     /// Native registration, runtime ownership and granted access are confirmed
     /// removed. Optional OS-generated profile cleanup may still need a retry.
     pub registration_removed: bool,
-}
-
-#[cfg(windows)]
-pub(crate) fn credential_principals(data: &Path) -> Result<Option<(String, String)>, String> {
-    windows::credential_principals(data)
 }
 
 pub fn daemon_available(data_dir: &Path) -> bool {
@@ -135,7 +135,7 @@ pub(crate) async fn start_with_status(
     }
 }
 
-/// Stop inference and its headless owner; never leave an idle control daemon.
+/// Stop inference; boot mode keeps its one chat/control owner available.
 pub async fn stop(state: CoreState) -> Result<(), String> {
     // Desktop ownership is explicit. Stopping it must never stop an unrelated
     // installed unit (for example one using another data directory).
@@ -152,6 +152,7 @@ pub async fn stop(state: CoreState) -> Result<(), String> {
     if let Some(result) = forward::<()>(&state.data_dir, "stop_runner", serde_json::json!({})).await
     {
         result?;
+        if state.settings_snapshot()?.runner_before_login { return Ok(()); }
         #[cfg(unix)]
         unix::wait_for_shutdown(&state.data_dir).await?;
         #[cfg(windows)]
@@ -177,8 +178,50 @@ pub async fn stop(state: CoreState) -> Result<(), String> {
     result
 }
 
-/// Disk loading remains backward compatible, but a settings write must prove
-/// that both peers understand fields which an older binary would silently drop.
+/// Explicit shutdown closes the chat owner as well as inference.
+#[cfg(unix)]
+pub(super) async fn forward_owner_shutdown(data: &Path) -> Option<Result<(), String>> {
+    forward_owner_shutdown_with_policy(data, false).await
+}
+async fn forward_owner_shutdown_with_policy(data: &Path, require_idle: bool) -> Option<Result<(), String>> {
+    forward::<()>(data, "shutdown_owner", serde_json::json!({"requireIdle":require_idle})).await
+}
+/// Fully release the native owner before an update. Existing work is cancelled
+/// and drained, matching the update confirmation in the app.
+pub(crate) async fn shutdown_owner(state: CoreState) -> Result<(), String> {
+    shutdown_owner_with_policy(state, false).await
+}
+/// Mode changes must not silently interrupt an external chat or file operation.
+pub(crate) async fn shutdown_owner_if_idle(state: CoreState) -> Result<(), String> {
+    shutdown_owner_with_policy(state, true).await
+}
+async fn shutdown_owner_with_policy(state: CoreState, require_idle: bool) -> Result<(), String> {
+    if let Some(result) = forward_owner_shutdown_with_policy(&state.data_dir, require_idle).await {
+        result?;
+        #[cfg(unix)]
+        unix::wait_for_shutdown(&state.data_dir).await?;
+        #[cfg(windows)]
+        windows::wait_for_shutdown(&state.data_dir).await?;
+    } else if require_idle && daemon_available(&state.data_dir) {
+        return Err("The provider owner is not responding. Wait for chat operations to finish and try again.".into());
+    }
+    let status = system_status(&state.data_dir).await;
+    if status.installed && status.active {
+        #[cfg(target_os = "linux")]
+        linux::runner_action(state.clone(), false).await?;
+        #[cfg(target_os = "macos")]
+        macos::runner_action(state.clone(), false).await?;
+        #[cfg(windows)]
+        windows::runner_action(state.clone(), false).await?;
+    }
+    let owner = state.clone();
+    tokio::task::spawn_blocking(move || owner.stop_runner()).await.map_err(|error| error.to_string())??;
+    if let Err(error) = crate::remote::sync(&state).await { state.log("error", error); }
+    Ok(())
+}
+
+/// Mutations require the current complete IPC schema; missing transport fields
+/// must not silently reset an unrelated listener.
 pub(crate) fn settings_for_write(value: Value) -> Result<crate::settings::Settings, String> {
     let complete_lan_settings = value
         .get("lanAccess")
@@ -189,7 +232,7 @@ pub(crate) fn settings_for_write(value: Value) -> Result<crate::settings::Settin
                 .all(|field| lan.contains_key(*field))
         });
     if !complete_lan_settings {
-        return Err("The desktop app or background service is older than the other, or sent incomplete settings. Update and restart both from matching builds before saving settings (missing current LAN settings).".into());
+        return Err("Incomplete settings: missing current LAN settings. Restart the desktop app and background provider from matching builds before saving.".into());
     }
     if !value.get("sshAccess").and_then(Value::as_object)
         .is_some_and(|ssh| ssh.contains_key("enabled") && ssh.contains_key("port")) {
@@ -255,18 +298,16 @@ pub async fn status(state: &CoreState) -> SystemServiceStatus {
 }
 
 pub async fn require_stopped(state: &CoreState) -> Result<(), String> {
-    if state.is_runner_running()
-        || state
-            .runner_transition
-            .load(std::sync::atomic::Ordering::Acquire)
-            != 0
-        || daemon_available(&state.data_dir)
-        || system_status(&state.data_dir).await.active
-    {
-        return Err(
-            "Stop the provider before changing startup before login or removing its system service."
-                .into(),
-        );
+    let blocked = state.is_runner_running()
+        || state.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0;
+    let owner_blocked = if let Some(result) = forward::<crate::tray::Status>(&state.data_dir, "get_runner_status", serde_json::json!({})).await {
+        result?.active
+    } else {
+        // An inaccessible owner is not proof that its inference tree stopped.
+        daemon_available(&state.data_dir) || system_status(&state.data_dir).await.active
+    };
+    if blocked || owner_blocked {
+        return Err("Stop the provider before changing startup before login or removing its system service.".into());
     }
     Ok(())
 }
@@ -503,7 +544,7 @@ mod unix {
             {
                 let contents = fs::read_to_string(&helper).map_err(|error| error.to_string())?;
                 if contents.starts_with("#!/bin/bash\nset -euo pipefail\n")
-                    && contents.contains("# H Studio managed service; UID=$target_uid")
+                    && contents.contains("# hStudio managed service; UID=$target_uid")
                 {
                     fs::remove_file(&helper).map_err(|error| error.to_string())?;
                 }
@@ -1002,6 +1043,40 @@ mod unix {
             });
         }
         #[test]
+        fn boot_mode_stop_keeps_the_one_control_owner_until_explicit_shutdown() {
+            tauri::async_runtime::block_on(async {
+                let _isolation = crate::remote::TEST_GATEWAY_LOCK.lock().await;
+                let root = directory();
+                let core = CoreState::new(root.clone(), root.join("runtime")).unwrap();
+                let mut settings = core.settings_snapshot().unwrap();
+                settings.runner_before_login = true;
+                core.persist_settings(settings).unwrap();
+                let control = ControlState::new(core.clone(), true);
+                let worker = control.clone();
+                let owner = bind(&root).unwrap();
+                let server = tokio::spawn(async move {
+                    for _ in 0..4 {
+                        let (stream, _) = owner.listener.accept().await.unwrap();
+                        serve_client(stream, worker.clone()).await.unwrap();
+                    }
+                    owner
+                });
+                super::stop(core.clone()).await.unwrap();
+                assert!(!control.desired.load(Ordering::Acquire));
+                assert!(!control.shutting_down.load(Ordering::Acquire));
+                assert!(daemon_available(&root));
+                assert!(bind(&root).is_err(), "a second owner must stay excluded while inference is off");
+                assert!(forward::<Value>(&root, "ping", json!({})).await.unwrap().is_ok());
+                super::require_stopped(&core).await.unwrap();
+                forward::<()>(&root, "shutdown_owner", json!({})).await.unwrap().unwrap();
+                tokio::time::timeout(Duration::from_secs(1), control.exit_after_reply.notified()).await.unwrap();
+                assert!(control.shutting_down.load(Ordering::Acquire));
+                drop(server.await.unwrap());
+                wait_for_shutdown(&root).await.unwrap();
+                fs::remove_dir_all(root).unwrap();
+            });
+        }
+        #[test]
         fn queued_watchdog_retry_observes_stop_and_shutdown() {
             let root = directory();
             tauri::async_runtime::block_on(async {
@@ -1101,14 +1176,12 @@ mod unix {
             });
         }
         #[test]
-        fn old_settings_writes_are_rejected_without_losing_secure_access_settings() {
+        fn incomplete_settings_writes_cannot_reset_access_settings() {
             tauri::async_runtime::block_on(async {
                 let _isolation = crate::remote::TEST_GATEWAY_LOCK.lock().await;
                 let root = directory();
                 let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
-                let mut settings = state.settings_snapshot().unwrap();
-                settings.remote_access.enabled = true;
-                settings.remote_access.advertised_host = "192.168.1.42".into();
+                let settings = state.settings_snapshot().unwrap();
                 let settings = state.persist_settings(settings).unwrap();
                 let persisted = fs::read(root.join("settings.json")).unwrap();
                 let owner = bind(&root).unwrap();
@@ -1151,21 +1224,13 @@ mod unix {
                     .unwrap()
                     .unwrap();
                 assert_eq!(saved["contextSize"], 4096);
-                assert_eq!(saved["remoteAccess"]["enabled"], false);
-                assert_eq!(saved["remoteAccess"]["advertisedHost"], "192.168.1.42");
                 assert_eq!(saved["lanAccess"]["enabled"], false);
-                assert!(
-                    !crate::settings::load(&root.join("settings.json"))
-                        .unwrap()
-                        .remote_access
-                        .enabled
-                );
                 drop(server.await.unwrap());
                 fs::remove_dir_all(root).unwrap();
             });
         }
         #[test]
-        fn new_writer_rejects_an_old_service_before_forwarding_a_settings_write() {
+        fn incomplete_owner_settings_are_rejected_before_a_write() {
             tauri::async_runtime::block_on(async {
                 let root = directory();
                 let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
@@ -1297,7 +1362,7 @@ mod linux {
         PathBuf::from(format!("/usr/local/libexec/h-studio/boot-{}", uid()))
     }
     fn integration_marker() -> String {
-        format!("H Studio service integration; UID={}; version=2", uid())
+        format!("hStudio service integration; UID={}; version=2", uid())
     }
     fn managed_file(path: &Path, marker: &str) -> bool {
         let Ok(metadata) = fs::symlink_metadata(path) else {
@@ -1384,7 +1449,7 @@ mod linux {
                 && pkaction().is_some();
             let installed = managed_file(
                 &Path::new("/etc/systemd/system").join(unit_name()),
-                &format!("# H Studio managed service; UID={}", uid()),
+                &format!("# hStudio managed service; UID={}", uid()),
             );
             (
                 supported,
@@ -1472,8 +1537,13 @@ mod linux {
                 .gui_service_uncertain
                 .load(std::sync::atomic::Ordering::Acquire)
         {
-            reconcile_boot_settings(&state, &existing).await?;
-            return Ok(existing);
+            let settings = state.settings_snapshot()?;
+            let projects = crate::boot_diagnostics::configured_project_directories(&state.data_dir);
+            let diagnostic = crate::boot_diagnostics::inspect(&state.data_dir, &settings, projects).await;
+            if !diagnostic.issues.iter().any(|issue| issue.id == "linux-model-mount-dependencies") {
+                reconcile_boot_settings(&state, &existing).await?;
+                return Ok(existing);
+            }
         }
         if !existing.supported {
             return Err(existing
@@ -1499,6 +1569,9 @@ mod linux {
             .arg(executable)
             .arg(resources)
             .arg(&state.data_dir)
+            .args(state.settings_snapshot()?.effective_profiles().into_iter().filter(|profile| profile.enabled).flat_map(|profile| std::iter::once(profile.model_path).chain(profile.draft.map(|draft| draft.model_path))))
+            .args(state.settings_snapshot()?.model_directories)
+            .args(crate::boot_diagnostics::configured_project_directories(&state.data_dir))
             .kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(180), command.output())
             .await
@@ -1893,8 +1966,6 @@ mod linux {
                 let mut previous = state.settings_snapshot().unwrap();
                 previous.context_size = 8192;
                 previous.close_to_tray = false;
-                previous.remote_access.enabled = true;
-                previous.remote_access.advertised_host = "192.168.1.42".into();
                 let previous = state.persist_settings(previous).unwrap();
                 let mut candidate = previous.clone();
                 candidate.runner_before_login = true;
@@ -1922,8 +1993,6 @@ mod linux {
                 let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
                 let mut previous = state.settings_snapshot().unwrap();
                 previous.context_size = 8192;
-                previous.remote_access.enabled = true;
-                previous.remote_access.advertised_host = "192.168.1.42".into();
                 let previous = state.persist_settings(previous).unwrap();
                 let error =
                     installation_failed(&state, previous.clone(), true, "Timed out".into()).await;

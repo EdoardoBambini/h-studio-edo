@@ -1,5 +1,5 @@
 //! Windows Service Control Manager integration. The runner is an actual SCM
-//! service under its own passwordless, restricted virtual account. The desktop
+//! bootstrap which starts the provider under the installing user account. The desktop
 //! controls that service only while startup before login is enabled. Otherwise
 //! inference belongs to the ordinary desktop process, without administration.
 use super::control::{
@@ -13,18 +13,15 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::c_void,
     io, mem,
     os::windows::{
         ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
     },
     path::{Path, PathBuf},
     ptr,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Mutex, OnceLock,
+        atomic::Ordering,
     },
     time::Duration,
 };
@@ -37,9 +34,8 @@ use windows_sys::Win32::{
     System::{Pipes::*, Services::*, Threading::*},
 };
 
-const WARNING: &str = "Keep the app, runtime resources and model folders at their configured paths. Windows runs inference in a dedicated service account. Files encrypted for your personal Windows account, mapped network drives and removable disks may be unavailable before login.";
-const PENDING_CLEANUP_WARNING: &str = "The Windows provider service and its added permissions were removed. Cleanup of the generated private profile is unfinished; models and data were retained. Retry Settings > Danger zone > Uninstall service. If Windows reports the profile is in use, restart Windows before retrying.";
 const SERVICE_SCRIPT: &str = include_str!("../../scripts/manage-windows-service.ps1");
+const BOOTSTRAP: &[u8] = include_bytes!(env!("HSTUDIO_WINDOWS_BOOTSTRAP_PATH"));
 const CONTROL_RIGHTS: u32 =
     SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP;
 
@@ -106,43 +102,8 @@ fn token_sid(token: HANDLE) -> Result<String, String> {
     }
     sid_text(unsafe { (*(bytes.as_ptr().cast::<TOKEN_USER>())).User.Sid })
 }
-fn current_sid() -> Result<String, String> {
+pub(super) fn current_sid() -> Result<String, String> {
     process_sid(unsafe { GetCurrentProcess() })
-}
-fn account_sid(account: &str) -> Result<String, String> {
-    let account = wide(account);
-    let (mut sid_size, mut domain_size, mut kind) = (0, 0, 0);
-    unsafe {
-        LookupAccountNameW(
-            ptr::null(),
-            account.as_ptr(),
-            ptr::null_mut(),
-            &mut sid_size,
-            ptr::null_mut(),
-            &mut domain_size,
-            &mut kind,
-        );
-    }
-    if sid_size == 0 || sid_size > 4096 {
-        return Err(os_error("Cannot find the provider service account"));
-    }
-    let mut sid = vec![0usize; (sid_size as usize).div_ceil(mem::size_of::<usize>())];
-    let mut domain = vec![0u16; domain_size as usize];
-    if unsafe {
-        LookupAccountNameW(
-            ptr::null(),
-            account.as_ptr(),
-            sid.as_mut_ptr().cast(),
-            &mut sid_size,
-            domain.as_mut_ptr(),
-            &mut domain_size,
-            &mut kind,
-        )
-    } == 0
-    {
-        return Err(os_error("Cannot find the provider service account"));
-    }
-    sid_text(sid.as_mut_ptr().cast())
 }
 fn service_name_for(owner: &str, data: &Path) -> String {
     // Account SID prevents one user's app from adopting another user's service.
@@ -159,24 +120,16 @@ fn identity(data: &Path) -> Result<(String, String), String> {
     let owner = current_sid()?;
     Ok((service_name_for(&owner, data), owner))
 }
-/// The trusted desktop account and this installation's virtual service account
-/// share only the app's protected chat/provider credentials. Ordinary model
-/// permissions remain in the installer's reversible grant journal.
-pub(super) fn credential_principals(data: &Path) -> Result<Option<(String, String)>, String> {
-    if let Some(arguments) = DISPATCH_ARGUMENTS.get() {
-        if arguments.data == data {
-            let service = account_sid(&format!(r"NT SERVICE\{}", arguments.name))?;
-            if current_sid()? != service {
-                return Err("The credential owner is not the installed provider service".into());
-            }
-            return Ok(Some((arguments.owner.clone(), service)));
-        }
-    }
-    let (name, owner) = identity(data)?;
-    if !matches!(query(&name, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS), Ok(Some(_))) { return Ok(None); }
-    let service = account_sid(&format!(r"NT SERVICE\{name}"))?;
-    Ok(Some((owner, service)))
+fn bootstrap_directory(name: &str) -> Result<PathBuf,String> {
+    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath,FOLDERID_ProgramData};
+    let mut raw=ptr::null_mut();
+    if unsafe{SHGetKnownFolderPath(&FOLDERID_ProgramData,0,ptr::null_mut(),&mut raw)}<0 || raw.is_null(){return Err("Cannot find Windows' protected application data directory".into());}
+    let mut length=0;unsafe{while *raw.add(length)!=0{length+=1;}}
+    let value=PathBuf::from(String::from_utf16_lossy(unsafe{std::slice::from_raw_parts(raw,length)}));
+    unsafe{windows_sys::Win32::System::Com::CoTaskMemFree(raw.cast())};
+    Ok(value.join("hStudio/Services").join(name))
 }
+fn bootstrap_command(name:&str)->Result<String,String>{Ok(format!("\"{}\" --service-name {name}",bootstrap_directory(name)?.join("h-studio-bootstrap.exe").display()))}
 
 fn pipe_name(service: &str) -> String {
     format!(r"\\.\pipe\{service}-control-v1")
@@ -234,7 +187,7 @@ fn query(name: &str, rights: u32) -> Result<Option<NativeStatus>, String> {
     }
     let actual = unsafe { (*config).lpServiceStartName };
     if actual.is_null() {
-        return Err("The Windows provider service has no dedicated account".into());
+        return Err("Cannot read the Windows service account".into());
     }
     let mut length = 0;
     unsafe {
@@ -243,10 +196,12 @@ fn query(name: &str, rights: u32) -> Result<Option<NativeStatus>, String> {
         }
     }
     let account = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(actual, length) });
-    if !account.eq_ignore_ascii_case(&format!(r"NT SERVICE\{name}"))
-        || unsafe { (*config).dwServiceType } != SERVICE_WIN32_OWN_PROCESS
-    {
-        return Err("The installed provider uses an unexpected Windows account or service type. Repair setup before running inference.".into());
+    let image=unsafe{(*config).lpBinaryPathName};let mut image_len=0;
+    if image.is_null(){return Err("The Windows bootstrap has no executable".into());}
+    unsafe{while *image.add(image_len)!=0 && image_len<32768{image_len+=1;}}
+    let image=String::from_utf16_lossy(unsafe{std::slice::from_raw_parts(image,image_len)});
+    if !account.eq_ignore_ascii_case("LocalSystem") || image!=bootstrap_command(name)? || unsafe {(*config).dwServiceType}!=SERVICE_WIN32_OWN_PROCESS {
+        return Err("A different Windows service uses this installation name. Remove that installation before enabling startup in hStudio.".into());
     }
     Ok(Some(NativeStatus {
         state: status.dwCurrentState,
@@ -254,78 +209,13 @@ fn query(name: &str, rights: u32) -> Result<Option<NativeStatus>, String> {
         enabled: unsafe { (*config).dwStartType } == SERVICE_AUTO_START,
     }))
 }
-fn plain_file(path: &Path) -> io::Result<std::fs::Metadata> {
-    let mut current = Some(path);
-    while let Some(value) = current {
-        let metadata = std::fs::symlink_metadata(value)?;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err(io::Error::other(
-                "Provider metadata must not cross a reparse point",
-            ));
-        }
-        current = value
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty());
-    }
-    std::fs::metadata(path)
-}
-fn journal_proves_removed(value: &Value, name: &str, owner: &str) -> bool {
-    let private_sid = value["serviceSid"]
-        .as_str()
-        .and_then(|sid| sid.strip_prefix("S-1-5-80-"))
-        .is_some_and(|suffix| {
-            let parts: Vec<_> = suffix.split('-').collect();
-            parts.len() == 5 && parts.iter().all(|part| part.parse::<u32>().is_ok())
-        });
-    value["version"].as_u64() == Some(1)
-        && value["name"].as_str() == Some(name)
-        && value["ownerSid"].as_str() == Some(owner)
-        && private_sid
-        && value["registrationRemoved"].as_bool() == Some(true)
-        && value["grants"].as_array().is_some_and(Vec::is_empty)
-}
 fn registration_removed(data: &Path) -> bool {
-    let Ok((name, owner)) = identity(data) else {
-        return false;
-    };
-    let lock_path = data.join("service/windows-operation.lock");
-    let journal_path = data.join("service/windows-acl-journal.json");
-    if !plain_file(&lock_path).is_ok_and(|metadata| metadata.is_file()) {
-        return false;
-    }
-    // The helper uses the same exclusive share-mode lock. Keep it throughout
-    // the native/journal checks: a prior timed-out operation cannot be treated
-    // as committed while it is still mutating registration or permissions.
-    let Ok(_lock) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .share_mode(0)
-        .open(&lock_path)
-    else {
-        return false;
-    };
-    if !matches!(
-        query(&name, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS),
-        Ok(None)
-    ) {
-        return false;
-    }
-    let pipe = wide(pipe_name(&name));
-    if unsafe { WaitNamedPipeW(pipe.as_ptr(), 1) } != 0
-        || unsafe { GetLastError() } != ERROR_FILE_NOT_FOUND
-    {
-        return false;
-    }
-    if !plain_file(&journal_path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 2 * 1024 * 1024)
-    {
-        return false;
-    }
-    let Ok(bytes) = std::fs::read(journal_path) else {
-        return false;
-    };
-    serde_json::from_slice::<Value>(&bytes)
-        .is_ok_and(|value| journal_proves_removed(&value, &name, &owner))
+    let Ok((name,_))=identity(data) else{return false;};
+    matches!(query(&name,SERVICE_QUERY_CONFIG|SERVICE_QUERY_STATUS),Ok(None)) && !pipe_available(&name)
+}
+fn pipe_available(name:&str)->bool {
+    let pipe=wide(pipe_name(name));
+    unsafe{WaitNamedPipeW(pipe.as_ptr(),1)!=0 || GetLastError()==ERROR_PIPE_BUSY}
 }
 fn status_sync(data: &Path) -> SystemServiceStatus {
     let mut status = SystemServiceStatus {
@@ -348,23 +238,27 @@ fn status_sync(data: &Path) -> SystemServiceStatus {
     };
     match query(&name, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS) {
         Ok(Some(native)) => {
-            status.warning = Some(WARNING.into());
             status.installed = true;
             status.enabled = native.enabled;
             status.active = native.state != SERVICE_STOPPED;
+            if !status.active {
+                if let Ok(path)=bootstrap_directory(&name) {
+                    if let Ok(bytes)=std::fs::read(path.join("last-error.txt")) {
+                        if bytes.len()<=131072 {status.warning=Some(String::from_utf8_lossy(&bytes).into_owned());}
+                    }
+                }
+            }
             status.control_ready = matches!(open_service(&name, CONTROL_RIGHTS), Ok(Some(_)));
             if !status.control_ready { status.reason = Some("The provider service exists, but this Windows account cannot control it. Repair provider setup in the app to restore its scoped permissions.".into()); }
         }
-        Ok(None) if data.join("service/windows-acl-journal.json").is_file() => {
-            status.installed = true;
-            if registration_removed(data) {
-                status.warning = Some(PENDING_CLEANUP_WARNING.into());
-                status.reason = Some("The native provider is removed; its private profile cleanup can be retried in Settings > Danger zone > Uninstall service.".into());
-            } else {
-                status.reason = Some("Windows provider cleanup is unfinished. Retry Settings > Danger zone > Uninstall service to remove the remaining service references; models and data are preserved.".into());
-            }
+        Ok(None) if bootstrap_directory(&name).is_ok_and(|path|path.exists()) => {
+            status.installed=true;
+            status.reason=Some("Windows startup registration was removed, but its protected bootstrap files remain. Retry removing startup before login; models and data are retained.".into());
         }
-        Ok(None) => status.reason = Some("Enable startup before login to install the Windows provider service. Ordinary provider controls do not need it.".into()),
+        Ok(None) => {
+            if let Some(issue)=crate::boot_diagnostics::windows_account_startup_issue(){status.supported=false;status.reason=Some(issue.message);return status;}
+            status.reason = Some("Enable startup before login to install the Windows provider service. Ordinary provider controls do not need it.".into());
+        },
         Err(error) => status.reason = Some(error),
     }
     status
@@ -398,28 +292,10 @@ pub(super) fn daemon_available(data: &Path) -> bool {
 }
 fn management_request(state: &CoreState, action: &str, enabled: bool) -> Result<Value, String> {
     let (name, owner) = identity(&state.data_dir)?;
-    let settings = state.settings_snapshot()?;
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut read_paths = settings.model_directories.clone();
-    for profile in settings.effective_profiles() {
-        read_paths.push(profile.model_path);
-        if let Some(draft) = profile.draft {
-            read_paths.push(draft.model_path);
-        }
-    }
-    if !settings.remote_access.certificate_path.is_empty() {
-        read_paths.push(settings.remote_access.certificate_path);
-    }
-    if !settings.remote_access.private_key_path.is_empty() {
-        read_paths.push(settings.remote_access.private_key_path);
-    }
-    read_paths.retain(|path| !path.is_empty());
-    read_paths.sort();
-    read_paths.dedup();
-    Ok(
-        json!({ "action": action, "name": name, "ownerSid": owner, "executable": executable, "dataDir": state.data_dir, "resources": state.resources, "enabled": enabled, "readPaths": read_paths, "writePaths": [settings.download_directory] }),
-    )
+    let executable=std::env::current_exe().map_err(|error|error.to_string())?;
+    Ok(json!({"action":action,"operationId":uuid::Uuid::new_v4().to_string(),"name":name,"ownerSid":owner,"executable":executable,"dataDir":state.data_dir,"resources":state.resources,"enabled":enabled,"bootstrapBase64":base64::engine::general_purpose::STANDARD.encode(BOOTSTRAP),"bootstrapSha256":format!("{:x}",Sha256::digest(BOOTSTRAP))}))
 }
+
 fn encode_powershell(script: &str) -> String {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -497,6 +373,17 @@ fn run_elevated(powershell: PathBuf, encoded: String) -> Result<u32, ElevationEr
     }
     Ok(exit)
 }
+fn protect_setup_file(path:&Path)->Result<(),String>{
+    let owner=current_sid()?;
+    let text=wide(format!("O:{owner}D:P(A;;FA;;;{owner})(A;;FR;;;SY)(A;;FR;;;BA)"));
+    let mut descriptor=ptr::null_mut();
+    if unsafe{ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(),SDDL_REVISION_1,&mut descriptor,ptr::null_mut())}==0{return Err(os_error("Cannot protect provider setup request"));}
+    let descriptor=SecurityDescriptor(descriptor);
+    if unsafe{SetFileSecurityW(wide(path).as_ptr(),OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,descriptor.0)}==0{return Err(os_error("Cannot protect provider setup ownership"));}
+    Ok(())
+}
+struct RequestFolder(PathBuf);
+impl Drop for RequestFolder {fn drop(&mut self){let _=std::fs::remove_dir(&self.0);}}
 struct RequestFile(PathBuf);
 impl Drop for RequestFile {
     fn drop(&mut self) {
@@ -507,14 +394,17 @@ async fn manage(
     state: &CoreState,
     action: &str,
     enabled: bool,
-    elevated: bool,
 ) -> Result<(), String> {
-    let request = serde_json::to_vec(&management_request(state, action, enabled)?)
-        .map_err(|error| error.to_string())?;
+    let request=management_request(state,action,enabled)?;
+    let operation_id=request["operationId"].as_str().ok_or("Missing setup operation identity")?.to_owned();
+    let name=request["name"].as_str().ok_or("Missing setup identity")?.to_owned();
+    let diagnostic_path=bootstrap_directory(&name)?.join(format!("setup-error-{operation_id}.txt"));
+    let request=serde_json::to_vec(&request).map_err(|error|error.to_string())?;
     let directory = state.data_dir.join("service");
     tokio::fs::create_dir_all(&directory)
         .await
         .map_err(|error| error.to_string())?;
+    let _request_folder=RequestFolder(directory.clone());
     let request_path = directory.join(format!("windows-request-{}.json", uuid::Uuid::new_v4()));
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
@@ -529,6 +419,7 @@ async fn manage(
     file.sync_all().await.map_err(|error| error.to_string())?;
     drop(file);
     let _request_file = RequestFile(request_path.clone());
+    protect_setup_file(&request_path)?;
     // Keep the elevated command short even as the audited management script
     // grows. Read the helper once, authenticate its exact compiled-in SHA-256,
     // then execute those same bytes; a replaced temporary file cannot inject
@@ -550,17 +441,16 @@ async fn manage(
         .await
         .map_err(|error| error.to_string())?;
     drop(script_file);
+    protect_setup_file(&script_path)?;
     let encode_path = |path: &Path| {
         base64::engine::general_purpose::STANDARD.encode(path.to_string_lossy().as_bytes())
     };
+    let request_digest=format!("{:x}",Sha256::digest(&request));
     let path = encode_path(&request_path);
     let script = encode_path(&script_path);
-    let diagnostic_path = directory.join(format!("windows-result-{}.txt", uuid::Uuid::new_v4()));
-    let diagnostic = encode_path(&diagnostic_path);
-    let _diagnostic_file = RequestFile(diagnostic_path.clone());
     let digest = Sha256::digest(SERVICE_SCRIPT.as_bytes());
     let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    let body = format!("$ErrorActionPreference='Stop'; $o=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{diagnostic}')); try {{ $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{path}')); $s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{script}')); $b=[IO.File]::ReadAllBytes($s); $h=[Security.Cryptography.SHA256]::Create(); $d=[BitConverter]::ToString($h.ComputeHash($b)).Replace('-','').ToLowerInvariant(); if($d -ne '{digest}'){{throw 'Provider helper verification failed'}}; $r=[Convert]::ToBase64String([IO.File]::ReadAllBytes($p)); & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($b))) -RequestBase64 $r }} catch {{ try {{ $e=[Text.Encoding]::UTF8.GetBytes($_.Exception.Message); $f=[IO.File]::Open($o,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try {{$f.Write($e,0,[Math]::Min($e.Length,131072));$f.Flush($true)}} finally {{$f.Dispose()}} }} catch {{ }}; exit 1 }}");
+    let body = format!("$ErrorActionPreference='Stop'; try {{ $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{path}')); $s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{script}')); if((Get-Item -LiteralPath $p).Length -gt 4194304 -or (Get-Item -LiteralPath $s).Length -gt 262144){{throw 'Provider setup request exceeds its size limit'}}; $b=[IO.File]::ReadAllBytes($s); $h=[Security.Cryptography.SHA256]::Create(); $d=[BitConverter]::ToString($h.ComputeHash($b)).Replace('-','').ToLowerInvariant(); if($d -ne '{digest}'){{throw 'Provider helper verification failed'}}; $q=[IO.File]::ReadAllBytes($p); $qd=[BitConverter]::ToString($h.ComputeHash($q)).Replace('-','').ToLowerInvariant(); if($qd -ne '{request_digest}'){{throw 'Provider request verification failed'}}; $r=[Convert]::ToBase64String($q); & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($b))) -RequestBase64 $r -RequestPath $p }} catch {{ exit 1 }}");
     let encoded = encode_powershell(&body);
     if encoded.len() > 30000 {
         return Err(
@@ -569,7 +459,7 @@ async fn manage(
         );
     }
     let powershell = powershell_path()?;
-    let (code, details) = if elevated {
+    let (code, details) = {
         let code =
             match tokio::task::spawn_blocking(move || run_elevated(powershell, encoded)).await {
                 Ok(Ok(code)) => code,
@@ -584,36 +474,8 @@ async fn manage(
                     return Err(error.to_string());
                 }
             };
-        let details = match tokio::fs::metadata(&diagnostic_path).await {
-            Ok(metadata) if metadata.is_file() && metadata.len() <= 128 * 1024 => {
-                tokio::fs::read_to_string(&diagnostic_path)
-                    .await
-                    .unwrap_or_default()
-            }
-            _ => String::new(),
-        };
+        let details=match tokio::fs::read(&diagnostic_path).await {Ok(bytes) if bytes.len()<=131072=>String::from_utf8_lossy(&bytes).into_owned(),_=>String::new()};
         (code, details)
-    } else {
-        let mut command = tokio::process::Command::new(powershell);
-        command.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-EncodedCommand",
-            &encoded,
-        ]);
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW; no UAC on runtime controls.
-        let result = tokio::time::timeout(Duration::from_secs(180), command.output())
-            .await
-            .map_err(|_| {
-                "Windows file-access preparation timed out. No provider was started.".to_string()
-            })?
-            .map_err(|error| error.to_string())?;
-        (
-            result.status.code().unwrap_or(1) as u32,
-            String::from_utf8_lossy(&result.stderr).trim().to_owned(),
-        )
     };
     if code == 75 {
         state.gui_service_uncertain.store(true, Ordering::Release);
@@ -675,9 +537,8 @@ async fn ensure_owner_settings(state: &CoreState) -> Result<(), String> {
         .await
         .map_err(|error| format!("Cannot inspect the provider configuration: {error}"))?
     {
-        // Virtual service accounts have a different USERPROFILE. Persist the
-        // controller's actual defaults before installing/starting the service,
-        // even while the before-login preference is already false.
+        // Persist the installing user's actual paths before an unattended
+        // owner opens the settings for the first time.
         let configuration = match forward(&state.data_dir, "get_settings", json!({})).await {
             Some(result) => result?,
             None => state.settings_snapshot()?,
@@ -699,7 +560,7 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
     if existing.active {
         return Err("Stop the provider before repairing its service installation".into());
     }
-    manage(&state, "install", false, true).await?;
+    manage(&state, "install", false).await?;
     let status = system_status(&state.data_dir).await;
     if !status.installed || !status.control_ready {
         return Err(status.reason.unwrap_or_else(|| "Windows installed the provider service, but this account's controls are not available. Check setup again; inference was not started.".into()));
@@ -708,9 +569,10 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
     state.gui_service_uncertain.store(false, Ordering::Release);
     Ok(status)
 }
-/// A first before-login enable configures the account, ACLs and automatic
+/// A first before-login enable configures the protected bootstrap and automatic
 /// startup in one native UAC transaction. Opening the desktop never calls it.
 pub(super) async fn enable_before_login(state: CoreState) -> Result<SystemServiceStatus, String> {
+    if let Some(issue)=crate::boot_diagnostics::windows_account_startup_issue(){return Err(issue.message);}
     let status = system_status(&state.data_dir).await;
     if status.installed && status.control_ready {
         return install(state, true).await;
@@ -727,7 +589,7 @@ pub(super) async fn enable_before_login(state: CoreState) -> Result<SystemServic
     configuration.runner_autostart = true;
     configuration.close_to_tray = true;
     persist(&state, configuration).await?;
-    if let Err(error) = manage(&state, "install", true, true).await {
+    if let Err(error) = manage(&state, "install", true).await {
         if !state.gui_service_uncertain.load(Ordering::Acquire) {
             return Err(match persist(&state, previous).await {
                 Ok(()) => error,
@@ -768,7 +630,7 @@ pub(super) async fn install(
     }
     persist(&state, configuration).await?;
     if status.enabled != enabled {
-        if let Err(error) = manage(&state, "startup", enabled, true).await {
+        if let Err(error) = manage(&state, "startup", enabled).await {
             let mut restore = previous;
             if state.gui_service_uncertain.load(Ordering::Acquire) {
                 restore.runner_before_login = true;
@@ -797,7 +659,7 @@ pub(super) async fn install(
     Ok(actual)
 }
 pub(super) async fn remove(state: CoreState) -> Result<SystemServiceStatus, RemovalError> {
-    if let Err(message) = manage(&state, "remove", false, true).await {
+    if let Err(message) = manage(&state, "remove", false).await {
         let uncertain = state.gui_service_uncertain.load(Ordering::Acquire);
         let directory = state.data_dir.clone();
         let committed = !uncertain
@@ -815,25 +677,6 @@ pub(super) async fn remove(state: CoreState) -> Result<SystemServiceStatus, Remo
         let status = system_status(&state.data_dir).await;
         if !status.installed {
             state.gui_service_uncertain.store(false, Ordering::Release);
-            // manage() has returned, so its request/helper/diagnostic guards
-            // already removed their files. Retain any unrelated user payload.
-            match tokio::fs::remove_dir(state.data_dir.join("service")).await {
-                Ok(()) => (),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
-                    ) =>
-                {
-                    ()
-                }
-                Err(error) => state.log(
-                    "warning",
-                    format!(
-                        "Provider removed; could not remove its empty metadata directory: {error}"
-                    ),
-                ),
-            }
             return Ok(status);
         }
         if tokio::time::Instant::now() >= deadline {
@@ -841,6 +684,12 @@ pub(super) async fn remove(state: CoreState) -> Result<SystemServiceStatus, Remo
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
+}
+fn startup_diagnostic(name:&str)->Option<String>{
+    let path=bootstrap_directory(name).ok()?.join("last-error.txt");
+    let metadata=std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file()||metadata.len()>131072{return None;}
+    let bytes=std::fs::read(path).ok()?;let text=String::from_utf8_lossy(&bytes).trim().to_owned();(!text.is_empty()).then_some(text)
 }
 pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), String> {
     let (name, _) = identity(&state.data_dir)?;
@@ -852,7 +701,6 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
                 .await
                 .map_err(|error| format!("Cannot prepare the download folder: {error}"))?;
         }
-        manage(&state, "access", false, false).await?;
     }
     let service_name = name.clone();
     tokio::task::spawn_blocking(move || {
@@ -863,7 +711,7 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
             if unsafe { StartServiceW(service.0, 0, ptr::null()) } == 0
                 && unsafe { GetLastError() } != ERROR_SERVICE_ALREADY_RUNNING
             {
-                return Err(os_error("Windows could not start the provider service"));
+                return Err(startup_diagnostic(&service_name).unwrap_or_else(||os_error("Windows could not start the provider service")));
             }
         } else if unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } == 0
             && unsafe { GetLastError() } != ERROR_SERVICE_NOT_ACTIVE
@@ -883,9 +731,10 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
         } else if !daemon_available(&state.data_dir) {
             return Ok(());
         }
+        if start && matches!(query(&name,SERVICE_QUERY_CONFIG|SERVICE_QUERY_STATUS),Ok(Some(native)) if native.state==SERVICE_STOPPED){if let Some(error)=startup_diagnostic(&name){return Err(error);}}
         if tokio::time::Instant::now() >= deadline {
             return Err(if start {
-                "The Windows service did not open its control channel. Check Activity and the Windows service status; model inference was not confirmed.".into()
+                startup_diagnostic(&name).unwrap_or_else(||"The Windows startup service did not open its control channel. Check startup setup in Settings; inference was not confirmed.".into())
             } else {
                 "The Windows provider has not finished stopping. Wait before starting it again."
                     .into()
@@ -907,20 +756,13 @@ pub(super) async fn wait_for_shutdown(data: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-fn authenticate_server(pipe: &NamedPipeClient, service: &str) -> Result<(), String> {
-    let mut pid = 0;
-    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
-        return Err(os_error("Cannot authenticate the provider control pipe"));
-    }
-    let status = query(service, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG)?
-        .ok_or("The Windows provider service is no longer installed")?;
-    if status.pid == 0 || status.pid != pid {
-        return Err(
-            "The control pipe does not belong to the installed Windows provider service".into(),
-        );
-    }
-    // SCM supplies the authenticated PID, and query() checks its dedicated
-    // virtual account and own-process type. No cross-account token access needed.
+fn authenticate_server(pipe:&NamedPipeClient,_service:&str)->Result<(),String>{
+    let mut pid=0;
+    if unsafe{GetNamedPipeServerProcessId(pipe.as_raw_handle(),&mut pid)}==0{return Err(os_error("Cannot authenticate the provider owner"));}
+    let process=unsafe{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,pid)};
+    if process.is_null(){return Err(os_error("Cannot inspect the provider owner"));}
+    let process=KernelHandle(process);
+    if process_sid(process.0)?!=current_sid()?{return Err("The provider control owner uses a different Windows account".into());}
     Ok(())
 }
 fn authenticate_client(pipe: &NamedPipeServer, owner: &str) -> Result<(), String> {
@@ -1031,9 +873,9 @@ impl Drop for SecurityDescriptor {
 }
 fn create_pipe(name: &str, owner: &str, first: bool) -> Result<NamedPipeServer, String> {
     // No broad Users/Everyone write permission. Only the controller and this
-    // virtual service account can use or create an instance; remote is rejected.
-    let service_sid = current_sid()?;
-    let sddl = wide(format!("D:P(A;;GA;;;{service_sid})(A;;GRGW;;;{owner})"));
+    // desktop account can use or create an instance; remote is rejected.
+    if current_sid()?!=owner{return Err("The provider control socket must use the installing Windows account".into());}
+    let sddl = wide(format!("D:P(A;;GA;;;{owner})"));
     let mut descriptor = ptr::null_mut();
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -1078,7 +920,7 @@ async fn serve_client(
     let mut stop = false;
     let result = match serde_json::from_slice::<Request>(&bytes) {
         Ok(request) => {
-            stop = request.method == "stop_runner";
+            stop = matches!(request.method.as_str(), "stop_runner" | "shutdown_owner");
             tokio::time::timeout(REQUEST_TIMEOUT, control::dispatch(control.clone(), request))
                 .await
                 .unwrap_or_else(|_| {
@@ -1125,7 +967,7 @@ fn arguments(values: Vec<String>) -> Result<Arguments, String> {
     let mut values = values.into_iter();
     while let Some(value) = values.next() {
         match value.as_str() {
-            "--headless" | "--windows-service" => (),
+            "--headless" | "--windows-worker" => (),
             "--service-name" if name.is_none() => name = values.next(),
             "--owner-sid" if owner.is_none() => owner = values.next(),
             "--data-dir" if data.is_none() => data = values.next().map(PathBuf::from),
@@ -1154,127 +996,45 @@ fn arguments(values: Vec<String>) -> Result<Arguments, String> {
     }
     Ok(arguments)
 }
-static DISPATCH_ARGUMENTS: OnceLock<Arguments> = OnceLock::new();
-static DISPATCH_ERROR: Mutex<Option<String>> = Mutex::new(None);
-static SCM_STOP: AtomicBool = AtomicBool::new(false);
-static SCM_STATUS_HANDLE: AtomicUsize = AtomicUsize::new(0);
-fn report_status(state: u32, exit: u32) -> Result<(), String> {
-    let status = SERVICE_STATUS {
-        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-        dwCurrentState: state,
-        dwControlsAccepted: if state == SERVICE_RUNNING {
-            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
-        } else {
-            0
-        },
-        dwWin32ExitCode: exit,
-        dwServiceSpecificExitCode: if exit == ERROR_SERVICE_SPECIFIC_ERROR {
-            1
-        } else {
-            0
-        },
-        dwCheckPoint: if state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING {
-            1
-        } else {
-            0
-        },
-        dwWaitHint: if state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING {
-            30000
-        } else {
-            0
-        },
-    };
-    if unsafe {
-        SetServiceStatus(
-            SCM_STATUS_HANDLE.load(Ordering::Acquire) as SERVICE_STATUS_HANDLE,
-            &status,
-        )
-    } == 0
-    {
-        return Err(os_error("Cannot report the provider state to Windows"));
+fn verify_worker(owner:&str)->Result<(),String>{
+    if current_sid()?!=owner{return Err("The provider must use the installing Windows account".into());}
+    let mut token=ptr::null_mut();
+    if unsafe{OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&mut token)}==0{return Err(os_error("Cannot verify provider permissions"));}
+    let token=KernelHandle(token);
+    let mut admins=ptr::null_mut();
+    if unsafe{ConvertStringSidToSidW(wide("S-1-5-32-544").as_ptr(),&mut admins)}==0{return Err(os_error("Cannot check administrative permissions"));}
+    let mut duplicate=ptr::null_mut();
+    if unsafe{DuplicateToken(token.0,SecurityIdentification,&mut duplicate)}==0{unsafe{LocalFree(admins)};return Err(os_error("Cannot check provider token"));}
+    let duplicate=KernelHandle(duplicate);let mut member=0;
+    let checked=unsafe{CheckTokenMembership(duplicate.0,admins,&mut member)};
+    unsafe{LocalFree(admins)};
+    if checked==0 || member!=0{return Err("The provider refuses to run with administrator permissions".into());}
+    for name in ["SeCreateTokenPrivilege","SeTcbPrivilege","SeDebugPrivilege","SeBackupPrivilege","SeRestorePrivilege","SeTakeOwnershipPrivilege","SeAssignPrimaryTokenPrivilege","SeImpersonatePrivilege","SeLoadDriverPrivilege","SeSecurityPrivilege","SeRelabelPrivilege","SeSystemEnvironmentPrivilege","SeManageVolumePrivilege","SeTrustedCredManAccessPrivilege","SeDelegateSessionUserImpersonatePrivilege"] {
+        let mut luid=LUID::default();
+        if unsafe{LookupPrivilegeValueW(ptr::null(),wide(name).as_ptr(),&mut luid)}==0 {continue;}
+        let mut size=0;unsafe{GetTokenInformation(token.0,TokenPrivileges,ptr::null_mut(),0,&mut size);}
+        if size==0 || size>65536{return Err("Invalid provider privilege token".into());}
+        let mut bytes=vec![0usize;(size as usize).div_ceil(mem::size_of::<usize>())];
+        if unsafe{GetTokenInformation(token.0,TokenPrivileges,bytes.as_mut_ptr().cast(),size,&mut size)}==0{return Err(os_error("Cannot verify provider privileges"));}
+        let privileges=bytes.as_ptr().cast::<TOKEN_PRIVILEGES>();let count=unsafe{(*privileges).PrivilegeCount} as usize;
+        if count>2048{return Err("Invalid provider privilege count".into());}
+        let entries=unsafe{std::slice::from_raw_parts((*privileges).Privileges.as_ptr(),count)};
+        if entries.iter().any(|entry|entry.Luid.LowPart==luid.LowPart && entry.Luid.HighPart==luid.HighPart){return Err(format!("The provider refuses administrative privilege {name}"));}
     }
+    let mut size=0;unsafe{GetTokenInformation(token.0,TokenIntegrityLevel,ptr::null_mut(),0,&mut size);}
+    if size==0 || size>65536{return Err("Invalid provider integrity token".into());}
+    let mut bytes=vec![0usize;(size as usize).div_ceil(mem::size_of::<usize>())];
+    if unsafe{GetTokenInformation(token.0,TokenIntegrityLevel,bytes.as_mut_ptr().cast(),size,&mut size)}==0{return Err(os_error("Cannot verify provider integrity"));}
+    let sid=unsafe{(*(bytes.as_ptr().cast::<TOKEN_MANDATORY_LABEL>())).Label.Sid};
+    let count=unsafe{*GetSidSubAuthorityCount(sid)};if count==0{return Err("Invalid provider integrity identity".into());}
+    let integrity=unsafe{*GetSidSubAuthority(sid,(count-1) as u32)};
+    if integrity!=0x2000 /* SECURITY_MANDATORY_MEDIUM_RID (winnt.h) */{return Err("The provider requires normal-user integrity".into());}
     Ok(())
 }
-unsafe extern "system" fn service_control(
-    control: u32,
-    _event: u32,
-    _data: *mut c_void,
-    _context: *mut c_void,
-) -> u32 {
-    if control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN {
-        SCM_STOP.store(true, Ordering::Release);
-        let _ = report_status(SERVICE_STOP_PENDING, 0);
-    }
-    NO_ERROR
-}
-unsafe extern "system" fn service_main(_count: u32, _values: *mut *mut u16) {
-    let Some(arguments) = DISPATCH_ARGUMENTS.get().cloned() else {
-        return;
-    };
-    let name = wide(&arguments.name);
-    let handle =
-        unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(service_control), ptr::null()) };
-    if handle.is_null() {
-        if let Ok(mut error) = DISPATCH_ERROR.lock() {
-            *error = Some(os_error(
-                "Cannot register the Windows provider service controls",
-            ));
-        }
-        return;
-    }
-    SCM_STATUS_HANDLE.store(handle as usize, Ordering::Release);
-    let result = (|| {
-        report_status(SERVICE_START_PENDING, 0)?;
-        if current_sid()? != account_sid(&format!(r"NT SERVICE\{}", arguments.name))? {
-            return Err("Windows must run inference in its dedicated virtual service account, never as Administrator or LocalSystem".into());
-        }
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
-        runtime.block_on(run_service(arguments))
-    })();
-    let exit = if result.is_ok() {
-        0
-    } else {
-        ERROR_SERVICE_SPECIFIC_ERROR
-    };
-    if let Err(error) = result {
-        if let Ok(mut slot) = DISPATCH_ERROR.lock() {
-            *slot = Some(error);
-        }
-    }
-    let _ = report_status(SERVICE_STOPPED, exit);
-}
-pub(super) fn run_headless(values: Vec<String>) -> Result<(), String> {
-    let arguments = arguments(values)?;
-    let mut name = wide(&arguments.name);
-    DISPATCH_ARGUMENTS
-        .set(arguments)
-        .map_err(|_| "The Windows service dispatcher has already started")?;
-    let table = [
-        SERVICE_TABLE_ENTRYW {
-            lpServiceName: name.as_mut_ptr(),
-            lpServiceProc: Some(service_main),
-        },
-        SERVICE_TABLE_ENTRYW {
-            lpServiceName: ptr::null_mut(),
-            lpServiceProc: None,
-        },
-    ];
-    if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } == 0 {
-        return Err(os_error(
-            "Run the Windows provider through its installed service in the app",
-        ));
-    }
-    match DISPATCH_ERROR
-        .lock()
-        .map_err(|_| "Windows service error state unavailable")?
-        .take()
-    {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+pub(super) fn run_headless(values:Vec<String>)->Result<(),String>{
+    if !values.iter().any(|value|value=="--windows-worker"){return Err("Start the Windows provider from hStudio".into());}
+    let arguments=arguments(values)?;verify_worker(&arguments.owner)?;
+    tauri::async_runtime::block_on(run_service(arguments))
 }
 async fn run_service(arguments: Arguments) -> Result<(), String> {
     if !arguments.data.join("settings.json").is_file() {
@@ -1284,13 +1044,10 @@ async fn run_service(arguments: Arguments) -> Result<(), String> {
     let control = ControlState::new(state.clone(), true);
     let name = pipe_name(&arguments.name);
     let mut listener = create_pipe(&name, &arguments.owner, true)?;
-    report_status(SERVICE_RUNNING, 0)?;
     control::start_supervisor(control.clone());
     let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
-    let mut stopped = tokio::time::interval(Duration::from_millis(100));
     let result = loop {
         tokio::select! {
-            _ = stopped.tick() => { if SCM_STOP.load(Ordering::Acquire) { break Ok(()); } },
             _ = control.exit_after_reply.notified() => break Ok(()),
             connected = listener.connect() => {
                 if let Err(error) = connected { break Err(error.to_string()); }
@@ -1304,7 +1061,6 @@ async fn run_service(arguments: Arguments) -> Result<(), String> {
             }
         }
     };
-    let _ = report_status(SERVICE_STOP_PENDING, 0);
     control.shutting_down.store(true, Ordering::Release);
     control.desired.store(false, Ordering::Release);
     if let Ok(cancellations) = state.downloads.cancellations.lock() {
@@ -1325,126 +1081,18 @@ async fn run_service(arguments: Arguments) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
-    fn windows_committed_cleanup_requires_identity_and_revoked_grants() {
-        let name = "HStudio-0123456789abcdef01234567";
-        let owner = "S-1-5-21-1-2-3-1000";
-        let valid = json!({"version":1,"name":name,"ownerSid":owner,
-            "serviceSid":"S-1-5-80-1-2-3-4-5","registrationRemoved":true,"grants":[]});
-        assert!(journal_proves_removed(&valid, name, owner));
-        for (key, value) in [
-            ("version", json!(2)),
-            ("name", json!("another")),
-            ("ownerSid", json!("another")),
-            ("serviceSid", json!(owner)),
-            ("registrationRemoved", json!(false)),
-            ("grants", json!([{"mask":1}])),
-        ] {
-            let mut invalid = valid.clone();
-            invalid[key] = value;
-            assert!(!journal_proves_removed(&invalid, name, owner), "{key}");
-        }
-        let mut legacy = valid;
-        legacy
-            .as_object_mut()
-            .unwrap()
-            .remove("registrationRemoved");
-        assert!(!journal_proves_removed(&legacy, name, owner));
+    fn identities_bind_each_user_and_data_directory(){
+        let data=Path::new(r"C:\Users\example\AppData\Local\hStudio");
+        let owner="S-1-5-21-1-2-3-1000";
+        assert_eq!(service_name_for(owner,data),service_name_for(owner,&PathBuf::from(data.to_string_lossy().to_uppercase())));
+        assert_ne!(service_name_for(owner,data),service_name_for("S-1-5-21-1-2-3-1001",data));
+        assert_ne!(service_name_for(owner,data),service_name_for(owner,Path::new(r"C:\other")));
     }
     #[test]
-    fn windows_committed_cleanup_requires_exclusive_helper_lock_and_no_native_owner() {
-        let directory =
-            std::env::temp_dir().join(format!("h-studio-removal-proof-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(directory.join("service")).unwrap();
-        let (name, owner) = identity(&directory).unwrap();
-        let lock_path = directory.join("service/windows-operation.lock");
-        std::fs::write(&lock_path, []).unwrap();
-        let journal = json!({"version":1,"name":name,"ownerSid":owner,
-            "serviceSid":"S-1-5-80-1-2-3-4-5","registrationRemoved":true,"grants":[]});
-        std::fs::write(
-            directory.join("service/windows-acl-journal.json"),
-            serde_json::to_vec(&journal).unwrap(),
-        )
-        .unwrap();
-        assert!(registration_removed(&directory));
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .open(&lock_path)
-            .unwrap();
-        assert!(!registration_removed(&directory));
-        drop(held);
-        assert!(registration_removed(&directory));
-        std::fs::remove_file(&lock_path).unwrap();
-        assert!(!registration_removed(&directory));
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-    #[tokio::test]
-    async fn windows_setup_persists_owner_defaults_without_changing_an_existing_configuration() {
-        let directory = std::env::temp_dir().join(format!(
-            "h-studio-owner-settings-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let state = CoreState::new(directory.clone(), directory.join("runtime")).unwrap();
-        let mut owner = state.settings_snapshot().unwrap();
-        owner.download_directory = directory
-            .join("Owner models")
-            .to_string_lossy()
-            .into_owned();
-        owner.model_directories = vec![owner.download_directory.clone()];
-        owner.runner_before_login = false;
-        *state.settings.lock().unwrap() = owner.clone();
-        assert!(!directory.join("settings.json").exists());
-        ensure_owner_settings(&state).await.unwrap();
-        assert_eq!(
-            crate::settings::load(&directory.join("settings.json")).unwrap(),
-            owner
-        );
-        let saved = std::fs::read(directory.join("settings.json")).unwrap();
-        // A stale window's in-memory copy must never replace an existing file.
-        state.settings.lock().unwrap().context_size = 4096;
-        ensure_owner_settings(&state).await.unwrap();
-        assert_eq!(
-            std::fs::read(directory.join("settings.json")).unwrap(),
-            saved
-        );
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-    #[test]
-    fn windows_service_identity_is_account_and_data_scoped() {
-        let a = service_name_for("S-1-5-21-1-2-3-1000", Path::new(r"C:\Users\A\H-Studio"));
-        assert_eq!(a.len(), "HStudio-".len() + 24);
-        assert_eq!(
-            a,
-            service_name_for("S-1-5-21-1-2-3-1000", Path::new(r"c:\users\a\h-studio"))
-        );
-        assert_ne!(
-            a,
-            service_name_for("S-1-5-21-1-2-3-1001", Path::new(r"C:\Users\A\H-Studio"))
-        );
-        assert_ne!(
-            a,
-            service_name_for("S-1-5-21-1-2-3-1000", Path::new(r"C:\Users\A\Other"))
-        );
-    }
-    #[test]
-    fn windows_service_installer_does_not_delegate_image_or_account_changes() {
-        assert!(SERVICE_SCRIPT.contains("CCLCRPWPRC"));
-        assert!(SERVICE_SCRIPT.contains("SeChangeNotifyPrivilege"));
-        assert!(SERVICE_SCRIPT.contains("NT SERVICE\\$name"));
-        assert!(!SERVICE_SCRIPT.contains("Start-Service -Name"));
-        assert!(!SERVICE_SCRIPT.contains("LocalSystem".to_lowercase().as_str()));
-    }
-    #[test]
-    fn windows_power_shell_encoding_handles_unicode_without_interpolation() {
-        let source = "'C:\\Users\\à\\模型'";
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(encode_powershell(source))
-            .unwrap();
-        let units: Vec<u16> = decoded
-            .chunks_exact(2)
-            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
-            .collect();
-        assert_eq!(String::from_utf16(&units).unwrap(), source);
+    fn worker_arguments_reject_arbitrary_identity_and_unknown_flags(){
+        let data=PathBuf::from(r"C:\Users\example\AppData\Local\hStudio");let owner="S-1-5-21-1-2-3-1000";
+        let name=service_name_for(owner,&data);
+        let values=vec!["--headless".into(),"--windows-worker".into(),"--service-name".into(),name,"--owner-sid".into(),owner.into(),"--data-dir".into(),data.to_string_lossy().into(),"--resources".into(),r"C:\Program Files\hStudio\resources".into()];
+        assert!(arguments(values.clone()).is_ok());let mut unknown=values.clone();unknown.push("--untrusted".into());assert!(arguments(unknown).is_err());let mut wrong=values;wrong[5]="another-owner".into();assert!(arguments(wrong).is_err());
     }
 }

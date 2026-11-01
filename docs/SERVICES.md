@@ -1,83 +1,98 @@
-# Desktop runner and startup before login
+# Provider startup and lifecycle
 
-Opening hStudio does not install a service or ask for administrator approval.
-The desktop manages its bundled llama.cpp process as your normal user. Start,
-Stop, tray controls and **Start provider with app** all work in this mode without
-administrator access. Closing into the tray keeps inference running; **Quit
-hStudio** stops the runner and exits.
+Opening hStudio does not install a service or request administrator approval.
+The desktop starts its bundled provider as your normal user. Start, Stop, tray
+controls and **Start provider with app** work without administrator access.
+Closing into the tray retains the desktop owner; **Quit hStudio** stops it.
 
-**Provider before login** is optional and off by default. Stop the runner before
-changing this switch. Turning it on explicitly installs and enables the native
-OS service, using the operating system's authorization dialog. Installation
-leaves inference stopped. Subsequent Start/Stop actions control that same service
-without administrator approval; the desktop never starts a second engine.
+**Provider before login** is optional and off by default. Stop inference before
+changing it. Enabling it explicitly installs/enables the native OS integration
+through system authorization. Subsequent ordinary controls use that same
+background owner without another installation or authorization. The desktop
+never starts a competing provider while this mode is active.
 
-**Stop** only stops inference and its service process. It retains the installed
-service, its permissions and the Windows virtual-account profile for the next
-Start. Removing those resources belongs to disabling before-login startup or
-explicitly uninstalling the service, not to ordinary Start/Stop.
-
-| Platform | Before-login service | Runner identity | Runtime control |
+| Platform | Startup integration | Provider/tool identity | Control |
 | --- | --- | --- | --- |
-| Linux | systemd | Your normal user | Scoped PolicyKit permissions and a private Unix socket |
-| macOS | launchd system daemon | Your normal user | Owner-only activation and private control sockets |
-| Windows | Service Control Manager | Dedicated passwordless virtual service account | Scoped service DACL and authenticated local named pipe |
+| Linux | systemd system unit | Installing user, with configured GPU groups | Scoped PolicyKit actions and private Unix socket |
+| macOS | launchd system daemon | Installing user | Private activation/control sockets |
+| Windows | SCM bootstrap and separate user process | Installing user, normal-user token | Scoped service DACL and authenticated local named pipe |
 
-While before-login startup is on, the other desktop startup switches are on and
-locked. The app saves your previous choices. Turning the switch off removes the
-system service and its app-created integration, restores those desktop choices,
-and returns Start/Stop to the normal desktop runner. Ordinary settings saves
-cannot change this mode or discard its saved choices. Unrelated unsaved settings
-remain available to save or cancel separately.
+## Windows identity
 
-The **Danger zone** also removes an installed system service, including an unused
-installation from an older version. The runner must be stopped first. Neither
-removal path deletes models, downloaded files, settings, credentials or source.
-Cancelling OS authorization retains the previous mode. An ambiguous operation
-blocks Start until its result is reconciled, avoiding two competing runners.
+The Windows SCM bootstrap is a small native executable that only starts and
+supervises the user process. It runs as LocalSystem and is stored with immutable
+configuration in an administrator-owned ProgramData directory. It does not load
+the desktop framework, model engine, HTTP listeners or agent tools.
 
-## Removal scope
+Windows S4U creates a token for the configured account without a personal
+password. The bootstrap reduces it with the Windows NORMALUSER policy, sets
+medium integrity and verifies the user SID, groups and privileges before
+starting hStudio. The worker verifies its token again before initializing app
+state. The same process and account execute tools before and after desktop
+login; opening the app does not replace the tool identity.
 
-- Linux removes its managed systemd unit, enablement links, PolicyKit rule and
-  action, fixed boot helper, account-specific installation lock and unused
-  integration directories. Its user-side installer and released IPC files are
-  removed too. Other users' units and unknown files are preserved.
-- macOS removes its LaunchDaemon, activation socket, protected service logs and
-  installation lock, user boot markers, installer and verified staged runtime
-  files. It only removes empty directories and known generated cache files;
-  unknown contents, symlinks and model weights are preserved.
-- Windows records the exact access rights it adds, before changing a folder's
-  permissions. Removal reverses those additions on every recorded path,
-  including model folders no longer in the library. Existing permissions and
-  subsequent unrelated changes are retained. It removes its SCM registration,
-  journal and temporary files. A generated virtual-account profile is passed to
-  Windows' profile-removal API only after its identity, location and disposable
-  contents are verified. Unknown profile contents or selected model/data paths
-  are retained with an explicit warning so they cannot be silently erased.
+The child has a private noninteractive window station and desktop. A job owns
+its process tree. Service shutdown closes that tree and releases the profile
+and desktop handles. No application-specific Windows account, broad user-folder
+ACL grant or stored password is created. Uninstall never deletes the user's
+profile, model files or chat data.
 
-Windows may keep a generated profile file in use after the service and its
-permissions have been removed. That native removal remains committed: the app
-restores desktop mode and shows the remaining cleanup in Settings. Restart
-Windows normally if requested, then retry cleanup from the Danger zone. Opening
-the app does not silently request elevation or reinstall the removed service.
-The cleanup record remains until the profile's files and OS references are
-confirmed gone. Unfamiliar profile data is retained for review.
+Passwordless logon does not supply EFS keys, DPAPI-bound user credentials or an
+interactive session's mapped drives. Microsoft Entra-only accounts are currently
+unsupported for this mode and receive an automatic startup limitation in
+Settings. The native fixture covers a local SAM user connected to a Microsoft
+account. Domain configurations require their own authentication/network setup;
+that fixture does not establish domain behavior.
 
-Old Windows installations without a journal can only recover known app/model
-paths. Their app-specific service SID identifies explicit grants to remove;
-permissions of other identities and inherited rights are untouched. A path
-removed from an old configuration before journaling cannot be reconstructed.
+## Inference and chat ownership
 
-Startup before login needs persistent executable/resource paths and access to
-model folders. Linux requires systemd and PolicyKit for this optional feature;
-normal inference does not. Temporary AppImage mounts cannot host a persistent
-boot service. macOS stages only a verified executable and bundled runtime copy
-outside Desktop/Documents privacy restrictions, retaining at most two versions.
-Model folders still follow OS permissions. Windows encrypted personal files and
-mapped network drives can be unavailable to its service account. Encrypted system
-disks must be unlocked before a service can use them.
+In before-login mode, Stop unloads inference while the background owner keeps
+chat and local controls available. Remote chat can still use external models.
+Quitting the desktop leaves that owner running. Disabling Chat remotely closes
+its listener. Disabling before-login mode, removing the service or installing an
+app update shuts down the owner when necessary.
 
-For source development, stop the runner before rebuilding. Reopen the rebuilt
-app and press Start. No separate service command is required. Desktop login
-startup needs a stable native build; a Vite-dependent development executable is
-not registered as a login app.
+While before-login mode is enabled, the desktop startup options are on and
+locked. hStudio retains the previous choices and restores them when the switch
+is turned off. Ordinary settings saves do not change this mode or discard its
+saved choices. Unrelated unsaved settings remain available to save or cancel.
+
+Mode changes wait for local operations and refuse to silently interrupt active
+external chat. An ambiguous setup operation blocks a competing Start until its
+result is reconciled.
+
+## Removal
+
+Both the startup switch and Settings' Danger zone remove the selected provider
+integration. Models, downloads, settings, credentials and source remain intact.
+Cancelling OS authorization preserves the prior mode.
+
+- Linux removes its managed systemd unit, enablement, scoped PolicyKit rule and
+  action, boot helper and managed integration files. Unknown files are retained.
+- macOS removes the LaunchDaemon, activation socket, protected service files,
+  installation lock and verified staged runtime. Unknown contents and model
+  weights are retained.
+- Windows removes its SCM registration and fixed protected bootstrap files. It
+  removes no personal files, user account, profile or model-folder permissions.
+  Unknown files or unexpected native registrations are retained for review.
+
+## Prerequisites and development
+
+Executable, runtime and data paths must remain available. Linux boot startup
+requires systemd and PolicyKit; ordinary inference does not. The systemd unit
+tracks required model/project volumes and Settings offers a scoped setup update
+if a separate volume is added. Temporary AppImage mounts cannot host a
+persistent boot service.
+
+macOS stages the verified executable and runtime outside Desktop/Documents
+privacy restrictions. Model and project access still follows OS rules.
+[Disk unlock and resource access](STARTUP_ACCESS.md) explains FileVault,
+login-activated Linux homes and Windows credential-bound resources. The app does
+not disable encryption automatically.
+
+For source development, stop the provider and turn off **Provider before login**
+if enabled, then close the desktop app before rebuilding. Inference Stop alone
+retains the chat/control owner, which can keep the old executable in use. Reopen
+the rebuilt app and enable startup again if needed. No terminal service commands
+are required. Desktop login startup needs a stable native build rather than a
+Vite-dependent development process.

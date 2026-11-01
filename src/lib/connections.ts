@@ -1,7 +1,6 @@
-import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
+import type { ModelProfile, ScannedModel } from "./types";
 import { resolveModelContext } from "./modelContext";
-export type ConnectionMode = "local" | "ssh" | "direct" | "lan";
-export type NetworkRoute = "lan" | "public";
+export type ConnectionMode = "local" | "ssh" | "lan";
 export const CONNECTION_PREFERENCES_KEY = "h-studio.connections.v1";
 export const CONNECTION_PREFERENCES_CHANGED = "h-studio-connections-changed";
 
@@ -18,6 +17,18 @@ export function clearMigratedSshHost<T extends {sshHost: string}>(
   if (!tailIp(previous) || !tailIp(next) || previous === next || preferences.sshHost.trim() !== previous)
     return preferences;
   return {...preferences, sshHost: ""};
+}
+
+/** Follow a node change across app restarts without replacing deliberate aliases. */
+export function updateDetectedSshHost<T extends {sshHost: string; detectedTailscaleHost: string}>(
+  preferences: T,
+  nextAddress: string | null | undefined,
+): T {
+  if (!nextAddress || !isVpnAddress(nextAddress)) return preferences;
+  const updated = clearMigratedSshHost(preferences, preferences.detectedTailscaleHost, nextAddress);
+  return updated.detectedTailscaleHost === nextAddress
+    ? updated
+    : {...updated, detectedTailscaleHost: nextAddress};
 }
 
 /** Synchronize Connect even when the system setup started from another page. */
@@ -86,7 +97,7 @@ export function connectionAddresses(addresses: string[]): string[] {
 }
 export function networkEndpoint(host: string, port: number): string {
   const parsed = new URL(
-    `https://${
+    `http://${
       host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
     }:${validPort(port)}/v1`
   );
@@ -95,7 +106,7 @@ export function networkEndpoint(host: string, port: number): string {
     if (parsed.hostname.toLowerCase() !== host.toLowerCase())
       throw new Error("Enter a hostname or IP without a scheme, port or path.");
   }
-  return secureRemoteEndpoint(parsed.href);
+  return parsed.origin + "/v1";
 }
 export function lanEndpoint(value: string): string {
   const parsed = new URL(value);
@@ -115,46 +126,6 @@ export function lanEndpoint(value: string): string {
   }
   return parsed.origin + "/v1";
 }
-export function listenerCoversAddress(
-  host: string,
-  covered: string[] | undefined,
-  bind: string | undefined
-): boolean {
-  const matched = covered?.some(
-    (address) => address.toLowerCase() === host.toLowerCase()
-  );
-  const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":");
-  const ipv6 = host.includes(":");
-  return (
-    !!matched &&
-    !!bind &&
-    ((bind === "0.0.0.0" && !ipv6) ||
-      (bind === "::" && (ipv6 || !isIp)) ||
-      bind === host ||
-      (!isIp && bind !== "127.0.0.1" && bind !== "::1"))
-  );
-}
-export function connectionHealthChecks(
-  health?: RemoteHealthCheck
-): [string, boolean | null][] {
-  return [
-    ["Listener", health?.listenerReady ?? null],
-    ["TLS certificate", health?.tlsTrusted ?? null],
-    ["Client address in certificate", health?.advertisedHostMatches ?? null],
-    ["API key", health?.authenticationValid ?? null],
-    ["Inference API", health?.upstreamReady ?? null],
-  ];
-}
-export function connectionHealthPassed(
-  health: RemoteHealthCheck | null | undefined
-): boolean {
-  return (
-    !!health &&
-    health.transport === "https" &&
-    !health.error &&
-    connectionHealthChecks(health).every(([, value]) => value === true)
-  );
-}
 export function outputBudget(context: number) {
   return Math.min(8192, Math.max(256, context - 1024));
 }
@@ -168,23 +139,6 @@ export function profileContext(
     defaultContext,
     library.find((m) => m.path === profile.modelPath)
   );
-}
-/** Do not export credentials, alternate paths, or plaintext remote endpoints. */
-export function secureRemoteEndpoint(value: string): string {
-  const parsed = new URL(value);
-  if (
-    parsed.protocol !== "https:" ||
-    parsed.username ||
-    parsed.password ||
-    parsed.search ||
-    parsed.hash ||
-    !["", "/", "/v1", "/v1/"].includes(parsed.pathname)
-  ) {
-    throw new Error(
-      "Network access requires an HTTPS URL without credentials, query parameters or an extra path."
-    );
-  }
-  return parsed.origin + "/v1";
 }
 function validPort(port: number): number {
   if (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -273,7 +227,6 @@ export function connectionConfig(
   defaultContext: number,
   mode: ConnectionMode = "local",
   remoteUrl?: string | null,
-  _legacyLanUrl?: string | null,
   library: ScannedModel[] = [],
   tunnelPort = 18082
 ) {
@@ -281,15 +234,13 @@ export function connectionConfig(
   const ids = enabled.map((p) => p.apiAlias);
   if (new Set(ids).size !== ids.length)
     throw new Error("API aliases must be unique.");
-  if (!["local", "ssh", "direct", "lan"].includes(mode))
-    throw new Error("Choose this computer, LAN, HTTPS, or SSH.");
+  if (!["local", "ssh", "lan"].includes(mode))
+    throw new Error("Choose this computer, LAN, or SSH.");
   const api =
     mode === "lan"
       ? lanEndpoint(remoteUrl || "http://192.168.1.1:8083")
-      : mode === "direct"
-      ? secureRemoteEndpoint(remoteUrl || "https://server.example:8443")
       : `http://127.0.0.1:${validPort(mode === "ssh" ? tunnelPort : port)}/v1`;
-  const authenticated = mode === "direct" || mode === "lan";
+  const authenticated = mode === "lan";
   const ocModels = Object.fromEntries(
     enabled.map((p) => {
       const m = harnessMetadata(p, library);
@@ -401,8 +352,7 @@ export function connectionConfig(
   );
   const curlFor = (
     alias: string,
-    shell: "posix" | "powershell" = "posix",
-    useManagedCa: boolean | "configured" = false
+    shell: "posix" | "powershell" = "posix"
   ) => {
     const p = enabled.find((p) => p.apiAlias === alias);
     if (!p) throw new Error("Select an enabled API profile.");
@@ -428,9 +378,6 @@ export function connectionConfig(
                 : "$H_STUDIO_API_KEY"
             }"`,
           ]
-        : []),
-      ...(mode === "direct" && useManagedCa
-        ? [useManagedCa === "configured" ? `  --cacert "${shell === "powershell" ? "$env:NODE_EXTRA_CA_CERTS" : "$NODE_EXTRA_CA_CERTS"}"` : "  --cacert 'h-studio-ca.crt'"]
         : []),
       shell === "powershell"
         ? "  --data-binary '@-'"

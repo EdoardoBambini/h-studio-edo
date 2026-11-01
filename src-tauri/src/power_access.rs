@@ -1,12 +1,20 @@
 //! Optional fixed-purpose power sampler. Never grants the app general root access.
 #[cfg(target_os = "macos")]
-const DIRECTORY: &str = "/Library/Application Support/H Studio Power";
+const DIRECTORY: &str = "/Library/Application Support/hStudio/Power";
 #[cfg(target_os = "macos")]
 const PLIST: &str = "/Library/LaunchDaemons/app.hstudio.power.plist";
 
 #[cfg(target_os = "macos")]
+fn current_directory() -> Option<&'static std::path::Path> {
+    (crate::native_security::root_owned_paths(&[
+        "/Library/Application Support", "/Library/Application Support/hStudio", DIRECTORY, PLIST,
+    ]) && std::fs::read_to_string(PLIST).is_ok_and(|text| text.contains(&format!("{DIRECTORY}/sample.sh"))))
+        .then(|| std::path::Path::new(DIRECTORY))
+}
+
+#[cfg(target_os = "macos")]
 pub fn enabled() -> bool {
-    std::path::Path::new(PLIST).is_file() || crate::branding::previous_power_directory().is_some()
+    current_directory().is_some()
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -19,8 +27,7 @@ pub struct PowerSample {
 
 #[cfg(target_os = "macos")]
 pub fn sample() -> PowerSample {
-    let directory = if std::path::Path::new(PLIST).is_file() { std::path::Path::new(DIRECTORY) }
-        else { crate::branding::previous_power_directory().unwrap_or_else(|| std::path::Path::new(DIRECTORY)) };
+    let directory = std::path::Path::new(DIRECTORY);
     read_sample(&directory.join("sample.txt"))
 }
 
@@ -88,14 +95,21 @@ pub async fn set_power_access(enabled: bool) -> Result<(), String> {
         fn quote(value: &str) -> String {
             format!("'{}'", value.replace('\'', "'\\''"))
         }
-        let script = "#!/bin/sh\nset -eu\numask 022\ncd '/Library/Application Support/H Studio Power'\n/usr/bin/powermetrics --samplers gpu_power -i 2000 -n 1 > sample.next 2>/dev/null\n/bin/mv -f sample.next sample.txt\n";
-        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>app.hstudio.power</string><key>ProgramArguments</key><array><string>/bin/sh</string><string>/Library/Application Support/H Studio Power/sample.sh</string></array><key>RunAtLoad</key><true/><key>StartInterval</key><integer>10</integer><key>ProcessType</key><string>Background</string></dict></plist>"#;
+        let script = "#!/bin/sh\nset -eu\numask 022\ncd '/Library/Application Support/hStudio/Power'\n/usr/bin/powermetrics --samplers gpu_power -i 2000 -n 1 > sample.next 2>/dev/null\n/bin/mv -f sample.next sample.txt\n";
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>app.hstudio.power</string><key>ProgramArguments</key><array><string>/bin/sh</string><string>/Library/Application Support/hStudio/Power/sample.sh</string></array><key>RunAtLoad</key><true/><key>StartInterval</key><integer>10</integer><key>ProcessType</key><string>Background</string></dict></plist>"#;
         let shell = if enabled {
             format!("set -eu\n[ ! -L {dir} ] || exit 1\n/bin/mkdir -p {dir}\n/usr/sbin/chown root:wheel {dir}\n/bin/chmod 755 {dir}\nif /bin/launchctl print system/app.hstudio.power >/dev/null 2>&1; then /bin/launchctl bootout system/app.hstudio.power; fi\n/bin/rm -f {dir}/sample.sh {dir}/sample.next {dir}/sample.txt {plist_path}\n/usr/bin/printf %s {script} > {dir}/sample.sh\n/usr/bin/printf %s {plist} > {plist_path}\n/usr/sbin/chown root:wheel {dir}/sample.sh {plist_path}\n/bin/chmod 644 {dir}/sample.sh {plist_path}\n/bin/launchctl bootstrap system {plist_path} || {{ /bin/rm -f {plist_path}; exit 1; }}", dir=quote(DIRECTORY), plist_path=quote(PLIST), script=quote(script), plist=quote(plist))
+        } else if current_directory().is_some() {
+            format!("set -eu\nif /bin/launchctl print system/app.hstudio.power >/dev/null 2>&1; then /bin/launchctl bootout system/app.hstudio.power; fi\n/bin/rm -f {plist} {dir}/sample.sh {dir}/sample.next {dir}/sample.txt\n/bin/rmdir {dir} 2>/dev/null || true", plist=quote(PLIST), dir=quote(DIRECTORY))
         } else {
-            format!("set -eu\nif /bin/launchctl print system/app.hstudio.power >/dev/null 2>&1; then /bin/launchctl bootout system/app.hstudio.power; fi\n/bin/rm -f {}\n/bin/rm -rf {}", quote(PLIST), quote(DIRECTORY))
+            String::new()
         };
-        let shell = if enabled { shell } else { shell + crate::branding::previous_power_cleanup() };
+        let shell = if enabled {
+            // Never write a root-owned helper through a user-writable parent.
+            let parent_check = "set -eu\nfor path in '/Library/Application Support' '/Library/Application Support/hStudio'; do\n[ ! -L \"$path\" ] || exit 1\nif [ ! -e \"$path\" ]; then /usr/bin/install -d -o root -g wheel -m 755 \"$path\"; fi\n[ -d \"$path\" ] && [ \"$(/usr/bin/stat -f %u \"$path\")\" = 0 ] || exit 1\nmode=$(/usr/bin/stat -f %Lp \"$path\")\n[ $((0$mode & 0022)) = 0 ] || exit 1\ndone\n";
+            parent_check.to_string() + &shell
+        } else { shell };
+        if shell.is_empty() { return Ok(()); }
         let apple = format!(
             "do shell script \"{}\" with administrator privileges",
             shell.replace('\\', "\\\\").replace('"', "\\\"")

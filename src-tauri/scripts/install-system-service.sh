@@ -6,15 +6,13 @@ export PATH
 # Only integration installation/removal needs administrator access. Runtime
 # controls use scoped PolicyKit permission; the fixed helper handles boot only.
 if [[ $# -lt 2 ]]; then
-  echo 'Expected prepare UID executable resources data, or remove UID.' >&2; exit 2
+  echo 'Expected prepare UID executable resources data [model-or-project-path...], or remove UID.' >&2; exit 2
 fi
 mode=$1
 target_uid=$2
-if [[ ( $mode != prepare && $mode != remove ) || ( $mode == prepare && $# -ne 5 ) || ( $mode == remove && $# -ne 2 && $# -ne 5 ) ]]; then
-  echo 'Expected prepare UID executable resources data, or remove UID.' >&2; exit 2
+if [[ ( $mode != prepare && $mode != remove ) || ( $mode == prepare && ( $# -lt 5 || $# -gt 2053 ) ) || ( $mode == remove && $# -ne 2 ) ]]; then
+  echo 'Expected prepare UID executable resources data [model-or-project-path...], or remove UID.' >&2; exit 2
 fi
-# The old five-argument removal call remains accepted, but these arguments are
-# used only for preparation. Removal requires only the requesting account UID.
 executable=${3:-}
 resources=${4:-}
 data_directory=${5:-}
@@ -35,6 +33,13 @@ if [[ $mode == prepare ]]; then
       echo 'Service paths must be absolute paths without line breaks.' >&2; exit 2
     fi
   done
+  if (( $# > 5 )); then
+    for value in "${@:6}"; do
+      if [[ $value != /* || $value == *$'\n'* || $value == *$'\r'* ]]; then
+        echo 'Resource paths must be absolute paths without line breaks.' >&2; exit 2
+      fi
+    done
+  fi
 fi
 passwd_entry=$(getent passwd "$target_uid")
 IFS=: read -r username ignored passwd_uid primary_gid ignored home_directory ignored <<< "$passwd_entry"
@@ -47,8 +52,8 @@ unit_path="/etc/systemd/system/${unit_name}"
 boot_path="/usr/local/libexec/h-studio/boot-${target_uid}"
 policy_path="/usr/share/polkit-1/actions/io.hstudio.service.boot-${target_uid}.policy"
 rule_path="/etc/polkit-1/rules.d/49-h-studio-${target_uid}.rules"
-managed_marker="# H Studio managed service; UID=$target_uid"
-integration_marker="# H Studio service integration; UID=$target_uid; version=2"
+managed_marker="# hStudio managed service; UID=$target_uid"
+integration_marker="# hStudio service integration; UID=$target_uid; version=2"
 lock_directory=/run/h-studio
 
 secure_directory() {
@@ -298,6 +303,16 @@ if getent group render >/dev/null 2>&1; then
 elif getent group video >/dev/null 2>&1; then
   gpu_groups=video
 fi
+# Model and project files may live on separate persistent volumes. systemd
+# resolves these paths into mount dependencies; it never unlocks their disks.
+mount_requirements="$(unit_word "$executable") $(unit_word "$resources") $(unit_word "$data_directory")"
+if (( $# > 5 )); then
+  for mount_path in "${@:6}"; do
+    mount_path=$(realpath -m -- "$mount_path")
+    [[ $mount_path != *$'\n'* && $mount_path != *$'\r'* ]] || { echo 'Resolved resource paths must not contain line breaks.' >&2; exit 2; }
+    mount_requirements+=" $(unit_word "$mount_path")"
+  done
+fi
 cat > "$transaction/new.0" <<UNIT
 $managed_marker
 $integration_marker
@@ -305,7 +320,7 @@ $integration_marker
 Description=hStudio model provider for $username
 After=network-online.target
 Wants=network-online.target
-RequiresMountsFor=$(unit_word "$executable") $(unit_word "$resources") $(unit_word "$data_directory")
+RequiresMountsFor=$mount_requirements
 
 [Service]
 Type=simple
@@ -328,7 +343,7 @@ WantedBy=multi-user.target
 UNIT
 cat > "$transaction/new.1" <<'BOOT'
 #!/bin/bash
-# H Studio service integration; UID=@UID@; version=2
+# hStudio service integration; UID=@UID@; version=2
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -364,7 +379,7 @@ if [[ ! -e $lock_directory && ! -L $lock_directory ]]; then
 fi
 secure_tree "$lock_directory" || { echo 'Unsafe provider lock directory.' >&2; exit 2; }
 IFS= read -r marker < "$unit_path" || true
-[[ $marker == '# H Studio managed service; UID=@UID@' ]] || { echo 'Unexpected provider unit.' >&2; exit 2; }
+[[ $marker == '# hStudio managed service; UID=@UID@' ]] || { echo 'Unexpected provider unit.' >&2; exit 2; }
 exec 9>"$lock_directory/install-@UID@.lock"
 flock -n 9 || { echo 'Another hStudio service operation is in progress.' >&2; exit 2; }
 systemctl_safe() { /usr/bin/timeout --signal=TERM --kill-after=5s 45s /usr/bin/systemctl "$@"; }

@@ -229,18 +229,35 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    // Stop completes the IPC reply, releases ownership, and exits the whole service.
+    // Boot mode Stop releases inference while retaining its single chat/control owner.
     let original_process = process.0.id();
     let persisted = fs::read(data.join("settings.json")).unwrap();
-    service::stop(desktop).await.unwrap();
-    exited(&mut process).await;
-    assert!(!data.join("service/control.sock").exists());
-    assert!(!service::daemon_available(&data));
+    service::stop(desktop.clone()).await.unwrap();
+    assert!(process.0.try_wait().unwrap().is_none());
+    assert!(service::daemon_available(&data));
+    let stopped: Value = control(&data, "get_runner_status", json!({})).await;
+    assert_eq!(stopped["active"], false);
+    assert_eq!(stopped["phase"], "stopped");
+    // A complete supervisor interval must not respawn a deliberately stopped engine.
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    let stopped: Value = control(&data, "get_snapshot", json!({})).await;
+    assert_eq!(stopped["runner"]["active"], false);
     assert_eq!(fs::read(data.join("settings.json")).unwrap(), persisted);
     let free = std::net::TcpListener::bind(("127.0.0.1", port))
         .expect("Stop left the inference API occupied");
     drop(free);
-    // A later start creates a new owner, with the same persisted profiles.
+    // Start resumes inference on that same owner; it never creates a second store.
+    service::start(desktop).await.unwrap();
+    ready(&client, &base, &data).await;
+    let resumed = infer(&client, &base, "smoke-a").await;
+    let ping: Value = control(&data, "ping", json!({})).await;
+    assert_eq!(ping["pid"], original_process);
+    // Only explicit owner shutdown (update/disable/uninstall) closes the control process.
+    let _: Value = control(&data, "shutdown_owner", json!({})).await;
+    exited(&mut process).await;
+    assert!(!data.join("service/control.sock").exists());
+    assert!(!service::daemon_available(&data));
+    // A later whole-service start creates a new owner, with the same profiles.
     let mut process = spawn_headless(&data, &resources, "headless-restarted.log");
     assert_ne!(process.0.id(), original_process);
     control_ready(&mut process, &data).await;
@@ -257,7 +274,7 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         .expect("Headless shutdown left the API port occupied");
     let artifacts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../artifacts");
     fs::create_dir_all(&artifacts).unwrap();
-    fs::write(artifacts.join("headless-smoke.json"),serde_json::to_vec_pretty(&json!({"passed":true,"noDisplay":true,"twoProfiles":true,"loadedByRequestsOnly":true,"profileSwap":true,"contextOverride":4096,"manualStopExitsService":true,"restartCreatesNewOwner":true,"watchdogRecoversRouter":true,"completionTokens":[first["usage"]["completion_tokens"],second["usage"]["completion_tokens"],third["usage"]["completion_tokens"]]})).unwrap()).unwrap();
+    fs::write(artifacts.join("headless-smoke.json"),serde_json::to_vec_pretty(&json!({"passed":true,"noDisplay":true,"twoProfiles":true,"loadedByRequestsOnly":true,"profileSwap":true,"contextOverride":4096,"beforeLoginStopPreservesOwner":true,"explicitShutdownExitsService":true,"inferenceRestartReusesOwner":true,"restartCreatesNewOwner":true,"watchdogRecoversRouter":true,"completionTokens":[first["usage"]["completion_tokens"],second["usage"]["completion_tokens"],resumed["usage"]["completion_tokens"],third["usage"]["completion_tokens"]]})).unwrap()).unwrap();
     drop(process);
     let _ = fs::remove_dir_all(data);
 }

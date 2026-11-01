@@ -24,7 +24,10 @@ async fn idle_sleep_waits_for_nonstreaming_work_and_dashboard_does_not_keep_it_a
         gpu_layers: "0".into(),
         download_directory: data.join("downloads").to_string_lossy().into(),
         model_directories: vec![model.parent().unwrap().to_string_lossy().into()],
-        exposed_model_paths: vec![model.to_string_lossy().into()],
+        model_profiles: vec![h_studio_lib::settings::ModelProfile {
+            id: "fixture".into(), api_alias: "fixture".into(),
+            model_path: model.to_string_lossy().into_owned(), ..Default::default()
+        }],
         ..Default::default()
     };
     h_studio_lib::settings::save(&data.join("settings.json"), &configuration).unwrap();
@@ -32,13 +35,9 @@ async fn idle_sleep_waits_for_nonstreaming_work_and_dashboard_does_not_keep_it_a
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
     let state = CoreState::new(data.clone(), resources).unwrap();
-    let id = state
-        .scan()
-        .unwrap()
-        .into_iter()
-        .find(|m| m.path == model.to_string_lossy())
-        .unwrap()
-        .id;
+    let models = state.scan().unwrap();
+    assert!(models.iter().any(|model_entry| model_entry.path == model.to_string_lossy()));
+    let id = "fixture".to_owned();
     state.start_runner().unwrap();
     let base = state.endpoint().unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -180,7 +179,10 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
         settings.context_size = 2048;
         settings.gpu_layers = "0".into(); // CI hosts need no GPU. Desktop Metal/Vulkan availability is separate.
         settings.model_directories = vec![model.parent().unwrap().to_string_lossy().to_string()];
-        settings.exposed_model_paths = vec![model.to_string_lossy().to_string()];
+        settings.model_profiles = vec![h_studio_lib::settings::ModelProfile {
+            id: "fixture".into(), api_alias: "fixture".into(),
+            model_path: model.to_string_lossy().into_owned(), ..Default::default()
+        }];
         settings.runner_path.clear(); // This test MUST resolve the engine bundled with the app.
     }
     let models = state.scan().unwrap();
@@ -193,7 +195,7 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
         "GGUF parser rejected model: {:?}",
         selected.error
     );
-    let id = selected.id.clone();
+    let id = "fixture".to_owned();
     state.start_runner().unwrap();
     let base = state.endpoint().unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);

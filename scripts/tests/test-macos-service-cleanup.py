@@ -64,7 +64,7 @@ def main():
             daemons = sandbox / 'Library/LaunchDaemons'
             for folder in (activation, logs, daemons): folder.mkdir(parents=True)
             plist = daemons / 'io.hstudio.runner.501.plist'
-            plist.write_text('<!-- H Studio launchd service; UID=501; version=1 -->\n<plist/>\n')
+            plist.write_text('<!-- hStudio launchd service; UID=501; version=1 -->\n<plist/>\n')
             for filename in ('launchd.log', 'launchd-error.log'): (logs / filename).write_text('runner log\n')
             (activation / 'install.lock').write_text('')
             model = sandbox / 'model.gguf'; model.write_bytes(b'model data')

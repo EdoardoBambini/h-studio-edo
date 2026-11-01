@@ -10,13 +10,21 @@ The browser uses the host's conversations, internal/external model choices and a
 
 While Chat remotely is disabled, its modal contains only a centered enable button, without tabs. Disabling it is available only in Settings → Chat remotely and turns both routes off together. Once enabled, the modal shows LAN and Tailscale tabs with their respective addresses, pairing and devices. Opening the Tailscale tab only checks its status. Install/login starts only when the user selects Install and connect Tailscale or Connect Tailscale.
 
-The Remote tab uses the same Tailscale setup block as Connect. Installation, sign-in and connection guidance adapts to the host state; instructions for the **other device** appear only after the connection is ready. A setup failure restores the normal block and shows a toast, without replacing it with an error card. The Remote tab checks the installed Tailscale client, backend state and assigned IPv4 address. The explicit setup action starts installation if needed, then login automatically. Install Tailscale on the other device, sign in to the same tailnet, and connect. The app can install signed Tailscale packages from its official repository on Ubuntu/Debian/Fedora or the Arch package manager, and use the official WinGet package on Windows. System installation requests administrator permission. On macOS the app downloads the stable package from the official feed, verifies its Tailscale installer signature and macOS assessment, and opens Installer. Approve the installer and network-extension prompts; login continues automatically once installed. If WinGet is unavailable, Windows opens the official download page as well. The app polls chat and Tailscale status separately with one status poll at a time, also refreshing on focus/visibility changes. Installer completion resumes login without another button, and successful login updates addresses automatically. IPv4 detection uses both top-level and Self addresses from the CLI JSON. The app opens the login URL when the CLI provides it. On a first Linux installation, the same administrative action also grants the desktop user Tailscale's operator permission, so login can continue without a second elevation. An existing installation may still need authorization if this account cannot manage Tailscale. macOS VPN or system-extension approval remains a separate OS consent when required.
+The Remote tab uses the same Tailscale setup block as Connect. Installation, sign-in and connection guidance adapts to the host state; instructions for the **other device** appear only after the connection is ready. A setup failure restores the normal block and shows a toast, without replacing it with an error card. The Remote tab checks the live system daemon, the current node and its assigned
+IPv4 address. The explicit setup action installs the daemon if necessary and
+continues with browser sign-in. macOS uses the bundled `tailscaled` system daemon;
+Linux uses the distribution's service; Windows uses the service from the signed
+official MSI, configured for unattended operation without starting its GUI.
+An existing working system daemon is reused. Setup requests OS authorization
+when needed; simply opening the modal never installs or signs in.
+The app detects completion and updates the address without another button.
+Install Tailscale on the other device and sign in to the same tailnet.
 
-Enable remote chat, then create a pairing link. Its QR/address uses the host's Tailscale IPv4 and chat port. The phone must have Tailscale connected before opening the link. HTTP runs inside Tailscale's encrypted private network; there is no public listener, domain, certificate import or router forwarding. Public peers remain rejected, and tailnet peers are accepted only while Tailscale chat is enabled and the host has an assigned overlay address. Pairing codes, device registrations and authentication are bound to LAN or Tailscale separately. A credential issued for one route cannot authenticate on the other. Each modal tab lists only that route’s devices. Older registrations lack route information and require one fresh pairing; their route is never guessed. Conversations are unaffected. Disabling Chat remotely stops the listener and disconnects existing streams on both routes.
+Enable remote chat, then create a pairing link. Its QR/address uses the host's Tailscale IPv4 and chat port. The phone must have Tailscale connected before opening the link. HTTP runs inside Tailscale's encrypted private network; there is no public listener, domain, certificate import or router forwarding. Public peers remain rejected, and tailnet peers are accepted only while Tailscale chat is enabled and the host has an assigned overlay address. Pairing codes, device registrations and authentication are bound to LAN or Tailscale separately. A credential issued for one route cannot authenticate on the other. Each modal tab lists only that route’s devices. Disabling Chat remotely stops the listener and disconnects existing streams on both routes.
 
 Connect and Chat remotely reuse the same Tailscale installation and sign-in. Setting up Tailscale in either area updates the other automatically, but enabling browser chat remains separate from configuring a remote inference harness. Connect uses a normal SSH tunnel over Tailscale; browser chat does not require that tunnel.
 
-The app does not enable Tailscale SSH, advertise subnet routes, choose an exit node, reset existing Tailscale preferences or alter tailnet access policies. A policy or host firewall can still block the connection. See [Tailscale installation](https://tailscale.com/docs/install) and [the up command](https://tailscale.com/docs/reference/tailscale-cli/up).
+Chat remotely setup does not enable SSH. Connect can separately offer an explicit Tailscale SSH action on supported hosts. Neither flow advertises subnet routes, chooses an exit node, resets existing Tailscale preferences or alters tailnet access policies. A policy or host firewall can still block the connection. See [Tailscale installation](https://tailscale.com/docs/install) and [the up command](https://tailscale.com/docs/reference/tailscale-cli/up).
 
 ## Permissions and pairing
 
@@ -38,16 +46,40 @@ Without **Provider before login**, the desktop app owns sharing. It continues wh
 
 With **Provider before login**, the existing system provider also owns the agent and chat listener. Enabled sharing starts from the same saved configuration before the desktop app opens. Previously paired devices retain their credentials; no new pairing is needed after a restart. Opening the desktop app connects its chat controls and event stream to that existing owner, rather than starting a second chat listener or a separate conversation store. Changing back to desktop startup reloads conversations, saved external providers and device registrations from the service's latest files.
 
-The listener can start before a network address is assigned. It refreshes local and Tailscale interfaces as networking becomes available; it does not initiate a fresh installation or login during boot. The phone must also be connected to Tailscale. Tailscale authentication, host firewall rules and access policies must already allow the connection. When Tailscale needs system setup for access before login, the app offers that setup explicitly. Opening the page, checking status or booting the machine never starts an installer or login flow.
+The listener can start before a network address is assigned. It refreshes local and Tailscale interfaces as networking becomes available; it does not initiate a fresh installation or login during boot. The other device must also be connected to Tailscale. Tailscale authentication, host firewall rules and access policies must already allow the connection. When Tailscale needs system setup for access before login, the app offers that setup explicitly. Opening the page, checking status or booting the machine never starts an installer or login flow.
 
-Before-login setup enables already configured Linux Tailscale/OpenSSH system units when needed. On Windows it enables Tailscale's **Run unattended** mode and automatic startup for Tailscale and the configured SSH service. If Tailscale refuses that mode change, setup reports the required action instead of claiming remote access will work. On macOS, enabling **Provider before login**, or choosing **Enable access before login** in Connect or Chat remotely, offers the bundled Tailscale system component. After confirmation, one administrator authorization installs its persistent launch daemon and the app opens browser sign-in. No Homebrew, Go installation or terminal commands are required on the installed app. The previous GUI profile is retained. If system setup or authentication fails, the transaction restores the prior runtime, state and GUI connection.
+Tailscale runs as a persistent system daemon on all supported desktop platforms.
+Before-login setup verifies its startup and, on Windows, unattended mode. A native
+SSH service is retained only when remote harness access is configured and that
+server is already active; Tailscale SSH needs no extra OpenSSH service. Status
+checks and boot never launch an installer or a fresh sign-in.
+On macOS, system setup uses the bundled verified CLI and daemon. It requests one
+administrator authorization for installation and operator setup, then opens
+browser sign-in. No Homebrew, Go installation or terminal setup is required.
+Failed installation/sign-in restores the previous network setup.
 
 The first switch from the macOS GUI connection to the system component may register a new Tailscale device and change its IP. Use the new address and create a fresh browser pairing if needed; saved conversations remain on the host. Once the system component is connected, later boots reuse that profile and node identity, so normal restarts do not require another sign-in or pairing. An existing supported system daemon can be reused without replacing its profile.
 
-Quitting the desktop window does not shut down a before-login owner. Explicitly stopping the provider retains the app's existing whole-service stop behavior and closes its remote chat listener too. The service starts again at the next configured system startup or an explicit provider start.
+Quitting the desktop app does not shut down a before-login owner. **Stop provider** stops internal inference while the service keeps the agent, chat listener and local controls available; external models remain usable in remote chat. Turning off Chat remotely closes its listener. Disabling before-login mode, uninstalling the service or installing an app update shuts down the service owner as required. In ordinary desktop mode, quitting the app still closes its chat sharing.
 
 Tools execute under the current owner's OS identity. A system service has only the file and network permissions granted to that identity; enabling before-login operation does not grant unrestricted access to another account's files. Locked encrypted home directories, removable model disks or network credentials unavailable before login can still delay or prevent access. Whole-disk encryption must be unlocked before the operating system and its services can boot.
 
 ## Source builds
 
 `npm start` builds the dedicated chat frontend before launching the desktop app. `npm run build` also produces `dist-chat`, which the native bundler includes as a resource. The phone receives this built, chat-only interface; the development Vite server stays on loopback. On Apple Silicon, `npm start` and `npm run runtime:prepare` also prepare the pinned Tailscale CLI/daemon resources when missing. The build script downloads a checksum-verified local Go toolchain into the ignored build cache; it does not install Go or a service on the developer's machine. Release apps already contain these resources.
+
+## Unavailable resources
+
+The before-login switch shows detected startup limitations such as FileVault or
+a home folder activated at login. An unlocked encrypted disk does not block a
+working chat. The app does not disable encryption or perform an automatic unlock.
+
+If chat storage becomes inaccessible, a paired browser shows the host name,
+explanation and a relevant official guide when one is available. It checks again
+and returns to chat after access is restored. A missing individual model stays
+an error for that model and in the attempted chat send; other models remain
+selectable.
+
+If the encrypted volume prevents the provider itself from starting, it cannot
+serve this page or explain the cause to a browser. Review the startup limitation
+on the host before relying on unattended access after a restart.

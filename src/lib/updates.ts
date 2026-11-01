@@ -4,7 +4,6 @@ export type AppUpdateStatus = {
   enabled: boolean;
   packaged: boolean;
   repository: string | null;
-  hasCredential: boolean;
   phase: "" | "idle" | "available" | "downloading" | "ready" | "installing" | "error";
   version: string | null;
   notes: string | null;
@@ -18,7 +17,6 @@ export const appUpdates = {
   check: () => invoke<AppUpdateStatus>("check_app_update"),
   download: () => invoke<AppUpdateStatus>("download_app_update"),
   install: () => invoke<AppUpdateStatus>("install_app_update"),
-  setCredential: (token: string | null) => invoke<AppUpdateStatus>("set_app_update_credential", {token}),
 };
 
 export function publishUpdateStatus(status: AppUpdateStatus) {

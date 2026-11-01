@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, listenAgentEvents } from "./lib/bridge";
 import { copyText } from "./lib/remoteChatTransport";
 import { Tooltip } from "./Tooltip";
-import type { Settings, ScannedModel } from "./lib/types";
+import type { Settings, ScannedModel, BootIssue } from "./lib/types";
 import type {
   AgentApproval,
   AgentConfig,
@@ -151,6 +151,7 @@ export function Harness({
   const gate = useRef(false);
   const [loaded, setLoaded] = useState(!native);
   const [error, setError] = useState<string | null>(null);
+  const [storageIssue, setStorageIssue] = useState<BootIssue | null>(null);
   const [text, setText] = useState("");
   const drafts = useRef(SESSION_DRAFTS);
   const draftSession = useRef<string | null>(null);
@@ -255,7 +256,30 @@ export function Harness({
     const text = errorText(error);
     setError(text);
     onNotify(text, true);
-  }, [onNotify]);
+    if (native && !remote) void api.chatStorageAccess().then(report => setStorageIssue(report.issues[0] || null)).catch(() => {});
+  }, [onNotify, native, remote]);
+  useEffect(() => {
+    if (!storageIssue || remote) return;
+    let active = true;
+    let pending = false;
+    const refreshAccess = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const report = await api.chatStorageAccess();
+        if (active && !report.issues.length) {
+          setStorageIssue(null);
+          setError(null);
+          await Promise.all([refreshList(), refreshModels()]);
+          if (selectedRef.current) await refreshSession(selectedRef.current);
+        }
+      } catch { /* Keep the last confirmed access problem visible. */ }
+      finally { pending = false; }
+    };
+    const timer = window.setInterval(() => void refreshAccess(), 4000);
+    window.addEventListener("focus", refreshAccess);
+    return () => { active = false; clearInterval(timer); window.removeEventListener("focus", refreshAccess); };
+  }, [storageIssue, remote, refreshList, refreshModels, refreshSession]);
   useEffect(
     () => () => {
       if (draftSession.current)
@@ -550,8 +574,7 @@ export function Harness({
         );
       if (
         patch.systemPrompt !== undefined &&
-        ((saved.config.systemPrompt ?? "") !== patch.systemPrompt ||
-          saved.config.systemPromptVersion !== 1)
+        (saved.config.systemPrompt ?? "") !== patch.systemPrompt
       ) {
         throw new Error(
           "The desktop process did not save the system prompt. Rebuild and restart hStudio."
@@ -627,6 +650,11 @@ export function Harness({
     );
   };
 
+  if (storageIssue) return <div className="agent-unavailable" role="status">
+    <div><BrandMark/><h2>{storageIssue.title}</h2><p>{storageIssue.message}</p>
+      {storageIssue.guideUrl && <a href={storageIssue.guideUrl} target="_blank" rel="noopener noreferrer">Read the access guide</a>}
+    </div>
+  </div>;
   return (
     <div className="agent-page">
       {
@@ -1132,7 +1160,6 @@ export function Harness({
                                 }
                                 onClick={() =>
                                   void configure({
-                                    systemPromptVersion: 1,
                                     systemPrompt: systemPromptDraft.trim()
                                       ? systemPromptDraft
                                       : "",
@@ -1380,7 +1407,7 @@ export function Harness({
           onSave={async (input: AgentExternalModelInput, effort?: string | null) => {
             const saved = await api.agentSaveExternalModel(input);
             await refreshModels();
-            if (session && !isWorking) {
+            if (session && !isWorking && (!editingModel || session.externalModelId === saved.id)) {
               const selected = await configure(
                 { reasoningEffort: supportedReasoningEffort(saved.reasoningEffortLevels, effort === undefined && session.externalModelId === saved.id ? session.config.reasoningEffort : effort) },
                 session.profileAlias,

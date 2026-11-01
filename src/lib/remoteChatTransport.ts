@@ -1,9 +1,23 @@
+import type { RemoteChatUnavailable } from "./types";
 // The web entry opts into a small chat API. The desktop preview never invokes it.
 let remote = false;
 let sessionEpoch = 0;
 export const advanceRemoteChatSession = () => { sessionEpoch++; };
 export const enableRemoteChatTransport = () => { remote = true; };
 export const isRemoteChat = () => remote;
+
+export function remoteChatLimitation(value: unknown): RemoteChatUnavailable | null {
+  if (!value || typeof value !== "object" || !("unavailable" in value)) return null;
+  const issue = value.unavailable;
+  if (!issue || typeof issue !== "object" || !("title" in issue) || !("message" in issue)
+    || typeof issue.title !== "string" || typeof issue.message !== "string") return null;
+  let guideUrl: string | null = null;
+  if ("guideUrl" in issue && typeof issue.guideUrl === "string") {
+    try { const url = new URL(issue.guideUrl); if (url.protocol === "https:" && !url.username && !url.password) guideUrl = url.href; } catch { /* Never render an untrusted URL. */ }
+  }
+  return {title: issue.title, message: issue.message, guideUrl,
+    hostName: "hostName" in issue && typeof issue.hostName === "string" ? issue.hostName : undefined};
+}
 
 export const CHAT_COMMANDS = new Set([
   "agent_sessions", "agent_session", "agent_draft", "agent_create",
@@ -26,7 +40,13 @@ export async function chatResponse<T>(response: Response, requestEpoch = session
   }
   if (response.status === 204) return undefined as T;
   const text = await response.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  const value: unknown = text ? JSON.parse(text) : undefined;
+  const limitation = remoteChatLimitation(value);
+  if (limitation) {
+    if (requestEpoch === sessionEpoch) window.dispatchEvent(new CustomEvent("h-studio-chat-unavailable", {detail: limitation}));
+    throw new Error(limitation.message);
+  }
+  return value as T;
 }
 
 export async function remoteChatCall<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {

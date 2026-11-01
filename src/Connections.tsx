@@ -11,6 +11,7 @@ import {
   CONNECTION_PREFERENCES_CHANGED,
   clearMigratedSshHost,
   migrateTailscaleSshHost,
+  updateDetectedSshHost,
   connectionAddresses,
   isVpnAddress,
   networkEndpoint,
@@ -116,6 +117,11 @@ export function Connections({
   const [clientOs, setClientOs] = useState<ClientOs>("mac");
   const [operation, setOperation] = useState("");
   const [setup, setSetup] = useState<ConnectionSetupStatus | null>(null);
+  const [preferences, setPreferences] = useState(readConnectionPreferences);
+  const [sshProbeKey, setSshProbeKey] = useState("");
+  const sshPort = Number(preferences.sshPort || "22");
+  const validSshPort = Number.isInteger(sshPort) && sshPort > 0 && sshPort <= 65535;
+  const currentSshProbe = JSON.stringify([preferences.sshHost.trim(), preferences.sshPort || "22"]);
   const setupBusy = useRef(false);
   const operationPending = useRef(false);
   const [setupRequested, setSetupRequested] = useState(false);
@@ -135,8 +141,12 @@ export function Connections({
       const epoch = setupEpoch.current;
       if (!operationPending.current) {
         try {
-          const value = await api.connectionSetupStatus();
-          if (active && epoch === setupEpoch.current) { setSetup(value); setSetupError(""); }
+          const value = await api.connectionSetupStatus(preferences.sshHost.trim(), validSshPort ? sshPort : 0);
+          if (active && epoch === setupEpoch.current) {
+            setPreferences(current => updateDetectedSshHost(current, value.tailscaleIp));
+            setSshProbeKey(currentSshProbe);
+            setSetup(value); setSetupError("");
+          }
         } catch (error) {
           if (active && epoch === setupEpoch.current) setSetupError(String(error));
         }
@@ -145,12 +155,11 @@ export function Connections({
       if (active) timer = setTimeout(refresh, 1500);
     };
     const focus = () => { clearTimeout(timer); void refresh(); };
-    void refresh();
+    timer = setTimeout(refresh, 250);
     window.addEventListener("focus", focus);
     return () => { active = false; clearTimeout(timer); window.removeEventListener("focus", focus); };
-  }, [native, mode]);
+  }, [native, mode, currentSshProbe]);
   const [advanced, setAdvanced] = useState(false);
-  const [preferences, setPreferences] = useState(readConnectionPreferences);
   useEffect(() => {
     const reload = () => setPreferences(readConnectionPreferences());
     window.addEventListener(CONNECTION_PREFERENCES_CHANGED, reload);
@@ -184,8 +193,12 @@ export function Connections({
   const tailscaleConnected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
   const tailscaleStartupReady = !settings.runnerBeforeLogin || setup?.tailscaleBeforeLogin !== false;
   const tailscaleReady = tailscaleConnected && tailscaleStartupReady;
-  const sshReady = !!setup?.sshListening && setup.sshTailscaleAllowed !== false;
-  const sshNeedsSetup = !!setup && (!setup.sshListening || setup.sshTailscaleAllowed === false);
+  const sshChecked = sshProbeKey === currentSshProbe;
+  const sshReady = sshChecked && !!setup?.sshListening && setup.sshTailscaleAllowed !== false;
+  const sshNeedsSetup = sshChecked && !!setup && !setup.sshError && validSshPort && sshPort === 22 && (!setup.sshListening || setup.sshTailscaleAllowed === false);
+  useEffect(() => {
+    if (sshChecked && setup?.sshError) reportFieldError(validSshPort ? "ssh-host" : "ssh-port", setup.sshError);
+  }, [sshChecked, setup?.sshError, validSshPort]);
   let targetUrl: string | null = null;
   let targetError = "";
   if (lan) {
@@ -203,6 +216,7 @@ export function Connections({
   let sshCommand = "";
   let sshError = "";
   try {
+    if (sshChecked && setup?.sshError) throw new Error(setup.sshError);
     if (!sshTarget)
       throw new Error("Enter the SSH username and the provider’s address.");
     if (
@@ -216,7 +230,7 @@ export function Connections({
       );
     sshCommand = sshTunnelCommand(settings.sshAccess?.port ?? 8085, sshTarget, {
       localPort,
-      sshPort: Number(preferences.sshPort || "22"),
+      sshPort,
       identityFile: preferences.identityFile,
       shell: clientOs === "windows" ? "powershell" : "posix",
     });
@@ -237,7 +251,6 @@ export function Connections({
     settings.contextSize,
     mode,
     targetUrl || "http://192.168.1.1:8083/v1",
-    null,
     library,
     Number.isInteger(localPort) && localPort > 0 && localPort <= 65535
       ? localPort
@@ -274,6 +287,7 @@ export function Connections({
     const previousAddress = setup?.tailscaleIp;
     try {
       const value = await api.setupTailscale();
+      setSshProbeKey("");
       migrateTailscaleSshHost(previousAddress, value.tailscaleIp);
       setPreferences(current => clearMigratedSshHost(current, previousAddress, value.tailscaleIp));
       attemptedSetupState.current = `${value.tailscaleInstalled}:${value.tailscaleState}`;
@@ -409,50 +423,7 @@ export function Connections({
                     {setupError && <p className="form-help">Unable to check the connection. Retrying…</p>}
                   </Step>
                   {tailscaleReady && <>
-                  <Step n={2} title="Enable SSH on this computer">
-                    <section className="connection-address-card ssh-readiness">
-                      <div>
-                        <strong>SSH server</strong>
-                        <p className="form-help">
-                          {!setup
-                            ? "Checking this computer…"
-                            : setup.sshListening
-                              ? setup.sshTailscaleAllowed === false
-                                ? "SSH is running. Allow connections through the Tailscale adapter."
-                                : "SSH is accepting connections on port 22. Check that the firewall allows your client."
-                              : setup.sshInstalled
-                                ? "OpenSSH is installed but is not accepting connections on port 22."
-                                : "OpenSSH Server must be installed and enabled on this computer."}
-                        </p>
-                      </div>
-                      {sshNeedsSetup && <div className="inline-actions">
-                          <Button
-                            small
-                            busy={operation === "ssh-enable"}
-                            disabled={!native || !!operation}
-                            onClick={() =>
-                              void perform("ssh-enable", async () =>
-                                setSetup(await api.enableSshServer()),
-                              )
-                            }
-                          >
-                            {setup?.sshListening ? "Allow SSH over Tailscale" : "Enable SSH"}
-                          </Button>
-                      </div>}
-                      {sshNeedsSetup && (
-                        <p className="form-help">
-                          The system will request administrator permission.{" "}
-                          {setup?.platform === "macos"
-                            ? "If macOS blocks this operation, enable Remote Login in System Settings → General → Sharing."
-                            : setup?.platform === "windows"
-                              ? "Installing OpenSSH may take a few minutes. The firewall rule allows Tailscale connections."
-                              : "This installs OpenSSH if needed and enables its system service. Your firewall may require a separate SSH rule."}
-                        </p>
-                      )}
-                    </section>
-                  </Step>
-                  {sshReady && <>
-                  <Step n={3} title="Choose the provider’s SSH login">
+                  <Step n={2} title="Set up SSH over Tailscale">
                     <p className="form-help">The Tailscale address and signed-in desktop account are used when the fields are empty.</p>
                     <div className="connection-form-grid connection-actions">
                       <div className="form-field">
@@ -461,13 +432,31 @@ export function Connections({
                           id="ssh-host"
                           className="text-input"
                           value={preferences.sshHost}
-                          onBlur={() => checkHost("ssh-host", sshHost, 22)}
+                          onBlur={() => checkHost("ssh-host", sshHost, sshPort)}
                           placeholder={`Leave blank to use ${tailscaleConnected ? setup.tailscaleIp : "the Tailscale address"}`}
                           onChange={(event) =>
                             updatePreference("sshHost", event.target.value)
                           }
                         />
+                        {sshChecked && validSshPort && setup?.sshError && !!preferences.sshHost && <Button small onClick={() => updatePreference("sshHost", "")}>Use detected address</Button>}
                       </div>
+                        <div className="form-field">
+                          <label htmlFor="ssh-port">SSH server port</label>
+                          <input
+                            id="ssh-port"
+                            type="number"
+                            min={1}
+                            max={65535}
+                            step={1}
+                            className="text-input"
+                            inputMode="numeric"
+                            value={preferences.sshPort}
+                            placeholder="22"
+                            onChange={(event) =>
+                              updatePreference("sshPort", event.target.value)
+                            }
+                          />
+                        </div>
                       <div className="form-field">
                         <label htmlFor="ssh-user">SSH username</label>
                         <input
@@ -491,6 +480,54 @@ export function Connections({
                         />
                       </div>
                     </div>
+                    <section className="connection-address-card ssh-readiness">
+                      <div>
+                        <strong>SSH server</strong>
+                        <p className="form-help">
+                          {!setup || !sshChecked
+                            ? "Checking the SSH address and port…"
+                            : setup.sshError
+                              ? "Check the SSH address and port."
+                              : setup.sshListening
+                              ? setup.sshTailscaleAllowed === false
+                                ? "SSH is running. Allow connections through the Tailscale adapter."
+                                : setup.sshMode === "tailscale"
+                                  ? "Using the existing Tailscale SSH service. Your tailnet policy controls sign-in and forwarding."
+                                  : "Using the existing SSH server at this computer’s Tailscale address. Its authentication and network permissions stay unchanged."
+                              : sshPort !== 22
+                                ? `No SSH server was detected on port ${sshPort}. Check its configuration, or use port 22 for setup.`
+                                : setup.platform === "windows"
+                                ? "Set up OpenSSH with access through the Tailscale adapter."
+                                : setup.sshSetupSupported === false
+                                  ? "Tailscale SSH needs the system Tailscale daemon. Set it up with Provider before login, or use an existing SSH server configured for Tailscale."
+                                  : "Enable Tailscale’s SSH service for access from your tailnet only."}
+                        </p>
+                      </div>
+                      {sshNeedsSetup && setup?.sshSetupSupported !== false && <div className="inline-actions">
+                          <Button
+                            small
+                            busy={operation === "ssh-enable"}
+                            disabled={!native || !!operation}
+                            onClick={() =>
+                              void perform("ssh-enable", async () =>
+                                setSetup(await api.enableSshServer(preferences.sshHost.trim(), sshPort)),
+                              )
+                            }
+                          >
+                            {setup?.sshListening ? "Allow SSH over Tailscale" : setup?.platform === "windows" ? "Enable SSH over Tailscale" : "Enable Tailscale SSH"}
+                          </Button>
+                      </div>}
+                      {sshNeedsSetup && setup?.sshSetupSupported !== false && (
+                        <p className="form-help">
+                          {setup?.platform === "windows"
+                            ? "Installing OpenSSH may take a few minutes and requires administrator permission. Existing SSH and firewall settings are preserved."
+                            : "Uses Tailscale sign-in and SSH access rules. Administrator permission is requested only if required. Existing system SSH settings are preserved."}
+                        </p>
+                      )}
+                    </section>
+                  </Step>
+                  {sshReady && <>
+                  <Step n={3} title="Choose client tunnel settings">
                     <Disclosure
                       className="connection-details"
                       summary="Ports and optional key file"
@@ -512,23 +549,6 @@ export function Connections({
                             placeholder="18082"
                             onChange={(event) =>
                               updatePreference("localPort", event.target.value)
-                            }
-                          />
-                        </div>
-                        <div className="form-field">
-                          <label htmlFor="ssh-port">SSH server port</label>
-                          <input
-                            id="ssh-port"
-                            type="number"
-                            min={1}
-                            max={65535}
-                            step={1}
-                            className="text-input"
-                            inputMode="numeric"
-                            value={preferences.sshPort}
-                            placeholder="22"
-                            onChange={(event) =>
-                              updatePreference("sshPort", event.target.value)
                             }
                           />
                         </div>
@@ -900,7 +920,6 @@ export function Connections({
                               text={config.curlFor(
                                 alias,
                                 clientOs === "windows" ? "powershell" : "posix",
-                                false,
                               )}
                               onCopy={onCopy}
                             />
@@ -966,7 +985,7 @@ export function Connections({
               another computer.
             </p>
             <p>
-              <strong>SSH login failed:</strong> use the account password or an authorized SSH key on this computer. Confirm that SSH is enabled and both devices are connected to Tailscale.
+              <strong>SSH login failed:</strong> check the selected account and both devices’ Tailscale connection. Tailscale SSH uses your tailnet’s SSH access rules; OpenSSH uses this computer’s account password or authorized SSH keys.
             </p>
             <p>
               <strong>401:</strong> create a new API key or rotate the key used
@@ -1259,6 +1278,7 @@ interface ConnectionPreferences {
   localPort: string;
   sshPort: string;
   identityFile: string;
+  detectedTailscaleHost: string;
 }
 function readConnectionPreferences(): ConnectionPreferences {
   const defaults: ConnectionPreferences = {
@@ -1267,10 +1287,11 @@ function readConnectionPreferences(): ConnectionPreferences {
     localPort: "18082",
     sshPort: "22",
     identityFile: "",
+    detectedTailscaleHost: "",
   };
   try {
     const saved: unknown = JSON.parse(
-      localStorage.getItem(CONNECTION_PREFERENCES_KEY) || localStorage.getItem("llama-deck.connections.v1") || "{}",
+      localStorage.getItem(CONNECTION_PREFERENCES_KEY) || "{}",
     );
     if (!saved || typeof saved !== "object") return defaults;
     return Object.fromEntries(

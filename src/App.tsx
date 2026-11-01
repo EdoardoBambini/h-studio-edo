@@ -1,3 +1,4 @@
+import { BootLimitations } from "./BootLimitations";
 import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, DEFAULT_SETTINGS, isNative } from "./lib/bridge";
@@ -54,6 +55,7 @@ import "./styles.css";
 import "./runner-controls.css";
 
 const Harness = lazy(() => import("./Harness").then(module => ({default: module.Harness})));
+const UserManual = lazy(() => import("./UserManual").then(module => ({default: module.UserManual})));
 type Page =
   | "overview"
   | "agent"
@@ -61,7 +63,8 @@ type Page =
   | "discover"
   | "sessions"
   | "connections"
-  | "settings";
+  | "settings"
+  | "help";
 type Toast = { id: number; text: string; error: boolean };
 const NAV: { id: Page; label: string; icon: IconName }[] = [
   { id: "overview", label: "Home", icon: "home" },
@@ -71,14 +74,13 @@ const NAV: { id: Page; label: string; icon: IconName }[] = [
   { id: "sessions", label: "Activity", icon: "activity" },
   { id: "connections", label: "Connect", icon: "plug" },
 ];
-const PAGE_ORDER: Page[] = [...NAV.map(item => item.id), "settings"];
+const PAGE_ORDER: Page[] = [...NAV.map(item => item.id), "settings", "help"];
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function normalizedSettings(value: Settings): Settings {
   return {
     ...DEFAULT_SETTINGS,
     ...value,
     modelProfiles: value.modelProfiles || [],
-    remoteAccess: { ...DEFAULT_SETTINGS.remoteAccess, ...value.remoteAccess },
     lanAccess: { ...DEFAULT_SETTINGS.lanAccess, ...value.lanAccess },
     sshAccess: { ...DEFAULT_SETTINGS.sshAccess, ...value.sshAccess },
     remoteChat: { ...DEFAULT_SETTINGS.remoteChat, ...value.remoteChat },
@@ -174,7 +176,7 @@ export default function App() {
     setChatRemoteBusy(true);
     try {
       const status = await api.setChatRemoteEnabled(enabled);
-      const remoteChat = {enabled: status.enabled, tailscaleEnabled:status.tailscaleEnabled,port: status.port};
+      const remoteChat = {enabled: status.enabled,port: status.port};
       // Sharing applies immediately without saving or discarding other settings edits.
       settingsRef.current = {...settingsRef.current, remoteChat};
       setSettings((current) => ({...current, remoteChat}));
@@ -428,6 +430,9 @@ export default function App() {
     import.meta.env.DEV && !settings.runnerBeforeLogin && !settings.appAutostart
       ? "Configure desktop startup from a locally built native app. Development mode cannot register itself at login."
       : undefined;
+  const bootServiceIssue = serviceStatusError || serviceStatus?.warning ||
+    (serviceStatus && (!serviceStatus.supported || (serviceStatus.installed && !serviceStatus.controlReady)) ? serviceStatus.reason : null) ||
+    (settings.runnerBeforeLogin && serviceStatus && !serviceStatus.installed ? "Startup before login is enabled, but its provider setup is missing. Turn it off and enable it again to configure startup." : null);
   const bootStartupReason = bootStartupBlockedReason({
     native,
     settingsReady,
@@ -678,7 +683,7 @@ export default function App() {
       "Model deleted.",
     );
   };
-  const saveConnections = async (patch: Partial<Pick<Settings, "remoteAccess" | "apiPort" | "lanAccess" | "sshAccess">>) => {
+  const saveConnections = async (patch: Partial<Pick<Settings, "apiPort" | "lanAccess" | "sshAccess">>) => {
     if (!native) throw new Error("Open the desktop app to change connection settings.");
     if (!settingsReady || pending.current.has("settings") || pending.current.has("service") || pending.current.has("runner"))
       throw new Error("Wait for the current provider or settings operation to finish.");
@@ -777,6 +782,13 @@ export default function App() {
         </nav>
         <div className="rail-bottom">
           <UpdaterButton />
+          <Tooltip content="User manual" side="right">
+            <button className={`rail-button ${page === "help" ? "active" : ""}`}
+              onClick={() => navigate("help")} aria-label="User manual"
+              aria-current={page === "help" ? "page" : undefined}>
+              <Icon name="help" />
+            </button>
+          </Tooltip>
           <Tooltip content="Settings" side="right">
             <button className={`rail-button ${page === "settings" ? "active" : ""}`}
               onClick={() => navigate("settings")} aria-label="Settings"
@@ -807,6 +819,7 @@ export default function App() {
           </div></Presence>
         </div>
         <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : ""}`}>
+          {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual /></Suspense>}
           {!native && (
             <Notice>
               Browser preview. Runtime controls, local files and telemetry
@@ -1544,9 +1557,10 @@ export default function App() {
               )}
               <div className="settings-layout">
                 <Panel title="Desktop startup" icon="sun">
+                  <div className="boot-startup-setting">
                   <Setting
                     title="Provider before login"
-                    description="Install a system service to start the provider before desktop login. Turning this off removes the service and returns to the app-managed provider. Applies immediately and requires system approval. Encrypted disks still need their boot passphrase."
+                    description="Install a system service to start the provider before desktop login. Turning this off removes the service and returns to the app-managed provider. Applies immediately and requires system approval."
                   >
                     <Switch
                       label="Provider before login"
@@ -1556,6 +1570,23 @@ export default function App() {
                       onChange={() => void applyBootStartup(!settingsRef.current.runnerBeforeLogin)}
                     />
                   </Setting>
+                  <BootLimitations native={native} revision={`${settings.runnerBeforeLogin}:${settings.modelProfiles.map(profile => `${profile.modelPath}:${profile.draft?.modelPath || ""}`).join("|")}`} onNotify={notify} repairBlockedReason={bootStartupReason} onRepairStartup={() => applyBootStartup(true)}/>
+                  {bootServiceIssue && (
+                    <div className="startup-status-note">
+                      <Notice tone="warning">
+                        {bootServiceIssue}
+                        <Button
+                          small
+                          icon="refresh"
+                          busy={serviceStatusChecking}
+                          onClick={() => void refreshServices()}
+                        >
+                          Check service status
+                        </Button>
+                      </Notice>
+                    </div>
+                  )}
+                  </div>
                   {settings.runnerBeforeLogin && (
                     <p className="startup-managed-note">
                       Provider before login keeps the desktop startup options
@@ -1698,25 +1729,10 @@ export default function App() {
                       }
                     />
                   </Setting>
-                  {(serviceStatusError || serviceStatus?.warning) && (
-                    <div className="startup-status-note">
-                      <Notice tone="warning">
-                        {serviceStatusError || serviceStatus?.warning}
-                        <Button
-                          small
-                          icon="refresh"
-                          busy={serviceStatusChecking}
-                          onClick={() => void refreshServices()}
-                        >
-                          Check service status
-                        </Button>
-                      </Notice>
-                    </div>
-                  )}
                 </Panel>
                 <Panel title="Remote chat" icon="globe">
                   <Setting title="Chat remotely" description="Enable LAN and Tailscale access to your chats from another device.">
-                    <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => setChatRemoteOpen(true)}>Connection details</Button><Switch label="Chat remotely" checked={settings.remoteChat.enabled || !!settings.remoteChat.tailscaleEnabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!(settings.remoteChat.enabled || settings.remoteChat.tailscaleEnabled)).catch((e) => notify(message(e), true))}/></div>
+                    <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => setChatRemoteOpen(true)}>Connection details</Button><Switch label="Chat remotely" checked={settings.remoteChat.enabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!(settings.remoteChat.enabled)).catch((e) => notify(message(e), true))}/></div>
                   </Setting>
                 </Panel>
                 <LockedSection {...lockProps}>

@@ -1,7 +1,8 @@
 # Model metadata
 
 `GET /v1/models` lists enabled API profiles with the existing aliases. The same
-response is available through loopback, authenticated LAN HTTP, HTTPS and SSH.
+response is available through loopback, authenticated LAN HTTP and SSH over
+Tailscale.
 Paths, draft paths, API keys and private headers are not included.
 
 The runner owns its configured public loopback port. A Rust API layer returns
@@ -50,8 +51,9 @@ can set a smaller runtime limit manually. Missing levels stay unknown even when
 the provider declares reasoning support. Explicitly false capabilities and
 malformed effort domains do not create choices.
 
-The lookup uses the saved API key and custom headers, including credentials
-omitted from an edit. It verifies TLS, disables redirects and environment proxies,
+The lookup uses the saved API key and custom headers. Credentials omitted from
+an edit are retained only when the scheme, host and port stay the same. It
+verifies TLS, disables redirects and environment proxies,
 limits responses to 2 MiB and completes within six seconds. It calls no props,
 tokenizer, completion or load route. An unsupported/unreachable catalogue leaves
 the saved manual connection usable. Manual context values take precedence;

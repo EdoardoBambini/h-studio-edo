@@ -4,17 +4,15 @@ import {
   CONNECTION_PREFERENCES_CHANGED,
   clearMigratedSshHost,
   migrateTailscaleSshHost,
+  updateDetectedSshHost,
   connectionConfig,
   lanEndpoint,
-  connectionHealthPassed,
-  secureRemoteEndpoint,
   sshTunnelCommand,
   connectionAddresses,
   isVpnAddress,
-  listenerCoversAddress,
   networkEndpoint,
 } from "./connections";
-import type { ModelProfile, ScannedModel, RemoteHealthCheck } from "./types";
+import type { ModelProfile, ScannedModel } from "./types";
 const profile = (
   apiAlias: string,
   contextSize: number | null = null
@@ -41,7 +39,7 @@ const profile = (
 });
 describe("multi-model harness exports", () => {
   it("SSH exports use the loopback tunnel without an API key requirement", () => {
-    const x = connectionConfig(8082, [profile("coder")], 32768, "ssh", null, null, [], 18090);
+    const x = connectionConfig(8082, [profile("coder")], 32768, "ssh", null, [], 18090);
     expect(x.api).toBe("http://127.0.0.1:18090/v1");
     expect(JSON.parse(x.opencode).provider["h-studio"].options.apiKey).toBe("local");
     expect(JSON.parse(x.opencodeStoredKey).provider["h-studio"].options.apiKey).toBe("local");
@@ -82,35 +80,7 @@ describe("multi-model harness exports", () => {
       expect(oc.output).toBeLessThan(context);
     }
   });
-  it("exports direct HTTPS authentication as environment references without secrets", () => {
-    const x = connectionConfig(
-      8082,
-      [profile("coder")],
-      32768,
-      "direct",
-      "https://models.example:8443/v1"
-    );
-    expect(x.api).toBe("https://models.example:8443/v1");
-    expect(JSON.parse(x.opencode).provider["h-studio"].options.apiKey).toBe(
-      "{env:H_STUDIO_API_KEY}"
-    );
-    expect(JSON.parse(x.pi).providers["h-studio"].apiKey).toBe(
-      "$H_STUDIO_API_KEY"
-    );
-    expect(x.curlFor("coder")).toContain(
-      "Authorization: Bearer $H_STUDIO_API_KEY"
-    );
-  });
   it("refuses plaintext internet URLs and supports explicit private LAN mode", () => {
-    expect(() =>
-      connectionConfig(
-        8082,
-        [profile("coder")],
-        32768,
-        "direct",
-        "http://192.168.1.42:8083/v1"
-      )
-    ).toThrow("HTTPS");
     expect(
       connectionConfig(
         8082,
@@ -120,29 +90,18 @@ describe("multi-model harness exports", () => {
         "http://192.168.1.42:8083/v1"
       ).api
     ).toBe("http://192.168.1.42:8083/v1");
-    for (const value of [
-      "https://key@host.test/v1",
-      "https://host.test/api/v1",
-      "https://host.test/v1?key=secret",
-      "https://host.test/v1#secret",
-    ]) {
-      expect(() => secureRemoteEndpoint(value)).toThrow();
-    }
-    expect(secureRemoteEndpoint("https://[fd00::1]:8443/v1/")).toBe(
-      "https://[fd00::1]:8443/v1"
-    );
   });
   it("can use OpenCode's saved key without embedding secrets or requiring an environment variable", () => {
     const x = connectionConfig(
       8082,
       [profile("coder")],
       32768,
-      "direct",
-      "https://models.test:8443"
+      "lan",
+      "http://192.168.1.42:8083"
     );
     const stored = JSON.parse(x.opencodeStoredKey).provider["h-studio"];
     expect(stored.options).not.toHaveProperty("apiKey");
-    expect(stored.options.baseURL).toBe("https://models.test:8443/v1");
+    expect(stored.options.baseURL).toBe("http://192.168.1.42:8083/v1");
     expect(Object.keys(stored.models)).toEqual(["coder"]);
   });
   it("binds SSH forwarding to loopback, fails on a busy port, and quotes destinations", () => {
@@ -158,23 +117,7 @@ describe("multi-model harness exports", () => {
     expect(() => sshTunnelCommand(8082, "-oProxyCommand=evil")).toThrow();
     expect(() => sshTunnelCommand(8082, "user@host\nextra")).toThrow();
   });
-  it("generates a PowerShell request with real environment syntax and managed CA, avoiding native JSON quoting", () => {
-    const x = connectionConfig(
-      8082,
-      [profile("coder")],
-      32768,
-      "direct",
-      "https://models.test:8443"
-    );
-    const command = x.curlFor("coder", "powershell", true);
-    expect(command).toContain(" | curl.exe '");
-    expect(command).toContain("$env:H_STUDIO_API_KEY");
-    expect(command).toContain("--cacert 'h-studio-ca.crt'");
-    expect(command).toContain("--data-binary '@-'");
-    expect(command).not.toContain("--data-raw");
-    expect(x.curlFor("coder", "posix", true)).toContain("$H_STUDIO_API_KEY");
-  });
-  it("keeps the loopback SSH endpoint distinct from the direct endpoint", () => {
+  it("exports SSH through the client loopback endpoint", () => {
     expect(connectionConfig(11435, [profile("x")], 32768, "ssh").api).toBe(
       "http://127.0.0.1:18082/v1"
     );
@@ -196,7 +139,6 @@ describe("multi-model harness exports", () => {
       32768,
       "ssh",
       null,
-      null,
       [],
       19000
     );
@@ -212,7 +154,7 @@ describe("multi-model harness exports", () => {
         sshTunnelCommand(8082, "alice@192.168.1.42", { sshPort: invalid })
       ).toThrow("Ports");
       expect(() =>
-        connectionConfig(8082, [], 32768, "ssh", null, null, [], invalid)
+        connectionConfig(8082, [], 32768, "ssh", null, [], invalid)
       ).toThrow("Ports");
     }
   });
@@ -270,33 +212,11 @@ describe("actual network addresses and served TLS coverage", () => {
     expect(isVpnAddress("100.80.2.3")).toBe(true);
     expect(isVpnAddress("100.128.0.1")).toBe(false);
     expect(networkEndpoint("192.168.1.42", 8443)).toBe(
-      "https://192.168.1.42:8443/v1"
+      "http://192.168.1.42:8443/v1"
     );
-    expect(networkEndpoint("fd00::1", 8443)).toBe("https://[fd00::1]:8443/v1");
+    expect(networkEndpoint("fd00::1", 8443)).toBe("http://[fd00::1]:8443/v1");
     for (const host of ["user@host", "host/path", "https://host", "host:8443"])
       expect(() => networkEndpoint(host, 8443)).toThrow();
-  });
-  it("offers an IP endpoint only when its actual certificate and listener bind cover it", () => {
-    const ip = "192.168.1.42";
-    expect(
-      listenerCoversAddress(ip, [ip, "models.example.net"], "0.0.0.0")
-    ).toBe(true);
-    expect(listenerCoversAddress(ip, [ip], ip)).toBe(true);
-    expect(listenerCoversAddress(ip, ["models.example.net"], "0.0.0.0")).toBe(
-      false
-    );
-    expect(listenerCoversAddress(ip, [ip], "127.0.0.1")).toBe(false);
-    expect(listenerCoversAddress(ip, [ip], "192.168.1.18")).toBe(false);
-    expect(listenerCoversAddress(ip, [ip], "::")).toBe(false);
-    expect(listenerCoversAddress("fd00::1", ["fd00::1"], "0.0.0.0")).toBe(
-      false
-    );
-    expect(listenerCoversAddress("fd00::1", ["fd00::1"], "::")).toBe(true);
-    expect(listenerCoversAddress(ip, undefined, "0.0.0.0")).toBe(false);
-    expect(listenerCoversAddress(ip, [ip], undefined)).toBe(false);
-    expect(
-      listenerCoversAddress("models.example.net", ["models.example.net"], ip)
-    ).toBe(true);
   });
 });
 
@@ -331,7 +251,7 @@ describe("GGUF-backed harness capabilities", () => {
     },
   };
   const config = (p = profile("qwen"), models = [model]) =>
-    connectionConfig(8082, [p], 32768, "local", null, null, models);
+    connectionConfig(8082, [p], 32768, "local", null, models);
   it("exports exactly the template domain, default, stream field and actual allocated context", () => {
     const m = JSON.parse(config().opencode).provider["h-studio"].models.qwen;
     expect(m.reasoning_options).toEqual([
@@ -347,7 +267,7 @@ describe("GGUF-backed harness capabilities", () => {
   it("resolves model maximum independently for each profile and omits unknown limits", () => {
     const known = profile("qwen");
     const unknown = profile("unknown");
-    const x = connectionConfig(8082, [known, unknown], 0, "local", null, null, [
+    const x = connectionConfig(8082, [known, unknown], 0, "local", null, [
       model,
     ]);
     const oc = JSON.parse(x.opencode).provider["h-studio"].models;
@@ -425,45 +345,6 @@ describe("GGUF-backed harness capabilities", () => {
   });
 });
 
-describe("server connection check feedback", () => {
-  const healthy: RemoteHealthCheck = {
-    checkedAt: "2026-10-29T10:00:00Z",
-    transport: "https",
-    listenerReady: true,
-    tlsTrusted: true,
-    authenticationValid: true,
-    upstreamReady: true,
-    advertisedHostMatches: true,
-    externalReachability: "not-tested",
-    error: null,
-  };
-  it("requires every actual server check and never treats unknown TLS identity as success", () => {
-    expect(connectionHealthPassed(healthy)).toBe(true);
-    for (const key of [
-      "listenerReady",
-      "tlsTrusted",
-      "authenticationValid",
-      "upstreamReady",
-      "advertisedHostMatches",
-    ] as const) {
-      expect(connectionHealthPassed({ ...healthy, [key]: false })).toBe(false);
-    }
-    expect(connectionHealthPassed({ ...healthy, tlsTrusted: null })).toBe(
-      false
-    );
-    expect(
-      connectionHealthPassed({ ...healthy, advertisedHostMatches: null })
-    ).toBe(false);
-    expect(connectionHealthPassed({ ...healthy, error: "Probe failed" })).toBe(
-      false
-    );
-    expect(connectionHealthPassed({ ...healthy, transport: "lan" })).toBe(
-      false
-    );
-    expect(connectionHealthPassed(undefined)).toBe(false);
-  });
-});
-
 describe("LAN HTTP", () => {
   it("accepts private IPv4 endpoints and rejects internet URLs", () => {
     expect(lanEndpoint("http://192.168.1.42:8083")).toBe(
@@ -488,19 +369,10 @@ describe("LAN HTTP", () => {
       "http://192.168.1.42:8083/v1"
     );
     expect(config.opencode).toContain("H_STUDIO_API_KEY");
-    expect(config.curlFor("coder", "posix", true)).toContain(
+    expect(config.curlFor("coder", "posix")).toContain(
       "Authorization: Bearer"
     );
-    expect(config.curlFor("coder", "posix", true)).not.toContain("--cacert");
-  });
-});
-
-describe("prepared client CA bundle", () => {
-  it("uses the configured bundle in both client shells without requiring a separate exported file", () => {
-    const config=connectionConfig(8082,[profile("model")],32768,"direct","https://models.example:8443/v1");
-    expect(config.curlFor("model","posix","configured")).toContain('--cacert "$NODE_EXTRA_CA_CERTS"');
-    expect(config.curlFor("model","powershell","configured")).toContain('--cacert "$env:NODE_EXTRA_CA_CERTS"');
-    expect(config.curlFor("model","posix","configured")).not.toContain("h-studio-ca.crt");
+    expect(config.curlFor("coder", "posix")).not.toContain("--cacert");
   });
 });
 
@@ -511,6 +383,14 @@ describe("Tailscale SSH address migration", () => {
     expect(clearMigratedSshHost(preferences, "100.80.0.17", "100.90.0.23"))
       .toEqual({...preferences, sshHost: ""});
     expect(preferences.sshHost).toBe("100.80.0.17");
+  });
+  it("follows a previously detected node change after an external Tailscale switch", () => {
+    const saved = {...preferences, detectedTailscaleHost: "100.80.0.17"};
+    expect(updateDetectedSshHost(saved, "100.90.0.23")).toEqual({...saved, sshHost: "", detectedTailscaleHost: "100.90.0.23"});
+    const custom = {...saved, sshHost: "desktop.tailnet.ts.net"};
+    expect(updateDetectedSshHost(custom, "100.90.0.23")).toEqual({...custom, detectedTailscaleHost: "100.90.0.23"});
+    expect(updateDetectedSshHost(saved, null)).toBe(saved);
+    expect(updateDetectedSshHost(saved, "100.80.0.17")).toBe(saved);
   });
   it.each(["host.example.net", "desktop.tailnet.ts.net", "192.168.1.42", "100.80.0.99", ""])("preserves a custom or automatic SSH target: %s", sshHost => {
     const custom = {...preferences, sshHost};

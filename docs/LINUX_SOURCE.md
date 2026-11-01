@@ -23,8 +23,9 @@ and `rustc --version` before compiling.
 ## Update and launch
 
 Before updating or rebuilding the native core, click **Stop provider** in the app.
-This ends the complete runner process, including its control socket and network
-listeners. Close the old desktop app, then use the source checkout:
+If **Provider before login** is enabled, turn it off as well so its retained
+chat/control owner stops before rebuilding. Close the old desktop app, then use
+the source checkout:
 
 ```sh
 cd /path/to/h-studio
@@ -83,8 +84,7 @@ approval. Other startup switches are on and locked while boot mode is enabled.
 Turning the option off removes the unit, PolicyKit integration, fixed helper and
 managed locks/caches. It restores your desktop startup choices and returns all
 ordinary controls to the desktop runner. Models, downloads, credentials, settings
-and source remain available. Existing legacy manual services can also be removed
-from the Settings **Danger zone**. Cancelling approval preserves the previous
+and source remain available. Cancelling approval preserves the previous
 mode; unrelated unsaved settings stay available separately.
 
 Only optional boot startup requires systemd, PolicyKit and persistent binary,
@@ -93,7 +93,8 @@ feature; temporary AppImage mounts cannot host it. Ordinary inference works
 without this integration. A LUKS disk must still be unlocked before boot services
 can read it; the runner cannot bypass encryption.
 
-Stop the runner before rebuilding source, reopen the rebuilt app and press Start.
+Stop the provider before rebuilding source and turn off **Provider before login**
+if active. Reopen the rebuilt app, re-enable that option if needed and press Start.
 The app handles the selected owner; no terminal service command is required.
 Desktop login startup requires a stable native build because a development UI
 depends on its Vite server. See [service management](SERVICES.md) for all OSes.

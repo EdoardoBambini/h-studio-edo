@@ -92,17 +92,19 @@ is launched. Linux systems without systemd can still use ordinary inference.
 Linux uses systemd as the normal user, with a private same-user socket and fixed,
 scoped PolicyKit controls. macOS uses a system LaunchDaemon as that same user,
 with a root-protected owner-only activation socket and private control channel.
-Windows uses SCM with a passwordless virtual account, restricted service rights
-and authenticated local named pipes. Shared controller code owns framed commands,
+Windows uses a small protected SCM bootstrap to create a passwordless,
+privilege-reduced token for the installing user. The separate provider process
+uses authenticated local named pipes; the bootstrap never loads models or tools.
+Shared controller code owns framed commands,
 supervision and complete shutdown. OS-specific modules register and authenticate
 the native owner; the HTTP inference API cannot administer these integrations.
 
-Native removal is scoped to app-created integration. Windows journals exact ACL
-additions across historical paths and reverses those rights, preserving unrelated
-permissions. Unix cleanup removes known managed system artifacts, released IPC
+Native removal is scoped to app-created integration. Windows removes its
+registration and fixed protected bootstrap, without changing personal-folder
+permissions or deleting a user profile. Unix cleanup removes known managed system artifacts, released IPC
 files and verified service caches without recursively deleting user directories.
 Unknown files, models, downloads, credentials and source remain intact. See
-[service lifecycle and removal](SERVICES.md) for the native scope and migration
+[service lifecycle and removal](SERVICES.md) for the native scope and removal
 limits. A stale Unix socket is removed only after exclusive ownership of its
 private lock proves the old runner has exited.
 
@@ -203,19 +205,16 @@ available private HTTP endpoint, or user-managed loopback forwarding.
 
 ## Secure inference boundary
 
-The private engine listens on loopback. The optional Rustls HTTPS gateway requires
-a CSPRNG Bearer key and forwards only explicit OpenAI inference routes. Plaintext
-LAN sharing has been removed: loading legacy settings disables it, attempted new
-enables are rejected, and no HTTP network listener can be created even by stale
-in-memory configuration. The compatibility LAN status method is discovery-only.
+The private engine listens on loopback. The optional LAN gateway serves only
+allowlisted inference routes on private interfaces and requires a named API key.
+Remote harnesses use an SSH tunnel over Tailscale to a separate loopback endpoint;
+SSH and the tailnet authenticate that connection. No public HTTPS gateway,
+certificate authority or router forwarding is part of this setup.
 
 Admin/control routes and the private control socket are never forwarded.
 Credential material is separate from settings and excluded from snapshots and
-provider exports. The gateway does not forward the Bearer key to the private
-engine and disables HTTP proxy-environment handling for that loopback hop.
-Certificate trust and external routing are explicit setup steps. Private VPN plus
-HTTPS is the recommended off-LAN route; SSH forwarding is an encrypted fallback.
-A server-side self-check cannot prove client trust or outside reachability.
+provider exports. The gateway strips client authorization before the private
+engine hop and disables proxy-environment handling for that loopback request.
 See [connections](CONNECTIONS.md) and [secure access](REMOTE_ACCESS.md).
 
 Filesystem scans and process transitions run on blocking workers. Brief state locks and independent frontend busy states keep navigation and unrelated operations responsive. Changing a running router's catalog requires stopping it, because llama.cpp reads its profile INI at startup. The app preserves profile configuration when a model directory is temporarily unavailable.

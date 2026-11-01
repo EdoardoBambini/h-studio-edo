@@ -20,6 +20,48 @@ export interface ChatModelOption {
   defaultEffort?: string | null;
 }
 
+export function ChatModelMenuRow({
+  option,
+  selected,
+  onChoose,
+  onEdit,
+}: {
+  option: ChatModelOption;
+  selected: boolean;
+  onChoose: (option: ChatModelOption) => void;
+  onEdit?: (alias: string) => void;
+}) {
+  return (
+    <div className="chat-model-row" role="presentation">
+      <button
+        type="button"
+        className="chat-model-select"
+        role={option.efforts.length ? "menuitem" : "menuitemradio"}
+        aria-checked={option.efforts.length ? undefined : selected}
+        aria-haspopup={option.efforts.length ? "menu" : undefined}
+        data-model-alias={option.alias}
+        data-selected={selected}
+        onClick={() => onChoose(option)}
+      >
+        <span>{option.label}</span>
+        {selected && <Icon name="check" />}
+      </button>
+      {option.source === "external" && onEdit && (
+        <button
+          type="button"
+          className="chat-model-edit"
+          role="menuitem"
+          aria-label={`Edit ${option.label}`}
+          aria-haspopup="dialog"
+          onClick={() => onEdit(option.alias)}
+        >
+          <Icon name="settings" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function ChatModelPicker({
   options,
   value,
@@ -77,11 +119,6 @@ export function ChatModelPicker({
     );
   };
   const showModel = (option: ChatModelOption) => {
-    if (option.source === "external" && onEditModel) {
-      close();
-      onEditModel(option.alias);
-      return;
-    }
     if (!option.efforts.length) {
       choose(option.alias, null);
       return;
@@ -295,29 +332,13 @@ export function ChatModelPicker({
                           (option) => (option.source || "internal") === source
                         )
                         .map((option) => (
-                          <button
-                            type="button"
+                          <ChatModelMenuRow
                             key={option.alias}
-                            role={
-                              (option.source === "external" && onEditModel) || option.efforts.length
-                                ? "menuitem"
-                                : "menuitemradio"
-                            }
-                            aria-checked={
-                              (option.source === "external" && onEditModel) || option.efforts.length
-                                ? undefined
-                                : option.alias === value
-                            }
-                            aria-haspopup={
-                              option.source === "external" && onEditModel ? "dialog" : option.efforts.length ? "menu" : undefined
-                            }
-                            data-model-alias={option.alias}
-                            data-selected={option.alias === value}
-                            onClick={() => showModel(option)}
-                          >
-                            <span>{option.label}</span>
-                            {option.alias === value && <Icon name="check" />}
-                          </button>
+                            option={option}
+                            selected={option.alias === value}
+                            onChoose={showModel}
+                            onEdit={onEditModel ? (alias) => { close(); onEditModel(alias); } : undefined}
+                          />
                         ))}
                       {source === "internal" && onDownloadModel && (
                         <button type="button" role="menuitem" className="chat-model-add"

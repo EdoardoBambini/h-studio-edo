@@ -172,9 +172,19 @@ impl ExternalModelStore {
         })
     }
     pub(crate) fn reload(&self) -> Result<(), String> {
-        let root = self.directory.parent().and_then(Path::parent).ok_or("Invalid provider storage directory")?;
+        let root = self
+            .directory
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("Invalid provider storage directory")?;
         let latest = Self::new(root)?;
-        *self.models.lock().map_err(|_| "Provider storage unavailable")? = latest.models.into_inner().map_err(|_| "Provider storage unavailable")?;
+        *self
+            .models
+            .lock()
+            .map_err(|_| "Provider storage unavailable")? = latest
+            .models
+            .into_inner()
+            .map_err(|_| "Provider storage unavailable")?;
         Ok(())
     }
     pub fn list(&self) -> Result<Vec<ExternalModel>, String> {
@@ -228,6 +238,14 @@ impl ExternalModelStore {
         let base_url = normalize_base_url(&input.base_url)?;
         let changed_identity =
             previous.is_some_and(|p| p.base_url != base_url || p.model_id != input.model_id.trim());
+        // Credentials belong to an origin, not to this UI row. Editing a
+        // hostname, protocol or port must never forward a previous provider's
+        // secrets to the new endpoint during automatic metadata discovery.
+        let changed_origin =
+            previous.is_some_and(|p| match (Url::parse(&p.base_url), Url::parse(&base_url)) {
+                (Ok(old), Ok(new)) => old.origin() != new.origin(),
+                _ => true,
+            });
         let same_context = previous.is_some_and(|p| p.context_tokens == input.context_tokens);
         let was_automatic =
             previous.is_some_and(|p| p.context_source.as_deref() == Some("provider"));
@@ -243,12 +261,18 @@ impl ExternalModelStore {
             base_url,
             model_id: text(input.model_id, "model ID", 512)?,
             display_name: text(input.display_name, "model display name", 160)?,
-            api_key: input
-                .api_key
-                .unwrap_or_else(|| previous.map(|p| p.api_key.clone()).unwrap_or_default()),
-            headers: input
-                .headers
-                .unwrap_or_else(|| previous.map(|p| p.headers.clone()).unwrap_or_default()),
+            api_key: input.api_key.unwrap_or_else(|| {
+                previous
+                    .filter(|_| !changed_origin)
+                    .map(|p| p.api_key.clone())
+                    .unwrap_or_default()
+            }),
+            headers: input.headers.unwrap_or_else(|| {
+                previous
+                    .filter(|_| !changed_origin)
+                    .map(|p| p.headers.clone())
+                    .unwrap_or_default()
+            }),
             context_tokens,
             context_source: context_tokens.map(|_| {
                 if same_context && was_automatic {
@@ -474,27 +498,6 @@ pub(crate) fn private_directory(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|_| "Cannot create private provider storage")?;
     protect_path(path, true)
 }
-#[cfg(any(windows, test))]
-fn credential_data_root(path: &Path, directory: bool) -> Option<&Path> {
-    let folder = if directory { path } else { path.parent()? };
-    if !matches!(folder.file_name()?.to_str()?, "connections" | "remote-chat") { return None; }
-    let agent = folder.parent()?;
-    if agent.file_name()?.to_str()? != "agent" { return None; }
-    agent.parent()
-}
-#[cfg(any(windows, test))]
-fn credential_sddl(directory: bool, principals: Option<(&str, &str)>) -> Result<String, String> {
-    let flags = if directory { "OICI" } else { "" };
-    match principals {
-        Some((owner, service)) => {
-            let sid = |value: &str| value.starts_with("S-1-") && value.len() <= 184 && value.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'S' | b'-'));
-            if !sid(owner) || !sid(service) || owner == service { return Err("Invalid private credential account identity".into()); }
-            Ok(format!("D:P(A;{flags};FA;;;{owner})(A;{flags};FA;;;{service})(A;{flags};FA;;;SY)"))
-        }
-        None => Ok(format!("D:P(A;{flags};FA;;;OW)(A;{flags};FA;;;SY)")),
-    }
-}
-
 pub(crate) fn protect_path(path: &Path, directory: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -517,12 +520,15 @@ pub(crate) fn protect_path(path: &Path, directory: bool) -> Result<(), String> {
                 SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
             },
         };
-        // Before-login ownership uses a separate virtual account on Windows.
-        // Preserve both that exact account and the original desktop account on
-        // protected stores; neither inheritance nor other Windows users get in.
-        let principals = credential_data_root(path, directory)
-            .map(crate::service::credential_principals).transpose()?.flatten();
-        let sddl = credential_sddl(directory, principals.as_ref().map(|(owner, service)| (owner.as_str(), service.as_str())))?;
+        // An elevated first run can make Administrators the file's owner.
+        // Bind access to the actual user SID, so the same account retains it
+        // with a normal token in the before-login provider.
+        let user = crate::service::current_windows_user_sid()?;
+        let sddl = if directory {
+            format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)")
+        } else {
+            format!("D:P(A;;FA;;;{user})(A;;FA;;;SY)")
+        };
         let sddl = sddl.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
         let mut descriptor = ptr::null_mut();
         if unsafe {
@@ -566,21 +572,6 @@ pub(crate) fn protect_path(path: &Path, directory: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn windows_private_credentials_share_only_the_controller_service_and_system() {
-        let owner = "S-1-5-21-1-2-3-1000";
-        let service = "S-1-5-80-1-2-3-4-5";
-        let directory = credential_sddl(true, Some((owner, service))).unwrap();
-        assert_eq!(directory, format!("D:P(A;OICI;FA;;;{owner})(A;OICI;FA;;;{service})(A;OICI;FA;;;SY)"));
-        let file = credential_sddl(false, Some((owner, service))).unwrap();
-        assert!(!file.contains("OICI"));
-        for broad in [";;;BU)", ";;;AU)", ";;;WD)"] { assert!(!file.contains(broad)); }
-        assert!(!credential_sddl(false, None).unwrap().contains(service));
-        assert!(credential_sddl(false, Some((owner, "S-1-5-80-1)(A;;FA;;;WD)"))).is_err());
-        assert_eq!(credential_data_root(Path::new("/data/agent/connections/models.json"), false), Some(Path::new("/data")));
-        assert_eq!(credential_data_root(Path::new("/data/agent/remote-chat"), true), Some(Path::new("/data")));
-        assert!(credential_data_root(Path::new("/data/other/models.json"), false).is_none());
-    }
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
@@ -594,6 +585,79 @@ mod tests {
     }
     fn input(base: &str) -> ExternalModelInput {
         serde_json::from_value(json!({"providerId":"local-other","providerName":"Other provider","baseUrl":base,"modelId":"example/model","displayName":"Example","apiKey":"private-test-key","headers":{"x-api-version":"version-test-secret"}})).unwrap()
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_private_storage_grants_the_actual_user_instead_of_the_owner_group() {
+        use std::{os::windows::ffi::OsStrExt, ptr};
+        use windows_sys::Win32::{
+            Foundation::LocalFree,
+            Security::{
+                Authorization::{
+                    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+                    SDDL_REVISION_1, SE_FILE_OBJECT,
+                },
+                DACL_SECURITY_INFORMATION,
+            },
+        };
+        let temp = Temp::new();
+        private_directory(&temp.0).unwrap();
+        let file = temp.0.join("private.json");
+        fs::write(&file, b"[]").unwrap();
+        protect_path(&file, false).unwrap();
+        let user = crate::service::current_windows_user_sid().unwrap();
+        for path in [&temp.0, &file] {
+            let wide = path
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<_>>();
+            let mut descriptor = ptr::null_mut();
+            assert_eq!(
+                unsafe {
+                    GetNamedSecurityInfoW(
+                        wide.as_ptr(),
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        &mut descriptor,
+                    )
+                },
+                0
+            );
+            let mut text = ptr::null_mut();
+            let converted = unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    ptr::null_mut(),
+                )
+            };
+            assert_ne!(converted, 0);
+            let mut length = 0;
+            unsafe {
+                while *text.add(length) != 0 {
+                    length += 1;
+                }
+            }
+            let sddl =
+                unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(text, length)) };
+            unsafe {
+                LocalFree(text.cast());
+                LocalFree(descriptor);
+            }
+            assert!(sddl.contains(&format!("FA;;;{user})")), "{sddl}");
+            assert!(sddl.contains("FA;;;SY)"), "{sddl}");
+            assert!(
+                !sddl.contains(";;;OW)") && !sddl.contains(";;;BA)") && !sddl.contains(";;;AU)"),
+                "{sddl}"
+            );
+        }
     }
     #[test]
     fn configured_provider_urls_preserve_api_prefixes_and_require_tls_off_lan() {
@@ -690,6 +754,84 @@ mod tests {
         assert!(!fs::read_to_string(store.directory.join("models.json"))
             .unwrap()
             .contains("private-test-key"));
+    }
+    #[test]
+    fn editing_an_origin_never_inherits_another_endpoints_secrets() {
+        for changed in [
+            "https://other.example.test/v1",
+            "https://api.example.test:8443/v1",
+            "http://127.0.0.1:9000/v1",
+        ] {
+            let temp = Temp::new();
+            let store = ExternalModelStore::new(&temp.0).unwrap();
+            let saved = store.save(input("https://api.example.test/v1")).unwrap();
+            let mut edit = input(changed);
+            edit.id = Some(saved.id.clone());
+            edit.api_key = None;
+            edit.headers = None;
+            let updated = store.save(edit).unwrap();
+            assert!(!updated.has_api_key, "{changed}");
+            assert!(updated.header_names.is_empty(), "{changed}");
+            assert!(store.target(&saved.id).unwrap().headers.is_empty());
+            let persisted = ExternalModelStore::new(&temp.0).unwrap();
+            assert!(persisted.target(&saved.id).unwrap().headers.is_empty());
+        }
+        let temp = Temp::new();
+        let store = ExternalModelStore::new(&temp.0).unwrap();
+        let saved = store.save(input("https://api.example.test/v1")).unwrap();
+        let mut same = input("https://api.example.test:443/other/api");
+        same.id = Some(saved.id.clone());
+        same.api_key = None;
+        same.headers = None;
+        same.model_id = "another-model".into();
+        store.save(same).unwrap();
+        assert_eq!(
+            store.target(&saved.id).unwrap().headers[AUTHORIZATION],
+            "Bearer private-test-key"
+        );
+        let mut explicit = input("https://new.example.test/v1");
+        explicit.id = Some(saved.id.clone());
+        explicit.api_key = Some("replacement-key".into());
+        explicit.headers = Some(BTreeMap::from([("x-new-key".into(), "new-secret".into())]));
+        store.save(explicit).unwrap();
+        let headers = store.target(&saved.id).unwrap().headers;
+        assert_eq!(headers[AUTHORIZATION], "Bearer replacement-key");
+        assert_eq!(headers["x-new-key"], "new-secret");
+        assert!(!headers.contains_key("x-api-version"));
+    }
+    #[tokio::test]
+    async fn changed_origin_metadata_requests_send_no_inherited_authentication() {
+        use axum::{routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let app = Router::new().route(
+            "/v1/models",
+            get(move |headers: HeaderMap| {
+                let tx = tx.clone();
+                async move {
+                    tx.send(headers).await.unwrap();
+                    Json(json!({"data":[{"id":"example/model"}]}))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let temp = Temp::new();
+        let store = ExternalModelStore::new(&temp.0).unwrap();
+        let saved = store.save(input("https://api.example.test/v1")).unwrap();
+        let mut edit = input(&format!("http://{address}/v1"));
+        edit.id = Some(saved.id.clone());
+        edit.api_key = None;
+        edit.headers = None;
+        store.save(edit).unwrap();
+        store.refresh_metadata(&saved.id).await.unwrap();
+        let headers = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!headers.contains_key(AUTHORIZATION));
+        assert!(!headers.contains_key("x-api-version"));
+        server.abort();
     }
     #[test]
     fn credential_validation_rejects_transport_overrides_and_header_injection() {

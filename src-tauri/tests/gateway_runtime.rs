@@ -1,5 +1,6 @@
 //! Opt-in real owned engine + LAN authentication and private tunnel validation.
 use h_studio_lib::{
+    api_keys::{self, ApiKeyScope},
     remote,
     settings::{LanAccessSettings, ModelProfile, Settings, SshAccessSettings},
     CoreState,
@@ -59,7 +60,6 @@ async fn owned_gateway_checks_lan_authentication_and_private_tunnel() {
             bind_address: "127.0.0.1".into(),
             port: ports[1],
             advertised_host: String::new(),
-            ..Default::default()
         },
         ssh_access: SshAccessSettings {enabled: true, port: ports[2]},
         ..Default::default()
@@ -88,8 +88,6 @@ async fn owned_gateway_checks_lan_authentication_and_private_tunnel() {
     remote::sync(&state).await.unwrap();
     let lan = remote::lan_status(&state).await;
     assert!(lan.running && lan.configured, "{lan:?}");
-    let retired = remote::status(&state).await;
-    assert!(!retired.running && !retired.configured);
     let base = format!("http://127.0.0.1:{}", configuration.lan_access.port);
     let tunnel = format!("http://127.0.0.1:{}", configuration.ssh_access.port);
     // This is the loopback endpoint reached *after* OS SSH authentication.
@@ -97,7 +95,8 @@ async fn owned_gateway_checks_lan_authentication_and_private_tunnel() {
     assert_eq!(client.get(format!("{tunnel}/v1/models")).send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(client.get(format!("{tunnel}/v1/models")).header("Origin", "https://unrelated.example").send().await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(client.post(format!("{tunnel}/models/load")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
-    let key = remote::reveal_key(&state).await.unwrap();
+    let issued = api_keys::issue(&state.data_dir, ApiKeyScope::Lan, "Harness".into(), None).unwrap();
+    let key = issued.secret;
     assert_eq!(
         client
             .get(format!("{base}/v1/models"))
@@ -154,7 +153,6 @@ async fn owned_gateway_checks_lan_authentication_and_private_tunnel() {
     for value in [
         serde_json::to_string(&snapshot).unwrap(),
         serde_json::to_string(&lan).unwrap(),
-        serde_json::to_string(&retired).unwrap(),
         serde_json::to_string(&remote::lan_status(&state).await).unwrap(),
     ] {
         assert!(
@@ -162,7 +160,7 @@ async fn owned_gateway_checks_lan_authentication_and_private_tunnel() {
             "credential leaked into status/health/snapshot"
         );
     }
-    let replacement = remote::rotate_key(&state).await.unwrap();
+    let replacement = api_keys::issue(&state.data_dir, ApiKeyScope::Lan, "Harness".into(), Some(issued.key.id)).unwrap().secret;
     assert_ne!(key, replacement);
     assert_eq!(
         client

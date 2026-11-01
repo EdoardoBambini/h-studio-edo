@@ -11,7 +11,7 @@ export function ApiKeys({
   onError,
 }: {
   native: boolean;
-  scope: "lan" | "https";
+  scope: "lan";
   embedded?: boolean;
   onCopy: (value: string) => void;
   onError?: (message: string) => void;

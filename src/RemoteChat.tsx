@@ -3,7 +3,7 @@ import { Harness } from "./Harness";
 import { api, DEFAULT_SETTINGS } from "./lib/bridge";
 import { advanceRemoteChatSession, chatResponse } from "./lib/remoteChatTransport";
 import { observeRemoteChatViewport } from "./lib/remoteChatViewport";
-import type { RemoteChatBootstrap } from "./lib/types";
+import type { RemoteChatBootstrap, RemoteChatUnavailable } from "./lib/types";
 import { Button, Field, Notice } from "./ui";
 import { Icon } from "./icons";
 import { BrandMark } from "./BrandMark";
@@ -31,6 +31,7 @@ function browserLabel() {
 
 export default function RemoteChat() {
   const [bootstrap, setBootstrap] = useState<RemoteChatBootstrap | null>(null);
+  const [unavailable, setUnavailable] = useState<RemoteChatUnavailable | null>(null);
   const [checked, setChecked] = useState(false);
   const [code, setCode] = useState(pairingCode);
   const [label, setLabel] = useState(browserLabel);
@@ -58,12 +59,12 @@ export default function RemoteChat() {
       // Its old authentication result must not revoke the new device session.
       if (!active.current || epoch !== generation.current) return;
       if (response.status === 401) {
-        if (active.current) { setBootstrap(null); setError(null); }
+        if (active.current) { setBootstrap(null); setUnavailable(null); setError(null); }
         return;
       }
       const value = await chatResponse<RemoteChatBootstrap>(response);
       if (active.current && epoch === generation.current) {
-        setBootstrap(value); setConnected(true); setError(null);
+        setBootstrap(value); setUnavailable(null); setConnected(true); setError(null);
       }
     } catch (e) {
       if (active.current && epoch === generation.current) { setConnected(false); setError(e instanceof Error ? e.message : String(e)); }
@@ -77,14 +78,20 @@ export default function RemoteChat() {
     void refresh();
     const timer = setInterval(() => void refresh(), 4000);
     const auth = () => { generation.current++; advanceRemoteChatSession(); request.current = false; setBootstrap(null); setError("This device is no longer paired. Enter a new code from the desktop app."); };
+    const limitation = (event: Event) => {
+      const value = (event as CustomEvent<RemoteChatUnavailable>).detail;
+      if (!value) return;
+      setUnavailable(value);
+    };
     const disconnected = () => setConnected(false);
     const sync = () => { setConnected(true); void refresh(); };
     const visibility = () => { if (!document.hidden) void refresh(); };
+    window.addEventListener("h-studio-chat-unavailable", limitation);
     window.addEventListener("h-studio-chat-auth-required", auth);
     window.addEventListener("h-studio-chat-stream-error", disconnected);
     window.addEventListener("h-studio-chat-resync", sync);
     document.addEventListener("visibilitychange", visibility);
-    return () => { active.current = false; clearInterval(timer); window.removeEventListener("h-studio-chat-auth-required", auth); window.removeEventListener("h-studio-chat-stream-error", disconnected); window.removeEventListener("h-studio-chat-resync", sync); document.removeEventListener("visibilitychange", visibility); };
+    return () => { active.current = false; clearInterval(timer); window.removeEventListener("h-studio-chat-unavailable", limitation); window.removeEventListener("h-studio-chat-auth-required", auth); window.removeEventListener("h-studio-chat-stream-error", disconnected); window.removeEventListener("h-studio-chat-resync", sync); document.removeEventListener("visibilitychange", visibility); };
   }, [refresh]);
   useEffect(() => {
     const root = document.documentElement;
@@ -92,8 +99,8 @@ export default function RemoteChat() {
     return () => root.classList.remove("remote-chat-document");
   }, []);
   useEffect(() => {
-    if (bootstrap) return observeRemoteChatViewport();
-  }, [!!bootstrap]);
+    if (bootstrap && !unavailable) return observeRemoteChatViewport();
+  }, [!!bootstrap, !!unavailable]);
   const pair = async () => {
     if (pairing) return;
     setPairing(true); setError(null);
@@ -116,9 +123,12 @@ export default function RemoteChat() {
   const settings = bootstrap && {...DEFAULT_SETTINGS, ...bootstrap.settings, remoteChat: {...DEFAULT_SETTINGS.remoteChat, ...bootstrap.settings.remoteChat}};
   const runner = bootstrap?.snapshot.runner;
   const running = !!runner && (runner.active ?? ["ready", "running"].includes(runner.state));
-  return <div className={`remote-chat-app${bootstrap ? " is-conversation" : " is-pairing"}${sidebar ? " sidebar-open" : ""}`}>
+  return <div className={`remote-chat-app${bootstrap && !unavailable ? " is-conversation" : " is-pairing"}${sidebar ? " sidebar-open" : ""}`}>
     <FieldErrors />
-    {bootstrap && settings ? <>
+    {unavailable ? <main className="remote-chat-pair-screen remote-chat-unavailable"><div className="remote-chat-pair-form" role="status">
+      <div className="remote-chat-pair-icon"><BrandMark/></div><h1>{unavailable.title}</h1><p>{unavailable.message}</p>
+      {unavailable.guideUrl && <a href={unavailable.guideUrl} target="_blank" rel="noopener noreferrer">How to resolve this on {unavailable.hostName || "the provider computer"}</a>}
+    </div></main> : bootstrap && settings ? <>
       <header className="remote-chat-header"><Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/><span>{bootstrap.hostName || "hStudio"}</span><small role="status"><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small></header>
       <main className="remote-chat-main" onClickCapture={(event) => { if (window.innerWidth <= 760 && (event.target as HTMLElement).closest(".agent-session-item,.agent-sessions > .button")) setSidebar(false); }}>
         {sidebar && <button className="remote-chat-sidebar-backdrop" aria-label="Close chats" onClick={() => setSidebar(false)}/>}

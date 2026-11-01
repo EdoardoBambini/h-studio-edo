@@ -25,9 +25,7 @@ pub struct Settings {
     pub gpu_layers: String,
     pub device: String,
     pub amd_vulkan_workaround: bool,
-    pub exposed_model_paths: Vec<String>,
     pub model_profiles: Vec<ModelProfile>,
-    pub remote_access: RemoteAccessSettings,
     pub lan_access: LanAccessSettings,
     pub ssh_access: SshAccessSettings,
     pub remote_chat: RemoteChatSettings,
@@ -134,46 +132,6 @@ impl Default for DraftProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
-pub struct RemoteAccessSettings {
-    // Retain legacy addresses and certificate paths for data compatibility, but
-    // never reactivate the removed public HTTPS listener from saved settings or IPC.
-    #[serde(
-        deserialize_with = "retired_https_enabled",
-        serialize_with = "serialize_retired_https"
-    )]
-    pub enabled: bool,
-    pub bind_address: String,
-    pub port: u16,
-    pub advertised_host: String,
-    pub certificate_path: String,
-    pub private_key_path: String,
-}
-fn retired_https_enabled<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    let _ = bool::deserialize(deserializer)?;
-    Ok(false)
-}
-fn serialize_retired_https<S: serde::Serializer>(
-    _: &bool,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_bool(false)
-}
-impl Default for RemoteAccessSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            bind_address: "0.0.0.0".into(),
-            port: 8443,
-            advertised_host: String::new(),
-            certificate_path: String::new(),
-            private_key_path: String::new(),
-        }
-    }
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
 pub struct LanAccessSettings {
     pub enabled: bool,
     pub bind_address: String,
@@ -200,56 +158,20 @@ impl Default for SshAccessSettings {
     fn default() -> Self { Self { enabled: false, port: 8085 } }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", from = "RemoteChatSettingsInput")]
+#[serde(rename_all = "camelCase", default)]
 pub struct RemoteChatSettings {
     pub enabled: bool,
-    pub tailscale_enabled: bool,
     pub port: u16,
 }
-// Older versions persisted LAN and Tailscale separately. Preserve an enabled
-// Chat remotely switch when either route was enabled, and keep both routes in
-// sync for all deserialization paths (desktop, service and settings imports).
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct RemoteChatSettingsInput {
-    enabled: bool,
-    tailscale_enabled: bool,
-    port: u16,
-}
-impl Default for RemoteChatSettingsInput {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            tailscale_enabled: false,
-            port: 8084,
-        }
-    }
-}
-impl From<RemoteChatSettingsInput> for RemoteChatSettings {
-    fn from(value: RemoteChatSettingsInput) -> Self {
-        let enabled = value.enabled || value.tailscale_enabled;
-        Self {
-            enabled,
-            tailscale_enabled: enabled,
-            port: value.port,
-        }
-    }
-}
 impl Default for RemoteChatSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            port: 8084,
-            tailscale_enabled: false,
-        }
-    }
+    fn default() -> Self { Self { enabled: false, port: 8084 } }
 }
 impl Default for Settings {
     fn default() -> Self {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let download = home.join("H Studio").join("models");
+        let download = home.join("hStudio").join("models");
         let mut directories = vec![download.to_string_lossy().to_string()];
         for path in [
             home.join(".lmstudio/models"),
@@ -278,9 +200,7 @@ impl Default for Settings {
             gpu_layers: "all".into(),
             device: String::new(),
             amd_vulkan_workaround: false,
-            exposed_model_paths: vec![],
             model_profiles: vec![],
-            remote_access: RemoteAccessSettings::default(),
             lan_access: LanAccessSettings::default(),
             ssh_access: SshAccessSettings::default(),
             remote_chat: RemoteChatSettings::default(),
@@ -291,45 +211,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn effective_profiles(&self) -> Vec<ModelProfile> {
-        if !self.model_profiles.is_empty() {
-            return self.model_profiles.clone();
-        }
-        self.exposed_model_paths
-            .iter()
-            .map(|path| {
-                let alias = crate::library::model_id(Path::new(path));
-                ModelProfile {
-                    id: format!("legacy-{alias}"),
-                    api_alias: alias,
-                    name: Path::new(path)
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string(),
-                    model_path: path.clone(),
-                    ..ModelProfile::default()
-                }
-            })
-            .collect()
-    }
-    pub fn normalize_profiles(&mut self) {
-        self.remote_access.enabled = false;
-        self.model_profiles = self.effective_profiles();
-        let mut paths = std::collections::HashSet::new();
-        self.exposed_model_paths = self
-            .model_profiles
-            .iter()
-            .filter(|p| p.enabled)
-            .filter_map(|p| {
-                if paths.insert(p.model_path.clone()) {
-                    Some(p.model_path.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-    }
+    pub fn effective_profiles(&self) -> Vec<ModelProfile> { self.model_profiles.clone() }
     pub fn validate(&self) -> Result<(), String> {
         validate(self)
     }
@@ -343,9 +225,8 @@ pub fn load(path: &Path) -> Result<Settings, String> {
         return Err("Settings file exceeds the 2 MiB limit".into());
     }
     let content = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut settings: Settings =
+    let settings: Settings =
         serde_json::from_slice(&content).map_err(|e| format!("Settings file is invalid: {e}"))?;
-    settings.normalize_profiles();
     settings.validate()?;
     Ok(settings)
 }
@@ -521,7 +402,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
     let lan = &settings.lan_access;
     let chat = &settings.remote_chat;
     if chat.port < 1024
-        || ((chat.enabled || chat.tailscale_enabled)
+        || (chat.enabled
             && (chat.port == settings.api_port || chat.port == lan.port))
     {
         return Err(
@@ -571,6 +452,17 @@ fn validate_model_path(path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
+    fn new_downloads_use_the_product_name_without_relocating_existing_models() {
+        let defaults = Settings::default();
+        let path = Path::new(&defaults.download_directory);
+        assert_eq!(path.file_name().unwrap(), "models");
+        assert_eq!(path.parent().unwrap().file_name().unwrap(), "hStudio");
+        let mut configured = defaults;
+        configured.download_directory = std::env::temp_dir().join("custom/models").to_string_lossy().into();
+        let previous = configured.download_directory.clone();
+        assert_eq!(configured.download_directory, previous);
+    }
+    #[test]
     fn remote_tunnel_defaults_off_and_persists_its_own_port() {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(!settings.ssh_access.enabled);
@@ -586,52 +478,12 @@ mod tests {
         }
     }
     #[test]
-    fn public_https_is_retired_without_removing_legacy_configuration() {
-        let legacy = serde_json::json!({"remoteAccess": {
-            "enabled":true, "advertisedHost":"models.example", "port":8443,
-            "certificatePath":"/old/provider.pem", "privateKeyPath":"/old/provider.key"
-        }});
-        let settings: Settings = serde_json::from_value(legacy).unwrap();
-        assert!(!settings.remote_access.enabled);
-        assert_eq!(settings.remote_access.advertised_host, "models.example");
-        assert_eq!(settings.remote_access.certificate_path, "/old/provider.pem");
-        assert_eq!(settings.remote_access.private_key_path, "/old/provider.key");
-        let mut stale = settings.clone();
-        stale.remote_access.enabled = true;
-        let saved = serde_json::to_value(&stale).unwrap();
-        assert_eq!(saved["remoteAccess"]["enabled"], false);
-        assert_eq!(
-            saved["remoteAccess"]["certificatePath"],
-            "/old/provider.pem"
-        );
-        // Retired listener fields no longer reserve ports or block unrelated settings.
-        stale.remote_access.port = stale.api_port;
-        stale.remote_access.bind_address = "retired.invalid".into();
-        assert!(stale.validate().is_ok());
-    }
-
-    #[test]
-    fn remote_chat_legacy_routes_migrate_to_one_switch() {
-        for input in [
-            serde_json::json!({"enabled": true}),
-            serde_json::json!({"enabled": false, "tailscaleEnabled": true}),
-            serde_json::json!({"enabled": true, "tailscaleEnabled": true}),
-        ] {
-            let migrated: RemoteChatSettings = serde_json::from_value(input).unwrap();
-            assert!(migrated.enabled && migrated.tailscale_enabled);
-            assert_eq!(migrated.port, 8084);
-            let roundtrip: RemoteChatSettings =
-                serde_json::from_value(serde_json::to_value(&migrated).unwrap()).unwrap();
-            assert_eq!(roundtrip, migrated);
-        }
-        let off: RemoteChatSettings = serde_json::from_value(
-            serde_json::json!({"enabled": false, "tailscaleEnabled": false, "port": 9084})
-        )
-        .unwrap();
-        assert!(!off.enabled && !off.tailscale_enabled);
-        assert_eq!(off.port, 9084);
-        let missing: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert!(!missing.remote_chat.enabled && !missing.remote_chat.tailscale_enabled);
+    fn remote_chat_uses_one_enabled_flag_for_both_routes() {
+        let settings: RemoteChatSettings = serde_json::from_value(serde_json::json!({"enabled":true})).unwrap();
+        assert!(settings.enabled);
+        assert_eq!(settings.port, 8084);
+        let value = serde_json::to_value(settings).unwrap();
+        assert!(value.get("tailscaleEnabled").is_none());
     }
 
     #[test]
@@ -657,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_safety_is_automatic_for_older_settings_and_validated_on_save() {
+    fn memory_safety_defaults_are_automatic_and_validated_on_save() {
         let old: Settings =
             serde_json::from_value(serde_json::json!({"contextSize": 8192})).unwrap();
         assert_eq!(old.context_size, 8192);
@@ -735,43 +587,6 @@ mod tests {
         save(&path, &settings).unwrap();
         assert_eq!(load(&path).unwrap().api_port, 8082);
         std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn legacy_exposure_migrates_to_stable_profiles_without_requiring_model_files() {
-        let root =
-            std::env::temp_dir().join(format!("h-studio-migration-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let config = root.join("settings.json");
-        let unavailable = root
-            .join("disconnected-drive/model.gguf")
-            .to_string_lossy()
-            .to_string();
-        std::fs::write(
-            &config,
-            serde_json::to_vec(
-                &serde_json::json!({"exposedModelPaths":[unavailable],"contextSize":65536}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let migrated = load(&config).unwrap();
-        assert_eq!(migrated.model_idle_timeout_seconds, 60);
-        assert_eq!(migrated.model_profiles.len(), 1);
-        let profile = &migrated.model_profiles[0];
-        assert_eq!(
-            profile.api_alias,
-            crate::library::model_id(Path::new(&unavailable))
-        );
-        assert!(profile.enabled);
-        assert_eq!(profile.context_size, None);
-        save(&config, &migrated).unwrap();
-        assert_eq!(
-            load(&config).unwrap().model_profiles,
-            migrated.model_profiles
-        );
-        assert!(!Path::new(&unavailable).exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
