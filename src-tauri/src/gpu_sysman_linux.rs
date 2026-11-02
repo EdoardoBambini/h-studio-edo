@@ -5,9 +5,11 @@ use crate::gpu_memory::MemoryKind;
 use std::{
     collections::HashMap,
     ffi::{c_char, c_void},
-    mem::{size_of, zeroed},
+    mem::zeroed,
     ptr,
 };
+#[cfg(test)]
+use std::mem::size_of;
 type Handle = *mut c_void;
 type Init = unsafe extern "C" fn(u32) -> u32;
 type Drivers = unsafe extern "C" fn(*mut u32, *mut Handle) -> u32;

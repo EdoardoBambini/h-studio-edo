@@ -60,7 +60,7 @@ fn tailscale_command(path: &Path) -> Command {
     }
     command
 }
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(target_os = "macos")]
 fn macos_gui_cli(path: &Path) -> bool {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if canonical.starts_with("/Applications/Tailscale.app") { return true; }
@@ -925,7 +925,7 @@ async fn prepare_linux_tailscale() -> Result<(), String> {
         .and_then(|value| value["OperatorUser"].as_str().map(str::to_owned));
     let uid = unsafe { libc::geteuid() }.to_string();
     let is_operator = operator.as_deref().is_some_and(|operator| operator == user || operator == uid);
-    if operator.as_deref().is_some_and(|operator| !operator.is_empty()) && !is_operator {
+    if let Some(operator) = operator.as_deref().filter(|value| !value.is_empty() && !is_operator) {
         return Err(format!("This Tailscale daemon is managed by {operator}. Complete its setup from that account."));
     }
     if system_unit_enabled("tailscaled.service").await == Some(true)

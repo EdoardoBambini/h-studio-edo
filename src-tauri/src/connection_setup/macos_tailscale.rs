@@ -6,8 +6,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
-    time::Duration,
 };
+#[cfg(target_os = "macos")]
+use std::time::Duration;
+#[cfg(target_os = "macos")]
 use tokio::process::Command;
 
 pub(crate) const LABEL: &str = "com.hstudio.tailscaled";
@@ -24,6 +26,7 @@ pub(crate) fn daemon_socket_exists() -> bool {
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug)]
+#[cfg(target_os = "macos")]
 pub(crate) struct SetupOutcome {
     pub connected: bool,
     pub address: Option<String>,
@@ -148,6 +151,7 @@ fn verify_runtime_with_digest(
         files: value.files,
     })
 }
+#[cfg(target_os = "macos")]
 fn runtime_root(resources: &Path) -> Result<PathBuf, String> {
     let candidates = [
         resources.join("tailscale"),

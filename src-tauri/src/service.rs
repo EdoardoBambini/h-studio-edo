@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod control;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[path = "service/linux_identity.rs"]
+mod linux_identity;
 #[cfg(test)]
 pub(crate) use control::{ControlState as TestControlState, Request as TestControlRequest,
     dispatch as test_dispatch, IPC_VERSION as TEST_IPC_VERSION};
@@ -184,7 +187,7 @@ pub async fn stop(state: CoreState) -> Result<(), String> {
 }
 
 /// Explicit shutdown closes the chat owner as well as inference.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 pub(super) async fn forward_owner_shutdown(data: &Path) -> Option<Result<(), String>> {
     forward_owner_shutdown_with_policy(data, false).await
 }
@@ -1310,32 +1313,35 @@ mod linux {
     fn boot_helper() -> PathBuf {
         PathBuf::from(format!("/usr/local/libexec/h-studio/boot-{}", uid()))
     }
-    fn integration_marker() -> String {
-        format!("hStudio service integration; UID={}; version=2", uid())
+    fn protected_ancestors(path: &Path) -> bool {
+        path.ancestors().skip(1).all(|parent| fs::symlink_metadata(parent).is_ok_and(|metadata| {
+            metadata.is_dir() && !metadata.file_type().is_symlink()
+                && metadata.uid() == 0 && metadata.mode() & 0o022 == 0
+        }))
     }
-    fn managed_file(path: &Path, marker: &str) -> bool {
-        let Ok(metadata) = fs::symlink_metadata(path) else {
-            return false;
+    fn protected_contents(path: &Path) -> Option<String> {
+        if !protected_ancestors(path) { return None; }
+        let metadata = fs::symlink_metadata(path).ok()?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.uid() != 0
+            || metadata.mode() & 0o022 != 0 || metadata.len() > 128 * 1024 { return None; }
+        fs::read_to_string(path).ok()
+    }
+    fn integration_ready(installed: bool) -> bool {
+        let account_uid = uid();
+        let Some(username) = super::linux_identity::account_name(account_uid) else { return false; };
+        let policy = PathBuf::from(format!("/usr/share/polkit-1/actions/io.hstudio.service.boot-{account_uid}.policy"));
+        let rule = PathBuf::from(format!("/etc/polkit-1/rules.d/49-h-studio-{account_uid}.rules"));
+        let rule_ready = match fs::read_to_string(&rule) {
+            Ok(_) => protected_contents(&rule).is_some_and(|text| super::linux_identity::rule_identity(&text, account_uid, &username)),
+            // A protected, non-searchable rules directory is standard on
+            // distributions such as Ubuntu. Do not elevate merely to inspect
+            // it; the installer validates its rule and polkit registers policy.
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => protected_ancestors(&rule),
+            Err(_) => false,
         };
-        metadata.is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.uid() == 0
-            && metadata.mode() & 0o022 == 0
-            && metadata.len() <= 128 * 1024
-            && fs::read_to_string(path).is_ok_and(|text| text.contains(marker))
-    }
-    fn integration_ready() -> bool {
-        let marker = integration_marker();
-        [
-            Path::new("/etc/systemd/system").join(unit_name()),
-            boot_helper(),
-            PathBuf::from(format!(
-                "/usr/share/polkit-1/actions/io.hstudio.service.boot-{}.policy",
-                uid()
-            )),
-        ]
-        .iter()
-        .all(|path| managed_file(path, &marker))
+        installed && rule_ready
+            && protected_contents(&boot_helper()).is_some_and(|text| super::linux_identity::boot_identity(&text, account_uid))
+            && protected_contents(&policy).is_some_and(|text| super::linux_identity::policy_identity(&text, account_uid))
     }
     fn policy_registration_command(binary: &Path) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(binary);
@@ -1384,6 +1390,18 @@ mod linux {
             _ => None,
         }
     }
+    async fn unit_registration_matches() -> bool {
+        let Some(binary) = systemctl() else { return false; };
+        let mut command = tokio::process::Command::new(binary);
+        command.args(["show", "--property=FragmentPath", "--property=DropInPaths", "--property=NeedDaemonReload", &unit_name()]).kill_on_drop(true);
+        let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), command.output()).await else { return false; };
+        if !output.status.success() { return false; }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let fragment = format!("FragmentPath=/etc/systemd/system/{}", unit_name());
+        text.lines().any(|line| line == fragment)
+            && text.lines().any(|line| line == "DropInPaths=")
+            && text.lines().any(|line| line == "NeedDaemonReload=no")
+    }
     pub(super) async fn system_status(data_dir: &Path) -> SystemServiceStatus {
         let data = data_dir.to_path_buf();
         let details = tokio::task::spawn_blocking(move || {
@@ -1396,14 +1414,12 @@ mod linux {
                 && systemctl().is_some()
                 && pkexec().is_some()
                 && pkaction().is_some();
-            let installed = managed_file(
-                &Path::new("/etc/systemd/system").join(unit_name()),
-                &format!("# hStudio managed service; UID={}", uid()),
-            );
+            let installed = protected_contents(&Path::new("/etc/systemd/system").join(unit_name()))
+                .is_some_and(|text| super::linux_identity::unit_identity(&text, uid(), &data));
             (
                 supported,
                 installed,
-                integration_ready(),
+                integration_ready(installed),
                 daemon_available(&data),
             )
         })
@@ -1415,8 +1431,8 @@ mod linux {
         } else {
             (Some(false), Some(false))
         };
-        let control_ready =
-            integration_files && enabled.is_some() && active.is_some() && policy_registered().await;
+        let control_ready = integration_files && enabled.is_some() && active.is_some()
+            && unit_registration_matches().await && policy_registered().await;
         SystemServiceStatus {
             supported,
             setup_required: true,
@@ -1590,13 +1606,17 @@ mod linux {
                 "/usr/share/polkit-1/actions/io.hstudio.service.boot-{}.policy",
                 uid()
             )),
+            PathBuf::from(format!("/etc/polkit-1/rules.d/49-h-studio-{}.rules", uid())),
         ]
         .iter()
         .any(|path| fs::symlink_metadata(path).is_ok());
         let uncertain = state
             .gui_service_uncertain
             .load(std::sync::atomic::Ordering::Acquire);
-        if !previous.installed && !visible_assets && !uncertain && !policy_registered().await {
+        let private_rule = PathBuf::from(format!("/etc/polkit-1/rules.d/49-h-studio-{}.rules", uid()));
+        let boot_permission_unknown = state.settings_snapshot().is_ok_and(|settings| settings.runner_before_login)
+            && fs::symlink_metadata(private_rule).is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+        if !previous.installed && !visible_assets && !uncertain && !boot_permission_unknown && !policy_registered().await {
             return Ok(previous);
         }
         let owner = state.clone();
@@ -1623,6 +1643,7 @@ mod linux {
             .arg(helper)
             .arg("remove")
             .arg(uid().to_string())
+            .arg(&state.data_dir)
             .kill_on_drop(true);
         let output = match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
             Ok(Ok(output)) => output,
@@ -1892,9 +1913,9 @@ mod linux {
                 "Run this inspection as the service owner, without sudo"
             );
             tauri::async_runtime::block_on(async {
-                let unused_data = std::env::temp_dir()
-                    .join(format!("ld-policy-inspection-{}", uuid::Uuid::new_v4()));
-                let status = system_status(&unused_data).await;
+                let data = PathBuf::from(std::env::var_os("H_STUDIO_TEST_SERVICE_DATA")
+                    .expect("Set H_STUDIO_TEST_SERVICE_DATA to the installed service's data directory"));
+                let status = system_status(&data).await;
                 assert!(
                     status.installed,
                     "Install the provider service explicitly before this test"

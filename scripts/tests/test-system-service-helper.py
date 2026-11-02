@@ -22,7 +22,7 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 HELPER = REPOSITORY / "src-tauri/scripts/install-system-service.sh"
 MARKER = "# hStudio managed service; UID=501\n"
 INTEGRATION = "# hStudio service integration; UID=501; version=2"
-PREVIOUS_UNIT = MARKER + "[Service]\nUser=501\nExecStart=/old/binary\n[Install]\nWantedBy=multi-user.target\n"
+PREVIOUS_UNIT = MARKER + '[Service]\nType=simple\nUser=501\nExecStart="/old/h-studio" --headless --data-dir "@DATA@" --resources "/old/resources"\nKillMode=control-group\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=full\n[Install]\nWantedBy=multi-user.target\n'
 MOCK = r'''
 import json, os, pathlib, shutil, sys, tempfile
 sandbox = pathlib.Path(os.environ["QA_SANDBOX"]).resolve()
@@ -126,7 +126,7 @@ elif name == "systemctl":
     state.setdefault("calls", []).append(args)
     if operation == "show":
         prop = next(value.split("=", 1)[1] for value in args if value.startswith("--property="))
-        print({"Version": "259", "FragmentPath": str(unit) if exists else "", "LoadState": "loaded" if exists else "not-found"}.get(prop, "")); save(); sys.exit(0)
+        print({"Version": "259", "FragmentPath": str(unit) if exists else "", "LoadState": "loaded" if exists else "not-found", "DropInPaths": state.get("dropins", "")}.get(prop, "")); save(); sys.exit(0)
     if operation in ("is-enabled", "is-active"):
         if state.get("fail") == operation + "-timeout" and not state.get("failed_once"):
             state["failed_once"] = True; save(); sys.exit(124)
@@ -179,7 +179,7 @@ def exercise(sandbox: Path) -> list[dict]:
                 (self.directory / folder).mkdir()
             # A protected PolicyKit rule directory is normal on Ubuntu.
             (self.directory / "rules").chmod(0o750)
-            self.executable = self.directory / "app"
+            self.executable = self.directory / "h-studio"
             self.executable.write_text("#!/bin/sh\nexit 0\n")
             self.executable.chmod(0o755)
             self.unit = self.directory / "units/h-studio-501.service"
@@ -187,8 +187,9 @@ def exercise(sandbox: Path) -> list[dict]:
             self.policy = self.directory / "policies/io.hstudio.service.boot-501.policy"
             self.rule = self.directory / "rules/49-h-studio-501.rules"
             self.paths = (self.unit, self.boot, self.policy, self.rule)
+            self.previous_unit = PREVIOUS_UNIT.replace("@DATA@", str(self.directory / "data"))
             if previous:
-                self.unit.write_text(PREVIOUS_UNIT)
+                self.unit.write_text(self.previous_unit)
                 self.unit.chmod(0o666 if writable else 0o644)
             if collision is not None:
                 self.paths[collision].write_text("unrelated integration\n")
@@ -218,7 +219,7 @@ def exercise(sandbox: Path) -> list[dict]:
 
         def run(self, *, operation="prepare", boot=False, requesting_uid="501", arguments=None, expected=0):
             path = self.boot if boot else self.helper
-            argv = arguments if arguments is not None else ([operation] if boot else [operation, "501"] if operation == "remove" else [operation, "501", str(self.executable), str(self.directory / "resources"), str(self.directory / "data")])
+            argv = arguments if arguments is not None else ([operation] if boot else [operation, "501", str(self.directory / "data")] if operation == "remove" else [operation, "501", str(self.executable), str(self.directory / "resources"), str(self.directory / "data")])
             if not boot:
                 state = json.loads(self.state.read_text())
                 state.update(removing=operation == "remove", removal_was_active=state.get("active", False))
@@ -307,12 +308,69 @@ if(ask('io.hstudio.service.boot-501','another',{program})!==undefined) throw Err
     assert action.find("annotate").text == str(configured.boot)
     results.append({"scenario": "scoped-polkit-rule-and-deny-default-policy", "passed": True})
 
+    # Human-facing comments, messages and labels are not ownership markers.
+    for label in ("H Studio", "hStudio", "unrelated branding"):
+        item = Scenario("identity-comments-" + label.replace(" ", "-"))
+        item.run()
+        for path in item.paths:
+            text = path.read_text().replace("hStudio", label)
+            path.write_text(text)
+        item.run(operation="enable", boot=True)
+        item.run(operation="remove")
+        assert not any(path.exists() for path in item.paths)
+    item = Scenario("identity-no-comments")
+    item.run()
+    for path in item.paths:
+        text = path.read_text()
+        if path == item.policy: text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+        else: text = "\n".join(line for line in text.splitlines() if line.startswith("#!") or not line.lstrip().startswith(("#", "//"))) + "\n"
+        path.write_text(text)
+    item.run(operation="disable", boot=True)
+    item.run(operation="remove")
+    results.append({"scenario":"structural-identity-ignores-brand-comments", "passed":True})
+
+    foreign_changes = (
+        (0, 'User=501', 'User=502'),
+        (0, '--headless', '--headless --unexpected'),
+        (0, '--data-dir "', '--wrong-data "'),
+        (1, 'unit_name=h-studio-501.service', 'unit_name=sshd.service'),
+        (1, '${PKEXEC_UID:-} != 501', '${PKEXEC_UID:-} != 502'),
+        (2, 'io.hstudio.service.boot-501', 'io.other.service.boot-501'),
+        (2, '<allow_any>no</allow_any>', '<allow_any>yes</allow_any>'),
+        (3, 'subject.user !== "qa"', 'subject.user !== "another"'),
+        (3, '=== "stop"', '=== "restart"'),
+    )
+    for index, (file_index, before, after) in enumerate(foreign_changes):
+        item = Scenario(f"identity-foreign-{index}")
+        item.run()
+        path = item.paths[file_index]
+        assert before in path.read_text()
+        path.write_text(path.read_text().replace(before, after))
+        snapshot = item.snapshot()
+        item.set_state(calls=[], mutations=[])
+        item.run(operation="remove", expected=2)
+        assert item.snapshot() == snapshot and not json.loads(item.state.read_text())["calls"]
+    item = Scenario("identity-foreign-data")
+    item.run()
+    before = item.snapshot()
+    item.set_state(calls=[], mutations=[])
+    item.run(arguments=["remove", "501", str(item.directory / "another-data")], expected=2)
+    assert item.snapshot() == before and not json.loads(item.state.read_text())["calls"]
+    for boot in (False, True):
+        item = Scenario(f"identity-reject-dropins-{boot}")
+        item.run()
+        before = item.snapshot()
+        item.set_state(calls=[], mutations=[], dropins=str(item.directory / "foreign-override.conf"))
+        item.run(operation="enable" if boot else "remove", boot=boot, expected=2)
+        assert item.snapshot() == before and not json.loads(item.state.read_text()).get("mutations")
+    results.append({"scenario":"structural-identity-rejects-foreign-account-command-data-and-grants", "passed":True})
+
     for previous in (False, True):
         for failure in ("daemon-reload", "install-policy", "move-policy"):
             item = Scenario(f"prepare-rollback-{previous}-{failure}", previous=previous, enabled="enabled" if previous else "disabled", active=previous, fail=failure)
             item.run(expected=1)
             assert item.unit.exists() == previous
-            if previous: assert item.unit.read_text() == PREVIOUS_UNIT
+            if previous: assert item.unit.read_text() == item.previous_unit
             assert not any(path.exists() for path in item.paths[1:])
             final = json.loads(item.state.read_text())
             assert final["enabled"] == ("enabled" if previous else "disabled") and final["active"] == previous
@@ -321,7 +379,7 @@ if(ask('io.hstudio.service.boot-501','another',{program})!==undefined) throw Err
     item.run()
     for path in item.paths:
         with path.open("a") as stream:
-            stream.write("\n<!-- prior marker -->\n" if path == item.policy else "\n# prior marker\n")
+            stream.write("\n<!-- prior marker -->\n" if path == item.policy else "\n// prior marker\n" if path == item.rule else "\n# prior marker\n")
     snapshot = item.snapshot()
     item.set_state(fail="move-policy", failed_once=False)
     item.run(expected=1)
@@ -330,7 +388,7 @@ if(ask('io.hstudio.service.boot-501','another',{program})!==undefined) throw Err
     for failure in ("is-enabled-timeout", "is-active-timeout"):
         item = Scenario("prepare-" + failure, previous=True, enabled="enabled", active=True, fail=failure)
         item.run(expected=1)
-        assert item.unit.read_text() == PREVIOUS_UNIT
+        assert item.unit.read_text() == item.previous_unit
         assert not any(path.exists() for path in item.paths[1:])
     for index in range(4):
         item = Scenario(f"reject-collision-{index}", collision=index)
@@ -462,6 +520,13 @@ if(ask('io.hstudio.service.boot-501','another',{program})!==undefined) throw Err
     assert not any(path.exists() for path in item.paths)
     assert not any(call[0] in ("start", "stop", "enable", "disable") for call in final["calls"])
 
+    item = Scenario("remove-orphaned-rule")
+    item.run()
+    for path in item.paths[:-1]: path.unlink()
+    item.set_state(calls=[])
+    item.run(operation="remove")
+    assert not item.rule.exists()
+
     for failure in ("stop", "disable", "remove-policy", "daemon-reload"):
         for enabled, active in (("disabled", False), ("enabled", True), ("enabled-runtime", True)):
             item = Scenario(f"remove-rollback-{failure}-{enabled}-{active}", previous=True, enabled=enabled, active=active)
@@ -491,10 +556,17 @@ if(ask('io.hstudio.service.boot-501','another',{program})!==undefined) throw Err
 def main():
     if os.geteuid() == 0:
         raise SystemExit("Run this mock test without sudo/root; no administrator access is needed.")
-    with tempfile.TemporaryDirectory(prefix=".h-studio-service-tests-", dir=Path.home()) as temporary:
-        sandbox = Path(temporary).resolve()
-        assert sandbox.parent == Path.home().resolve() and sandbox.stat().st_mode & 0o777 == 0o700
-        results = exercise(sandbox)
+    # These fixtures represent protected root-owned installation directories.
+    # Keep their modes deterministic even when the invoking desktop/SSH shell
+    # uses a group-writable umask, then restore that process preference.
+    previous_umask = os.umask(0o022)
+    try:
+        with tempfile.TemporaryDirectory(prefix=".h-studio-service-tests-", dir=Path.home()) as temporary:
+            sandbox = Path(temporary).resolve()
+            assert sandbox.parent == Path.home().resolve() and sandbox.stat().st_mode & 0o777 == 0o700
+            results = exercise(sandbox)
+    finally:
+        os.umask(previous_umask)
     print(json.dumps(results, indent=2))
 
 
