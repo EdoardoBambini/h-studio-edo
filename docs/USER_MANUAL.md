@@ -68,7 +68,9 @@ shards together; individual shard downloads are not offered.
 
 Open a model's information arrow for its path, metadata and **Delete model**.
 Deletion permanently removes the model files and profiles that reference them,
-including draft references. Stop the provider first and review the confirmation.
+including draft references. Review the confirmation. An idle model is unloaded
+before deletion; wait for any affected generation, loading or unloading to finish.
+Unrelated models can keep working.
 Removing a folder from scanning is the way to hide its models without deleting
 their files.
 
@@ -81,6 +83,11 @@ the internal chat. One file can have several profiles without duplicating weight
 Create a profile from **API profiles** or a model's **+ Add profile** action.
 Choose its model, alias and settings, then enable it. Edit the profile when you
 want to change its context, sampling or draft settings.
+
+You can add profiles while the provider is online. Editing an idle loaded
+profile unloads it; it loads again when a message uses it. Changes affecting an
+active generation or a model loading/unloading remain disabled until it finishes.
+Profile names, disabled profiles and unrelated files remain manageable.
 
 - **Context:** the app starts with a 32,768-token default. New profiles use
   **App default**, capped at a known smaller model limit. **Model limit** uses
@@ -101,6 +108,11 @@ model weights while leaving the provider online. **Settings → Inference defaul
 → Unload idle models** changes that timeout; **Never** disables it. Prompt
 processing, reasoning and generation count as active work, even without visible
 output.
+
+Inference defaults follow the same rules for profiles that inherit them. Memory
+limits update without restarting the provider; settings that would immediately
+stop it are rejected. Changing the local API port or GPU runtime requires stopping
+an engine, but is allowed while the provider has an empty catalog.
 
 ## Using the chat
 

@@ -16,7 +16,6 @@ import {
   ControlHint,
   Empty,
   Field,
-  LockedSection,
   Modal,
   Notice,
   PageHeading,
@@ -44,6 +43,7 @@ import {
   runnerControlState,
 } from "./lib/runnerControls";
 import { memoryPresentation } from "./lib/memory";
+import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, type HotRuntimeField } from "./lib/mutationPolicy";
 import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 import { RemoteChatDialog } from "./RemoteChatDialog";
@@ -357,9 +357,7 @@ export default function App() {
     runner,
     serviceStatus,
   );
-  const runtimeLocked = running || transitioning || !!busy.runner || !!busy.service;
-  const catalogOnly = runnerReady && !transitioning && !busy.runner && !busy.service && !runner?.pid && !settings.modelProfiles.some(profile => profile.enabled);
-  const configurationLocked = runtimeLocked && !catalogOnly;
+  const configurationLocked = runtimeConfigurationLocked(runner, running, !!busy.runner || !!busy.service);
   useEffect(() => {
     void refreshServices();
   }, [running, runner?.pid, refreshServices]);
@@ -403,9 +401,18 @@ export default function App() {
   });
   const configReason = !settingsReady
     ? "Settings are loading."
-    : busy.settings
+    : busy.service
+      ? "Wait for the boot startup update to finish."
+      : busy.settings || busy["delete-model"]
       ? "A settings operation is in progress."
+      : runner?.mutation?.catalogUpdating
+        ? "The model catalog is updating."
       : undefined;
+  const profileReason = (profile?: ModelProfile) => !native ? nativeReason
+    : configReason || profileMutationReason(profile, runner);
+  const inferenceReason = (field: HotRuntimeField) => !native ? nativeReason
+    : configReason || inferenceDefaultReason(field, settings.modelProfiles, runner);
+  const settingsApplyReason = !native ? nativeReason : configReason || runtimeDraftReason(settings, settingsDraft, runner, running);
   const downloadHistoryReason = snapshot?.downloadQueueError
     ? `Download history could not be loaded: ${snapshot.downloadQueueError}`
     : snapshot?.downloadQueueReady === false
@@ -413,9 +420,7 @@ export default function App() {
       : undefined;
   const modelDeletionBlocked = !native
     ? "Model deletion requires the desktop app."
-    : runtimeLocked
-      ? "Stop the provider before deleting model files."
-      : downloadHistoryReason;
+    : configReason || downloadHistoryReason || modelDeletionReason(detail, settings.modelProfiles, runner);
   const [pageHistory, setPageHistory] = useState<Page[]>(["overview"]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const historyTarget = useRef<number | null>(null);
@@ -461,6 +466,7 @@ export default function App() {
     return () => window.cancelAnimationFrame(frame);
   }, [memorySettingsRequested, page, settingsReady, settingsDirty]);
   const saveSettings = async (destination?: Page) => {
+    if (settingsApplyReason) return;
     const invalid = document.querySelector<HTMLInputElement>(".settings-layout input:invalid");
     if (invalid) { setPendingNavigation(null); invalid.reportValidity(); return; }
     if (pending.current.has("settings")) return;
@@ -536,33 +542,6 @@ export default function App() {
       () => (running ? api.stopRunner() : api.startRunner()),
       running ? "Provider stopped." : "Provider started.",
     );
-  const unlock = (
-    <Button
-      icon="stop"
-      busy={!!busy.runner}
-      disabled={transitioning || !!busy.service}
-      disabledReason={
-        transitioning
-          ? "The provider is changing state."
-          : "The boot startup setting is changing."
-      }
-      onClick={() =>
-        void action("runner", () => api.stopRunner(), "Provider stopped.")
-      }
-    >
-      Stop provider to edit
-    </Button>
-  );
-  const lockProps = {
-    locked: configurationLocked,
-    title: busy.service
-      ? "Boot startup is changing"
-      : "Provider configuration is locked",
-    reason: busy.service
-      ? "Wait for the boot startup update to finish. Other app sections remain available."
-      : "Stop the provider before changing model files, API profiles or inference settings.",
-    action: busy.service ? undefined : unlock,
-  };
   const addFolders = () =>
     void action("settings", async () => {
       const paths = await api.chooseDirectories();
@@ -1055,8 +1034,8 @@ export default function App() {
                 <Button
                   icon="refresh"
                   busy={!!busy.scan}
-                  disabled={!native}
-                  disabledReason={nativeReason}
+                  disabled={!native || !!configReason}
+                  disabledReason={!native ? nativeReason : configReason}
                   onClick={() =>
                     void action("scan", async () =>
                       setLibrary(await api.scanModels()),
@@ -1066,62 +1045,60 @@ export default function App() {
                   Scan folders
                 </Button>
               </PageHeading>
-              <LockedSection {...lockProps}>
-                <Panel
-                  title="Model folders"
-                  icon="folder"
-                  action={
-                    <Button
-                      small
-                      icon="plus"
-                      disabled={!native || !!configReason}
-                      disabledReason={!native ? nativeReason : configReason}
-                      busy={!!busy.settings}
-                      onClick={addFolders}
-                    >
-                      Add folder
-                    </Button>
-                  }
-                >
-                  <div className="panel-body">
-                    <div className="folders" style={{ marginBottom: 0 }}>
-                      {settings.modelDirectories.length ? (
-                        settings.modelDirectories.map((path) => (
-                          <div className="folder-chip" key={path}>
-                            <Icon name="folder" />
-                            <Tooltip
-                              content={path}
-                              focusable
-                              className="folder-path-hint"
+              <Panel
+                title="Model folders"
+                icon="folder"
+                action={
+                  <Button
+                    small
+                    icon="plus"
+                    disabled={!native || !!configReason}
+                    disabledReason={!native ? nativeReason : configReason}
+                    busy={!!busy.settings}
+                    onClick={addFolders}
+                  >
+                    Add folder
+                  </Button>
+                }
+              >
+                <div className="panel-body">
+                  <div className="folders" style={{ marginBottom: 0 }}>
+                    {settings.modelDirectories.length ? (
+                      settings.modelDirectories.map((path) => (
+                        <div className="folder-chip" key={path}>
+                          <Icon name="folder" />
+                          <Tooltip
+                            content={path}
+                            focusable
+                            className="folder-path-hint"
+                          >
+                            <span>{path}</span>
+                          </Tooltip>
+                          <ControlHint
+                            reason={
+                              configReason ||
+                              "Remove this folder from scanning"
+                            }
+                          >
+                            <button
+                              disabled={!native || !!configReason}
+                              onClick={() => removeFolder(path)}
+                              aria-label={`Remove ${path} from scanning`}
                             >
-                              <span>{path}</span>
-                            </Tooltip>
-                            <ControlHint
-                              reason={
-                                configReason ||
-                                "Remove this folder from scanning"
-                              }
-                            >
-                              <button
-                                disabled={!native || !!configReason}
-                                onClick={() => removeFolder(path)}
-                                aria-label={`Remove ${path} from scanning`}
-                              >
-                                <Icon name="close" />
-                              </button>
-                            </ControlHint>
-                          </div>
-                        ))
-                      ) : (
-                        <span className="form-help">
-                          Add a model folder, including an LM Studio download
-                          folder if needed. Files are read in place.
-                        </span>
-                      )}
-                    </div>
+                              <Icon name="close" />
+                            </button>
+                          </ControlHint>
+                        </div>
+                      ))
+                    ) : (
+                      <span className="form-help">
+                        Add a model folder, including an LM Studio download
+                        folder if needed. Files are read in place.
+                      </span>
+                    )}
                   </div>
-                </Panel>
-              </LockedSection>
+                </div>
+              </Panel>
               <div className="toolbar" style={{ marginTop: 23 }}>
                 <div className="search-field">
                   <Icon name="search" />
@@ -1138,268 +1115,252 @@ export default function App() {
                   disk
                 </span>
               </div>
-              <LockedSection {...lockProps}>
+              <Panel
+                title="Models"
+                icon="harddrive"
+                subtitle="GGUF files on disk. Create an API profile to make a model available to clients."
+              >
+                {library.length ? (
+                  <div className="table-wrap">
+                    <table className="model-table">
+                      <thead>
+                        <tr>
+                          <th>Model file</th>
+                          <th>Quantization</th>
+                          <th>Size</th>
+                          <th>Profiles</th>
+                          <th className="model-actions-heading">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filtered.map((model) => {
+                          const matching = profiles.filter(
+                            (profile) => profile.modelPath === model.path,
+                          );
+                          return (
+                            <tr key={model.id}>
+                              <td>
+                                <div className="table-name">
+                                  <div className="model-tile-icon">
+                                    <Icon
+                                      name={
+                                        model.isAuxiliary ? "plug" : "layers"
+                                      }
+                                    />
+                                  </div>
+                                  <div>
+                                    <div className="model-title">
+                                      {model.name}
+                                    </div>
+                                    <Tooltip
+                                      content={model.path}
+                                      focusable
+                                      className="model-path-hint"
+                                    >
+                                      <span className="model-path">
+                                        {model.path}
+                                      </span>
+                                    </Tooltip>
+                                    {model.error && (
+                                      <p className="model-error">
+                                        {model.error}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                              <td>
+                                <Badge tone="neutral">
+                                  {model.quantization || "GGUF"}
+                                </Badge>
+                              </td>
+                              <td>{bytes(model.sizeBytes)}</td>
+                              <td>
+                                {model.isAuxiliary ? (
+                                  <Badge tone="neutral">
+                                    Draft / auxiliary
+                                  </Badge>
+                                ) : (
+                                  <span className="muted">
+                                    {matching.length || "None"}
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                <div className="model-row-actions raw-model-actions">
+                                  {!model.isAuxiliary && (
+                                    <Button
+                                      small
+                                      icon="plus"
+                                      ariaLabel={`Create API profile for ${model.name}`}
+                                      title="Create API profile"
+                                      disabled={
+                                        !!profileReason() ||
+                                        !!model.error
+                                      }
+                                      disabledReason={
+                                        model.error || profileReason()
+                                      }
+                                      onClick={() => createProfile(model)}
+                                    />
+                                  )}
+                                  <button
+                                    className="icon-button model-details-button"
+                                    onClick={() => setDetail(model)}
+                                    aria-label={`Details for ${model.name}`}
+                                  >
+                                    <Icon name="chevron" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {!filtered.length && (
+                          <tr>
+                            <td colSpan={5}>
+                              <Empty
+                                icon="search"
+                                title="No matching files"
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <Empty
+                    icon="folder"
+                    title="No GGUF files found"
+                    action={
+                      <Button
+                        icon="plus"
+                        disabled={!native || !!configReason}
+                        disabledReason={!native ? nativeReason : configReason}
+                        onClick={addFolders}
+                      >
+                        Add a folder
+                      </Button>
+                    }
+                  >
+                    Choose a folder containing model files, then scan it.
+                  </Empty>
+                )}
+              </Panel>
+              <div className="library-profiles-section">
                 <Panel
-                  title="Models"
-                  icon="harddrive"
-                  subtitle="GGUF files on disk. Create an API profile to make a model available to clients."
+                  title="API profiles"
+                  icon="layers"
+                  subtitle="Only enabled profiles are exposed to your harness. Each alias has its own context and generation settings."
+                  action={
+                    <Button
+                      small
+                      icon="plus"
+                      disabled={
+                        !!profileReason() || !availableModels.length
+                      }
+                      disabledReason={
+                        profileReason() || "Scan a complete target model first."
+                      }
+                      onClick={openProfilePicker}
+                    >
+                      Create profile
+                    </Button>
+                  }
                 >
-                  {library.length ? (
+                  {profiles.length ? (
                     <div className="table-wrap">
                       <table className="model-table">
                         <thead>
                           <tr>
-                            <th>Model file</th>
-                            <th>Quantization</th>
-                            <th>Size</th>
-                            <th>Profiles</th>
-                            <th className="model-actions-heading">Actions</th>
+                            <th>API alias</th>
+                            <th>Context</th>
+                            <th>Draft</th>
+                            <th>Exposed</th>
+                            <th />
                           </tr>
                         </thead>
                         <tbody>
-                          {filtered.map((model) => {
-                            const matching = profiles.filter(
-                              (profile) => profile.modelPath === model.path,
-                            );
-                            return (
-                              <tr key={model.id}>
-                                <td>
-                                  <div className="table-name">
-                                    <div className="model-tile-icon">
-                                      <Icon
-                                        name={
-                                          model.isAuxiliary ? "plug" : "layers"
-                                        }
-                                      />
-                                    </div>
-                                    <div>
-                                      <div className="model-title">
-                                        {model.name}
-                                      </div>
-                                      <Tooltip
-                                        content={model.path}
-                                        focusable
-                                        className="model-path-hint"
-                                      >
-                                        <span className="model-path">
-                                          {model.path}
-                                        </span>
-                                      </Tooltip>
-                                      {model.error && (
-                                        <p className="model-error">
-                                          {model.error}
-                                        </p>
-                                      )}
-                                    </div>
-                                  </div>
-                                </td>
-                                <td>
-                                  <Badge tone="neutral">
-                                    {model.quantization || "GGUF"}
-                                  </Badge>
-                                </td>
-                                <td>{bytes(model.sizeBytes)}</td>
-                                <td>
-                                  {model.isAuxiliary ? (
-                                    <Badge tone="neutral">
-                                      Draft / auxiliary
-                                    </Badge>
-                                  ) : (
-                                    <span className="muted">
-                                      {matching.length || "None"}
-                                    </span>
-                                  )}
-                                </td>
-                                <td>
-                                  <div className="model-row-actions raw-model-actions">
-                                    {!model.isAuxiliary && (
-                                      <Button
-                                        small
-                                        icon="plus"
-                                        ariaLabel={`Create API profile for ${model.name}`}
-                                        title="Create API profile"
-                                        disabled={
-                                          !native ||
-                                          !!configReason ||
-                                          !!model.error
-                                        }
-                                        disabledReason={
-                                          !native
-                                            ? nativeReason
-                                            : model.error || configReason
-                                        }
-                                        onClick={() => createProfile(model)}
-                                      />
-                                    )}
-                                    <button
-                                      className="icon-button model-details-button"
-                                      onClick={() => setDetail(model)}
-                                      aria-label={`Details for ${model.name}`}
-                                    >
-                                      <Icon name="chevron" />
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                          {!filtered.length && (
-                            <tr>
-                              <td colSpan={5}>
-                                <Empty
-                                  icon="search"
-                                  title="No matching files"
+                          {profiles.map((profile) => (
+                            <tr key={profile.id}>
+                              <td>
+                                <strong className="model-title">
+                                  {profile.apiAlias}
+                                </strong>
+                                <div className="model-path">
+                                  {profile.name}
+                                </div>
+                              </td>
+                              <td>
+                                {contextLabel(resolveModelContext(profile, settings.contextSize, library.find((model) => model.path === profile.modelPath)))}
+                              </td>
+                              <td>
+                                {profile.draft
+                                  ? `${
+                                      profile.draft.specType ===
+                                      "draft-dflash"
+                                        ? "DFlash"
+                                        : "Draft"
+                                    } · ${profile.draft.draftMax}`
+                                  : "None"}
+                              </td>
+                              <td>
+                                <Switch
+                                  checked={profile.enabled}
+                                  label={`Expose ${profile.apiAlias}`}
+                                  disabled={!!profileReason(profile)}
+                                  disabledReason={profileReason(profile)}
+                                  onChange={() =>
+                                    saveProfile({
+                                      ...profile,
+                                      enabled: !profile.enabled,
+                                    })
+                                  }
                                 />
                               </td>
+                              <td>
+                                <div className="model-row-actions">
+                                  <Button
+                                    small
+                                    icon="settings"
+                                    disabled={!native || !!configReason}
+                                    disabledReason={!native ? nativeReason : configReason}
+                                    onClick={() => setEditingProfile(profile)}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <Button
+                                    small
+                                    icon="plus"
+                                    disabled={!!profileReason()}
+                                    disabledReason={profileReason()}
+                                    onClick={() =>
+                                      setEditingProfile({
+                                        ...structuredClone(profile),
+                                        id: crypto.randomUUID(),
+                                        apiAlias: profile.apiAlias + "-copy",
+                                        name: profile.name + " (copy)",
+                                      })
+                                    }
+                                  >
+                                    Duplicate
+                                  </Button>
+                                </div>
+                              </td>
                             </tr>
-                          )}
+                          ))}
                         </tbody>
                       </table>
                     </div>
                   ) : (
-                    <Empty
-                      icon="folder"
-                      title="No GGUF files found"
-                      action={
-                        <Button
-                          icon="plus"
-                          disabled={!native || !!configReason}
-                          disabledReason={!native ? nativeReason : configReason}
-                          onClick={addFolders}
-                        >
-                          Add a folder
-                        </Button>
-                      }
-                    >
-                      Choose a folder containing model files, then scan it.
+                    <Empty icon="layers" title="No API profiles">
+                      Create a profile from a target model. Clients request
+                      its alias; the provider loads its model and optional draft
+                      automatically.
                     </Empty>
                   )}
                 </Panel>
-              </LockedSection>
-              <div className="library-profiles-section">
-                <LockedSection {...lockProps}>
-                  <Panel
-                    title="API profiles"
-                    icon="layers"
-                    subtitle="Only enabled profiles are exposed to your harness. Each alias has its own context and generation settings."
-                    action={
-                      <Button
-                        small
-                        icon="plus"
-                        disabled={
-                          !native || !!configReason || !availableModels.length
-                        }
-                        disabledReason={
-                          !native
-                            ? nativeReason
-                            : configReason ||
-                              "Scan a complete target model first."
-                        }
-                        onClick={openProfilePicker}
-                      >
-                        Create profile
-                      </Button>
-                    }
-                  >
-                    {profiles.length ? (
-                      <div className="table-wrap">
-                        <table className="model-table">
-                          <thead>
-                            <tr>
-                              <th>API alias</th>
-                              <th>Context</th>
-                              <th>Draft</th>
-                              <th>Exposed</th>
-                              <th />
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {profiles.map((profile) => (
-                              <tr key={profile.id}>
-                                <td>
-                                  <strong className="model-title">
-                                    {profile.apiAlias}
-                                  </strong>
-                                  <div className="model-path">
-                                    {profile.name}
-                                  </div>
-                                </td>
-                                <td>
-                                  {contextLabel(resolveModelContext(profile, settings.contextSize, library.find((model) => model.path === profile.modelPath)))}
-                                </td>
-                                <td>
-                                  {profile.draft
-                                    ? `${
-                                        profile.draft.specType ===
-                                        "draft-dflash"
-                                          ? "DFlash"
-                                          : "Draft"
-                                      } · ${profile.draft.draftMax}`
-                                    : "None"}
-                                </td>
-                                <td>
-                                  <Switch
-                                    checked={profile.enabled}
-                                    label={`Expose ${profile.apiAlias}`}
-                                    disabled={!native || !!configReason}
-                                    disabledReason={
-                                      !native ? nativeReason : configReason
-                                    }
-                                    onChange={() =>
-                                      saveProfile({
-                                        ...profile,
-                                        enabled: !profile.enabled,
-                                      })
-                                    }
-                                  />
-                                </td>
-                                <td>
-                                  <div className="model-row-actions">
-                                    <Button
-                                      small
-                                      icon="settings"
-                                      disabled={!native || !!configReason}
-                                      disabledReason={
-                                        !native ? nativeReason : configReason
-                                      }
-                                      onClick={() => setEditingProfile(profile)}
-                                    >
-                                      Edit
-                                    </Button>
-                                    <Button
-                                      small
-                                      icon="plus"
-                                      disabled={!native || !!configReason}
-                                      disabledReason={
-                                        !native ? nativeReason : configReason
-                                      }
-                                      onClick={() =>
-                                        setEditingProfile({
-                                          ...structuredClone(profile),
-                                          id: crypto.randomUUID(),
-                                          apiAlias: profile.apiAlias + "-copy",
-                                          name: profile.name + " (copy)",
-                                        })
-                                      }
-                                    >
-                                      Duplicate
-                                    </Button>
-                                  </div>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : (
-                      <Empty icon="layers" title="No API profiles">
-                        Create a profile from a target model. Clients request
-                        its alias; the provider loads its model and optional draft
-                        automatically.
-                      </Empty>
-                    )}
-                  </Panel>
-                </LockedSection>
               </div>
             </>
           )}
@@ -1443,7 +1404,8 @@ export default function App() {
               preferredAddress={preferredAddress}
               native={native}
               runnerRunning={running || transitioning}
-              busySaving={!!busy.settings || !!busy.service || !!busy.runner || transitioning || !settingsReady}
+              runtimeSettingsLocked={configurationLocked}
+              busySaving={!!busy.settings || !!busy.service || !!busy.runner || !settingsReady}
               onError={text => notify(text, true)}
               onSaveLocalPort={apiPort => saveConnections({ apiPort })}
               onSaveConnection={saveConnections}
@@ -1481,14 +1443,8 @@ export default function App() {
                       variant="primary"
                       icon="check"
                       busy={!!busy.settings}
-                      disabled={!native || !settingsReady || !!busy.service}
-                      disabledReason={
-                        !native
-                          ? nativeReason
-                          : busy.service
-                            ? "Wait for the boot startup update to finish."
-                            : "Settings are loading."
-                      }
+                      disabled={!!settingsApplyReason}
+                      disabledReason={settingsApplyReason}
                       validate
                       onClick={() => void saveSettings()}
                     >
@@ -1682,16 +1638,17 @@ export default function App() {
                     <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => setChatRemoteOpen(true)}>Connection details</Button><Switch label="Remote session" checked={settings.remoteChat.enabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!(settings.remoteChat.enabled)).catch((e) => notify(message(e), true))}/></div>
                   </Setting>
                 </Panel>
-                <LockedSection {...lockProps}>
-                  <Panel title="Inference defaults" icon="cpu">
-                    <div className="panel-body">
-                      <div className="two-col-fields">
-                        <Field
-                          label="Default context"
-                          help="Profiles set to App default inherit this value, capped at each model’s limit. Model limit uses its full declared context. Larger contexts require more memory."
-                        >
+                <Panel title="Inference defaults" icon="cpu">
+                  <div className="panel-body">
+                    <div className="two-col-fields">
+                      <Field
+                        label="Default context"
+                        help="Profiles set to App default inherit this value, capped at each model’s limit. Model limit uses its full declared context. Larger contexts require more memory."
+                      >
+                          <ControlHint id="default-context" reason={inferenceReason("contextSize") || ""}>
                           <Select
                             id="default-context"
+                            disabled={!!inferenceReason("contextSize")}
                             custom={{suffix: "tokens", min: 512, max: 2097152}}
                             value={settingsDraft.contextSize}
                             onChange={(e) =>
@@ -1708,13 +1665,16 @@ export default function App() {
                               </option>
                             ))}
                           </Select>
-                        </Field>
-                        <Field
-                          label="Unload idle models"
-                          help="Release model weights and KV cache only after all inference work finishes, including reasoning. The next request reloads the model; the provider stays available."
-                        >
+                        </ControlHint>
+                      </Field>
+                      <Field
+                        label="Unload idle models"
+                        help="Release model weights and KV cache only after all inference work finishes, including reasoning. The next request reloads the model; the provider stays available."
+                      >
+                          <ControlHint id="model-idle-timeout" reason={inferenceReason("modelIdleTimeoutSeconds") || ""}>
                           <Select
                             id="model-idle-timeout"
+                            disabled={!!inferenceReason("modelIdleTimeoutSeconds")}
                             custom={{prefix: "After", suffix: "seconds", min: 1, max: 86400}}
                             value={settingsDraft.modelIdleTimeoutSeconds}
                             onChange={(event) =>
@@ -1735,13 +1695,16 @@ export default function App() {
                             <option value={1800}>After 30 minutes</option>
                             <option value={3600}>After 1 hour</option>
                           </Select>
-                        </Field>
-                        <Field
-                          label="GPU layers"
-                          help="Use all, auto or a non-negative layer count."
-                        >
+                        </ControlHint>
+                      </Field>
+                      <Field
+                        label="GPU layers"
+                        help="Use all, auto or a non-negative layer count."
+                      >
+                          <ControlHint id="gpu-layers" reason={inferenceReason("gpuLayers") || ""}>
                           <input
                             id="gpu-layers"
+                            disabled={!!inferenceReason("gpuLayers")}
                             className="text-input"
                             value={settingsDraft.gpuLayers}
                             onChange={(e) =>
@@ -1751,13 +1714,16 @@ export default function App() {
                               }))
                             }
                           />
-                        </Field>
-                        <Field
-                          label="Default device"
-                          help="Empty uses the runtime’s automatic selection."
-                        >
+                        </ControlHint>
+                      </Field>
+                      <Field
+                        label="Default device"
+                        help="Empty uses the runtime’s automatic selection."
+                      >
+                          <ControlHint id="default-device" reason={inferenceReason("device") || ""}>
                           <input
                             id="default-device"
+                            disabled={!!inferenceReason("device")}
                             className="text-input"
                             value={settingsDraft.device}
                             onChange={(e) =>
@@ -1768,31 +1734,32 @@ export default function App() {
                             }
                             placeholder="Automatic"
                           />
-                        </Field>
-                      </div>
+                        </ControlHint>
+                      </Field>
                     </div>
-                    <Setting
-                      title="AMD Vulkan memory workaround"
-                      description="Disable host-visible VRAM allocation for Radeon systems affected by a small PCIe BAR aperture."
-                    >
-                      <Switch
-                        label="AMD Vulkan memory workaround"
-                        checked={settingsDraft.amdVulkanWorkaround}
-                        onChange={() =>
-                          setSettingsDraft((s) => ({
-                            ...s,
-                            amdVulkanWorkaround: !s.amdVulkanWorkaround,
-                          }))
-                        }
-                        disabled={!native || !!busy.settings}
-                        disabledReason={
-                          !native ? nativeReason : "Settings are being saved."
-                        }
-                      />
-                    </Setting>
-                  </Panel>
-                  <MemoryProtectionSettings settings={settingsDraft} system={snapshot?.system} onChange={setSettingsDraft} />
-                </LockedSection>
+                  </div>
+                  <Setting
+                    title="AMD Vulkan memory workaround"
+                    description="Disable host-visible VRAM allocation for Radeon systems affected by a small PCIe BAR aperture."
+                  >
+                    <Switch
+                      label="AMD Vulkan memory workaround"
+                      checked={settingsDraft.amdVulkanWorkaround}
+                      onChange={() =>
+                        setSettingsDraft((s) => ({
+                          ...s,
+                          amdVulkanWorkaround: !s.amdVulkanWorkaround,
+                        }))
+                      }
+                      disabled={!native || !!configReason || configurationLocked}
+                      disabledReason={
+                        !native ? nativeReason : configReason || "Stop the provider before changing its GPU runtime."
+                      }
+                    />
+                  </Setting>
+                </Panel>
+                <MemoryProtectionSettings settings={settingsDraft} system={snapshot?.system} onChange={setSettingsDraft}
+                  disabledReason={!native ? nativeReason : configReason} vramReserveBlockedReason={inferenceReason("vramReserveMib")} />
                 <Panel title="Model downloads" icon="download">
                   <div className="panel-body">
                     <Field
@@ -1891,8 +1858,8 @@ export default function App() {
               <Button
                 variant="primary"
                 busy={!!busy.settings}
-                disabled={!!busy.service}
-                disabledReason="Wait for the boot startup update to finish."
+                disabled={!!settingsApplyReason}
+                disabledReason={settingsApplyReason}
                 validate
                 onClick={() => void saveSettings(pendingNavigation)}
               >
@@ -1958,6 +1925,8 @@ export default function App() {
           settings={settings}
           library={library}
           busy={!!busy.settings}
+          saveBlockedReason={draft => !native ? nativeReason : configReason || profileUpdateReason(profiles.find(p => p.id === editingProfile.id), draft, runner)}
+          deleteBlockedReason={profileReason(profiles.find(p => p.id === editingProfile.id))}
           onSave={saveProfile}
           onDelete={
             profiles.some((p) => p.id === editingProfile.id)
@@ -2001,16 +1970,6 @@ export default function App() {
                 </>
               ) : (
                 <>
-                  {configurationLocked && (
-                    <Button
-                      busy={!!busy.runner}
-                      onClick={() =>
-                        void action("runner", () => api.stopRunner())
-                      }
-                    >
-                      Stop provider to delete
-                    </Button>
-                  )}
                   <Button
                     variant="danger"
                     icon="trash"

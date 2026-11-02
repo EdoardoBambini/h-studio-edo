@@ -1,4 +1,4 @@
-import { Field, Panel, Select } from "./ui";
+import { ControlHint, Field, Panel, Select } from "./ui";
 import type { AppSnapshot, Settings } from "./lib/types";
 import { memoryPresentation } from "./lib/memory";
 
@@ -8,19 +8,22 @@ const VRAM_RESERVES = [128, 256, 512, 1024, 2048, 4096, 8192];
 const VRAM_LIMITS = [2048, 4096, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768, 49152, 65536, 81920, 98304];
 const label = (value: number) => value < 1024 ? `${value} MiB` : `${value / 1024} GiB`;
 
-function MemorySelect({ id, value, choices, onChange }: {
+function MemorySelect({ id, value, choices, onChange, disabledReason }: {
   id: string; value: number; choices: number[]; onChange: (value: number) => void;
+  disabledReason?: string;
 }) {
-  return <Select id={id} value={value} custom={{suffix: "MiB", min: id.includes("limit") ? 256 : 1, max: 1048576}} onChange={event => onChange(Number(event.target.value))}>
+  return <ControlHint reason={disabledReason || ""}><Select id={id} disabled={!!disabledReason} value={value} custom={{suffix: "MiB", min: id.includes("limit") ? 256 : 1, max: 1048576}} onChange={event => onChange(Number(event.target.value))}>
     <option value={0}>Automatic</option>
     {choices.map(value => <option key={value} value={value}>{label(value)}</option>)}
-  </Select>;
+  </Select></ControlHint>;
 }
 
-export function MemoryProtectionSettings({ settings, system, onChange }: {
+export function MemoryProtectionSettings({ settings, system, onChange, disabledReason, vramReserveBlockedReason }: {
   settings: Settings;
   system: AppSnapshot["system"] | null | undefined;
   onChange: (settings: Settings) => void;
+  disabledReason?: string;
+  vramReserveBlockedReason?: string;
 }) {
   const memory = memoryPresentation(system);
   const set = (field: "memoryReserveMib" | "runnerMemoryLimitMib" | "vramReserveMib" | "runnerVramLimitMib", value: number) => onChange({...settings, [field]: value});
@@ -30,10 +33,10 @@ export function MemoryProtectionSettings({ settings, system, onChange }: {
         <h3>GPU memory</h3>
         <div className="two-col-fields">
           <Field label="VRAM reserve" help="Stop the provider if available VRAM falls below this margin. Automatic leaves 1 GiB, capped at a quarter of total memory.">
-            <MemorySelect id="vram-memory-reserve" value={settings.vramReserveMib ?? 0} choices={VRAM_RESERVES} onChange={value => set("vramReserveMib", value)} />
+            <MemorySelect id="vram-memory-reserve" disabledReason={disabledReason || vramReserveBlockedReason} value={settings.vramReserveMib ?? 0} choices={VRAM_RESERVES} onChange={value => set("vramReserveMib", value)} />
           </Field>
           <Field label="GPU memory limit" help="Stop the provider if it uses more than the limit. Automatic uses total VRAM minus the reserve.">
-            <MemorySelect id="runner-vram-limit" value={settings.runnerVramLimitMib ?? 0} choices={VRAM_LIMITS} onChange={value => set("runnerVramLimitMib", value)} />
+            <MemorySelect id="runner-vram-limit" disabledReason={disabledReason} value={settings.runnerVramLimitMib ?? 0} choices={VRAM_LIMITS} onChange={value => set("runnerVramLimitMib", value)} />
           </Field>
         </div>
         {(system?.gpu?.memoryUsedBytes == null || !system.gpu.memoryTotalBytes) && <p className="form-help">VRAM monitoring is unavailable for this GPU. These thresholds apply when the driver provides memory measurements.</p>}
@@ -43,10 +46,10 @@ export function MemoryProtectionSettings({ settings, system, onChange }: {
         {memory.unified && <p className="form-help memory-topology-note">CPU and GPU share one memory pool. These limits cover both.</p>}
         <div className="two-col-fields">
           <Field label={memory.unified ? "Unified memory reserve" : "System RAM reserve"} help="Stop the provider if available RAM falls below this margin. Automatic leaves 10% with a 2 GiB minimum capped at a quarter of total memory.">
-            <MemorySelect id="system-memory-reserve" value={settings.memoryReserveMib ?? 0} choices={RAM_RESERVES} onChange={value => set("memoryReserveMib", value)} />
+            <MemorySelect id="system-memory-reserve" disabledReason={disabledReason} value={settings.memoryReserveMib ?? 0} choices={RAM_RESERVES} onChange={value => set("memoryReserveMib", value)} />
           </Field>
           <Field label={memory.unified ? "Provider memory limit" : "Provider RAM limit"} help="Stop the provider if it uses more than the limit. Automatic uses total RAM minus the reserve.">
-            <MemorySelect id="runner-memory-limit" value={settings.runnerMemoryLimitMib ?? 0} choices={RAM_LIMITS} onChange={value => set("runnerMemoryLimitMib", value)} />
+            <MemorySelect id="runner-memory-limit" disabledReason={disabledReason} value={settings.runnerMemoryLimitMib ?? 0} choices={RAM_LIMITS} onChange={value => set("runnerMemoryLimitMib", value)} />
           </Field>
         </div>
       </section>

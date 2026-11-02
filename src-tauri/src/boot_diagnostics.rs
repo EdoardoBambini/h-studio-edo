@@ -620,7 +620,7 @@ async fn linux_mount_dependencies(
         });
     }
 }
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn resource_location(path: &Path) -> std::path::PathBuf {
     let mut parent = path;
     let mut remainder = vec![];
@@ -638,7 +638,7 @@ fn resource_location(path: &Path) -> std::path::PathBuf {
         parent = next;
     }
 }
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn required_mount_targets(mounts: &str, fstab: &str, paths: &[std::path::PathBuf]) -> Vec<String> {
     let mut targets = mounts
         .lines()
@@ -673,7 +673,7 @@ fn required_mount_targets(mounts: &str, fstab: &str, paths: &[std::path::PathBuf
     result.sort();
     result
 }
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn missing_mount_dependencies(status: &str, targets: &[(String, String)]) -> Vec<String> {
     let requires = status
         .lines()
@@ -1073,6 +1073,7 @@ mod tests {
         );
         fs::remove_dir_all(data).unwrap();
     }
+    #[cfg(unix)]
     #[test]
     fn new_volume_dependency_drift_includes_fstab_volumes_which_are_not_yet_mounted() {
         let mounts = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:2 / /models rw - ext4 /dev/sdb1 rw";

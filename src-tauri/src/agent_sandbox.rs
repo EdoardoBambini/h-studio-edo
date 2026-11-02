@@ -18,9 +18,9 @@ pub(crate) async fn project_shell_available(root: &Path) -> Result<(), String> {
     let root = root.to_owned();
     #[cfg(windows)]
     {
-        return tokio::task::spawn_blocking(move || windows::available(&root))
+        tokio::task::spawn_blocking(move || windows::available(&root))
             .await
-            .map_err(|e| format!("Windows project isolation check failed: {e}"))?;
+            .map_err(|e| format!("Windows project isolation check failed: {e}"))?
     }
     #[cfg(not(windows))]
     {

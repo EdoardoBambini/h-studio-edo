@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod control;
+#[cfg(test)]
+pub(crate) use control::{ControlState as TestControlState, Request as TestControlRequest,
+    dispatch as test_dispatch, IPC_VERSION as TEST_IPC_VERSION};
 #[cfg(unix)]
 use control::*;
 #[cfg(target_os = "macos")]
@@ -119,7 +122,9 @@ pub(crate) async fn start_with_status(
         return Ok(());
     }
     if !status.installed || !status.control_ready {
-        return Err("Startup before login is enabled, but its system service is unavailable. Turn it off in Settings to use the desktop provider, or repair its setup.".into());
+        let detail = status.installed.then_some(status.reason.as_deref()).flatten()
+            .filter(|reason| !reason.trim().is_empty()).map(|reason|format!(" {reason}")).unwrap_or_default();
+        return Err(format!("Startup before login is enabled, but its system service is unavailable.{detail} Turn it off in Settings to use the desktop provider, or repair its setup."));
     }
     #[cfg(target_os = "linux")]
     {
@@ -389,71 +394,6 @@ fn committed_removal_status(
     status.setup_required = false;
     status.mode = "desktop".into();
     Ok(status)
-}
-
-#[cfg(test)]
-mod removal_tests {
-    use super::*;
-
-    fn pending_status() -> SystemServiceStatus {
-        SystemServiceStatus {
-            supported: true,
-            setup_required: true,
-            control_ready: false,
-            installed: true, // Retained cleanup journal remains discoverable.
-            enabled: false,
-            active: false,
-            mode: "service".into(),
-            reason: None,
-            warning: Some(
-                "Profile cleanup is pending: the generated profile is still loaded".into(),
-            ),
-        }
-    }
-
-    fn cleanup_error(registration_removed: bool) -> RemovalError {
-        RemovalError {
-            message: "Windows retained the generated account profile".into(),
-            restore_login: false,
-            registration_removed,
-        }
-    }
-
-    #[test]
-    fn committed_registration_removal_returns_desktop_mode_with_pending_cleanup_visible() {
-        let status =
-            committed_removal_status(pending_status(), false, cleanup_error(true)).unwrap();
-        assert!(
-            status.installed,
-            "Keep retained cleanup discoverable in Settings"
-        );
-        assert!(
-            !status.enabled && !status.active && !status.control_ready && !status.setup_required
-        );
-        assert_eq!(status.mode, "desktop");
-        let warning = status.warning.unwrap();
-        assert!(warning.contains("profile is still loaded"));
-        assert!(warning.contains("cleanup is pending"));
-        assert!(warning.contains("Desktop inference is available"));
-    }
-
-    #[test]
-    fn an_unproven_or_still_owned_registration_cannot_switch_to_desktop() {
-        let mut active = pending_status();
-        active.active = true;
-        let mut enabled = pending_status();
-        enabled.enabled = true;
-        for (status, daemon, committed) in [
-            (pending_status(), false, false),
-            (pending_status(), true, true),
-            (active, false, true),
-            (enabled, false, true),
-        ] {
-            let error =
-                committed_removal_status(status, daemon, cleanup_error(committed)).unwrap_err();
-            assert!(!error.registration_removed);
-        }
-    }
 }
 
 /// Prepare only the operating-system integration. This never starts inference.
@@ -1051,23 +991,32 @@ mod unix {
                 let mut settings = core.settings_snapshot().unwrap();
                 settings.runner_before_login = true;
                 core.persist_settings(settings).unwrap();
+                // Desktop and daemon share persisted data, not a Runner object.
+                let desktop = CoreState::new(root.clone(), root.join("runtime")).unwrap();
                 let control = ControlState::new(core.clone(), true);
                 let worker = control.clone();
                 let owner = bind(&root).unwrap();
                 let server = tokio::spawn(async move {
-                    for _ in 0..4 {
+                    for _ in 0..6 {
                         let (stream, _) = owner.listener.accept().await.unwrap();
                         serve_client(stream, worker.clone()).await.unwrap();
                     }
                     owner
                 });
-                super::stop(core.clone()).await.unwrap();
+                super::stop(desktop.clone()).await.unwrap();
                 assert!(!control.desired.load(Ordering::Acquire));
                 assert!(!control.shutting_down.load(Ordering::Acquire));
                 assert!(daemon_available(&root));
                 assert!(bind(&root).is_err(), "a second owner must stay excluded while inference is off");
+                super::start(desktop.clone()).await.unwrap();
+                assert!(control.desired.load(Ordering::Acquire));
+                assert!(core.is_runner_running());
+                assert!(!desktop.is_runner_running(), "Start must reuse the same service owner");
+                super::stop(desktop.clone()).await.unwrap();
+                assert!(!core.is_runner_running());
+                assert!(!control.shutting_down.load(Ordering::Acquire));
                 assert!(forward::<Value>(&root, "ping", json!({})).await.unwrap().is_ok());
-                super::require_stopped(&core).await.unwrap();
+                super::require_stopped(&desktop).await.unwrap();
                 forward::<()>(&root, "shutdown_owner", json!({})).await.unwrap().unwrap();
                 tokio::time::timeout(Duration::from_secs(1), control.exit_after_reply.notified()).await.unwrap();
                 assert!(control.shutting_down.load(Ordering::Acquire));
@@ -2013,6 +1962,71 @@ mod linux {
                 );
                 fs::remove_dir_all(root).unwrap();
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::*;
+
+    fn pending_status() -> SystemServiceStatus {
+        SystemServiceStatus {
+            supported: true,
+            setup_required: true,
+            control_ready: false,
+            installed: true, // Retained cleanup journal remains discoverable.
+            enabled: false,
+            active: false,
+            mode: "service".into(),
+            reason: None,
+            warning: Some(
+                "Profile cleanup is pending: the generated profile is still loaded".into(),
+            ),
+        }
+    }
+
+    fn cleanup_error(registration_removed: bool) -> RemovalError {
+        RemovalError {
+            message: "Windows retained the generated account profile".into(),
+            restore_login: false,
+            registration_removed,
+        }
+    }
+
+    #[test]
+    fn committed_registration_removal_returns_desktop_mode_with_pending_cleanup_visible() {
+        let status =
+            committed_removal_status(pending_status(), false, cleanup_error(true)).unwrap();
+        assert!(
+            status.installed,
+            "Keep retained cleanup discoverable in Settings"
+        );
+        assert!(
+            !status.enabled && !status.active && !status.control_ready && !status.setup_required
+        );
+        assert_eq!(status.mode, "desktop");
+        let warning = status.warning.unwrap();
+        assert!(warning.contains("profile is still loaded"));
+        assert!(warning.contains("cleanup is pending"));
+        assert!(warning.contains("Desktop inference is available"));
+    }
+
+    #[test]
+    fn an_unproven_or_still_owned_registration_cannot_switch_to_desktop() {
+        let mut active = pending_status();
+        active.active = true;
+        let mut enabled = pending_status();
+        enabled.enabled = true;
+        for (status, daemon, committed) in [
+            (pending_status(), false, false),
+            (pending_status(), true, true),
+            (active, false, true),
+            (enabled, false, true),
+        ] {
+            let error =
+                committed_removal_status(status, daemon, cleanup_error(committed)).unwrap_err();
+            assert!(!error.registration_removed);
         }
     }
 }

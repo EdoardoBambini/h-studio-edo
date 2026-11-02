@@ -370,6 +370,8 @@ export function ControlHint({
 }: {
   reason: string;
   children: ReactNode;
+  /** Lets Field associate its label with a control nested inside this hint. */
+  id?: string;
 }) {
   if (!reason.trim()) return <>{children}</>;
   return (

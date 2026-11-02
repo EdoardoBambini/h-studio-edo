@@ -238,12 +238,9 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             let id = string_param(&request.params, "id")?.to_owned();
             let size = request.params["expectedSizeBytes"].as_u64().ok_or("Missing expected model size")?;
             let modified = request.params["expectedModifiedAt"].as_str().map(String::from);
-            // Serialize against start and watchdog retries, matching the same
-            // stopped-engine guard used by desktop deletion.
+            // The core transaction coordinates affected aliases with inference;
+            // unrelated files remain manageable while the provider is online.
             let _operation = control.runner_gate.lock().await;
-            if control.desired.load(Ordering::Acquire) || state.is_runner_running() {
-                return Err("Stop the provider before deleting a model".into());
-            }
             blocking(move || {
                 // GUI downloads and imported files can appear after the owner's
                 // startup scan. Refresh before checking the confirmed fingerprint.

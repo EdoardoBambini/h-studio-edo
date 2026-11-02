@@ -7,6 +7,7 @@ against real temporary files, including a real Unix socket. Never invokes sudo.
 from pathlib import Path
 import json
 import os
+import plistlib
 import socket
 import subprocess
 import sys
@@ -57,14 +58,31 @@ def main():
             path = commands / name
             path.write_text(f'#!{sys.executable}\n' + MOCK)
             path.chmod(0o755)
-        for scenario in ('complete', 'unknown-files', 'orphaned-logs', 'bootout-failure', 'foreign-log-link'):
+        invalid_identity = ('foreign-label', 'foreign-user', 'foreign-socket', 'foreign-programargs', 'program-override')
+        for scenario in ('complete', 'original-comment', 'no-comment', *invalid_identity, 'unknown-files', 'orphaned-logs', 'bootout-failure', 'foreign-log-link'):
             sandbox = root / scenario; sandbox.mkdir()
             activation = sandbox / 'private/var/db/h-studio-501'
             logs = sandbox / 'private/var/log/h-studio-501'
             daemons = sandbox / 'Library/LaunchDaemons'
             for folder in (activation, logs, daemons): folder.mkdir(parents=True)
+            data_directory = sandbox / 'data with spaces & literal'; data_directory.mkdir()
             plist = daemons / 'io.hstudio.runner.501.plist'
-            plist.write_text('<!-- hStudio launchd service; UID=501; version=1 -->\n<plist/>\n')
+            configuration = {
+                'Label': 'io.hstudio.runner.501', 'UserName': 'qa',
+                'ProgramArguments': [str(data_directory / 'service/managed-runtime/h-studio'), '--headless', '--launchd-managed', '--resources', str(data_directory / 'service/managed-runtime/resources'), '--data-dir', str(data_directory)],
+                'WorkingDirectory': str(data_directory),
+                'Sockets': {'Activation': {'SockPathName': str(activation / 'activation.sock'), 'SockFamily': 'Unix', 'SockType': 'stream', 'SockPathOwner': 501, 'SockPathMode': 384}},
+            }
+            if scenario == 'foreign-label': configuration['Label'] = 'io.other.runner.501'
+            if scenario == 'foreign-user': configuration['UserName'] = 'another-user'
+            if scenario == 'foreign-socket': configuration['Sockets']['Activation']['SockPathName'] += '.other'
+            if scenario == 'foreign-programargs': configuration['ProgramArguments'][4] = '/other/resources'
+            if scenario == 'program-override': configuration['Program'] = '/other/executable'
+            contents = plistlib.dumps(configuration).decode()
+            if scenario != 'no-comment':
+                comment = 'H Studio' if scenario == 'original-comment' else 'hStudio'
+                contents = contents.replace('<plist version="1.0">', f'<!-- {comment} launchd service; UID=501; version=1 -->\n<plist version="1.0">')
+            plist.write_text(contents)
             for filename in ('launchd.log', 'launchd-error.log'): (logs / filename).write_text('runner log\n')
             (activation / 'install.lock').write_text('')
             model = sandbox / 'model.gguf'; model.write_bytes(b'model data')
@@ -85,8 +103,8 @@ def main():
             for prefix, name in (('/usr/bin/id', 'id'), ('/usr/bin/stat', 'stat'), ('/bin/launchctl', 'launchctl'), ('/usr/bin/lockf', 'lockf')):
                 source = source.replace(prefix, str(commands / name))
             script = sandbox / 'remove.sh'; script.write_text(source)
-            outcome = subprocess.run(['/bin/bash', str(script), 'remove', '501'], env={**os.environ, 'QA_STATE': str(state)}, capture_output=True, text=True, timeout=15)
-            expected = 1 if scenario == 'bootout-failure' else 2 if scenario == 'foreign-log-link' else 0
+            outcome = subprocess.run(['/bin/bash', str(script), 'remove', '501', str(data_directory)], env={**os.environ, 'QA_STATE': str(state)}, capture_output=True, text=True, timeout=15)
+            expected = 1 if scenario == 'bootout-failure' else 2 if scenario == 'foreign-log-link' or scenario in invalid_identity else 0
             assert outcome.returncode == expected, (scenario, outcome.stderr, outcome.stdout)
             for path, data, modified in before_data: assert (path.read_bytes(), path.stat().st_mtime_ns) == (data, modified)
             if expected:

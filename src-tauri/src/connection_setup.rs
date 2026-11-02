@@ -810,9 +810,8 @@ $allowed | ConvertTo-Json -Compress
 }
 #[cfg(target_os = "windows")]
 async fn windows_ssh_tailscale_allowed(refresh: bool) -> Option<bool> {
-    static CACHE: std::sync::OnceLock<
-        tokio::sync::Mutex<Option<(std::time::Instant, Option<bool>)>>,
-    > = std::sync::OnceLock::new();
+    type FirewallCache = tokio::sync::Mutex<Option<(std::time::Instant, Option<bool>)>>;
+    static CACHE: std::sync::OnceLock<FirewallCache> = std::sync::OnceLock::new();
     let mut cache = CACHE
         .get_or_init(|| tokio::sync::Mutex::new(None))
         .lock()

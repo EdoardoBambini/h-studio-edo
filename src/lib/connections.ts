@@ -1,8 +1,32 @@
-import type { ModelProfile, ScannedModel } from "./types";
+import type { ConnectionSetupStatus, ModelProfile, ScannedModel } from "./types";
 import { resolveModelContext } from "./modelContext";
 export type ConnectionMode = "local" | "ssh" | "lan";
 export const CONNECTION_PREFERENCES_KEY = "h-studio.connections.v1";
 export const CONNECTION_PREFERENCES_CHANGED = "h-studio-connections-changed";
+
+/** Remote SSH targets identify this provider computer, never the client's loopback endpoint. */
+export function discardLoopbackSshHost<T extends {sshHost: string}>(preferences: T): T {
+  const host = preferences.sshHost.trim();
+  let normalized = host.toLowerCase().replace(/\.$/, "");
+  if (!/[\s/@?#\\]/.test(host)) {
+    try { normalized = new URL(`http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}`).hostname.toLowerCase().replace(/\.$/, ""); }
+    catch { /* Malformed custom input remains visible for normal validation. */ }
+  }
+  return normalized === "localhost" || normalized.endsWith(".localhost") ||
+    normalized === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(normalized) ||
+    /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(normalized)
+    ? {...preferences, sshHost: ""} : preferences;
+}
+
+/** A startup probe without a current daemon address cannot enable remote instructions. */
+export function activeTailscaleAddress(setup: Pick<ConnectionSetupStatus, "tailscaleState" | "tailscaleIp"> | null | undefined): string | null {
+  const address = setup?.tailscaleIp?.trim() || "";
+  return setup?.tailscaleState === "Running" && isCanonicalTailIp(address) ? address : null;
+}
+
+function isCanonicalTailIp(value: string) {
+  return isVpnAddress(value) && value.split(".").every(part => String(Number(part)) === part);
+}
 
 /** Keep custom SSH targets; release only an explicit override of the old node IP. */
 export function clearMigratedSshHost<T extends {sshHost: string}>(
@@ -12,9 +36,7 @@ export function clearMigratedSshHost<T extends {sshHost: string}>(
 ): T {
   const previous = previousAddress?.trim() || "";
   const next = nextAddress?.trim() || "";
-  const tailIp = (value: string) => isVpnAddress(value)
-    && value.split(".").every(part => String(Number(part)) === part);
-  if (!tailIp(previous) || !tailIp(next) || previous === next || preferences.sshHost.trim() !== previous)
+  if (!isCanonicalTailIp(previous) || !isCanonicalTailIp(next) || previous === next || preferences.sshHost.trim() !== previous)
     return preferences;
   return {...preferences, sshHost: ""};
 }
@@ -24,7 +46,7 @@ export function updateDetectedSshHost<T extends {sshHost: string; detectedTailsc
   preferences: T,
   nextAddress: string | null | undefined,
 ): T {
-  if (!nextAddress || !isVpnAddress(nextAddress)) return preferences;
+  if (!nextAddress || !isCanonicalTailIp(nextAddress)) return preferences;
   const updated = clearMigratedSshHost(preferences, preferences.detectedTailscaleHost, nextAddress);
   return updated.detectedTailscaleHost === nextAddress
     ? updated
@@ -39,7 +61,7 @@ export function migrateTailscaleSshHost(
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(CONNECTION_PREFERENCES_KEY) || "null");
     if (!saved || typeof saved !== "object" || Array.isArray(saved) || !("sshHost" in saved) || typeof saved.sshHost !== "string") return false;
-    const updated = clearMigratedSshHost(saved as {sshHost: string}, previousAddress, nextAddress);
+    const updated = clearMigratedSshHost(discardLoopbackSshHost(saved as {sshHost: string}), previousAddress, nextAddress);
     if (updated === saved) return false;
     localStorage.setItem(CONNECTION_PREFERENCES_KEY, JSON.stringify(updated));
     if (typeof window !== "undefined") window.dispatchEvent(new Event(CONNECTION_PREFERENCES_CHANGED));

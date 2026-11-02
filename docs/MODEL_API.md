@@ -107,6 +107,32 @@ retries or prevent remote chat with external models.
 The first exposure can be saved while the empty provider is online. The app
 starts the router without loading weights; an inference request still triggers
 model loading. If that transition fails, the empty provider and previous settings
-are restored. Once a router is running, stop the provider before editing runtime
-settings or exposures, including disabling the last profile. Starting again with
-no exposures returns to the empty API state.
+are restored, including a runtime that exits during startup. Status reads remain
+responsive while the runtime is prepared.
+
+## Updating an online provider
+
+Profile changes use the pinned router's private preset reload. New profiles stay
+unloaded, unchanged profiles keep their running instances, and display-name
+changes only update API metadata. Changing or removing a loaded, idle profile
+unloads that instance; the next inference request loads it again. Removing the
+last exposure stops the engine and keeps the empty API online at the same port.
+
+The gateway tracks requests through the complete response stream. It rejects a
+change affecting an active request, loading model or unloading model. Requests
+for unrelated aliases can finish while their neighbours are updated. New model
+requests during the short catalog transaction receive `503` and `Retry-After: 1`.
+Router management endpoints are private and cannot be called through inference
+endpoints. Passive catalog/health reads do not activate models or postpone idle
+unloading.
+
+Folders, disabled profiles and unrelated model files can be managed with the
+provider online. File deletion first removes every primary/draft/shard dependency
+from the catalog and releases idle mappings. Active dependencies block deletion.
+
+Context, idle timeout, GPU layers/device and GPU fit headroom are hot-reloaded for
+affected profiles under the same rules. Memory protection updates its existing
+monitor; a threshold that would already stop the current provider is rejected
+without changing the saved policy. The local API port, runtime executable and
+Vulkan environment require stopping a running engine. These process settings
+remain editable while only the empty API is online.

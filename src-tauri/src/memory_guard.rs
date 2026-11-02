@@ -137,7 +137,7 @@ impl MemoryPolicy {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MemorySample {
     available: u64,
     resident: u64,
@@ -259,9 +259,14 @@ pub(super) struct MemoryGuard {
     active: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<String>>>,
     tree: Arc<OwnedTree>,
+    configuration: Arc<Mutex<GuardConfiguration>>,
     /// Serializes the final identity check/kill against child reaping. A PID
     /// cannot be reused while its owned child has not been reaped.
     pub(super) lifecycle: Arc<Mutex<()>>,
+}
+struct GuardConfiguration {
+    policy: MemoryPolicy,
+    last_sample: Option<MemorySample>,
 }
 
 impl MemoryGuard {
@@ -279,17 +284,24 @@ impl MemoryGuard {
         let started = system
             .process(Pid::from_u32(root))
             .map(|process| process.start_time())
-            .ok_or("Cannot monitor the managed provider process; the provider was not left running")?;
+            .ok_or(
+                "Cannot monitor the managed provider process; the provider was not left running",
+            )?;
         let guard = Self {
             active: Arc::new(AtomicBool::new(true)),
             failure: Arc::new(Mutex::new(None)),
             tree,
+            configuration: Arc::new(Mutex::new(GuardConfiguration {
+                policy,
+                last_sample: None,
+            })),
             lifecycle: Arc::new(Mutex::new(())),
         };
         let active = guard.active.clone();
         let failure = guard.failure.clone();
         let lifecycle = guard.lifecycle.clone();
         let owned_tree = guard.tree.clone();
+        let configuration = guard.configuration.clone();
         push_log(&logs, "info", format!(
             "Memory protection: {} MiB system reserve, {} MiB provider RAM budget; dedicated GPU reserve/limit {}, {}; sampled every 250 ms, not an OS allocation cap",
             policy.reserve / MIB, policy.limit / MIB,
@@ -324,8 +336,17 @@ impl MemoryGuard {
                     has_model: tree.len() > 1,
                     gpus: crate::gpu_memory::sample_for_tree(&tree),
                 };
-                if let Some(message) = policy.violation(&sample) {
-                    let Ok(_locked) = lifecycle.lock() else { break };
+                let Ok(_locked) = lifecycle.lock() else { break };
+                if !active.load(Ordering::Acquire) { break }
+                let violation = match configuration.lock() {
+                    Ok(mut configuration) => {
+                        let violation = configuration.policy.violation(&sample);
+                        configuration.last_sample = Some(sample);
+                        violation
+                    },
+                    Err(_) => break,
+                };
+                if let Some(message) = violation {
                     if !active.load(Ordering::Acquire) { break }
                     system.refresh_processes_specifics(
                         ProcessesToUpdate::Some(&[Pid::from_u32(root)]),
@@ -347,10 +368,57 @@ impl MemoryGuard {
                     }
                     break;
                 }
+                drop(_locked);
                 std::thread::sleep(POLL_INTERVAL);
             }
         }).map_err(|e| format!("Cannot start provider memory protection: {e}"))?;
         Ok(guard)
+    }
+
+    pub(super) fn validate_reconfiguration(&self, settings: &Settings) -> Result<(), String> {
+        let next = MemoryPolicy::for_current_system(settings)?;
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .map_err(|_| "Memory protection unavailable")?;
+        self.check_policy(next)
+    }
+
+    /// The same monitor and owned process tree stay active. Synchronization
+    /// with the final stop check prevents an old sample/policy killing a tree
+    /// immediately after a successful configuration change.
+    pub(super) fn reconfigure(&self, settings: &Settings) -> Result<(), String> {
+        let next = MemoryPolicy::for_current_system(settings)?;
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .map_err(|_| "Memory protection unavailable")?;
+        self.check_policy(next)?;
+        self.configuration
+            .lock()
+            .map_err(|_| "Memory protection unavailable")?
+            .policy = next;
+        Ok(())
+    }
+
+    fn check_policy(&self, next: MemoryPolicy) -> Result<(), String> {
+        if !self.active.load(Ordering::Acquire) || self.failure().is_some() {
+            return Err(
+                "Wait for the protective stop to finish before changing memory protection".into(),
+            );
+        }
+        let configuration = self
+            .configuration
+            .lock()
+            .map_err(|_| "Memory protection unavailable")?;
+        let sample = configuration
+            .last_sample
+            .as_ref()
+            .ok_or("Wait for memory monitoring to initialize before changing protection")?;
+        if next.violation(sample).is_some() {
+            return Err("These memory settings would stop the current provider. Use a higher limit or smaller reserve, or stop the provider before applying them.".into());
+        }
+        Ok(())
     }
 
     pub(super) fn failure(&self) -> Option<String> {
@@ -783,6 +851,83 @@ mod tests {
         assert!(tree_members(&processes, 10, 100).is_none());
         processes.remove(&10);
         assert!(tree_members(&processes, 10, 100).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_threshold_update_keeps_monitor_and_rejects_an_incompatible_budget() {
+        use std::{os::unix::process::CommandExt, process::Command, time::Instant};
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec sleep 60"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let guard = MemoryGuard::start(
+            &child,
+            MemoryPolicy {
+                reserve: 0,
+                limit: u64::MAX,
+                vram_reserve: 0,
+                vram_limit: 0,
+            },
+            Arc::new(Mutex::new(VecDeque::new())),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while guard.configuration.lock().unwrap().last_sample.is_none() && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let settings = Settings {
+            memory_reserve_mib: 512,
+            runner_memory_limit_mib: 8192,
+            ..Default::default()
+        };
+        guard.reconfigure(&settings).unwrap();
+        let limit = guard.configuration.lock().unwrap().policy.limit;
+        assert!(limit <= 8192 * MIB);
+        assert!(guard.failure().is_none());
+        assert!(child.try_wait().unwrap().is_none());
+        {
+            let _lifecycle = guard.lifecycle.lock().unwrap();
+            // A deterministic sample exercises rejection without allocating
+            // gigabytes or inducing real pressure on the test host.
+            guard
+                .configuration
+                .lock()
+                .unwrap()
+                .last_sample
+                .as_mut()
+                .unwrap()
+                .resident = 10 * 1024 * MIB;
+            let next = MemoryPolicy {
+                reserve: 0,
+                limit: 1024 * MIB,
+                vram_reserve: 0,
+                vram_limit: 0,
+            };
+            assert!(guard.check_policy(next).unwrap_err().contains("would stop"));
+            assert_eq!(guard.configuration.lock().unwrap().policy.limit, limit);
+            guard
+                .configuration
+                .lock()
+                .unwrap()
+                .last_sample
+                .as_mut()
+                .unwrap()
+                .resident = 0;
+        }
+        let impossible = Settings {
+            memory_reserve_mib: u32::MAX,
+            ..settings
+        };
+        assert!(guard.reconfigure(&impossible).is_err());
+        assert!(child.try_wait().unwrap().is_none());
+        assert_eq!(child.id(), pid);
+        guard.cancel();
+        guard.stop_tree().unwrap();
+        child.wait().unwrap();
     }
 
     #[cfg(unix)]

@@ -2,7 +2,6 @@ mod agent;
 mod agent_commands;
 mod agent_providers;
 pub mod api_keys;
-mod native_security;
 mod boot_diagnostics;
 mod chat_remote;
 mod connection_setup;
@@ -14,7 +13,9 @@ mod gpu_name;
 mod library;
 mod model_api;
 mod monitor;
+mod native_security;
 mod power_access;
+mod provider_mutation;
 pub mod remote;
 mod runner;
 mod scroll_pointer;
@@ -44,6 +45,7 @@ pub struct CoreState {
     pub resources: PathBuf,
     pub client: Client,
     runner: Arc<Mutex<runner::Runner>>,
+    runner_configuration: Arc<Mutex<Option<RunnerObservation>>>,
     downloads: Arc<Downloads>,
     download_restore_error: Arc<Mutex<Option<String>>>,
     system: Arc<Mutex<sysinfo::System>>,
@@ -58,6 +60,32 @@ pub struct CoreState {
     gui_launch_start_pending: Arc<std::sync::atomic::AtomicBool>,
     gui_runner_action: Arc<std::sync::atomic::AtomicU8>,
     gui_service_uncertain: Arc<std::sync::atomic::AtomicBool>,
+}
+/// A configuration transaction owns the process outside the state mutex. Reads
+/// keep observing that same provider instead of waiting for probing or reload.
+#[derive(Clone)]
+struct RunnerObservation {
+    running: bool,
+    safety_stopped: bool,
+    pid: Option<u32>,
+    endpoint: Option<String>,
+    error: Option<String>,
+    runtime_path: Option<PathBuf>,
+    mutation: Value,
+}
+impl RunnerObservation {
+    fn capture(runner: &mut runner::Runner) -> Self {
+        let running = runner.running();
+        Self {
+            running,
+            safety_stopped: !running && runner.memory_safety_blocked(),
+            pid: runner.child.as_ref().map(|child| child.id()),
+            endpoint: runner.endpoint.clone(),
+            error: runner.last_error.clone(),
+            runtime_path: running.then(|| runner.runtime_path.clone()).flatten(),
+            mutation: runner.mutation_state(),
+        }
+    }
 }
 impl CoreState {
     pub fn new(data_dir: PathBuf, resources: PathBuf) -> Result<Self, String> {
@@ -91,6 +119,7 @@ impl CoreState {
             resources,
             client,
             runner: Arc::new(Mutex::new(runner::Runner::default())),
+            runner_configuration: Arc::new(Mutex::new(None)),
             downloads: Arc::new(Downloads::default()),
             download_restore_error: Arc::new(Mutex::new(None)),
             system: Arc::new(Mutex::new(sysinfo::System::new())),
@@ -108,6 +137,11 @@ impl CoreState {
         })
     }
     pub(crate) fn memory_safety_blocked(&self) -> bool {
+        if let Ok(configuration) = self.runner_configuration.lock() {
+            if let Some(observation) = configuration.as_ref() {
+                return observation.safety_stopped;
+            }
+        }
         self.runner
             .lock()
             .map(|runner| runner.memory_safety_blocked())
@@ -152,20 +186,61 @@ impl CoreState {
         Ok(())
     }
     pub fn endpoint(&self) -> Result<String, String> {
-        let mut runner = self
+        let runner = self.observe_runner()?;
+        if !runner.running {
+            return Err("Start the hStudio provider first".into());
+        }
+        runner.endpoint.ok_or("Provider has no endpoint".into())
+    }
+    pub fn is_runner_running(&self) -> bool {
+        self.observe_runner().is_ok_and(|runner| runner.running)
+    }
+    fn observe_runner(&self) -> Result<RunnerObservation, String> {
+        let mut stored = self
             .runner
             .lock()
             .map_err(|_| "Provider state unavailable")?;
-        if !runner.running() {
-            return Err("Start the hStudio provider first".into());
-        }
-        runner
-            .endpoint
+        let configuration = self
+            .runner_configuration
+            .lock()
+            .map_err(|_| "Provider configuration unavailable")?;
+        Ok(configuration
             .clone()
-            .ok_or("Provider has no endpoint".into())
+            .unwrap_or_else(|| RunnerObservation::capture(&mut stored)))
     }
-    pub fn is_runner_running(&self) -> bool {
-        self.runner.lock().map(|mut r| r.running()).unwrap_or(false)
+    /// Caller holds operation_gate. Process ownership is restored on every
+    /// normal error path; snapshots and tray reads never wait for the operation.
+    fn configure_runner(
+        &self,
+        action: impl FnOnce(&mut runner::Runner) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut owned = {
+            let mut stored = self
+                .runner
+                .lock()
+                .map_err(|_| "Provider state unavailable")?;
+            let mut configuration = self
+                .runner_configuration
+                .lock()
+                .map_err(|_| "Provider configuration unavailable")?;
+            let mut observation = RunnerObservation::capture(&mut stored);
+            observation.mutation["catalogUpdating"] = json!(true);
+            *configuration = Some(observation);
+            let owned = std::mem::take(&mut *stored);
+            stored.logs = owned.logs.clone();
+            owned
+        };
+        let result = action(&mut owned);
+        let mut stored = self
+            .runner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *stored = owned;
+        *self
+            .runner_configuration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        result
     }
     pub(crate) async fn runner_status(&self) -> tray::Status {
         use tray::{Phase, Status};
@@ -182,12 +257,8 @@ impl CoreState {
                 },
             };
         }
-        let (active, endpoint, error) = match self.runner.lock() {
-            Ok(mut runner) => (
-                runner.running(),
-                runner.endpoint.clone(),
-                runner.last_error.is_some(),
-            ),
+        let (active, endpoint, error) = match self.observe_runner() {
+            Ok(runner) => (runner.running, runner.endpoint, runner.error.is_some()),
             Err(_) => {
                 return Status {
                     active: false,
@@ -346,22 +417,81 @@ impl CoreState {
         {
             next.model_directories.push(next.download_directory.clone());
         }
-        let mut owned = self.runner.lock().map_err(|_| "Provider state unavailable")?;
-        let reconfigure = owned.running() && runtime_settings_changed(&previous, &next);
-        if reconfigure && !owned.catalog_only() {
-            return Err("Stop the provider before changing exposed profiles or runtime settings".into());
-        }
-        let path = self.data_dir.join("settings.json");
-        settings::save(&path, &next)?;
-        if reconfigure {
-            if let Err(error) = owned.reconfigure_empty(&next, &self.data_dir, &self.resources) {
-                let restore_settings = settings::save(&path, &previous);
-                return Err(format!("{error}{}", restore_settings.err().map(|e|format!(". Could not restore settings: {e}")).unwrap_or_default()));
-            }
-        }
-        drop(owned);
-        self.adopt_settings(next.clone())?;
+        self.apply_settings_locked(&previous, &next)?;
         Ok(next)
+    }
+    /// The caller serializes writes/start/stop with operation_gate. Runtime
+    /// configuration is transactional; persistent-only edits do not touch it.
+    fn apply_settings_locked(
+        &self,
+        previous: &settings::Settings,
+        next: &settings::Settings,
+    ) -> Result<(), String> {
+        self.apply_settings_with_file_commit(previous, next, None)
+    }
+    /// Stage deletion after idle mappings are released, keeping admission
+    /// closed through the file operation and any catalogue rollback.
+    fn apply_settings_with_file_commit(
+        &self,
+        previous: &settings::Settings,
+        next: &settings::Settings,
+        commit_files: Option<Box<dyn FnOnce() -> Result<(), String> + '_>>,
+    ) -> Result<(), String> {
+        let observation = self.observe_runner()?;
+        let process_changed = provider_mutation::runtime_process_settings_changed(previous, next);
+        let catalog_changed = provider_mutation::catalog_settings_changed(previous, next);
+        let memory_changed = provider_mutation::memory_settings_changed(previous, next);
+        if process_changed && commit_files.is_some() {
+            return Err("A file transaction cannot change provider process settings".into());
+        }
+        if observation.running && observation.pid.is_some() && process_changed {
+            return Err("Stop the provider before changing its port or GPU runtime".into());
+        }
+        let reconfigure =
+            observation.running && (process_changed || catalog_changed || memory_changed);
+        let path = self.data_dir.join("settings.json");
+        settings::save(&path, next)?;
+        let result = if reconfigure {
+            self.configure_runner(|runner| {
+                if process_changed {
+                    runner.reconfigure_empty(next, &self.data_dir, &self.resources)
+                } else {
+                    match commit_files {
+                        Some(commit) => runner.reconfigure_settings_then(
+                            previous,
+                            next,
+                            &self.data_dir,
+                            &self.resources,
+                            catalog_changed,
+                            memory_changed,
+                            commit,
+                        ),
+                        None => runner.reconfigure_settings(
+                            previous,
+                            next,
+                            &self.data_dir,
+                            &self.resources,
+                            catalog_changed,
+                            memory_changed,
+                        ),
+                    }
+                }
+            })
+        } else {
+            commit_files.map_or(Ok(()), |commit| commit())
+        };
+        if let Err(error) = result {
+            let restore_settings = settings::save(&path, previous);
+            return Err(format!(
+                "{error}{}",
+                restore_settings
+                    .err()
+                    .map(|e| format!(". Could not restore settings: {e}"))
+                    .unwrap_or_default()
+            ));
+        }
+        self.adopt_settings(next.clone())?;
+        Ok(())
     }
     fn complete_service_removal(&self) -> Result<(), String> {
         // The stopped daemon may have saved settings after the GUI last read
@@ -429,9 +559,17 @@ impl CoreState {
         }
     }
     /// Called while the desktop download gate is held, before paths disappear.
-    fn model_deletion_downloads(&self, id: &str) -> Result<std::collections::HashSet<String>, String> {
-        let path = self.library.lock().map_err(|_| "Library state unavailable")?
-            .iter().find(|model| model.id == id).map(|model| model.path.clone())
+    fn model_deletion_downloads(
+        &self,
+        id: &str,
+    ) -> Result<std::collections::HashSet<String>, String> {
+        let path = self
+            .library
+            .lock()
+            .map_err(|_| "Library state unavailable")?
+            .iter()
+            .find(|model| model.id == id)
+            .map(|model| model.path.clone())
             .ok_or("The model is no longer in the library. Scan again")?;
         let path = Path::new(&path);
         let jobs = self.downloads.jobs.lock().map_err(|_| "Download state unavailable")?;
@@ -443,9 +581,17 @@ impl CoreState {
         }
         let ids: std::collections::HashSet<_> = matches.iter().map(|job| job.id.clone()).collect();
         drop(jobs);
-        if self.downloads.cancellations.lock().map_err(|_| "Download state unavailable")?
-            .keys().any(|id| ids.contains(id)) {
-            return Err("Wait for this model's download to finish pausing before deleting it".into());
+        if self
+            .downloads
+            .cancellations
+            .lock()
+            .map_err(|_| "Download state unavailable")?
+            .keys()
+            .any(|id| ids.contains(id))
+        {
+            return Err(
+                "Wait for this model's download to finish pausing before deleting it".into(),
+            );
         }
         Ok(ids)
     }
@@ -457,11 +603,14 @@ impl CoreState {
         expected_size: u64,
         expected_modified: Option<String>,
     ) -> Result<Value, String> {
-        let _scan = self.scan_gate.lock().map_err(|_| "Scan state unavailable")?;
-        let _operation = self.operation_gate.lock().map_err(|_| "Settings operation unavailable")?;
-        if self.is_runner_running() {
-            return Err("Stop the provider before deleting a model".into());
-        }
+        let _scan = self
+            .scan_gate
+            .lock()
+            .map_err(|_| "Scan state unavailable")?;
+        let _operation = self
+            .operation_gate
+            .lock()
+            .map_err(|_| "Settings operation unavailable")?;
         let previous = self.settings_snapshot()?;
         let model = self.library.lock().map_err(|_| "Library state unavailable")?
             .iter().find(|model| model.id == id).cloned()
@@ -469,31 +618,49 @@ impl CoreState {
         if !previous.model_directories.contains(&model.source_directory) {
             return Err("This model folder is no longer in the library".into());
         }
-        let path = Path::new(&model.path);
-        let same_file = |candidate: &str| Path::new(candidate) == path || Path::new(candidate).canonicalize().is_ok_and(|candidate| candidate == path);
+        let files = library::StagedDeletion::validate(&model, expected_size, &expected_modified)?;
+        let aliases = provider_mutation::aliases_using_files(&previous, &files);
         let mut next = previous.clone();
-        next.model_profiles.retain(|profile| !same_file(&profile.model_path)
-            && !profile.draft.as_ref().is_some_and(|draft| same_file(&draft.model_path)));
+        next.model_profiles
+            .retain(|profile| !aliases.contains(&profile.api_alias));
         next.validate()?;
-        let staged = library::StagedDeletion::prepare(&model, expected_size, &expected_modified)?;
-        if let Err(error) = settings::save(&self.data_dir.join("settings.json"), &next) {
-            let rollback = staged.rollback().err().unwrap_or_default();
-            return Err(format!("{error}. {rollback}"));
+        // Remove routes and release any idle model mappings before touching
+        // files. Busy/loading dependencies reject the transaction beforehand.
+        let mut staged = None;
+        self.apply_settings_with_file_commit(
+            &previous,
+            &next,
+            Some(Box::new(|| {
+                staged = Some(library::StagedDeletion::prepare(
+                    &model,
+                    expected_size,
+                    &expected_modified,
+                )?);
+                Ok(())
+            })),
+        )?;
+        let warnings = staged.ok_or("Model deletion was not committed")?.finish();
+        self.library
+            .lock()
+            .map_err(|_| "Library state unavailable")?
+            .retain(|model| model.id != id);
+        for warning in &warnings {
+            self.log("warning", warning.clone());
         }
-        if let Err(error) = self.adopt_settings(next.clone()) {
-            let settings_error = settings::save(&self.data_dir.join("settings.json"), &previous).err().unwrap_or_default();
-            let rollback = staged.rollback().err().unwrap_or_default();
-            return Err(format!("{error}. {settings_error}. {rollback}"));
-        }
-        let warnings = staged.finish();
-        self.library.lock().map_err(|_| "Library state unavailable")?.retain(|model| model.id != id);
-        for warning in &warnings { self.log("warning", warning.clone()); }
-        Ok(json!({"settings":next,"models":self.library.lock().map_err(|_| "Library state unavailable")?.clone(),"warnings":warnings}))
+        Ok(
+            json!({"settings":next,"models":self.library.lock().map_err(|_| "Library state unavailable")?.clone(),"warnings":warnings}),
+        )
     }
     /// Apply the model owner's result and retire only matching GUI history.
-    fn finish_model_deletion(&self, mut result: Value, downloads: &std::collections::HashSet<String>) -> Result<Value, String> {
-        let saved = serde_json::from_value(result["settings"].clone()).map_err(|error| format!("Cannot read saved model settings: {error}"))?;
-        let models = serde_json::from_value(result["models"].clone()).map_err(|error| format!("Cannot read updated model library: {error}"))?;
+    fn finish_model_deletion(
+        &self,
+        mut result: Value,
+        downloads: &std::collections::HashSet<String>,
+    ) -> Result<Value, String> {
+        let saved = serde_json::from_value(result["settings"].clone())
+            .map_err(|error| format!("Cannot read saved model settings: {error}"))?;
+        let models = serde_json::from_value(result["models"].clone())
+            .map_err(|error| format!("Cannot read updated model library: {error}"))?;
         self.adopt_settings(saved)?;
         *self.library.lock().map_err(|_| "Library state unavailable")? = models;
         self.downloads.jobs.lock().map_err(|_| "Download state unavailable")?.retain(|id, _| !downloads.contains(id));
@@ -506,25 +673,24 @@ impl CoreState {
     }
     pub async fn snapshot(&self) -> Result<Value, String> {
         let settings = self.settings_snapshot()?;
-        let (running, safety_stopped, pid, endpoint, error, logs, active_runtime) = {
-            let mut r = self
-                .runner
-                .lock()
-                .map_err(|_| "Provider state unavailable")?;
-            let running = r.running();
-            (
-                running,
-                !running && r.memory_safety_blocked(),
-                r.child.as_ref().map(|c| c.id()),
-                r.endpoint.clone(),
-                r.last_error.clone(),
-                r.logs
-                    .lock()
-                    .map(|v| v.iter().cloned().collect::<Vec<_>>())
-                    .unwrap_or_default(),
-                running.then(|| r.runtime_path.clone()).flatten(),
-            )
-        };
+        let observation = self.observe_runner()?;
+        let RunnerObservation {
+            running,
+            safety_stopped,
+            pid,
+            endpoint,
+            error,
+            runtime_path: active_runtime,
+            mut mutation,
+        } = observation;
+        let logs = self
+            .runner
+            .lock()
+            .map_err(|_| "Provider state unavailable")?
+            .logs
+            .lock()
+            .map(|logs| logs.iter().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
         let endpoint =
             endpoint.unwrap_or_else(|| format!("http://127.0.0.1:{}", settings.api_port));
         let mut health = false;
@@ -679,8 +845,42 @@ impl CoreState {
             "temperatureC":gpu["temperatureCelsius"], "powerWatts":gpu["powerWatts"], "powerAccess":gpu_memory::power_access_state()
         }));
         let (downloads, library) = self.file_snapshot()?;
+        // Admission counts cover streaming and queued requests; model states
+        // additionally cover idle eviction and child cleanup after disconnect.
+        let mut transitioning_aliases = models
+            .iter()
+            .filter(|model| matches!(model["state"].as_str(), Some("loading" | "unloading")))
+            .filter_map(|model| model["id"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        transitioning_aliases.sort();
+        mutation["transitioningAliases"] = json!(transitioning_aliases);
+        let mut busy_aliases = mutation["busyAliases"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for slot in slots.iter().filter(|slot| slot["state"] == "processing") {
+            if !busy_aliases.contains(&slot["modelId"]) {
+                busy_aliases.push(slot["modelId"].clone());
+            }
+        }
+        if metrics["requestsProcessing"].as_f64().unwrap_or(0.0) > 0.0
+            || metrics["requestsDeferred"].as_f64().unwrap_or(0.0) > 0.0
+        {
+            for model in models
+                .iter()
+                .filter(|model| matches!(model["state"].as_str(), Some("loaded" | "sleeping")))
+            {
+                if !busy_aliases.contains(&model["id"]) {
+                    busy_aliases.push(model["id"].clone());
+                }
+            }
+        }
+        mutation["busyAliases"] = json!(busy_aliases);
+        if running && !health {
+            mutation["unknownActivity"] = json!(true);
+        }
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
@@ -854,20 +1054,6 @@ fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
     });
 }
 
-fn runtime_settings_changed(old: &settings::Settings, new: &settings::Settings) -> bool {
-    old.model_idle_timeout_seconds != new.model_idle_timeout_seconds
-        || old.memory_reserve_mib != new.memory_reserve_mib
-        || old.runner_memory_limit_mib != new.runner_memory_limit_mib
-        || old.vram_reserve_mib != new.vram_reserve_mib
-        || old.runner_vram_limit_mib != new.runner_vram_limit_mib
-        || old.api_port != new.api_port
-        || old.runner_path != new.runner_path
-        || old.context_size != new.context_size
-        || old.gpu_layers != new.gpu_layers
-        || old.device != new.device
-        || old.amd_vulkan_workaround != new.amd_vulkan_workaround
-        || old.effective_profiles() != new.effective_profiles()
-}
 fn login_startup_change(
     old: &settings::Settings,
     new: &settings::Settings,
@@ -1260,13 +1446,25 @@ async fn setup_tailscale(
     Ok(status)
 }
 #[tauri::command]
-async fn chat_storage_access(state: State<'_, CoreState>) -> Result<boot_diagnostics::BootDiagnostics, String> {
-    let mut report = if let Some(result) = service::forward::<boot_diagnostics::BootDiagnostics>(&state.data_dir, "boot_access", json!({"storageOnly":true})).await {
+async fn chat_storage_access(
+    state: State<'_, CoreState>,
+) -> Result<boot_diagnostics::BootDiagnostics, String> {
+    let mut report = if let Some(result) = service::forward::<boot_diagnostics::BootDiagnostics>(
+        &state.data_dir,
+        "boot_access",
+        json!({"storageOnly":true}),
+    )
+    .await
+    {
         result?
     } else {
         let data = state.data_dir.clone();
         let settings = state.settings_snapshot()?;
-        tokio::task::spawn_blocking(move || boot_diagnostics::current_access(&data, &settings, Some(""), vec![])).await.map_err(|error| error.to_string())?
+        tokio::task::spawn_blocking(move || {
+            boot_diagnostics::current_access(&data, &settings, Some(""), vec![])
+        })
+        .await
+        .map_err(|error| error.to_string())?
     };
     report.issues.retain(|issue| issue.scope == boot_diagnostics::BootScope::Storage && issue.blocks_now);
     Ok(report)
@@ -1276,15 +1474,33 @@ async fn boot_diagnostics(
     state: State<'_, CoreState>,
 ) -> Result<boot_diagnostics::BootDiagnostics, String> {
     let data = state.data_dir.clone();
-    let projects = tokio::task::spawn_blocking(move || boot_diagnostics::configured_project_directories(&data)).await.map_err(|error| error.to_string())?;
-    let mut report = boot_diagnostics::inspect(&state.data_dir, &state.settings_snapshot()?, projects).await;
+    let projects = tokio::task::spawn_blocking(move || {
+        boot_diagnostics::configured_project_directories(&data)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut report =
+        boot_diagnostics::inspect(&state.data_dir, &state.settings_snapshot()?, projects).await;
     // The boot row contains only startup limitations. A missing model or broken
     // chat store in both modes belongs to that feature, not boot configuration.
     let desktop_failures: Vec<_> = report.issues.iter().filter(|issue| issue.blocks_now).filter_map(|issue| issue.resource_path.clone()).collect();
     report.issues.retain(|issue| !issue.blocks_now);
-    if let Some(result) = service::forward::<boot_diagnostics::BootDiagnostics>(&state.data_dir, "boot_access", json!({})).await {
+    if let Some(result) = service::forward::<boot_diagnostics::BootDiagnostics>(
+        &state.data_dir,
+        "boot_access",
+        json!({}),
+    )
+    .await
+    {
         let access = result?;
-        report.issues.extend(access.issues.into_iter().filter(|issue| issue.resource_path.as_ref().is_some_and(|path| !desktop_failures.contains(path))));
+        report
+            .issues
+            .extend(access.issues.into_iter().filter(|issue| {
+                issue
+                    .resource_path
+                    .as_ref()
+                    .is_some_and(|path| !desktop_failures.contains(path))
+            }));
     }
     Ok(report)
 }
@@ -1942,17 +2158,34 @@ mod core_tests {
                 .unwrap();
             assert!(state.is_runner_running());
             let previous = state.settings_snapshot().unwrap();
-            for setting in ["ram-reserve", "ram-limit", "vram-reserve", "vram-limit"] {
+            for setting in ["port", "runtime", "workaround"] {
                 let mut changed = previous.clone();
                 match setting {
-                    "ram-reserve" => changed.memory_reserve_mib = 4096,
-                    "ram-limit" => changed.runner_memory_limit_mib = 8192,
-                    "vram-reserve" => changed.vram_reserve_mib = 2048,
-                    _ => changed.runner_vram_limit_mib = 8192,
+                    "port" => changed.api_port += 1,
+                    "runtime" => changed.runner_path = "different-provider".into(),
+                    _ => changed.amd_vulkan_workaround = !previous.amd_vulkan_workaround,
                 }
                 let error = state.persist_settings(changed).unwrap_err();
                 assert!(error.contains("Stop the provider"));
                 assert_eq!(state.settings_snapshot().unwrap(), previous);
+            }
+            // Threshold edits reconfigure the existing monitor; they never
+            // replace the provider process or require administrative setup.
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let pid = state.runner.lock().unwrap().child.as_ref().unwrap().id();
+            for setting in ["ram-reserve", "ram-limit", "vram-limit"] {
+                let mut changed = previous.clone();
+                match setting {
+                    "ram-reserve" => changed.memory_reserve_mib = 512,
+                    "ram-limit" => changed.runner_memory_limit_mib = 8192,
+                    _ => changed.runner_vram_limit_mib = 8192,
+                }
+                state.persist_settings(changed).unwrap();
+                assert_eq!(
+                    state.runner.lock().unwrap().child.as_ref().unwrap().id(),
+                    pid
+                );
+                state.persist_settings(previous.clone()).unwrap();
             }
             for enabled in [true, false] {
                 let error = service::install(state.clone(), enabled).await.unwrap_err();
@@ -2005,9 +2238,33 @@ mod core_tests {
         header.extend(0u64.to_le_bytes());
         std::fs::write(models.join("model.gguf"), &header).unwrap();
         let model = state.scan().unwrap().remove(0);
-        let job = DownloadJob {id:"matching-active".into(),repo:"owner/model".into(),file:"model.gguf".into(),revision:"1".repeat(40),destination:model.path.clone(),status:"verifying".into(),downloaded_bytes:model.size_bytes,total_bytes:model.size_bytes,bytes_per_second:0.0,sha256:"a".repeat(64),error:None};
-        state.downloads.jobs.lock().unwrap().insert(job.id.clone(), job);
-        let error = delete_model_request(&state, model.id.clone(), model.size_bytes, model.modified_at.clone()).await.unwrap_err();
+        let job = DownloadJob {
+            id: "matching-active".into(),
+            repo: "owner/model".into(),
+            file: "model.gguf".into(),
+            revision: "1".repeat(40),
+            destination: model.path.clone(),
+            status: "verifying".into(),
+            downloaded_bytes: model.size_bytes,
+            total_bytes: model.size_bytes,
+            bytes_per_second: 0.0,
+            sha256: "a".repeat(64),
+            error: None,
+        };
+        state
+            .downloads
+            .jobs
+            .lock()
+            .unwrap()
+            .insert(job.id.clone(), job);
+        let error = delete_model_request(
+            &state,
+            model.id.clone(),
+            model.size_bytes,
+            model.modified_at.clone(),
+        )
+        .await
+        .unwrap_err();
         assert!(error.contains("Pause this model"));
         assert!(Path::new(&model.path).is_file());
         state.downloads.jobs.lock().unwrap().get_mut("matching-active").unwrap().status = "paused".into();
@@ -2015,7 +2272,13 @@ mod core_tests {
         let target = state.clone();
         let selected = model.clone();
         let task = tokio::spawn(async move {
-            delete_model_request(&target, selected.id, selected.size_bytes, selected.modified_at).await
+            delete_model_request(
+                &target,
+                selected.id,
+                selected.size_bytes,
+                selected.modified_at,
+            )
+            .await
         });
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(!task.is_finished(), "Deletion must wait while download registration owns its gate");

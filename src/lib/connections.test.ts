@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  activeTailscaleAddress,
+  discardLoopbackSshHost,
   CONNECTION_PREFERENCES_KEY,
   CONNECTION_PREFERENCES_CHANGED,
   clearMigratedSshHost,
@@ -421,5 +423,54 @@ describe("Tailscale SSH address migration", () => {
       expect(migrateTailscaleSshHost("100.80.0.17", "100.90.0.23")).toBe(false);
       expect(dispatchEvent).toHaveBeenCalledOnce();
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe("remote SSH startup address selection", () => {
+  it.each(["localhost", "LOCALHOST.", "computer.localhost", "127.0.0.1", "127.12.34.56", "127.1", "2130706433", "::1", "[::1]", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1"])("releases a persisted loopback target: %s", sshHost => {
+    const saved = {sshHost, sshUser: "alice", sshPort: "2222", localPort: "19000", detectedTailscaleHost: "100.80.0.17"};
+    expect(discardLoopbackSshHost(saved)).toEqual({...saved, sshHost: ""});
+    expect(saved.sshHost).toBe(sshHost);
+  });
+
+  it.each(["desktop.tailnet.ts.net", "127.corp.example", "localhost.example.net", "100.80.0.17", "192.168.1.42", ""])("preserves a non-loopback custom target: %s", sshHost => {
+    const saved = {sshHost};
+    expect(discardLoopbackSshHost(saved)).toBe(saved);
+  });
+
+  it("waits for the live Tailscale node rather than a retained or first interface address", () => {
+    for (const tailscaleState of ["Starting", "NeedsLogin", "Stopped", "Unavailable"]) {
+      expect(activeTailscaleAddress({tailscaleState, tailscaleIp: "100.80.0.17"})).toBeNull();
+    }
+    for (const tailscaleIp of [null, "", "localhost", "127.0.0.1", "192.168.1.42", "100.128.0.1", "100.090.0.23", "100.90..23"]) {
+      expect(activeTailscaleAddress({tailscaleState: "Running", tailscaleIp})).toBeNull();
+    }
+    expect(activeTailscaleAddress({tailscaleState: "Running", tailscaleIp: "100.90.0.23"})).toBe("100.90.0.23");
+  });
+
+  it("recovers from delayed startup and a later node change without persisting the automatic target", () => {
+    let preferences = discardLoopbackSshHost({sshHost: "127.0.0.1", detectedTailscaleHost: "", sshUser: "alice"});
+    const commands: string[] = [];
+    for (const status of [
+      {tailscaleState: "Starting", tailscaleIp: null},
+      {tailscaleState: "Running", tailscaleIp: "127.0.0.1"},
+      {tailscaleState: "Running", tailscaleIp: "100.80.0.17"},
+      {tailscaleState: "Stopped", tailscaleIp: "100.80.0.17"},
+      {tailscaleState: "Running", tailscaleIp: "100.90.0.23"},
+    ]) {
+      const address = activeTailscaleAddress(status);
+      preferences = updateDetectedSshHost(preferences, address);
+      if (address) commands.push(sshTunnelCommand(8085, `${preferences.sshUser}@${preferences.sshHost || address}`));
+    }
+    expect(commands).toHaveLength(2);
+    expect(commands[0]).toContain("alice@100.80.0.17");
+    expect(commands[1]).toContain("alice@100.90.0.23");
+    expect(commands.every(command => command.includes("-L 127.0.0.1:18082:127.0.0.1:8085"))).toBe(true);
+    expect(preferences).toEqual({sshHost: "", detectedTailscaleHost: "100.90.0.23", sshUser: "alice"});
+  });
+
+  it("does not record a non-canonical address as the last detected Tailscale node", () => {
+    const saved = {sshHost: "desktop.tailnet.ts.net", detectedTailscaleHost: "100.80.0.17"};
+    expect(updateDetectedSshHost(saved, "100.090.0.23")).toBe(saved);
   });
 });

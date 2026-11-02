@@ -9,6 +9,8 @@ import type {
 import {
   CONNECTION_PREFERENCES_KEY,
   CONNECTION_PREFERENCES_CHANGED,
+  activeTailscaleAddress,
+  discardLoopbackSshHost,
   clearMigratedSshHost,
   migrateTailscaleSshHost,
   updateDetectedSshHost,
@@ -88,6 +90,7 @@ export function Connections({
   native = true,
   busySaving = false,
   runnerRunning = false,
+  runtimeSettingsLocked = runnerRunning,
   onSaveLocalPort,
   onSaveConnection,
   onCopy,
@@ -103,6 +106,7 @@ export function Connections({
   native?: boolean;
   busySaving?: boolean;
   runnerRunning?: boolean;
+  runtimeSettingsLocked?: boolean;
   onSaveLocalPort?: (port: number) => Promise<void>;
   onSaveConnection?: (
     patch: Partial<Pick<Settings, "apiPort" | "lanAccess" | "sshAccess">>,
@@ -143,7 +147,7 @@ export function Connections({
         try {
           const value = await api.connectionSetupStatus(preferences.sshHost.trim(), validSshPort ? sshPort : 0);
           if (active && epoch === setupEpoch.current) {
-            setPreferences(current => updateDetectedSshHost(current, value.tailscaleIp));
+            setPreferences(current => updateDetectedSshHost(current, activeTailscaleAddress(value)));
             setSshProbeKey(currentSshProbe);
             setSetup(value); setSetupError("");
           }
@@ -190,7 +194,8 @@ export function Connections({
   const network = lan;
   const remoteEnabled = settings.sshAccess?.enabled ?? false;
   const accessEnabled = settings.lanAccess.enabled;
-  const tailscaleConnected = setup?.tailscaleState === "Running" && !!setup.tailscaleIp;
+  const tailscaleAddress = activeTailscaleAddress(setup);
+  const tailscaleConnected = !!tailscaleAddress;
   const tailscaleStartupReady = !settings.runnerBeforeLogin || setup?.tailscaleBeforeLogin !== false;
   const tailscaleReady = tailscaleConnected && tailscaleStartupReady;
   const sshChecked = sshProbeKey === currentSshProbe;
@@ -209,7 +214,7 @@ export function Connections({
     }
     if (lanStatus?.error) targetError = lanStatus.error;
   }
-  const sshHost = preferences.sshHost.trim() || (tailscaleConnected ? setup.tailscaleIp! : "");
+  const sshHost = preferences.sshHost.trim() || tailscaleAddress || "";
   const sshUser = preferences.sshUser.trim() || serverUsername || "";
   const sshTarget = sshUser && sshHost ? `${sshUser}@${sshHost}` : "";
   const localPort = Number(preferences.localPort || "18082");
@@ -418,7 +423,7 @@ export function Connections({
               {mode === "ssh" && remoteEnabled && (
                 <div className="step-list connection-setup-steps">
                   <Step n={1} title="Connect this computer to Tailscale">
-                    <TailscaleSetup setup={setup} beforeLogin={settings.runnerBeforeLogin} busy={operation === "tailscale"} pending={setupRequested}
+                    <TailscaleSetup setup={setup ? {...setup, tailscaleIp: tailscaleAddress} : null} beforeLogin={settings.runnerBeforeLogin} busy={operation === "tailscale"} pending={setupRequested}
                       disabled={!native || !!operation} onSetup={() => { if (setup?.platform === "macos" && !tailscaleStartupReady) setConfirmTailscaleBoot(true); else { setSetupRequested(true); void setupTailscale(); } }}/>
                     {setupError && <p className="form-help">Unable to check the connection. Retrying…</p>}
                   </Step>
@@ -433,7 +438,7 @@ export function Connections({
                           className="text-input"
                           value={preferences.sshHost}
                           onBlur={() => checkHost("ssh-host", sshHost, sshPort)}
-                          placeholder={`Leave blank to use ${tailscaleConnected ? setup.tailscaleIp : "the Tailscale address"}`}
+                          placeholder={`Leave blank to use ${tailscaleAddress || "the Tailscale address"}`}
                           onChange={(event) =>
                             updatePreference("sshHost", event.target.value)
                           }
@@ -1007,7 +1012,7 @@ export function Connections({
       {advanced && (
         <AdvancedConnections
           settings={settings}
-          runnerRunning={runnerRunning}
+          runnerRunning={runtimeSettingsLocked}
           busy={busySaving || !!operation}
           native={native}
           onSaveLocalPort={onSaveLocalPort}
@@ -1294,14 +1299,14 @@ function readConnectionPreferences(): ConnectionPreferences {
       localStorage.getItem(CONNECTION_PREFERENCES_KEY) || "{}",
     );
     if (!saved || typeof saved !== "object") return defaults;
-    return Object.fromEntries(
+    return discardLoopbackSshHost(Object.fromEntries(
       Object.entries(defaults).map(([key, fallback]) => [
         key,
         typeof (saved as Record<string, unknown>)[key] === "string"
           ? (saved as Record<string, string>)[key]
           : fallback,
       ]),
-    ) as unknown as ConnectionPreferences;
+    ) as unknown as ConnectionPreferences);
   } catch {
     return defaults;
   }
@@ -1364,8 +1369,10 @@ function AdvancedConnections({settings, runnerRunning, busy, native, onSaveLocal
     <div className="connection-form-grid connection-advanced-form">
       <div className="form-field">
         <label htmlFor="local-api-port">Local API port</label>
+        <ControlHint reason={runnerRunning ? "Stop the provider before changing this port." : ""}>
         <input id="local-api-port" className="text-input" type="number" min={1024} max={65535} value={localPort}
           disabled={runnerRunning} onChange={event => setLocalPort(event.target.value)}/>
+        </ControlHint>
         <p className="form-help">{runnerRunning ? "Stop the provider to change this port." : "Used by harnesses on this computer."}</p>
       </div>
       <div className="form-field">

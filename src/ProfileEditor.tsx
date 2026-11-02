@@ -82,6 +82,8 @@ export function ProfileEditor({
   settings,
   library,
   busy,
+  saveBlockedReason,
+  deleteBlockedReason,
   onSave,
   onDelete,
   onClose,
@@ -90,6 +92,8 @@ export function ProfileEditor({
   settings: Settings;
   library: ScannedModel[];
   busy: boolean;
+  saveBlockedReason?: (profile: ModelProfile) => string | undefined;
+  deleteBlockedReason?: string;
   onSave: (profile: ModelProfile) => void;
   onDelete?: () => void;
   onClose: () => void;
@@ -124,6 +128,13 @@ export function ProfileEditor({
 
   const set = <K extends keyof ModelProfile>(key: K, value: ModelProfile[K]) =>
     setDraft((p) => ({ ...p, [key]: value }));
+  const profileForSave = (): ModelProfile => ({
+    ...samplingProfileForSave(draft, modelDefault),
+    reasoningEffort: effortOverride ? draft.reasoningEffort?.trim() || null : null,
+    apiAlias: draft.apiAlias.trim(),
+    name: draft.name.trim() || draft.apiAlias,
+  });
+  const blockedSave = saveBlockedReason?.(profileForSave());
   const chooseDraft = async () => {
     setChoosing(true);
     try {
@@ -140,6 +151,7 @@ export function ProfileEditor({
     }
   };
   const save = () => {
+    if (busy || blockedSave) return;
     if (!/^[A-Za-z0-9_.-]{1,160}$/.test(draft.apiAlias.trim())) {
       setTab("profile");
       reportFieldError("api-alias",
@@ -177,14 +189,7 @@ export function ProfileEditor({
       setTab("reasoning");
       return;
     }
-    onSave({
-      ...samplingProfileForSave(draft, modelDefault),
-      reasoningEffort: effortOverride
-        ? draft.reasoningEffort?.trim() || null
-        : null,
-      apiAlias: draft.apiAlias.trim(),
-      name: draft.name.trim() || draft.apiAlias,
-    });
+    onSave(profileForSave());
   };
   const numeric = (
     key:
@@ -229,8 +234,8 @@ export function ProfileEditor({
               <Button
                 variant="danger"
                 icon="close"
-                disabled={busy}
-                disabledReason="A profile is being saved."
+                disabled={busy || !!deleteBlockedReason}
+                disabledReason={deleteBlockedReason || "A profile is being saved."}
                 onClick={onDelete}
               >
                 Delete profile
@@ -238,7 +243,7 @@ export function ProfileEditor({
             )}
           </div>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" busy={busy} validate onClick={save}>
+          <Button variant="primary" busy={busy} disabled={!!blockedSave} disabledReason={blockedSave} validate onClick={save}>
             Save profile
           </Button>
         </>

@@ -1,4 +1,6 @@
 use crate::{library, settings::Settings};
+#[path = "runner_catalog.rs"]
+mod catalog_updates;
 #[path = "memory_guard.rs"]
 mod memory_guard;
 #[path = "runtime_selection.rs"]
@@ -26,7 +28,7 @@ pub struct LogEntry {
 /// The pinned router reports loading/loaded/sleeping, but not its stop phase.
 /// Only a matching lifecycle event for this instance can refine loaded to unloading.
 pub fn catalog_model_state(state: &str, id: &str, logs: &[LogEntry]) -> String {
-    if !matches!(state, "loaded" | "loading") {
+    if !matches!(state, "loaded" | "loading" | "sleeping") {
         return state.to_owned();
     }
     for entry in logs.iter().rev() {
@@ -63,6 +65,7 @@ pub struct Runner {
     memory_guard: Option<memory_guard::MemoryGuard>,
     acknowledged_memory_failure: Option<String>,
     api_server: Option<crate::model_api::ApiServer>,
+    backend_endpoint: Option<String>,
 }
 impl Default for Runner {
     fn default() -> Self {
@@ -76,6 +79,7 @@ impl Default for Runner {
             memory_guard: None,
             acknowledged_memory_failure: None,
             api_server: None,
+            backend_endpoint: None,
         }
     }
 }
@@ -83,9 +87,13 @@ impl Runner {
     pub fn push(&self, level: &str, message: String) {
         push_log(&self.logs, level, message);
     }
-    pub fn catalog_only(&self) -> bool { self.child.is_none() && self.api_server.is_some() }
+    pub fn catalog_only(&self) -> bool {
+        self.child.is_none() && self.api_server.is_some()
+    }
     pub fn running(&mut self) -> bool {
-        if self.catalog_only() { return true; }
+        if self.catalog_only() {
+            return true;
+        }
         let lifecycle = self
             .memory_guard
             .as_ref()
@@ -133,6 +141,7 @@ impl Runner {
         }
         self.started = None;
         self.endpoint = None;
+        self.backend_endpoint = None;
         false
     }
     fn record_memory_failure(&mut self, error: &str) {
@@ -144,7 +153,8 @@ impl Runner {
         let running = self.running();
         if self.last_error.as_deref() != Some(expected) {
             return Err(
-                "The provider error changed. Review the current message before dismissing it.".into(),
+                "The provider error changed. Review the current message before dismissing it."
+                    .into(),
             );
         }
         if running && self.memory_safety_blocked() {
@@ -172,29 +182,102 @@ impl Runner {
         if self.running() {
             return Err("The managed provider is already running".into());
         }
-        self.start_with_api(settings, data_dir, resources, None)
+        self.start_with_api(settings, data_dir, resources, None, true)
     }
-    pub fn reconfigure_empty(&mut self, settings: &Settings, data_dir: &Path, resources: &Path) -> Result<(), String> {
-        if !self.catalog_only() { return Err("Stop the provider before changing runtime settings".into()); }
-        let reused = (self.endpoint.as_deref() == Some(format!("http://127.0.0.1:{}", settings.api_port).as_str()))
-            .then(|| self.api_server.clone()).flatten();
+    pub fn reconfigure_empty(
+        &mut self,
+        settings: &Settings,
+        data_dir: &Path,
+        resources: &Path,
+    ) -> Result<(), String> {
+        if !self.catalog_only() {
+            return Err("Stop the provider before changing runtime settings".into());
+        }
+        if self.last_error.is_some() {
+            return Err("Restart the provider before changing runtime settings after a catalog recovery failure".into());
+        }
+        let preset = data_dir.join("models.ini");
+        let saved_preset = fs::read(&preset).ok();
+        let reused = (self.endpoint.as_deref()
+            == Some(format!("http://127.0.0.1:{}", settings.api_port).as_str()))
+        .then(|| self.api_server.clone())
+        .flatten();
         let mut replacement = Self::default();
         replacement.logs = self.logs.clone();
-        replacement.start_with_api(settings, data_dir, resources, reused)?;
+        let has_models = settings
+            .model_profiles
+            .iter()
+            .any(|profile| profile.enabled);
+        let result = replacement
+            .start_with_api(settings, data_dir, resources, reused, !has_models)
+            .and_then(|()| {
+                if has_models {
+                    replacement.wait_catalog_ready(settings)
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(error) = result {
+            let cleanup = replacement.stop();
+            catalog_updates::restore_preset(&preset, saved_preset.as_deref())?;
+            return Err(match cleanup {
+                Ok(()) => error,
+                Err(cleanup) => {
+                    format!("{error}. Could not finish stopping the failed runtime: {cleanup}")
+                }
+            });
+        }
+        if has_models {
+            replacement
+                .api_server
+                .as_ref()
+                .ok_or("Provider API is unavailable")?
+                .configure(
+                    replacement
+                        .backend_endpoint
+                        .clone()
+                        .ok_or("Provider backend is unavailable")?,
+                    crate::model_api::catalog(settings),
+                )?;
+        }
         std::mem::swap(self, &mut replacement);
         Ok(())
     }
-    fn start_with_api(&mut self, settings: &Settings, data_dir: &Path, resources: &Path, reused: Option<crate::model_api::ApiServer>) -> Result<(), String> {
+    fn start_with_api(
+        &mut self,
+        settings: &Settings,
+        data_dir: &Path,
+        resources: &Path,
+        reused: Option<crate::model_api::ApiServer>,
+        publish: bool,
+    ) -> Result<(), String> {
         // Keep an empty provider's listener alive while its first runtime starts.
-        let listener = if reused.is_none() { Some(TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port)).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?) } else { None };
-        if !settings.effective_profiles().iter().any(|profile| profile.enabled) {
-            let api = match reused { Some(api) => api, None => crate::model_api::ApiServer::start_empty(listener.unwrap())? };
-            api.configure(String::new(), serde_json::json!({"object":"list","data":[]}))?;
+        let listener = if reused.is_none() {
+            Some(TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port)).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?)
+        } else {
+            None
+        };
+        if !settings
+            .effective_profiles()
+            .iter()
+            .any(|profile| profile.enabled)
+        {
+            let api = match reused {
+                Some(api) => api,
+                None => crate::model_api::ApiServer::start_empty(listener.unwrap())?,
+            };
+            api.configure(
+                String::new(),
+                serde_json::json!({"object":"list","data":[]}),
+            )?;
             self.api_server = Some(api);
-            if let Some(guard) = self.memory_guard.take() { guard.cancel(); }
+            if let Some(guard) = self.memory_guard.take() {
+                guard.cancel();
+            }
             self.started = Some(Instant::now());
             self.endpoint = Some(format!("http://127.0.0.1:{}", settings.api_port));
             self.runtime_path = None;
+            self.backend_endpoint = None;
             self.last_error = None;
             self.acknowledged_memory_failure = None;
             self.push("info", "Provider online; no API profiles exposed".into());
@@ -216,7 +299,7 @@ impl Runner {
         let ini = library::generate_preset(settings)?;
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
         let preset = data_dir.join("models.ini");
-        fs::write(&preset, ini).map_err(|e| e.to_string())?;
+        catalog_updates::atomic_write(&preset, ini.as_bytes())?;
         let cache = data_dir.join("runtime-cache");
         fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
         let mut command = Command::new(&binary);
@@ -262,7 +345,15 @@ impl Runner {
         // Use the same isolated libraries during probing and actual inference.
         runtime_selection::configure_environment(&mut command, &binary, settings)?;
         let backend = format!("http://127.0.0.1:{backend_port}");
-        let api_server = match reused { Some(api) => api, None => crate::model_api::ApiServer::start(listener.unwrap(), backend.clone(), catalog.clone())? };
+        let api_server = match reused {
+            Some(api) => api,
+            None if publish => crate::model_api::ApiServer::start(
+                listener.unwrap(),
+                backend.clone(),
+                catalog.clone(),
+            )?,
+            None => crate::model_api::ApiServer::start_empty(listener.unwrap())?,
+        };
         drop(backend_listener);
         let mut child = command
             .spawn()
@@ -316,7 +407,13 @@ impl Runner {
         self.started = Some(Instant::now());
         self.last_error = None;
         self.endpoint = Some(format!("http://127.0.0.1:{}", settings.api_port));
-        self.api_server.as_ref().unwrap().configure(backend, catalog)?;
+        self.backend_endpoint = Some(backend.clone());
+        if publish {
+            self.api_server
+                .as_ref()
+                .unwrap()
+                .configure(backend, catalog)?;
+        }
         Ok(())
     }
     pub fn stop(&mut self) -> Result<(), String> {
@@ -335,6 +432,7 @@ impl Runner {
                 self.started = None;
                 self.endpoint = None;
                 self.runtime_path = None;
+                self.backend_endpoint = None;
                 return Ok(());
             }
         };
@@ -350,6 +448,10 @@ impl Runner {
             let _ = Command::new("taskkill")
                 .args(["/PID", &child.id().to_string(), "/T"])
                 .creation_flags(0x08000000)
+                // Console children commonly reject graceful taskkill. The
+                // owned-job fallback below verifies their final termination.
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status();
         }
         let start = Instant::now();
@@ -403,6 +505,7 @@ impl Runner {
         self.started = None;
         self.endpoint = None;
         self.api_server = None;
+        self.backend_endpoint = None;
         self.push("info", "Managed provider stopped".into());
         Ok(())
     }
@@ -472,8 +575,10 @@ mod tests {
             runner_path: binary.to_string_lossy().to_string(),
             model_directories: vec![root.to_string_lossy().to_string()],
             model_profiles: vec![crate::settings::ModelProfile {
-                id: "fixture".into(), api_alias: crate::library::model_id(&model),
-                model_path: model.to_string_lossy().into_owned(), ..Default::default()
+                id: "fixture".into(),
+                api_alias: crate::library::model_id(&model),
+                model_path: model.to_string_lossy().into_owned(),
+                ..Default::default()
             }],
             ..Settings::default()
         };
@@ -530,7 +635,7 @@ mod lifecycle_tests {
         );
         assert_eq!(
             catalog_model_state("sleeping", "coder", std::slice::from_ref(&stop)),
-            "sleeping"
+            "unloading"
         );
         assert_eq!(
             catalog_model_state("loaded", "other", std::slice::from_ref(&stop)),

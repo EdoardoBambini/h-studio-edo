@@ -8,9 +8,13 @@ umask 022
 # authorization dialog. The job itself always runs as its normal user.
 mode=${1:-}
 target_uid=${2:-}
-if [[ $(id -u) -ne 0 || ! $target_uid =~ ^[1-9][0-9]*$ || ( $mode != prepare && $mode != remove ) || ( $mode == prepare && $# -ne 5 ) || ( $mode == remove && $# -ne 2 ) ]]; then
-  echo 'Expected administrator-authorized prepare UID executable resources data, or remove UID.' >&2
+if [[ $(id -u) -ne 0 || ! $target_uid =~ ^[1-9][0-9]*$ || ( $mode != prepare && $mode != remove ) || ( $mode == prepare && $# -ne 5 ) || ( $mode == remove && $# -ne 3 ) ]]; then
+  echo 'Expected administrator-authorized prepare UID executable resources data, or remove UID data.' >&2
   exit 2
+fi
+if [[ $mode == prepare ]]; then data_directory=$5; else data_directory=$3; fi
+if [[ $data_directory != /* || $data_directory == *$'\n'* || $data_directory == *$'\r'* ]]; then
+  echo 'The provider data directory must be an absolute path without line breaks.' >&2; exit 2
 fi
 username=$(/usr/bin/id -nu "$target_uid")
 if [[ ! $username =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ || $(/usr/bin/id -u "$username") != "$target_uid" ]]; then
@@ -54,7 +58,22 @@ secure_plist() {
   owner=$(/usr/bin/stat -f %u "$plist")
   permissions=$(/usr/bin/stat -f %Lp "$plist")
   [[ $owner == 0 && $permissions =~ ^[0-7]{3,4}$ ]] && (( (8#$permissions & 022) == 0 )) || return 1
-  /usr/bin/grep -Fqx -- "$marker" "$plist"
+  # A comment is not ownership: check the launchd identity and exact command.
+  # All PlistBuddy commands below use fixed keys; user paths are compared as
+  # shell values, never interpolated into a command or interpreted as code.
+  plist_value() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist" 2>/dev/null; }
+  [[ $(/usr/bin/plutil -type ProgramArguments "$plist" 2>/dev/null) == array &&
+     $(/usr/bin/plutil -type Sockets.Activation.SockPathOwner "$plist" 2>/dev/null) == integer &&
+     $(/usr/bin/plutil -type Sockets.Activation.SockPathMode "$plist" 2>/dev/null) == integer ]] || return 1
+  [[ $(plist_value Label) == "$label" && $(plist_value UserName) == "$username" && $(plist_value WorkingDirectory) == "$data_directory" ]] || return 1
+  if plist_value Program >/dev/null || plist_value GroupName >/dev/null || plist_value RootDirectory >/dev/null || plist_value ProgramArguments:7 >/dev/null; then return 1; fi
+  [[ $(plist_value ProgramArguments:0) == "$data_directory/service/managed-runtime/h-studio" &&
+     $(plist_value ProgramArguments:1) == --headless && $(plist_value ProgramArguments:2) == --launchd-managed &&
+     $(plist_value ProgramArguments:3) == --resources && $(plist_value ProgramArguments:4) == "$data_directory/service/managed-runtime/resources" &&
+     $(plist_value ProgramArguments:5) == --data-dir && $(plist_value ProgramArguments:6) == "$data_directory" ]] || return 1
+  [[ $(plist_value Sockets:Activation:SockPathName) == "$activation_socket" &&
+     $(plist_value Sockets:Activation:SockFamily) == Unix && $(plist_value Sockets:Activation:SockType) == stream &&
+     $(plist_value Sockets:Activation:SockPathOwner) == "$target_uid" && $(plist_value Sockets:Activation:SockPathMode) == 384 ]]
 }
 if [[ -e $plist || -L $plist ]]; then
   secure_plist || { echo 'An existing launchd file is not a protected hStudio service.' >&2; exit 2; }

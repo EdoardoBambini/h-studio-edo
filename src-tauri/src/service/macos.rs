@@ -14,7 +14,6 @@ use std::os::unix::net::UnixListener;
 
 const INSTALLER: &str = include_str!("../../scripts/install-macos-service.sh");
 const WARNING: &str = "Keep model folders accessible at their configured paths. Stop the provider before rebuilding source. FileVault still requires the disk to be unlocked at startup.";
-const MARKER: &str = "hStudio launchd service";
 
 fn uid() -> u32 {
     unsafe { libc::geteuid() }
@@ -134,6 +133,7 @@ fn set_boot_enabled(data_dir: &Path, enabled: bool) -> Result<(), String> {
     }
 }
 
+#[cfg(test)]
 fn xml_escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -144,6 +144,10 @@ fn xml_escape(value: &str) -> String {
 }
 
 fn installed_for(data_dir: &Path) -> bool {
+    if [Path::new("/"), Path::new("/Library"), Path::new("/Library/LaunchDaemons")].into_iter().any(|path| {
+        !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()
+            && !metadata.file_type().is_symlink() && metadata.uid() == 0 && metadata.mode() & 0o022 == 0)
+    }) { return false; }
     let path = plist_path();
     let Ok(metadata) = fs::symlink_metadata(&path) else {
         return false;
@@ -156,33 +160,60 @@ fn installed_for(data_dir: &Path) -> bool {
     {
         return false;
     }
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(contents) = fs::read(path) else {
         return false;
     };
-    text.contains(&format!("<!-- {MARKER}; UID={}; version=1 -->", uid()))
-        && text.contains(&format!("<string>{}</string>", label()))
-        && text.contains(&format!(
-            "<string>{}</string>",
-            xml_escape(&data_dir.to_string_lossy())
-        ))
-        && text.contains(&format!(
-            "<string>{}</string>",
-            xml_escape(
-                &data_dir
-                    .join("service/managed-runtime/h-studio")
-                    .to_string_lossy()
-            )
-        ))
-        && text.contains(&format!(
-            "<string>{}</string>",
-            xml_escape(
-                &data_dir
-                    .join("service/managed-runtime/resources")
-                    .to_string_lossy()
-            )
-        ))
-        && text.contains(&format!("<string>{}</string>", activation_path().display()))
-        && text.contains("<string>--launchd-managed</string>")
+    let Some(username) = account_name(uid()) else { return false; };
+    parse_plist(&contents).is_some_and(|configuration| installation_identity(&configuration, data_dir, uid(), &username))
+}
+
+fn account_name(account_uid: u32) -> Option<String> {
+    let mut record: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result = std::ptr::null_mut();
+    let mut buffer = vec![0u8; 16 * 1024];
+    loop {
+        let error = unsafe { libc::getpwuid_r(account_uid, &mut record, buffer.as_mut_ptr().cast(), buffer.len(), &mut result) };
+        if error == libc::ERANGE && buffer.len() < 1024 * 1024 { buffer.resize(buffer.len() * 2, 0); continue; }
+        if error != 0 || result.is_null() || record.pw_name.is_null() { return None; }
+        return unsafe { std::ffi::CStr::from_ptr(record.pw_name) }.to_str().ok().map(str::to_owned);
+    }
+}
+
+fn parse_plist(contents: &[u8]) -> Option<Value> {
+    use std::process::{Command, Stdio};
+    if contents.len() > 128 * 1024 { return None; }
+    let mut child = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-", "-"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    if child.stdin.take()?.write_all(contents).is_err() {
+        let _ = child.kill(); let _ = child.wait(); return None;
+    }
+    let output = child.wait_with_output().ok()?;
+    if !output.status.success() || output.stdout.len() > 256 * 1024 { return None; }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// Installation identity is the protected launchd configuration. Human-facing
+/// comments are deliberately irrelevant to ownership and can change branding.
+fn installation_identity(configuration: &Value, data_dir: &Path, account_uid: u32, username: &str) -> bool {
+    let executable = data_dir.join("service/managed-runtime/h-studio").to_string_lossy().into_owned();
+    let resources = data_dir.join("service/managed-runtime/resources").to_string_lossy().into_owned();
+    let arguments = json!([
+        executable, "--headless", "--launchd-managed",
+        "--resources", resources, "--data-dir", data_dir.to_string_lossy(),
+    ]);
+    configuration["Label"] == format!("io.hstudio.runner.{account_uid}")
+        && configuration["UserName"] == username
+        && configuration.get("Program").is_none()
+        && configuration.get("GroupName").is_none()
+        && configuration.get("RootDirectory").is_none()
+        && configuration["ProgramArguments"] == arguments
+        && configuration["WorkingDirectory"] == data_dir.to_string_lossy().as_ref()
+        && configuration.pointer("/Sockets/Activation/SockPathName").and_then(Value::as_str)
+            == Some(format!("/private/var/db/h-studio-{account_uid}/activation.sock").as_str())
+        && configuration.pointer("/Sockets/Activation/SockFamily").and_then(Value::as_str) == Some("Unix")
+        && configuration.pointer("/Sockets/Activation/SockType").and_then(Value::as_str) == Some("stream")
+        && configuration.pointer("/Sockets/Activation/SockPathOwner").and_then(Value::as_u64) == Some(u64::from(account_uid))
+        && configuration.pointer("/Sockets/Activation/SockPathMode").and_then(Value::as_u64) == Some(0o600)
 }
 
 fn activation_ready() -> bool {
@@ -277,11 +308,13 @@ pub(super) async fn system_status(data_dir: &Path) -> SystemServiceStatus {
         enabled: installed && enabled,
         active: daemon || description.as_deref().and_then(job_pid).is_some(),
         mode: "service".into(),
-        reason: Some(if installed && (!socket || !runtime || !loaded) {
-            "The runner service registration is incomplete. Use Check setup to repair its launchd controls.".into()
-        } else {
-            WARNING.into()
-        }),
+        reason: Some(if installed && !loaded {
+            "macOS has not loaded the provider's launchd registration. Check provider setup in Settings.".into()
+        } else if installed && !socket {
+            "The provider's private activation socket is missing or has invalid permissions. Check provider setup in Settings.".into()
+        } else if installed && !runtime {
+            "The provider's private runtime files are missing or incomplete. Check provider setup in Settings.".into()
+        } else { WARNING.into() }),
         warning: None,
     }
 }
@@ -690,6 +723,8 @@ async fn administrative_action(state: &CoreState, operation: &str) -> Result<(),
                 resources.to_string_lossy().into_owned(),
                 worker.data_dir.to_string_lossy().into_owned(),
             ]);
+        } else {
+            values.push(worker.data_dir.to_string_lossy().into_owned());
         }
         Ok::<_, String>(values)
     })
@@ -1296,6 +1331,70 @@ pub(super) fn run_launchd_headless(mut arguments: Vec<String>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn installation_fixture(data: &Path, comment: &str) -> Vec<u8> {
+        let data = xml_escape(&data.to_string_lossy());
+        format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+{comment}
+<plist version="1.0"><dict>
+<key>Label</key><string>io.hstudio.runner.501</string>
+<key>UserName</key><string>qa</string>
+<key>ProgramArguments</key><array>
+<string>{data}/service/managed-runtime/h-studio</string><string>--headless</string><string>--launchd-managed</string>
+<string>--resources</string><string>{data}/service/managed-runtime/resources</string>
+<string>--data-dir</string><string>{data}</string>
+</array>
+<key>WorkingDirectory</key><string>{data}</string>
+<key>Sockets</key><dict><key>Activation</key><dict>
+<key>SockPathName</key><string>/private/var/db/h-studio-501/activation.sock</string>
+<key>SockFamily</key><string>Unix</string><key>SockType</key><string>stream</string>
+<key>SockPathOwner</key><integer>501</integer><key>SockPathMode</key><integer>384</integer>
+</dict></dict></dict></plist>"#).into_bytes()
+    }
+
+    #[test]
+    fn protected_installation_identity_ignores_brand_comments() {
+        let data = Path::new("/Users/qa/Library/Application Support/hStudio & tests");
+        for comment in ["<!-- H Studio launchd service; UID=501; version=1 -->", "<!-- hStudio launchd service; UID=501; version=1 -->", ""] {
+            let configuration = parse_plist(&installation_fixture(data, comment)).unwrap();
+            assert!(installation_identity(&configuration, data, 501, "qa"));
+        }
+        assert!(parse_plist(b"not a property list").is_none());
+    }
+
+    #[test]
+    fn installation_identity_rejects_other_users_paths_and_execution_overrides() {
+        let data = Path::new("/Users/qa/Library/Application Support/hStudio");
+        let original = parse_plist(&installation_fixture(data, "")).unwrap();
+        let changes = [
+            ("/Label", json!("io.hstudio.runner.502")),
+            ("/UserName", json!("another-user")),
+            ("/ProgramArguments/0", json!("/other/executable")),
+            ("/ProgramArguments/2", json!("--other-mode")),
+            ("/ProgramArguments/4", json!("/other/resources")),
+            ("/ProgramArguments/6", json!("/other/data")),
+            ("/WorkingDirectory", json!("/other/data")),
+            ("/Sockets/Activation/SockPathName", json!("/private/var/db/another-service/activation.sock")),
+            ("/Sockets/Activation/SockPathOwner", json!(502)),
+            ("/Sockets/Activation/SockPathMode", json!(0o666)),
+        ];
+        for (pointer, value) in changes {
+            let mut changed = original.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(!installation_identity(&changed, data, 501, "qa"), "{pointer}");
+        }
+        for field in ["Program", "GroupName", "RootDirectory"] {
+            let mut changed = original.clone();
+            changed[field] = json!("unexpected override");
+            assert!(!installation_identity(&changed, data, 501, "qa"), "{field}");
+        }
+        let mut changed = original.clone();
+        changed["ProgramArguments"].as_array_mut().unwrap().push(json!("--unexpected"));
+        assert!(!installation_identity(&changed, data, 501, "qa"));
+        assert!(!installation_identity(&original, data, 502, "qa"));
+        assert!(!installation_identity(&original, Path::new("/other/data"), 501, "qa"));
+    }
 
     #[test]
     fn boot_check_starts_only_for_an_enabled_preference_or_explicit_activation() {

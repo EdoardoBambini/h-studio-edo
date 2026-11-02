@@ -262,6 +262,13 @@ export interface AppSnapshot {
     latencyMs: number | null;
     error: string | null;
     runtimePath: string | null;
+    mutation?: {
+      busyAliases: string[];
+      transitioningAliases: string[];
+      activeRequests: number;
+      catalogUpdating: boolean;
+      unknownActivity: boolean;
+    };
   };
   system: {
     hostname: string;

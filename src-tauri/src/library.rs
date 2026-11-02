@@ -310,11 +310,11 @@ pub struct StagedDeletion {
     committed: bool,
 }
 impl StagedDeletion {
-    pub fn prepare(
+    pub fn validate(
         model: &LocalModel,
         expected_size: u64,
         expected_modified: &Option<String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Vec<PathBuf>, String> {
         if model.size_bytes != expected_size || &model.modified_at != expected_modified {
             return Err("The model changed. Refresh its information before deleting".into());
         }
@@ -334,6 +334,14 @@ impl StagedDeletion {
         if total != expected_size || &modified != expected_modified {
             return Err("The model file changed. Scan the library again before deleting".into());
         }
+        Ok(paths)
+    }
+    pub fn prepare(
+        model: &LocalModel,
+        expected_size: u64,
+        expected_modified: &Option<String>,
+    ) -> Result<Self, String> {
+        let paths = Self::validate(model, expected_size, expected_modified)?;
         let mut staged = Self {
             files: Vec::new(),
             committed: false,
