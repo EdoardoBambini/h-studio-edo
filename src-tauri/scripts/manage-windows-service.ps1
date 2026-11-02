@@ -93,7 +93,9 @@ function Protected-Directory([string]$Path,[bool]$Create){
   $acl.SetAccessRuleProtection($true,$false)
   foreach($sid in @('S-1-5-18','S-1-5-32-544')){$principal=New-Object Security.Principal.SecurityIdentifier($sid);$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($principal,'FullControl','ContainerInherit,ObjectInherit','None','Allow')))}
   $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
-  [IO.Directory]::CreateDirectory($Path,$acl)|Out-Null
+  if($PSVersionTable.PSEdition -eq 'Core'){
+   [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($Path),$acl)
+  }else{[IO.Directory]::CreateDirectory($Path,$acl)|Out-Null}
  }
  $item=Get-Item -LiteralPath $Path -Force
  if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid protected bootstrap directory'}
