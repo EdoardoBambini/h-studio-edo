@@ -67,7 +67,11 @@ jobs:
       - name: Verify macOS service removal
         if: runner.os == 'macOS'
         run: python3 scripts/tests/test-macos-service-cleanup.py
-      - name: Verify Windows service permission ownership and removal
+      - name: Verify Windows service permissions with the app's PowerShell host
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/tests/test-windows-service.ps1 -PermissionsOnly
+      - name: Verify Windows service permissions with PowerShell 7
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/tests/test-windows-service.ps1 -PermissionsOnly

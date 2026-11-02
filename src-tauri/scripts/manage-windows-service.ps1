@@ -47,7 +47,12 @@ $handle=[HStudioRequestFile]::Open($RequestPath)
 $stream=New-Object IO.FileStream($handle,[IO.FileAccess]::Read)
 try{
  if($stream.Length -gt 4194304){throw 'Provider setup request exceeds its size limit'}
- $acl=$stream.GetAccessControl()
+ # Windows PowerShell uses .NET Framework's instance API; PowerShell 7
+ # exposes the same handle-based check through FileSystemAclExtensions.
+ if($PSVersionTable.PSEdition -eq 'Core'){
+  Add-Type -AssemblyName System.IO.FileSystem.AccessControl
+  $acl=[IO.FileSystemAclExtensions]::GetAccessControl($stream)
+ }else{$acl=$stream.GetAccessControl()}
  if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $ownerSid){throw 'The provider setup request belongs to another Windows account'}
  $writeMask=[int64][Security.AccessControl.FileSystemRights]'Write,Delete,ChangePermissions,TakeOwnership'
  foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){if($rule.AccessControlType -eq 'Allow' -and ([int64]$rule.FileSystemRights -band $writeMask) -ne 0 -and $rule.IdentityReference.Value -notin @($ownerSid,'S-1-5-18','S-1-5-32-544')){throw 'Another Windows account can change this setup request'}}
