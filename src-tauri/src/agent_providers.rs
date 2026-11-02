@@ -594,12 +594,11 @@ mod tests {
         use windows_sys::Win32::{
             Foundation::LocalFree,
             Security::{
-                Authorization::{
-                    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
-                    SDDL_REVISION_1, SE_FILE_OBJECT,
-                },
-                DACL_SECURITY_INFORMATION,
+                Authorization::{ConvertStringSidToSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT},
+                EqualSid, GetAce, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION,
+                GetSecurityDescriptorControl, SE_DACL_PROTECTED,
             },
+            Storage::FileSystem::FILE_ALL_ACCESS,
         };
         let temp = Temp::new();
         private_directory(&temp.0).unwrap();
@@ -607,59 +606,48 @@ mod tests {
         fs::write(&file, b"[]").unwrap();
         protect_path(&file, false).unwrap();
         let user = crate::service::current_windows_user_sid().unwrap();
-        for path in [&temp.0, &file] {
-            let wide = path
-                .as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect::<Vec<_>>();
-            let mut descriptor = ptr::null_mut();
-            assert_eq!(
-                unsafe {
-                    GetNamedSecurityInfoW(
-                        wide.as_ptr(),
-                        SE_FILE_OBJECT,
-                        DACL_SECURITY_INFORMATION,
-                        ptr::null_mut(),
-                        ptr::null_mut(),
-                        ptr::null_mut(),
-                        ptr::null_mut(),
-                        &mut descriptor,
-                    )
-                },
-                0
-            );
-            let mut text = ptr::null_mut();
-            let converted = unsafe {
-                ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                    descriptor,
-                    SDDL_REVISION_1,
-                    DACL_SECURITY_INFORMATION,
-                    &mut text,
-                    ptr::null_mut(),
-                )
-            };
-            assert_ne!(converted, 0);
-            let mut length = 0;
-            unsafe {
-                while *text.add(length) != 0 {
-                    length += 1;
-                }
-            }
-            let sddl =
-                unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(text, length)) };
-            unsafe {
-                LocalFree(text.cast());
-                LocalFree(descriptor);
-            }
-            assert!(sddl.contains(&format!("FA;;;{user})")), "{sddl}");
-            assert!(sddl.contains("FA;;;SY)"), "{sddl}");
-            assert!(
-                !sddl.contains(";;;OW)") && !sddl.contains(";;;BA)") && !sddl.contains(";;;AU)"),
-                "{sddl}"
-            );
+        let mut expected = Vec::new();
+        for value in [user.as_str(), "S-1-5-18"] {
+            let wide: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+            let mut sid = ptr::null_mut();
+            assert_ne!(unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) }, 0);
+            expected.push(sid);
         }
+        for path in [&temp.0, &file] {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            let mut descriptor = ptr::null_mut();
+            let mut acl: *mut ACL = ptr::null_mut();
+            assert_eq!(unsafe {
+                GetNamedSecurityInfoW(wide.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                    ptr::null_mut(), ptr::null_mut(), &mut acl, ptr::null_mut(), &mut descriptor)
+            }, 0);
+            assert!(!acl.is_null(), "Private storage must not have a null DACL");
+            let mut control = 0;
+            let mut revision = 0;
+            assert_ne!(unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) }, 0);
+            assert_ne!(control & SE_DACL_PROTECTED, 0, "Private storage must not inherit access");
+            let mut seen = [false; 2];
+            assert_eq!(unsafe { (*acl).AceCount }, 2);
+            for index in 0..unsafe { (*acl).AceCount } {
+                let mut raw = ptr::null_mut();
+                assert_ne!(unsafe { GetAce(acl, u32::from(index), &mut raw) }, 0);
+                let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
+                assert_eq!(ace.Header.AceType, 0, "Expected an ACCESS_ALLOWED_ACE");
+                assert_eq!(ace.Mask, FILE_ALL_ACCESS);
+                // Compare binary identities: SDDL abbreviates the built-in
+                // Administrator SID as LA on hosted Windows runners.
+                let sid = ptr::addr_of!(ace.SidStart).cast_mut().cast();
+                let principal = expected.iter().position(|expected| unsafe { EqualSid(sid, *expected) } != 0)
+                    .expect("Only the actual user and SYSTEM may access private storage");
+                assert!(!seen[principal], "Duplicate private-storage principal");
+                seen[principal] = true;
+            }
+            assert!(seen.into_iter().all(|present| present));
+            unsafe { LocalFree(descriptor); }
+        }
+        for sid in expected { unsafe { LocalFree(sid); } }
     }
+
     #[test]
     fn configured_provider_urls_preserve_api_prefixes_and_require_tls_off_lan() {
         assert_eq!(
