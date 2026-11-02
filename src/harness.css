@@ -26,13 +26,9 @@
   padding: 20px 12px;
   overflow-y: auto;
   background: var(--surface, #1c1c1c);
-  /* Clip the backdrop layer itself: Edge may otherwise composite its square
-     texture over the page's curved corner. Dialogs remain outside this pane. */
   border-top-left-radius: var(--page-radius, 18px);
   clip-path: inset(0 round var(--page-radius, 18px) 0 0 0);
   border-right: 1px solid var(--border, #ffffff09);
-  backdrop-filter: var(--glass-blur, blur(22px));
-  -webkit-backdrop-filter: var(--glass-blur, blur(22px));
   scrollbar-color: #444 transparent;
 }
 .agent-sessions > .button {
@@ -1131,6 +1127,7 @@
 .chat-permission-menu .select-option > span { flex:1; }
 .chat-model-trigger > svg[data-icon="robot"] { display:none; }
 .agent-provider-identity { margin-bottom:14px; }
+.agent-provider-identity .badge > svg { width: 12px; height: 12px; flex-shrink: 0; }
 @media(prefers-reduced-motion:reduce) { .agent-model-load-step.is-loading > span { animation:none; } }
 
 .chat-permission-menu .select-option.is-full-access > svg,

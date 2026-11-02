@@ -4,6 +4,7 @@ import type { AgentExternalModel, AgentExternalModelInput } from "./lib/agent";
 import { isHStudioModel } from "./lib/agent";
 import { Badge, Button, Field, Modal, Notice, Select } from "./ui";
 import { Disclosure } from "./Disclosure";
+import { Icon } from "./icons";
 import { reportFieldError } from "./FieldErrors";
 
 export function AgentModelDialog({
@@ -188,7 +189,7 @@ export function AgentModelDialog({
       }
     >
       <div className="agent-model-form">
-        {isHStudioModel(identityModel) && baseUrl === initial?.baseUrl && modelId === initial?.modelId && <div className="agent-provider-identity"><Badge tone="neutral">hStudio provider</Badge></div>}
+        {isHStudioModel(identityModel) && baseUrl === initial?.baseUrl && modelId === initial?.modelId && <div className="agent-provider-identity"><Badge tone="success"><Icon name="check" />hStudio verified provider</Badge></div>}
         <Field
           label="Base URL"
           help="For example http://localhost:1234/v1 or your provider’s HTTPS API URL."
