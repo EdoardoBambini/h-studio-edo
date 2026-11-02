@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { Activity, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Minus, PanelLeft, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Square, SquareTerminal, Sun, Trash2, TriangleAlert, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Minus, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Square, SquareTerminal, Sun, Trash2, TriangleAlert, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
 export type IconName =
   | "compose"
   | "hand"
@@ -7,7 +7,8 @@ export type IconName =
   | "robot"
   | "eye"
   | "home"
-  | "panelLeft"
+  | "panelLeftOpen"
+  | "panelLeftClose"
   | "maximize"
   | "restore"
   | "layers"
@@ -60,7 +61,8 @@ const icons: Record<IconName, LucideIcon> = {
   robot: Bot,
   eye: Eye,
   home: House,
-  panelLeft: PanelLeft,
+  panelLeftOpen: PanelLeftOpen,
+  panelLeftClose: PanelLeftClose,
   maximize: Square,
   restore: Copy,
   layers: Layers,

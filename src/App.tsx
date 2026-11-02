@@ -694,7 +694,7 @@ export default function App() {
                 aria-label={agentSidebarOpen ? "Hide conversations" : "Show conversations"}
                 aria-expanded={agentSidebarOpen} aria-controls="agent-session-sidebar"
                 onClick={() => setAgentSidebarOpen(value => !value)}>
-                <Icon name="panelLeft" />
+                <Icon name={agentSidebarOpen ? "panelLeftClose" : "panelLeftOpen"} />
               </button>
             </Tooltip>
           )}

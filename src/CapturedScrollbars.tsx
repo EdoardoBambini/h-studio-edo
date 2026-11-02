@@ -7,6 +7,7 @@ import {
   type NativePointerSample,
 } from "./lib/nativeScrollDrag";
 import { createPortal } from "react-dom";
+import "./scroll-edges.css";
 import {
   draggedScrollOffset,
   scrollbarMetrics,
@@ -22,6 +23,40 @@ interface ScrollTrack {
   left: number;
   metrics: ScrollbarMetrics;
   offset: number;
+}
+
+interface ScrollFade {
+  id: string;
+  host: HTMLElement;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  color: string;
+  direction: string;
+}
+
+/** Resolve the scroll container's background layer, never its child content.
+ * Transparent scroll regions inherit their card/page; alpha fills are flattened
+ * against ancestors so the opaque fade matches that layer's visible color. */
+function scrollSurfaceColor(host: HTMLElement) {
+  const layers: string[] = [];
+  for (let node: HTMLElement | null = host; node; node = node.parentElement) {
+    layers.push(getComputedStyle(node).backgroundColor);
+  }
+  const base = getComputedStyle(host).getPropertyValue("--bg").trim() || "#171717";
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext("2d");
+  if (!context) return layers.find(color => color !== "rgba(0, 0, 0, 0)" && color !== "transparent") || base;
+  context.fillStyle = base;
+  context.fillRect(0, 0, 1, 1);
+  for (const color of layers.reverse()) {
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+  }
+  const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+  return `rgb(${r}, ${g}, ${b})`;
 }
 
 interface DragState {
@@ -104,7 +139,8 @@ function visibleBounds(host: HTMLElement) {
  * Only scrollbar hit targets are replaced, so pointer capture owns a thumb drag
  * until release instead of cancelling it when the pointer leaves the window.
  */
-export function CapturedScrollbars() {
+export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: boolean} = {}) {
+  const [fades, setFades] = useState<ScrollFade[]>([]);
   const [tracks, setTracks] = useState<ScrollTrack[]>([]);
   const drag = useRef<DragState | null>(null);
   const stopNative = useRef<(() => void) | null>(null);
@@ -116,6 +152,7 @@ export function CapturedScrollbars() {
     const pendingRoots = new Set<Element>([document.body]);
     let sequence = 0;
     const hosts = new Map<HTMLElement, string>();
+    const surfaceColors = new Map<HTMLElement, string>();
     const disclosureRegions = new Set<HTMLElement>();
     const movingPages = new Set<Element>();
     const generatedIds = new Set<HTMLElement>();
@@ -134,8 +171,10 @@ export function CapturedScrollbars() {
         if (!host.isConnected) {
           resize.unobserve(host);
           host.removeAttribute("data-captured-scroll");
+        host.removeAttribute("data-scroll-edges");
           if (generatedIds.delete(host)) host.removeAttribute("id");
           hosts.delete(host);
+          surfaceColors.delete(host);
         }
       }
       // Discover only newly added/changed subtrees. Streaming text updates merely
@@ -167,8 +206,10 @@ export function CapturedScrollbars() {
             if (!scrollable) {
               resize.unobserve(host);
               host.removeAttribute("data-captured-scroll");
+              host.removeAttribute("data-scroll-edges");
               if (generatedIds.delete(host)) host.removeAttribute("id");
               hosts.delete(host);
+              surfaceColors.delete(host);
             }
             continue;
           }
@@ -179,17 +220,18 @@ export function CapturedScrollbars() {
             host.id = id;
             generatedIds.add(host);
           }
-          host.setAttribute("data-captured-scroll", "");
+          if (showScrollbars) host.setAttribute("data-captured-scroll", "");
           resize.observe(host);
         }
       }
       const next: ScrollTrack[] = [];
+      const nextFades: ScrollFade[] = [];
       const modal = [...document.querySelectorAll('[aria-modal="true"]')].at(
         -1
       );
       const floating = [
         ...document.querySelectorAll<HTMLElement>(
-          ".select-menu, .chat-model-menu, .floating-tooltip, .toast-stack, .settings-save-bar"
+          ".select-menu, .chat-model-menu, .floating-tooltip, .toast-stack, .settings-save-bar, .remote-chat-session-status, .remote-chat-floating-controls > .button"
         ),
       ]
         .filter(
@@ -200,7 +242,10 @@ export function CapturedScrollbars() {
         .map((element) => ({
           element,
           rect: element.getBoundingClientRect(),
-        }));
+        }))
+        // Empty toast/save containers are not visual occluders. A zero-sized
+        // point inside the top edge must not hide its full-width fade.
+        .filter(({rect}) => rect.width > 0 && rect.height > 0);
       for (const [host, id] of hosts) {
         if (
           modal &&
@@ -226,6 +271,38 @@ export function CapturedScrollbars() {
         const horizontal =
           /(auto|scroll)/.test(style.overflowX) &&
           host.scrollWidth > host.clientWidth + 1;
+        // Fade only the edges that still hide content. Sharing this geometry
+        // pass keeps streaming, resized menus and nested scroll areas in sync.
+        const edges: string[] = [];
+        const maxY = host.scrollHeight - host.clientHeight;
+        const maxX = host.scrollWidth - host.clientWidth;
+        const x = style.direction === "rtl" ? maxX + host.scrollLeft : host.scrollLeft;
+        if (vertical && host.scrollTop > 1) edges.push("top");
+        if (vertical && maxY - host.scrollTop > 1) edges.push("bottom");
+        if (horizontal && x > 1) edges.push("left");
+        if (horizontal && maxX - x > 1) edges.push("right");
+        const value = edges.join(" ");
+        if (value) {
+          if (host.getAttribute("data-scroll-edges") !== value) host.setAttribute("data-scroll-edges", value);
+        } else host.removeAttribute("data-scroll-edges");
+        if (edges.length) {
+          let color = surfaceColors.get(host);
+          if (!color) { color = scrollSurfaceColor(host); surfaceColors.set(host, color); }
+          const width = bounds.right - bounds.left;
+          const height = bounds.bottom - bounds.top;
+          const ySize = Math.min(18, height / 4);
+          const xSize = Math.min(18, width / 4);
+          for (const edge of edges) {
+            const y = edge === "top" || edge === "bottom";
+            nextFades.push({id:`${id}-${edge}`, host, color,
+              top:edge === "bottom" ? bounds.bottom - ySize : bounds.top,
+              left:edge === "right" ? bounds.right - xSize : bounds.left,
+              width:y ? width : xSize, height:y ? ySize : height,
+              direction:({top:"bottom", bottom:"top", left:"right", right:"left"})[edge]!,
+            });
+          }
+        }
+        if (!showScrollbars) continue;
         if (vertical) {
           next.push({
             id: `${id}-y`,
@@ -278,6 +355,14 @@ export function CapturedScrollbars() {
             bottom > rect.top - 3
         );
       });
+      const visibleFades = nextFades.filter(fade => !floating.some(({element, rect}) =>
+        !element.contains(fade.host) && fade.left < rect.right && fade.left + fade.width > rect.left &&
+        fade.top < rect.bottom && fade.top + fade.height > rect.top));
+      setFades(before => before.length === visibleFades.length && before.every((fade, i) => {
+        const next = visibleFades[i];
+        return fade.id === next.id && fade.top === next.top && fade.left === next.left &&
+          fade.width === next.width && fade.height === next.height && fade.color === next.color;
+      }) ? before : visibleFades);
       setTracks((before) =>
         sameTracks(before, unobscured) ? before : unobscured
       );
@@ -311,6 +396,7 @@ export function CapturedScrollbars() {
         )
           continue;
         changed = true;
+        if (record.type === "attributes") surfaceColors.clear();
         if (record.type === "attributes" && record.target instanceof Element)
           pendingRoots.add(record.target);
         for (const node of record.addedNodes) {
@@ -357,11 +443,12 @@ export function CapturedScrollbars() {
       window.clearTimeout(resizeTimer);
       for (const host of hosts.keys()) {
         host.removeAttribute("data-captured-scroll");
+        host.removeAttribute("data-scroll-edges");
         if (generatedIds.has(host)) host.removeAttribute("id");
       }
       document.documentElement.classList.remove("scrollbar-dragging");
     };
-  }, []);
+  }, [showScrollbars]);
 
   const setOffset = (track: ScrollTrack, value: number) => {
     if (track.axis === "vertical") track.host.scrollTop = value;
@@ -493,7 +580,10 @@ export function CapturedScrollbars() {
 
   if (typeof document === "undefined") return null;
   return createPortal(
-    <div className="captured-scrollbar-layer">
+    <div className="captured-scrollbar-layer scroll-edge-layer">
+      {fades.map(fade => <div key={fade.id} className="scroll-edge-fade" aria-hidden="true"
+        style={{top:fade.top, left:fade.left, width:fade.width, height:fade.height,
+          background:`linear-gradient(to ${fade.direction}, ${fade.color}, transparent)`}} />)}
       {tracks.map((track) => (
         <div
           key={track.id}

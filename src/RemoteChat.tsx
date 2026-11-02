@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { CapturedScrollbars } from "./CapturedScrollbars";
 import { Harness } from "./Harness";
 import { api, DEFAULT_SETTINGS } from "./lib/bridge";
 import { advanceRemoteChatSession, chatResponse } from "./lib/remoteChatTransport";
@@ -127,13 +128,14 @@ export default function RemoteChat() {
   const runner = bootstrap?.snapshot.runner;
   const running = !!runner && (runner.active ?? ["ready", "running"].includes(runner.state));
   return <div className={`remote-chat-app${bootstrap && !unavailable ? " is-conversation" : " is-pairing"}${sidebar ? " sidebar-open" : ""}`}>
+    <CapturedScrollbars showScrollbars={false}/>
     <FieldErrors />
     {unavailable ? <main className="remote-chat-pair-screen remote-chat-unavailable"><div className="remote-chat-pair-form" role="status">
       <div className="remote-chat-pair-icon"><BrandMark/></div><h1>{unavailable.title}</h1><p>{unavailable.message}</p>
       {unavailable.guideUrl && <a href={unavailable.guideUrl} target="_blank" rel="noopener noreferrer">How to resolve this on {unavailable.hostName || "the provider computer"}</a>}
     </div></main> : bootstrap && settings ? <>
       <header className="remote-chat-floating-controls">
-        <Button small icon="panelLeft" ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/>
+        <Button small icon={sidebar ? "panelLeftClose" : "panelLeftOpen"} ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/>
         <div className="remote-chat-session-status" role="status">
           <small><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small>
           <span><b>{bootstrap.hostName || "hStudio"}</b><i>·</i><span>{chatView.project ? `${chatView.project} - ${chatView.title}` : chatView.title}</span></span>
