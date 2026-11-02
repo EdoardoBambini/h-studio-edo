@@ -30,7 +30,6 @@ import { Disclosure } from "./Disclosure";
 import { reportFieldError } from "./FieldErrors";
 
 import {
-  Badge,
   Button,
   Empty,
   PageHeading,
@@ -96,6 +95,7 @@ export function Connections({
   onCopy,
   onOpenLibrary,
   onError,
+  profilesPanel,
 }: {
   settings: Settings;
   library?: ScannedModel[];
@@ -114,6 +114,7 @@ export function Connections({
   onCopy: (text: string) => void;
   onOpenLibrary: () => void;
   onError?: (message: string) => void;
+  profilesPanel?: ReactNode;
 }) {
   const [mode, setMode] = useState<"local" | "lan" | "ssh">("local");
   const [harness, setHarness] = useState<Harness>("opencode");
@@ -338,10 +339,11 @@ export function Connections({
   return (
     <>
       <PageHeading
-        title="Connect"
-        description="Connect a harness to your API profiles."
+        title="API access"
+        description="Manage API profiles and connect a harness."
       />
-      <div className="connections-layout">
+      {profilesPanel}
+      <div className="connections-layout api-connection-guide">
         <div className="stack">
           <Panel
             title="How to connect from"
@@ -658,8 +660,12 @@ export function Connections({
                         icon="layers"
                         title="No API profiles are exposed"
                         action={
-                          <Button onClick={onOpenLibrary}>
-                            Open model library
+                          <Button onClick={() => {
+                            const panel = document.getElementById("api-profiles");
+                            if (profilesPanel && panel) panel.scrollIntoView({block: "start", behavior: "smooth"});
+                            else onOpenLibrary();
+                          }}>
+                            {profilesPanel ? "Manage API profiles" : "Open models"}
                           </Button>
                         }
                       >
@@ -940,47 +946,6 @@ export function Connections({
           </Panel>
         </div>
         <div className="stack">
-          <Panel
-            title="API profile catalog"
-            icon="layers"
-            subtitle="Profile IDs available to clients."
-            action={<Badge tone="neutral">{profiles.length}</Badge>}
-          >
-            {profiles.length ? (
-              <div className="profile-catalog">
-                {profiles.map((profile) => (
-                  <div className="profile-catalog-row" key={profile.id}>
-                    <div className="catalog-id-row">
-                      <strong>{profile.apiAlias}</strong>
-                      <button
-                        className="icon-button copy-control"
-                        aria-label={`Copy profile ID ${profile.apiAlias}`}
-                        onClick={() => onCopy(profile.apiAlias)}
-                      >
-                        <Icon name="copy" />
-                      </button>
-                    </div>
-                    <span>{profile.name}</span>
-                    <div>
-                      <Badge tone="neutral">
-                        {contextFor(profile)?.toLocaleString() || "Unknown"}{" "}
-                        context
-                      </Badge>
-                      {profile.draft && (
-                        <Badge tone="neutral">
-                          {profile.draft.specType === "draft-dflash"
-                            ? "DFlash"
-                            : "Draft"}
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <Empty icon="layers" title="No exposed profiles" />
-            )}
-          </Panel>
           <Disclosure
             className="connection-troubleshooting"
             summary="Troubleshooting"

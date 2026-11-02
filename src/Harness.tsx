@@ -88,11 +88,13 @@ export function Harness({
   remote = false,
   externalModelsSnapshot,
   remoteDeviceName,
+  deviceName,
   remoteControlsRef,
   onRemoteViewChange,
   runnerModels,
 }: {
   remoteDeviceName?: string;
+  deviceName?: string;
   remoteControlsRef?: import("react").Ref<{newChat: () => void}>;
   onRemoteViewChange?: (view: {title: string; project: string; canCreate: boolean}) => void;
   runnerModels?: import("./lib/types").RunnerModel[];
@@ -903,7 +905,7 @@ export function Harness({
                           </Button>
                           {(showStartProvider || onChatRemotely) && (
                             <div className="agent-composer-runner">
-                            {onChatRemotely && <Button small icon="globe" onClick={onChatRemotely}>Remote session</Button>}
+                            {onChatRemotely && <Button small icon="share" onClick={onChatRemotely}>Chat sharing</Button>}
                             {showStartProvider &&
                               <RunnerControls
                                 runner={
@@ -968,7 +970,7 @@ export function Harness({
                               onClick={() => fileInput.current?.click()}
                             />
                             <ChatModelPicker
-                              internalLabel={remote ? remoteDeviceName || "This device" : "Internal"}
+                              internalLabel={remoteDeviceName || deviceName || "This device"}
                               options={[
                                 ...profiles.map((item) => {
                                   const data = library.find(

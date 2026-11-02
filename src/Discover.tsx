@@ -350,8 +350,8 @@ export function Discover({
   return (
     <>
       <PageHeading
-        title="Discover models"
-        description="Search public GGUF repositories on Hugging Face and download verified files."
+        title="Store"
+        description="Search public GGUF repositories on Hugging Face and download models and auxiliaries."
       />
       <div className="discover-search live-search">
         <div className="search-field">

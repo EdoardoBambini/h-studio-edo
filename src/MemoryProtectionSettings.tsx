@@ -13,7 +13,7 @@ function MemorySelect({ id, value, choices, onChange, disabledReason }: {
   disabledReason?: string;
 }) {
   return <ControlHint reason={disabledReason || ""}><Select id={id} disabled={!!disabledReason} value={value} custom={{suffix: "MiB", min: id.includes("limit") ? 256 : 1, max: 1048576}} onChange={event => onChange(Number(event.target.value))}>
-    <option value={0}>Automatic</option>
+    <option value={0}>Auto</option>
     {choices.map(value => <option key={value} value={value}>{label(value)}</option>)}
   </Select></ControlHint>;
 }
@@ -32,10 +32,10 @@ export function MemoryProtectionSettings({ settings, system, onChange, disabledR
       {memory.dedicated && <section className="memory-protection-group" aria-label="GPU memory protection">
         <h3>GPU memory</h3>
         <div className="two-col-fields">
-          <Field label="VRAM reserve" help="Stop the provider if available VRAM falls below this margin. Automatic leaves 1 GiB, capped at a quarter of total memory.">
+          <Field label="VRAM reserve" help="Stop the provider if available VRAM falls below this margin. Auto leaves 1 GiB, capped at a quarter of total memory.">
             <MemorySelect id="vram-memory-reserve" disabledReason={disabledReason || vramReserveBlockedReason} value={settings.vramReserveMib ?? 0} choices={VRAM_RESERVES} onChange={value => set("vramReserveMib", value)} />
           </Field>
-          <Field label="GPU memory limit" help="Stop the provider if it uses more than the limit. Automatic uses total VRAM minus the reserve.">
+          <Field label="GPU memory limit" help="Stop the provider if it uses more than the limit. Auto uses total VRAM minus the reserve.">
             <MemorySelect id="runner-vram-limit" disabledReason={disabledReason} value={settings.runnerVramLimitMib ?? 0} choices={VRAM_LIMITS} onChange={value => set("runnerVramLimitMib", value)} />
           </Field>
         </div>
@@ -45,10 +45,10 @@ export function MemoryProtectionSettings({ settings, system, onChange, disabledR
         {memory.dedicated && <h3>System RAM</h3>}
         {memory.unified && <p className="form-help memory-topology-note">CPU and GPU share one memory pool. These limits cover both.</p>}
         <div className="two-col-fields">
-          <Field label={memory.unified ? "Unified memory reserve" : "System RAM reserve"} help="Stop the provider if available RAM falls below this margin. Automatic leaves 10% with a 2 GiB minimum capped at a quarter of total memory.">
+          <Field label={memory.unified ? "Unified memory reserve" : "System RAM reserve"} help="Stop the provider if available RAM falls below this margin. Auto leaves 10% with a 2 GiB minimum capped at a quarter of total memory.">
             <MemorySelect id="system-memory-reserve" disabledReason={disabledReason} value={settings.memoryReserveMib ?? 0} choices={RAM_RESERVES} onChange={value => set("memoryReserveMib", value)} />
           </Field>
-          <Field label={memory.unified ? "Provider memory limit" : "Provider RAM limit"} help="Stop the provider if it uses more than the limit. Automatic uses total RAM minus the reserve.">
+          <Field label={memory.unified ? "Provider memory limit" : "Provider RAM limit"} help="Stop the provider if it uses more than the limit. Auto uses total RAM minus the reserve.">
             <MemorySelect id="runner-memory-limit" disabledReason={disabledReason} value={settings.runnerMemoryLimitMib ?? 0} choices={RAM_LIMITS} onChange={value => set("runnerMemoryLimitMib", value)} />
           </Field>
         </div>

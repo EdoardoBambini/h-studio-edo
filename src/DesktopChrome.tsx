@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import type { ThemePreference, ResolvedTheme } from "./lib/theme";
 import { Icon } from "./icons";
 import { Tooltip } from "./ui";
 import { createPortal } from "react-dom";
@@ -28,11 +30,29 @@ const RESIZE_EDGES = [
 export function DesktopSurface({
   native,
   platform,
+  theme,
+  resolvedTheme,
 }: {
   native: boolean;
   platform: "mac" | "windows" | "linux";
+  theme?: ThemePreference;
+  resolvedTheme: ResolvedTheme;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const appearanceWork = useRef(Promise.resolve());
+  useEffect(() => {
+    if (!native || !theme) return;
+    let current = true;
+    appearanceWork.current = appearanceWork.current.catch(() => {}).then(async () => {
+      if (!current) return;
+      const window = getCurrentWebviewWindow();
+      await window.setTheme(theme === "system" ? null : theme);
+      if (!current || platform === "linux") return;
+      const background = getComputedStyle(document.documentElement).getPropertyValue("--sidebar").trim();
+      await window.setBackgroundColor(background || (resolvedTheme === "light" ? "#ededf0" : "#141414"));
+    }).catch(error => console.warn("Could not synchronize native appearance", error));
+    return () => { current = false; };
+  }, [native, platform, theme, resolvedTheme]);
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.desktopSurface = native ? platform : "browser";

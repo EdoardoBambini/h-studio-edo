@@ -114,6 +114,8 @@ export const api = {
     call<SystemServiceStatus>("install_system_service", { enabled }),
 };
 export const DEFAULT_SETTINGS: Settings = {
+  theme: "system",
+  startPage: "overview",
   apiPort: 8082,
   runnerPath: "",
   modelDirectories: [],

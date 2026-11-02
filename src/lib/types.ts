@@ -76,7 +76,10 @@ export interface RemoteChatBootstrap {
   externalModels: import("./agent").AgentExternalModel[];
   hostName: string;
 }
+export type StartPage = "overview" | "agent" | "library" | "discover" | "sessions" | "connections";
 export interface Settings {
+  theme: import("./theme").ThemePreference;
+  startPage: StartPage;
   apiPort: number;
   runnerPath: string;
   modelDirectories: string[];

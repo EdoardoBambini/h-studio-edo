@@ -93,7 +93,7 @@ function roundedScrollClips(host: HTMLElement) {
 // cannot sit above its text and below floating children of an isolated surface.
 function fadeSurface(host: HTMLElement) {
   return host.closest<HTMLElement>(
-    ".select-menu, .chat-model-menu, .floating-tooltip, .modal, .agent-sessions, .content, .remote-chat-app"
+    ".select-menu, .chat-model-menu, .floating-tooltip, .modal, .agent-sessions, .manual-sidebar, .content, .remote-chat-app"
   ) || document.body;
 }
 
@@ -450,6 +450,11 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       if (!frame) frame = requestAnimationFrame(update);
     }
     const geometry = () => schedule();
+    const appearanceChanged = () => {
+      surfaceColors.clear();
+      pendingRoots.add(document.body);
+      schedule();
+    };
     const pageMotion = (event: AnimationEvent) => {
       if (event.animationName !== "page-section-in" || !(event.target instanceof Element) || !event.target.matches(".content")) return;
       if (event.type === "animationstart") movingPages.add(event.target);
@@ -502,6 +507,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
     document.addEventListener("animationend", pageMotion, true);
     document.addEventListener("animationcancel", pageMotion, true);
     window.addEventListener("resize", resized);
+    window.addEventListener("hstudio-theme-changed", appearanceChanged);
     resize.observe(document.documentElement);
     schedule();
     return () => {
@@ -517,6 +523,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       document.removeEventListener("animationend", pageMotion, true);
       document.removeEventListener("animationcancel", pageMotion, true);
       window.removeEventListener("resize", resized);
+      window.removeEventListener("hstudio-theme-changed", appearanceChanged);
       window.clearTimeout(resizeTimer);
       for (const host of hosts.keys()) {
         host.removeAttribute("data-captured-scroll");

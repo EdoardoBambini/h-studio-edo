@@ -1,0 +1,19 @@
+/* One type scale for desktop, remote sessions and shared dialogs. Sizes are
+   semantic roles rather than breakpoint-specific reductions. */
+:root {
+  --font-micro: 11px;
+  --font-caption: 12px;
+  --font-code: 12px;
+  --font-control: 13px;
+  --font-body: 14px;
+  --font-section-title: 16px;
+  --font-dialog-title: 18px;
+  --font-title: 20px;
+  --font-page-title: 25px;
+  --font-metric-small: 25px;
+  --font-metric: 29px;
+  --font-metric-large: 34px;
+  --font-mobile-input: 16px;
+  --leading-compact: 1.4;
+  --leading-body: 1.6;
+}

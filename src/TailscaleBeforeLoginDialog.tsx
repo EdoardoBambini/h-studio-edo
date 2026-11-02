@@ -8,6 +8,6 @@ export function TailscaleBeforeLoginDialog({onClose, onContinue}: {
     description="Install the system networking component included with hStudio."
     footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={onContinue}>Continue</Button></>}>
     <p className="form-help">macOS will request administrator permission. Your current Tailscale connection pauses during setup; sign in in the browser if requested.</p>
-    <p className="form-help">The computer may receive a new Tailscale address. If it changes, update your harness connection and pair your phone again from Remote session.</p>
+    <p className="form-help">The computer may receive a new Tailscale address. If it changes, update your harness connection and pair your phone again from Chat sharing.</p>
   </Modal>;
 }

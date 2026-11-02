@@ -303,7 +303,7 @@ export function ProfileEditor({
               }
             >
               <option value="">
-                App default · {settings.contextSize === 0 ? "Model limit · " : ""}{inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
+                Provider default · {settings.contextSize === 0 ? "Model limit · " : ""}{inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
               </option>
               <option value="0">Model limit · {modelMaximum === null ? "determined when loaded" : contextLabel(modelMaximum)}</option>
               {contextChoices.map((value) => (
@@ -323,7 +323,7 @@ export function ProfileEditor({
               </p>
             )}
           <p className="profile-context-note">
-            App default follows Settings, capped at this model's limit. Model limit uses
+            Provider default follows Settings, capped at this model's limit. Model limit uses
             the GGUF's full declared context. Larger contexts
             reserve more memory; they do not improve short answers and may not
             fit your hardware. Choose a smaller allocation if loading fails.

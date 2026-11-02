@@ -44,7 +44,7 @@ describe("new API profile allocation", () => {
       )?.[1];
       expect(control).toContain(
         `<span>${
-          contextSize === null ? "App default · " : ""
+          contextSize === null ? "Provider default · " : ""
         }Model limit · ${(131072).toLocaleString()} tokens</span>`
       );
       expect(control).not.toContain("Choose an option");
@@ -64,7 +64,7 @@ describe("new API profile allocation", () => {
       })
     );
     expect(html).toContain(
-      `<span>App default · ${(32768).toLocaleString()} tokens</span>`
+      `<span>Provider default · ${(32768).toLocaleString()} tokens</span>`
     );
     expect(html).not.toContain("Model maximum");
   });

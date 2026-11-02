@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { manualHeadingId, manualLink } from "./manual";
+import { manualHeadingId, manualLink, manualSections } from "./manual";
 
 describe("bundled manual navigation", () => {
+  it("indexes real sections while ignoring the inline contents and fenced examples", () => {
+    const sections = manualSections("# Manual\n## Contents\n## Models\n### **API** profiles\n```md\n## Example\n```\n## Chat\n");
+    expect(sections).toEqual([
+      {id: "manual-models", title: "Models", level: 2},
+      {id: "manual-api-profiles", title: "API profiles", level: 3},
+      {id: "manual-chat", title: "Chat", level: 2},
+    ]);
+  });
   it("keeps table of contents inside the app and resolves repository documentation", () => {
     expect(manualLink("#models-and-profiles")).toBe("#manual-models-and-profiles");
     expect(manualHeadingId("Models and profiles")).toBe("models-and-profiles");

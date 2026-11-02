@@ -22,12 +22,12 @@ included in the installed app; you supply the model files.
 ## First conversation
 
 1. Install and open hStudio. No separate llama.cpp installation is needed.
-2. Open **Discover**, search for a model and download a complete GGUF file suited
+2. Open **Store**, search for a model and download a complete GGUF file suited
    to your computer. If you already have GGUF files, add their folder in **Models**.
-3. In **Models → API profiles**, create a profile, choose the downloaded model
+3. In **API access → API profiles**, create a profile, choose the downloaded model
    and enable the profile. Give it an alias you can recognize.
 4. Start the provider using its status button in the top bar.
-5. Open **Agent**, select the profile and send a message.
+5. Open **Chat**, select the profile and send a message.
 
 The first message loads the model. Starting the provider, selecting a profile
 or opening an existing chat does not load model weights. The status shows model
@@ -37,14 +37,20 @@ a conversation does not load it. When a sent message wakes a model, the chat
 shows **Loading model name**, then **model name ready**. The same status is
 available for external hStudio providers that advertise model-loading support.
 
-The left navigation opens **Home**, **Agent**, **Models**, **Discover**,
-**Activity** and **Connect**. **Settings**, updates when available, and this
+The left navigation opens **Home**, **Chat**, **Models**, **Store**,
+**API access** and **Activity**. **Settings**, updates when available, and this
 manual are at the bottom. Home shows status and resources; Activity contains
 inference activity and logs.
 
+In **Settings → General**, choose the **Start page** shown when you open hStudio
+(Home by default) and the **Theme**: Auto follows the device's appearance,
+or choose Light or Dark. Appearance changes are previewed immediately; save to
+keep them, or cancel to return to the saved settings. Shared chats follow an
+explicit Light/Dark preference; Auto follows the remote device's appearance.
+
 ## Finding and managing models
 
-**Discover** searches public Hugging Face GGUF repositories as you type. Open a
+**Store** searches public Hugging Face GGUF repositories as you type. Open a
 result to compare its downloadable files. Quantizations are different encodings
 of the same model: smaller files usually need less weight memory, with a possible
 quality trade-off. File size alone does not tell you how much memory inference
@@ -57,7 +63,7 @@ quality or generation speed. Models also need support from the bundled engine.
 
 Downloads can be paused and resumed in the same download entry. The app keeps
 partial-download information across restarts; resume an unfinished item from its
-entry. An installed file is marked in Discover and cannot be downloaded twice.
+entry. An installed file is marked in Store and cannot be downloaded twice.
 If you delete it, it can be downloaded again. Public gated repositories requiring
 sign-in or acceptance are not supported by the built-in downloader.
 
@@ -80,7 +86,7 @@ A **model** is a file. An **API profile** gives that model an API alias and a se
 of inference settings. Enabled profiles are the entries shown to harnesses and
 the internal chat. One file can have several profiles without duplicating weights.
 
-Create a profile from **API profiles** or a model's **+ Add profile** action.
+Create a profile from **API access → API profiles** or a model's **+ Add profile** action.
 Choose its model, alias and settings, then enable it. Edit the profile when you
 want to change its context, sampling or draft settings.
 
@@ -90,7 +96,7 @@ active generation or a model loading/unloading remain disabled until it finishes
 Profile names, disabled profiles and unrelated files remain manageable.
 
 - **Context:** the app starts with a 32,768-token default. New profiles use
-  **App default**, capped at a known smaller model limit. **Model limit** uses
+  **Provider default**, capped at a known smaller model limit. **Model limit** uses
   that model's declared maximum. A larger context requires more memory; it does
   not automatically improve short answers.
 - **Sampling:** **Model default** keeps available model defaults and engine
@@ -104,12 +110,12 @@ Profile names, disabled profiles and unrelated files remain manageable.
   draft files can live in different scanned folders.
 
 The app keeps one main profile resident at a time. After inactivity, it unloads
-model weights while leaving the provider online. **Settings → Inference defaults
+model weights while leaving the provider online. **Settings → Provider defaults
 → Unload idle models** changes that timeout; **Never** disables it. Prompt
 processing, reasoning and generation count as active work, even without visible
 output.
 
-Inference defaults follow the same rules for profiles that inherit them. Memory
+Provider defaults follow the same rules for profiles that inherit them. Memory
 limits update without restarting the provider; settings that would immediately
 stop it are rejected. Changing the local API port or GPU runtime requires stopping
 an engine, but is allowed while the provider has an empty catalog.
@@ -120,8 +126,8 @@ The composer is available before a conversation exists. Send a first message
 to create one. Model selection belongs to that conversation and can be changed
 between turns.
 
-The selector groups the app's profiles under **internal** and saved connections
-under **external**. **Download model** opens Discover. **Add model** connects an
+The selector groups the app's profiles under the device’s name and saved connections
+under **remote**. **Download model** opens Store. **Add model** connects an
 OpenAI-compatible server using its base URL, exact model ID and credentials if
 required. When the server exposes metadata for that ID, hStudio imports supported
 context and reasoning information. Only that model is added. Click a model's
@@ -192,7 +198,7 @@ set it for the external model so hStudio can budget and compact it correctly.
 
 ## Connecting a harness
 
-**Connect** exposes enabled API profiles to a harness. It does not share the
+**API access** manages API profiles and their harness connections. It does not share the
 chat interface. Choose where the harness runs and follow the numbered setup
 and **Use these settings on the client** instructions.
 
@@ -200,7 +206,7 @@ and **Use these settings on the client** instructions.
 | --- | --- |
 | **This computer** | A harness on this computer. The default URL is `http://127.0.0.1:8082/v1`; use `local` if the harness requires an API key. |
 | **Same network** | A harness on a trusted private LAN. Enable LAN access, use the displayed host address and port, then create a named API key. HTTP is not encrypted. |
-| **Remote client** | A harness elsewhere. Connect both devices to Tailscale, use the host's SSH service and run the generated tunnel command on the client. Traffic is encrypted; no router forwarding or public domain is needed. |
+| **Anywhere** | A harness elsewhere. Connect both devices to Tailscale, use the host's SSH service and run the generated tunnel command on the client. Traffic is encrypted; no router forwarding or public domain is needed. |
 
 For LAN, copy an API key when creating or rotating it; it is not shown again.
 Delete a key to revoke it. The SSH route authenticates through SSH and needs
@@ -233,11 +239,11 @@ model configuration imported in the harness.
 
 ## Chat from another device
 
-Use **Agent → Remote session** for a browser on a phone, tablet or another
+Use **Chat → Chat sharing** for a browser on a phone, tablet or another
 computer. This shares the host's conversations and tools. It is independent
-of Connect and needs no SSH tunnel.
+of API access and needs no SSH tunnel.
 
-1. Enable **Remote session**. Its single setting enables LAN and Tailscale routes.
+1. Enable **Chat sharing**. Its single setting enables LAN and Tailscale routes.
 2. Choose **LAN** for the same trusted network, or **Remote · Tailscale** for
    another network.
 3. For Tailscale, use its explicit setup action if necessary. Install and sign
@@ -257,7 +263,7 @@ terminal actions still execute on the host under the selected permission mode.
 
 LAN chat uses HTTP on a trusted private network. Tailscale carries remote chat
 inside its encrypted network. Do not forward the chat port on your router.
-Turn sharing off in **Settings → Remote session**. Closing the browser does not
+Turn sharing off in **Settings → Chat sharing**. Closing the browser does not
 cancel an active task; reconnect to see its progress.
 
 ## Startup and closing the app
@@ -287,7 +293,7 @@ Detected startup limitations appear under the before-login switch. See
 With **Provider before login**, the system service keeps the chat available
 even when internal inference is stopped or the desktop app is closed. **Stop
 provider** unloads internal inference; remote chat can still use external
-models. Turning off Remote session closes sharing. Disabling before-login mode,
+models. Turning off Chat sharing closes sharing. Disabling before-login mode,
 uninstalling its service or installing an app update stops that service owner.
 Without before-login mode, quitting the desktop app closes its chat sharing.
 
@@ -308,7 +314,7 @@ A model's disk size is not its runtime allocation.
 
 **Settings → Memory protection** provides reserves and limits. A reserve leaves
 a free-memory margin; a limit stops the provider if measured usage crosses its
-budget. **Automatic** calculates them from detected capacity. Protection samples
+budget. **Auto** calculates them from detected capacity. Protection samples
 usage; it is not a hard OS allocation cap. If it stops the provider, use a
 lighter model, reduce context or adjust the thresholds, then explicitly start
 the provider again. Dismissing the notice does not restart it.
@@ -339,7 +345,7 @@ does not erase copies held by an external backup system.
 | Model loads only when sending | Expected: selection and chat opening do not load models. |
 | Model unloads while provider stays online | Check the idle timeout. Active reasoning and generation are not idle. |
 | Model fails to load or memory protection stops it | Read Activity, reduce context or select a smaller model, then start again. |
-| Port already in use | Close the previous app/provider or choose an unused port in Connect. Do not start two providers against the same port. |
+| Port already in use | Close the previous app/provider or choose an unused port in API access. Do not start two providers against the same port. |
 | Tool-call tags appear as text | The model/template may not support structured tool calls. Read the saved compatibility error and use a compatible model. |
 | Context or reasoning choices are missing | The model/server may not publish enough metadata. Set an external context manually; unsupported reasoning choices are not guessed. |
 | Remote URL is unreachable | Check both devices are online, on the selected network/tailnet, and use the current displayed address. Check firewall/tailnet policy. A local status check cannot prove reachability from the client. |

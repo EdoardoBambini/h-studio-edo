@@ -66,7 +66,7 @@ export function ChatModelPicker({
   onAddModel,
   onEditModel,
   onDownloadModel,
-  internalLabel = "Internal",
+  internalLabel = "This device",
 }: {
   options: ChatModelOption[];
   value: string;
@@ -315,14 +315,14 @@ export function ChatModelPicker({
                     <div
                       className="chat-model-group"
                       role="group"
-                      aria-label={source === "internal" ? internalLabel : "External"}
+                      aria-label={source === "internal" ? internalLabel : "remote"}
                       key={source}
                     >
                       <div
                         className="chat-model-group-label"
                         role="presentation"
                       >
-                        <span>{source === "internal" ? internalLabel : "External"}</span>
+                        <span>{source === "internal" ? internalLabel : "remote"}</span>
                         <i />
                       </div>
                       {options

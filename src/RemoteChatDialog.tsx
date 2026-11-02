@@ -231,7 +231,7 @@ export function RemoteChatDialog({
     onContinue={() => { setConfirmTailscaleBoot(false); setSetupRequested(true); void startSetup(true); }}/>;
   return (
     <Modal
-      title={deviceName?.trim() ? `Access ${deviceName.trim()} chats from another device` : "Access this device's chats from another device"}
+      title={deviceName?.trim() ? `Access ${deviceName.trim()}'s chats from another device` : "Access this device's chats from another device"}
       className="remote-chat-dialog"
       onClose={onClose}
     >

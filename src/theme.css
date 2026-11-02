@@ -1,0 +1,200 @@
+/* Semantic color roles are shared by desktop, dialogs and remote sessions.
+   Normal text targets WCAG AA contrast against both page and raised surfaces.
+   Native controls use the same resolved scheme as the custom controls. */
+:root {
+  color-scheme: dark;
+  color: var(--text);
+  --bg: #171717;
+  --sidebar: #141414;
+  --panel: rgb(31 31 31 / 82%);
+  --panel-2: rgb(43 43 43 / 80%);
+  --surface: var(--panel);
+  --surface-raised: rgb(39 39 39 / 96%);
+  --surface-inset: rgb(18 18 18 / 36%);
+  --surface-sunken: #151515;
+  --surface-solid: #222;
+  --surface-hover: #343434;
+  --text: #ededed;
+  --text-secondary: #c5c5c5;
+  --muted: #a1a1a1;
+  --text-muted: var(--muted);
+  --text-subtle: #929292;
+  --line: rgb(255 255 255 / 7%);
+  --border: var(--line);
+  --border-strong: rgb(255 255 255 / 17%);
+  --accent: #d4d4d4;
+  --accent-hover: #e3e3e3;
+  --accent-soft: rgb(255 255 255 / 5%);
+  --on-accent: #191919;
+  --on-danger: #fff;
+  --control-fill: #d4d4d4;
+  --control-track: #565656;
+  --switch-thumb: #aaa;
+  --scrollbar-thumb: #777;
+  --neutral-rgb: 255 255 255;
+  --highlight-rgb: 255 255 255;
+  --info: #80bfee;
+  --info-rgb: 128 191 238;
+  --success: #8bc99a;
+  --success-rgb: 140 207 168;
+  --warning: #dcc187;
+  --warning-rgb: 220 193 135;
+  --full-access: #e7a15e;
+  --danger: #efa599;
+  --danger-rgb: 239 165 153;
+  --danger-fill: #b83d3d;
+  --section-lock-scrim: rgb(23 23 23 / 25%);
+  --shadow-surface: 0 2px 8px #00000014, inset 0 1px 0 #ffffff03;
+  --shadow-popover: 0 12px 38px #00000050, 0 2px 8px #00000026, inset 0 1px 0 #ffffff0a;
+  --syntax-text: #c9d1d9;
+  --syntax-comment: #a3adb7;
+  --syntax-keyword: #ff7b72;
+  --syntax-string: #a5d6ff;
+  --syntax-number: #79c0ff;
+  --syntax-title: #d2a8ff;
+  --syntax-name: #7ee787;
+  --syntax-variable: #ffa657;
+  --syntax-meta: #f2cc60;
+  --syntax-addition: #aff5b4;
+  --syntax-addition-bg: #033a164d;
+  --syntax-deletion: #ffdcd7;
+  --syntax-deletion-bg: #67060c4d;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7f8;
+  --sidebar: #ededf0;
+  --panel: rgb(255 255 255 / 90%);
+  --panel-2: rgb(244 245 247 / 94%);
+  --surface-raised: rgb(255 255 255 / 98%);
+  --surface-inset: rgb(0 0 0 / 3.5%);
+  --surface-sunken: #f0f1f3;
+  --surface-solid: #fff;
+  --surface-hover: #e9eaed;
+  --text: #222325;
+  --text-secondary: #43474d;
+  --muted: #5e6269;
+  --text-subtle: #666a71;
+  --line: rgb(0 0 0 / 9%);
+  --border-strong: rgb(0 0 0 / 20%);
+  --accent: #303238;
+  --accent-hover: #15171b;
+  --accent-soft: rgb(0 0 0 / 5%);
+  --on-accent: #fff;
+  --control-fill: #41454c;
+  --control-track: #b1b5bc;
+  --switch-thumb: #777d86;
+  --scrollbar-thumb: #8b9099;
+  --neutral-rgb: 0 0 0;
+  --info: #286a99;
+  --info-rgb: 40 106 153;
+  --success: #2f7548;
+  --success-rgb: 47 117 72;
+  --warning: #805c19;
+  --warning-rgb: 128 92 25;
+  --full-access: #96501b;
+  --danger: #a63e33;
+  --danger-rgb: 166 62 51;
+  --danger-fill: #ae3535;
+  --section-lock-scrim: rgb(247 247 248 / 30%);
+  --shadow-surface: 0 2px 8px #00000008, inset 0 1px 0 #ffffffb3;
+  --shadow-popover: 0 12px 38px #0000001c, 0 2px 8px #00000012, inset 0 1px 0 #ffffffcc;
+  /* GitHub-style light syntax colors retain useful semantic hue differences. */
+  --syntax-text: #24292f;
+  --syntax-comment: #59636e;
+  --syntax-keyword: #b4232f;
+  --syntax-string: #0a3069;
+  --syntax-number: #0550ae;
+  --syntax-title: #6f42c1;
+  --syntax-name: #116329;
+  --syntax-variable: #8c3b00;
+  --syntax-meta: #6f5200;
+  --syntax-addition: #116329;
+  --syntax-addition-bg: #dafbe1;
+  --syntax-deletion: #82071e;
+  --syntax-deletion-bg: #ffebe9;
+}
+
+/* Generated opacity tokens. */
+:root {
+  --danger-tint-08: rgb(var(--danger-rgb) / 0.0314);
+  --danger-tint-30: rgb(var(--danger-rgb) / 0.1882);
+  --danger-tint-55: rgb(var(--danger-rgb) / 0.3333);
+  --highlight-tint-03: rgb(var(--highlight-rgb) / 0.0118);
+  --highlight-tint-04: rgb(var(--highlight-rgb) / 0.0157);
+  --highlight-tint-05: rgb(var(--highlight-rgb) / 0.0196);
+  --highlight-tint-06: rgb(var(--highlight-rgb) / 0.0235);
+  --highlight-tint-08: rgb(var(--highlight-rgb) / 0.0314);
+  --highlight-tint-12: rgb(var(--highlight-rgb) / 0.0706);
+  --highlight-tint-33: rgb(var(--highlight-rgb) / 0.2);
+  --info-tint-0b: rgb(var(--info-rgb) / 0.0431);
+  --info-tint-12: rgb(var(--info-rgb) / 0.0706);
+  --info-tint-19: rgb(var(--info-rgb) / 0.098);
+  --info-tint-1a: rgb(var(--info-rgb) / 0.102);
+  --info-tint-24: rgb(var(--info-rgb) / 0.1412);
+  --info-tint-29: rgb(var(--info-rgb) / 0.1608);
+  --info-tint-38: rgb(var(--info-rgb) / 0.2196);
+  --neutral-tint-02: rgb(var(--neutral-rgb) / 0.0078);
+  --neutral-tint-03: rgb(var(--neutral-rgb) / 0.0118);
+  --neutral-tint-04: rgb(var(--neutral-rgb) / 0.0157);
+  --neutral-tint-05: rgb(var(--neutral-rgb) / 0.0196);
+  --neutral-tint-06: rgb(var(--neutral-rgb) / 0.0235);
+  --neutral-tint-07: rgb(var(--neutral-rgb) / 0.0275);
+  --neutral-tint-08: rgb(var(--neutral-rgb) / 0.0314);
+  --neutral-tint-09: rgb(var(--neutral-rgb) / 0.0353);
+  --neutral-tint-0a: rgb(var(--neutral-rgb) / 0.0392);
+  --neutral-tint-0b: rgb(var(--neutral-rgb) / 0.0431);
+  --neutral-tint-0c: rgb(var(--neutral-rgb) / 0.0471);
+  --neutral-tint-0d: rgb(var(--neutral-rgb) / 0.051);
+  --neutral-tint-0e: rgb(var(--neutral-rgb) / 0.0549);
+  --neutral-tint-10: rgb(var(--neutral-rgb) / 0.0627);
+  --neutral-tint-12: rgb(var(--neutral-rgb) / 0.0706);
+  --neutral-tint-14: rgb(var(--neutral-rgb) / 0.0784);
+  --neutral-tint-16: rgb(var(--neutral-rgb) / 0.0863);
+  --neutral-tint-1f: rgb(var(--neutral-rgb) / 0.1216);
+  --neutral-tint-24: rgb(var(--neutral-rgb) / 0.1412);
+  --neutral-tint-25: rgb(var(--neutral-rgb) / 0.1451);
+  --neutral-tint-29: rgb(var(--neutral-rgb) / 0.1608);
+  --neutral-tint-2c: rgb(var(--neutral-rgb) / 0.1725);
+  --neutral-tint-30: rgb(var(--neutral-rgb) / 0.1882);
+  --neutral-tint-36: rgb(var(--neutral-rgb) / 0.2118);
+  --neutral-tint-38: rgb(var(--neutral-rgb) / 0.2196);
+  --neutral-tint-3b: rgb(var(--neutral-rgb) / 0.2314);
+  --neutral-tint-40: rgb(var(--neutral-rgb) / 0.251);
+  --neutral-tint-42: rgb(var(--neutral-rgb) / 0.2588);
+  --neutral-tint-50: rgb(var(--neutral-rgb) / 0.3137);
+  --neutral-tint-55: rgb(var(--neutral-rgb) / 0.3333);
+  --neutral-tint-5c: rgb(var(--neutral-rgb) / 0.3608);
+  --neutral-tint-78: rgb(var(--neutral-rgb) / 0.4706);
+  --neutral-tint-7a: rgb(var(--neutral-rgb) / 0.4784);
+  --warning-tint-05: rgb(var(--warning-rgb) / 0.0196);
+  --warning-tint-25: rgb(var(--warning-rgb) / 0.1451);
+}
+/* End generated opacity tokens. */
+
+/* Keep only the artwork monochrome on light surfaces, leaving the desktop icon
+   and the app's colours untouched. The watermark's own opacity still applies. */
+:root[data-theme="light"] .brand-mark { filter: brightness(.22); }
+
+/* A native close button keeps its conventional white icon over a red hover. */
+.window-close:hover { color: var(--on-danger); }
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --panel: #202020;
+    --panel-2: #2b2b2b;
+    --surface-raised: #292929;
+    --surface-inset: #151515;
+    --glass-blur: none;
+  }
+  :root[data-theme="light"] {
+    --panel: #fff;
+    --panel-2: #f4f5f7;
+    --surface-raised: #fff;
+    --surface-inset: #eeeff1;
+  }
+}
+
+/* Native transparent gutters are owned by window-surface.css; never paint a
+   light rectangle behind the Linux window's rounded perimeter. */

@@ -30,8 +30,8 @@ export function Sessions({
   return (
     <>
       <PageHeading
-        title="Inference activity"
-        description="Requests and token usage."
+        title="Activity"
+        description="Monitor inference activity and token usage."
       >
         <Button
           icon="refresh"
@@ -100,7 +100,7 @@ export function Sessions({
                   <div className="slot-detail">
                     <div
                       style={{
-                        color: "#cdcdcd",
+                        color: "var(--text)",
                         marginBottom: 10,
                         overflowWrap: "anywhere",
                       }}
@@ -186,12 +186,12 @@ export function Sessions({
           <div className="log-list">
             {snapshot.logs.slice(-100).map((entry, i) => (
               <div key={`${entry.timestamp}-${i}`}>
-                <span style={{ color: "#707070" }}>
+                <span style={{ color: "var(--muted)" }}>
                   {new Date(entry.timestamp).toLocaleTimeString()}{" "}
                 </span>
                 <span
                   style={{
-                    color: entry.level === "error" ? "#eab6a8" : "#a3a3a3",
+                    color: entry.level === "error" ? "var(--danger)" : "var(--muted)",
                   }}
                 >
                   [{entry.level}]{" "}

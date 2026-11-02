@@ -10,9 +10,12 @@ import { Icon } from "./icons";
 import { BrandMark } from "./BrandMark";
 import { PresenceList } from "./Presence";
 import { FieldErrors } from "./FieldErrors";
+import { useAppTheme } from "./lib/theme";
+import "./typography.css";
 import "./styles.css";
 import "./runner-controls.css";
 import "./remote-chat.css";
+import "./theme.css";
 
 function initialCode() {
   const code = new URLSearchParams(window.location.hash.slice(1)).get("pair") || "";
@@ -32,6 +35,7 @@ function browserLabel() {
 
 export default function RemoteChat() {
   const [bootstrap, setBootstrap] = useState<RemoteChatBootstrap | null>(null);
+  useAppTheme(bootstrap?.settings.theme);
   const [unavailable, setUnavailable] = useState<RemoteChatUnavailable | null>(null);
   const [checked, setChecked] = useState(false);
   const [code, setCode] = useState(pairingCode);
@@ -148,7 +152,7 @@ export default function RemoteChat() {
         <Harness remote remoteDeviceName={bootstrap.hostName || "hStudio"} remoteControlsRef={chatControls} onRemoteViewChange={setChatView} runnerModels={bootstrap.snapshot.models} externalModelsSnapshot={bootstrap.externalModels} native settings={settings} library={bootstrap.snapshot.library || []} running={running} runner={runner} runnerBusy={!!providerOperation || runner?.state === "starting" || runner?.state === "stopping"} runnerOperation={providerOperation} onStartRunner={() => void start()} onNotify={notify} sidebarOpen={sidebar}/>
       </main>
     </> : <main className="remote-chat-pair-screen"><form className="remote-chat-pair-form" onSubmit={(event) => { event.preventDefault(); void pair(); }}>
-      <div className="remote-chat-pair-icon"><BrandMark/></div><h1>hStudio</h1><p>{checked ? "Enter the pairing code from Remote session in the desktop app." : "Connecting to chat…"}</p>
+      <div className="remote-chat-pair-icon"><BrandMark/></div><h1>hStudio</h1><p>{checked ? "Enter the pairing code from Chat sharing in the desktop app." : "Connecting to chat…"}</p>
       {error && <Notice tone="error">{error}</Notice>}
       {checked && <><Field label="Pairing code"><input aria-label="Pairing code" className="text-input remote-chat-code-input" autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Pairing code"/></Field><Field label="Device name"><input aria-label="Device name" className="text-input" value={label} maxLength={80} onChange={(event) => setLabel(event.target.value)} autoComplete="off"/></Field><Button type="submit" variant="primary" busy={pairing} disabled={!code.trim()}>Connect</Button></>}
     </form></main>}

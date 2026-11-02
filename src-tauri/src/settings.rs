@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub theme: AppTheme,
+    pub start_page: StartPage,
     pub api_port: u16,
     pub close_to_tray: bool,
     pub runner_path: String,
@@ -32,6 +34,27 @@ pub struct Settings {
     pub runner_before_login: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boot_desktop_startup: Option<DesktopStartup>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AppTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum StartPage {
+    #[default]
+    Overview,
+    Agent,
+    Library,
+    Discover,
+    Sessions,
+    Connections,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -182,6 +205,8 @@ impl Default for Settings {
             }
         }
         Self {
+            theme: AppTheme::System,
+            start_page: StartPage::Overview,
             api_port: 8082,
             close_to_tray: false,
             runner_path: String::new(),
@@ -451,6 +476,30 @@ fn validate_model_path(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn appearance_and_start_page_default_and_round_trip_without_runtime_changes() {
+        let previous: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(previous.theme, AppTheme::System);
+        assert_eq!(previous.start_page, StartPage::Overview);
+        for theme in ["system", "light", "dark"] {
+            for page in ["overview", "agent", "library", "discover", "sessions", "connections"] {
+                let mut value = serde_json::to_value(&previous).unwrap();
+                value["theme"] = serde_json::json!(theme);
+                value["startPage"] = serde_json::json!(page);
+                let next: Settings = serde_json::from_value(value).unwrap();
+                next.validate().unwrap();
+                assert!(!crate::provider_mutation::runtime_process_settings_changed(&previous, &next));
+                assert!(!crate::provider_mutation::catalog_settings_changed(&previous, &next));
+                let serialized = serde_json::to_value(next).unwrap();
+                assert_eq!(serialized["theme"], theme);
+                assert_eq!(serialized["startPage"], page);
+            }
+        }
+        for page in ["settings", "help", "unknown"] {
+            assert!(serde_json::from_value::<Settings>(serde_json::json!({"startPage":page})).is_err());
+        }
+        assert!(serde_json::from_value::<Settings>(serde_json::json!({"theme":"unknown"})).is_err());
+    }
     #[test]
     fn new_downloads_use_the_product_name_without_relocating_existing_models() {
         let defaults = Settings::default();

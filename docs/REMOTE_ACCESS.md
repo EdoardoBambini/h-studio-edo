@@ -6,7 +6,7 @@ Connect offers three routes:
 - **Same network — HTTP over LAN:** a harness on a trusted LAN uses the host's private IP and a named API key.
 - **Remote client — Encrypted SSH + Tailscale:** Tailscale connects the devices; an SSH tunnel carries the host's loopback API to the client.
 
-Browser chat is separate. **Remote session** shares the host's chat interface without configuring a harness or an SSH tunnel. Its Tailscale setup uses the same system installation and signed-in connection as Connect. See [CHAT_REMOTE.md](CHAT_REMOTE.md).
+Browser chat is separate. **Chat sharing** shares the host's chat interface without configuring a harness or an SSH tunnel. Its Tailscale setup uses the same system installation and signed-in connection as Connect. See [CHAT_REMOTE.md](CHAT_REMOTE.md).
 
 ## Same network
 
@@ -34,7 +34,7 @@ The example account and IP are illustrative; the app uses the actual detected va
 
 The command binds its client listener to loopback, refuses to continue if forwarding cannot be established, and includes liveness checks. Its `127.0.0.1` URL is on the client, even when the provider is elsewhere. Encryption covers the network connection through Tailscale and SSH.
 
-Linux first-time Tailscale setup grants the desktop user Tailscale's operator role during package installation, allowing login to continue without another administrative request. macOS may also require VPN or system-extension approval from the OS. Existing installations and connections are reused by both Connect and Remote session.
+Linux first-time Tailscale setup grants the desktop user Tailscale's operator role during package installation, allowing login to continue without another administrative request. macOS may also require VPN or system-extension approval from the OS. Existing installations and connections are reused by both Connect and Chat sharing.
 
 For access immediately after host startup, enable **Provider before login**. Linux and Windows setup checks persistent SSH/Tailscale startup, including Windows unattended mode. On macOS, confirm the app's system Tailscale setup and finish browser sign-in; the bundled component needs no Homebrew, Go or terminal installation. It retains the old GUI profile and restores the prior runtime/state/GUI connection after failed setup or authentication. An initial switch can create a new tailnet node and IP: use the refreshed SSH command and re-pair browser chat at that address if needed. Future boots reuse the saved node.
 

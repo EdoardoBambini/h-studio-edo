@@ -1,6 +1,9 @@
 import type { CSSProperties } from "react";
-import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Monitor, Minus, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Square, SquareTerminal, Sun, Trash2, TriangleAlert, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
+import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Monitor, Minus, Network, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, Share2, ShieldCheck, Square, Store, SquareTerminal, Sun, Trash2, TriangleAlert, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
 export type IconName =
+  | "store"
+  | "network"
+  | "share"
   | "monitor"
   | "compose"
   | "hand"
@@ -57,6 +60,9 @@ export type IconName =
   | "trash"
   | "edit";
 const icons: Record<IconName, LucideIcon> = {
+  store: Store,
+  network: Network,
+  share: Share2,
   monitor: Monitor,
   compose: PencilLine,
   hand: Hand,

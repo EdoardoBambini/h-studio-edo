@@ -48,7 +48,7 @@ that fixture does not establish domain behavior.
 
 In before-login mode, Stop unloads inference while the background owner keeps
 chat and local controls available. Remote chat can still use external models.
-Quitting the desktop leaves that owner running. Disabling Remote session closes
+Quitting the desktop leaves that owner running. Disabling Chat sharing closes
 its listener. Disabling before-login mode, removing the service or installing an
 app update shuts down the owner when necessary.
 

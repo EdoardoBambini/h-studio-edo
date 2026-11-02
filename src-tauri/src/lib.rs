@@ -1831,6 +1831,22 @@ pub fn run() {
                 }
             });
             let settings = state.settings_snapshot().map_err(std::io::Error::other)?;
+            if let Some(window) = app.get_webview_window("main") {
+                let theme = match settings.theme {
+                    settings::AppTheme::System => None,
+                    settings::AppTheme::Light => Some(tauri::Theme::Light),
+                    settings::AppTheme::Dark => Some(tauri::Theme::Dark),
+                };
+                let _ = window.set_theme(theme);
+                // Linux reserves a transparent perimeter for the window shadow.
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let light = theme.or_else(|| window.theme().ok()) == Some(tauri::Theme::Light);
+                    let color = if light { tauri::webview::Color(237, 237, 240, 255) }
+                        else { tauri::webview::Color(20, 20, 20, 255) };
+                    let _ = window.set_background_color(Some(color));
+                }
+            }
             let agent_manager =
                 Arc::new(agent::AgentManager::new(&state.data_dir).map_err(std::io::Error::other)?);
             app.manage(agent_manager.clone());

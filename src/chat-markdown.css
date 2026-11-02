@@ -19,7 +19,7 @@
   margin: 24px 0 12px;
   line-height: 1.4;
   font-weight: 600;
-  color: var(--text, #ededed);
+  color: var(--text);
 }
 .chat-markdown h1 {
   font-size: 1.5em;
@@ -51,7 +51,7 @@
 .chat-markdown a {
   color: inherit;
   text-decoration: underline;
-  text-decoration-color: #ffffff50;
+  text-decoration-color: var(--neutral-tint-50);
   text-underline-offset: 3px;
   transition: text-decoration-color 140ms ease;
 }
@@ -60,16 +60,16 @@
 }
 .chat-markdown :not(pre) > code {
   padding: 2px 5px;
-  border: 1px solid var(--line, #ffffff0e);
+  border: 1px solid var(--line, var(--neutral-tint-0e));
   border-radius: 5px;
-  background: #ffffff09;
+  background: var(--neutral-tint-09);
   font-size: 0.88em;
 }
 .chat-markdown blockquote {
   margin: 16px 0;
   padding: 2px 0 2px 16px;
-  border-left: 3px solid var(--border-strong, #ffffff24);
-  color: var(--muted, #aaa);
+  border-left: 3px solid var(--border-strong, var(--neutral-tint-24));
+  color: var(--muted);
 }
 .chat-markdown blockquote > :last-child {
   margin-bottom: 0;
@@ -78,10 +78,10 @@
   height: 1px;
   margin: 22px 0;
   border: 0;
-  background: var(--line, #ffffff0e);
+  background: var(--line, var(--neutral-tint-0e));
 }
 .chat-markdown .agent-code {
-  font-size: 14px;
+  font-size: var(--font-code);
   white-space: normal;
 }
 .chat-markdown .agent-code pre {
@@ -92,7 +92,7 @@
   max-width: 100%;
   margin: 16px 0;
   overflow-x: auto;
-  border: 1px solid var(--line, #ffffff0e);
+  border: 1px solid var(--line, var(--neutral-tint-0e));
   border-radius: 12px;
 }
 .chat-markdown table {
@@ -103,12 +103,12 @@
 .chat-markdown :is(th, td) {
   min-width: 90px;
   padding: 9px 13px;
-  border-bottom: 1px solid var(--line, #ffffff0e);
+  border-bottom: 1px solid var(--line, var(--neutral-tint-0e));
   text-align: left;
   vertical-align: top;
 }
 .chat-markdown th {
-  background: #ffffff05;
+  background: var(--neutral-tint-05);
   font-weight: 600;
 }
 .chat-markdown tbody tr:last-child td {
@@ -122,7 +122,7 @@
   width: 13px;
   height: 13px;
   margin: 0 7px 0 0;
-  accent-color: #a0a0a0;
+  accent-color: var(--muted);
 }
 :is(.agent-reasoning, .agent-compaction) .disclosure-content > .chat-markdown {
   white-space: normal;
@@ -137,31 +137,31 @@
 }
 
 /* Syntax colors follow the familiar GitHub dark palette; surfaces stay neutral. */
-.chat-markdown .hljs { color: #c9d1d9; }
+.chat-markdown .hljs { color: var(--syntax-text); }
 .chat-markdown .hljs-comment,
-.chat-markdown .hljs-quote { color: #8b949e; }
+.chat-markdown .hljs-quote { color: var(--syntax-comment); }
 .chat-markdown .hljs-keyword,
 .chat-markdown .hljs-selector-tag,
-.chat-markdown .hljs-literal { color: #ff7b72; }
+.chat-markdown .hljs-literal { color: var(--syntax-keyword); }
 .chat-markdown .hljs-string,
 .chat-markdown .hljs-regexp,
-.chat-markdown .hljs-meta .hljs-string { color: #a5d6ff; }
+.chat-markdown .hljs-meta .hljs-string { color: var(--syntax-string); }
 .chat-markdown .hljs-number,
 .chat-markdown .hljs-built_in,
 .chat-markdown .hljs-type,
 .chat-markdown .hljs-attr,
-.chat-markdown .hljs-attribute { color: #79c0ff; }
+.chat-markdown .hljs-attribute { color: var(--syntax-number); }
 .chat-markdown .hljs-title,
-.chat-markdown .hljs-section { color: #d2a8ff; }
+.chat-markdown .hljs-section { color: var(--syntax-title); }
 .chat-markdown .hljs-name,
-.chat-markdown .hljs-tag { color: #7ee787; }
+.chat-markdown .hljs-tag { color: var(--syntax-name); }
 .chat-markdown .hljs-variable,
 .chat-markdown .hljs-template-variable,
-.chat-markdown .hljs-selector-class { color: #ffa657; }
+.chat-markdown .hljs-selector-class { color: var(--syntax-variable); }
 .chat-markdown .hljs-meta,
 .chat-markdown .hljs-symbol,
-.chat-markdown .hljs-bullet { color: #f2cc60; }
-.chat-markdown .hljs-addition { color: #aff5b4; background: #033a164d; }
-.chat-markdown .hljs-deletion { color: #ffdcd7; background: #67060c4d; }
+.chat-markdown .hljs-bullet { color: var(--syntax-meta); }
+.chat-markdown .hljs-addition { color: var(--syntax-addition); background: var(--syntax-addition-bg); }
+.chat-markdown .hljs-deletion { color: var(--syntax-deletion); background: var(--syntax-deletion-bg); }
 .chat-markdown .hljs-emphasis { font-style: italic; }
 .chat-markdown .hljs-strong { font-weight: 600; }

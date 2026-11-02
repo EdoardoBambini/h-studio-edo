@@ -10,8 +10,8 @@
   margin-top: 22px;
 }
 .catalog-result-status {
-  color: var(--muted, #929292);
-  font-size: 11px;
+  color: var(--muted);
+  font-size: var(--font-caption);
   margin-bottom: 14px;
   line-height: 1.6;
 }
@@ -37,9 +37,9 @@
   height: 17px;
   flex: 0 0 17px;
   margin: 2px 0 0;
-  border: 1px solid #ffffff38;
+  border: 1px solid var(--neutral-tint-38);
   border-radius: 50%;
-  background: #ffffff05;
+  background: var(--neutral-tint-05);
   box-shadow: inset 0 1px 3px #00000024;
   display: grid;
   place-items: center;
@@ -51,13 +51,13 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #dedede;
+  background: var(--control-fill);
   transform: scale(0);
   transition: transform 150ms var(--ease-out);
 }
 .discovery-file > input[type="radio"]:checked {
-  border-color: #ffffff78;
-  background: #ffffff0d;
+  border-color: var(--neutral-tint-78);
+  background: var(--neutral-tint-0d);
 }
 .discovery-file > input[type="radio"]:checked::before {
   transform: scale(1);
@@ -108,24 +108,24 @@
 }
 .memory-estimate-heading h3 {
   margin: 0 0 7px;
-  font-size: 13px;
+  font-size: var(--font-control);
 }
 .memory-estimate p {
-  color: var(--muted, #aaa);
-  font-size: 11px;
+  color: var(--muted);
+  font-size: var(--font-caption);
   line-height: 1.65;
 }
 .estimate-context {
   flex: 0 0 150px;
   display: grid;
   gap: 6px;
-  color: var(--muted, #aaa);
-  font-size: 11px;
+  color: var(--muted);
+  font-size: var(--font-caption);
 }
 .estimate-context input {
   min-width: 0;
   width: 100%;
-  color: var(--text, #eee);
+  color: var(--text);
   background: var(--surface-inset);
   border: 1px solid var(--border-strong);
   border-radius: var(--control-radius);
@@ -152,13 +152,13 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--font-caption);
   min-width: 0;
 }
 .memory-components {
   margin: 16px 0;
   padding: 0;
-  font-size: 12px;
+  font-size: var(--font-caption);
 }
 .memory-components > div {
   display: flex;
@@ -168,8 +168,8 @@
 }
 .memory-components dt small {
   display: block;
-  color: var(--muted, #aaa);
-  font-size: 10px;
+  color: var(--muted);
+  font-size: var(--font-caption);
   font-weight: 400;
   margin-top: 4px;
 }

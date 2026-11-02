@@ -438,7 +438,7 @@ pub async fn inspect(
         if filevault_requires_unlock(&status) {
             report.issues.push(BootIssue {
                 id: "filevault-startup-unlock".into(), title: "FileVault requires an initial unlock".into(),
-                message: "To use \"Provider before login\" without entering your password after a restart, turn off FileVault on this Mac. This allows hStudio to expose models and enable Remote session before you sign in, but reduces protection for data stored on your Mac.".into(),
+                message: "To use \"Provider before login\" without entering your password after a restart, turn off FileVault on this Mac. This allows hStudio to expose models and enable Chat sharing before you sign in, but reduces protection for data stored on your Mac.".into(),
                 scope: BootScope::Startup, blocks_now: false, resource_path: None,
                 action: Some(BootAction { kind: BootActionKind::Settings, label: "Open FileVault settings".into(), url: "x-apple.systempreferences:com.apple.preference.security?FileVault".into() }),
                 guide_url: Some("https://support.apple.com/guide/mac-help/mchlp2560/mac".into()),
