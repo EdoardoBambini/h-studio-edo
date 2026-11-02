@@ -69,7 +69,7 @@ type Toast = { id: number; text: string; error: boolean };
 const NAV: { id: StartPage; label: string; icon: IconName }[] = [
   { id: "overview", label: "Home", icon: "home" },
   { id: "agent", label: "Chat", icon: "message" },
-  { id: "library", label: "Models", icon: "layers" },
+  { id: "library", label: "Models", icon: "model" },
   { id: "discover", label: "Store", icon: "store" },
   { id: "connections", label: "API access", icon: "network" },
   { id: "sessions", label: "Activity", icon: "activity" },
@@ -551,6 +551,7 @@ export default function App() {
     let suffix = 2;
     while (profiles.some((existing) => existing.apiAlias === profile.apiAlias))
       profile.apiAlias = `${model.id}-${suffix++}`;
+    if (page === "library") navigate("connections");
     setCreatingProfile(false);
     setEditingProfile(profile);
   };
@@ -687,7 +688,7 @@ export default function App() {
               <div className="api-profiles-section" id="api-profiles">
                 <Panel
                   title="API profiles"
-                  icon="layers"
+                  icon="apiProfile"
                   subtitle="Only enabled profiles are exposed to your harness. Each alias has its own context and generation settings."
                   action={
                     <Button
@@ -792,7 +793,7 @@ export default function App() {
                       </table>
                     </div>
                   ) : (
-                    <Empty icon="layers" title="No API profiles">
+                    <Empty icon="apiProfile" title="No API profiles">
                       Create a profile from a target model. Clients request
                       its alias; the provider loads its model and optional draft
                       automatically.
@@ -1259,7 +1260,7 @@ export default function App() {
               </div>
               <Panel
                 title="Models"
-                icon="harddrive"
+                icon="model"
                 subtitle="GGUF files on disk. Create an API profile to make a model available to clients."
               >
                 {library.length ? (
@@ -1286,7 +1287,7 @@ export default function App() {
                                   <div className="model-tile-icon">
                                     <Icon
                                       name={
-                                        model.isAuxiliary ? "plug" : "layers"
+                                        model.isAuxiliary ? "plug" : "model"
                                       }
                                     />
                                   </div>
@@ -1310,7 +1311,12 @@ export default function App() {
                                     )}
                                     {!model.isAuxiliary && !matching.length && (
                                       <p className="model-profile-hint"><Icon name="info" />
-                                        <span>No API profile. Create one to use this model locally or from another device.</span>
+                                        <span>No API profile. <button
+                                          type="button"
+                                          className="model-profile-create-link"
+                                          disabled={!!profileReason() || !!model.error}
+                                          onClick={() => createProfile(model)}
+                                        >Create one</button> to use this model locally or from another device.</span>
                                       </p>
                                     )}
                                   </div>

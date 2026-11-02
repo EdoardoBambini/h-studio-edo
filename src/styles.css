@@ -2168,6 +2168,10 @@ input[type="number"]::-webkit-outer-spin-button {
 .api-profile-identity { display: flex; align-items: center; gap: 8px; }
 .model-profile-hint { display: flex; align-items: flex-start; gap: 6px; margin-top: 7px; max-width: 480px; color: var(--info); font-size: var(--font-caption); line-height: 1.5; }
 .model-profile-hint > svg { width: 14px; height: 14px; flex: 0 0 14px; margin-top: 2px; }
+.model-profile-create-link { display: inline; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); transition: opacity 160ms ease, text-decoration-color 160ms ease; }
+.model-profile-create-link:hover:not(:disabled) { text-decoration-color: currentColor; }
+.model-profile-create-link:active:not(:disabled) { opacity: .65; }
+.model-profile-create-link:disabled { opacity: .5; }
 .panel-header small {
   display: block;
   max-width: 620px;
