@@ -27,6 +27,7 @@ export interface AgentMessage {
   role: string;
   content: string;
   compactionStatus?: "running" | "completed" | "failed" | "cancelled";
+  modelLoadStatus?: "loading" | "ready" | "failed" | "cancelled";
   reasoning?: string;
   toolName?: string;
   toolCallId?: string;
@@ -214,6 +215,7 @@ export interface AgentExternalModel {
   hasApiKey: boolean;
   headerNames: string[];
   metadata?: {
+    provider?: {id: string; protocolVersion: number; features: string[]} | null;
     contextTokens: number | null;
     modelContextTokens: number | null;
     capabilities: import("./types").ScannedModel["capabilities"];
@@ -222,6 +224,9 @@ export interface AgentExternalModel {
     quantization: string | null;
     parameterCount: number | null;
   } | null;
+}
+export function isHStudioModel(model: AgentExternalModel | null | undefined): boolean {
+  return model?.metadata?.provider?.id === "h-studio" && model.metadata.provider.protocolVersion === 1;
 }
 export interface AgentExternalModelInput {
   id?: string;

@@ -13,12 +13,14 @@ import { Badge, Button, Modal, Notice, relativeTime } from "./ui";
 import "./remote-chat.css";
 type Section = "lan" | "tailscale";
 export function RemoteChatDialog({
+  deviceName,
   onClose,
   onEnabledChange,
   onNotify,
   initialSection = "lan",
   onSectionChange,
 }: {
+  deviceName?: string;
   onClose: () => void;
   onEnabledChange: (
     enabled: boolean,
@@ -202,7 +204,7 @@ export function RemoteChatDialog({
     });
   const copy = (text: string) =>
     void copyText(text)
-      .then(() => onNotify("Copied."))
+      .then(() => onNotify("Copied"))
       .catch((e) => onNotify(String(e), true));
   const select = (value: Section) => {
     ++epoch.current;
@@ -229,7 +231,7 @@ export function RemoteChatDialog({
     onContinue={() => { setConfirmTailscaleBoot(false); setSetupRequested(true); void startSetup(true); }}/>;
   return (
     <Modal
-      title="Chat remotely"
+      title={deviceName?.trim() ? `Access ${deviceName.trim()} chats from another device` : "Access this device's chats from another device"}
       className="remote-chat-dialog"
       onClose={onClose}
     >
@@ -261,7 +263,7 @@ export function RemoteChatDialog({
       ) : !enabled ? (
         <div className="remote-chat-enable">
           <Button variant="primary" icon="globe" busy={busy} onClick={enable}>
-            Enable remote chat
+            Enable remote session
           </Button>
         </div>
       ) : (
@@ -325,10 +327,10 @@ export function RemoteChatDialog({
                       <Button
                         small
                         icon="copy"
+                        ariaLabel="Copy pairing link"
+                        title="Copy pairing link"
                         onClick={() => copy(pairing.url)}
-                      >
-                        Copy pairing link
-                      </Button>
+                      />
                     </div>
                   </>
                 ) : (

@@ -193,6 +193,8 @@
   transition: opacity 0.12s;
 }
 .agent-message-actions .button {
+  --copy-size:24px;
+  border-radius:6px;
   width: 24px;
   height: 24px;
   min-width: 24px;
@@ -713,13 +715,13 @@
   border: 1px solid transparent;
   border-radius: var(--control-radius, 10px);
   background: transparent;
-  box-shadow: none;
-  color: #d0d0d0;
+  box-shadow: inset 0 1px 0 #ffffff05;
+  color: var(--composer-control-color, #d0d0d0);
   font-size: 11px;
   font-weight: 400;
   line-height: 1.4;
   white-space: nowrap;
-  transition: background 160ms ease, border-color 160ms ease, transform 120ms ease;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), box-shadow 150ms var(--ease-out), transform 150ms var(--ease-out);
 }
 .chat-model-trigger {
   max-width: 240px;
@@ -754,7 +756,7 @@
   width: 12px;
   height: 12px;
   flex-shrink: 0;
-  color: #8e8e8e;
+  color: inherit;
 }
 
 .chat-model-trigger > svg[data-icon="chevronDown"],
@@ -772,7 +774,7 @@
 .chat-model-trigger[aria-expanded="true"],
 .agent-permission-select .chat-permission-trigger[aria-expanded="true"] {
   background: #ffffff08;
-  border-color: #ffffff07;
+  border-color: #ffffff30;
 }
 .chat-model-trigger:active:not(:disabled),
 .agent-permission-select .chat-permission-trigger:active:not(:disabled) {
@@ -1122,3 +1124,37 @@
 .agent-unavailable h2 { font-size: 20px; font-weight: 550; }
 .agent-unavailable p, .agent-unavailable a { font-size: 12px; color: var(--muted); line-height: 1.7; overflow-wrap: anywhere; }
 .agent-unavailable a { text-underline-offset: 3px; }
+
+.agent-model-load-step { display:flex; align-items:center; gap:8px; min-height:30px; padding:4px 0; color:var(--muted); font-size:12px; line-height:1.5; }
+.agent-model-load-step > svg { width:14px; height:14px; flex:none; opacity:.75; }
+.agent-model-load-step > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-model-load-step.is-loading > span { animation:model-loading-fade 1.5s ease-in-out infinite; }
+@keyframes model-loading-fade { 0%,100% { opacity:.55; } 50% { opacity:1; } }
+.agent-permission-select .chat-permission-trigger.is-full-access,
+.chat-permission-menu .select-option.is-full-access { color:#e7a15e; }
+.agent-permission-select .chat-permission-trigger.is-full-access > svg[data-icon] { color:inherit; }
+.chat-permission-menu .select-option > svg:first-child { width:15px; height:15px; flex:none; }
+.chat-permission-menu .select-option > span { flex:1; }
+.chat-model-trigger > svg[data-icon="robot"] { display:none; }
+.agent-provider-identity { margin-bottom:14px; }
+@media(prefers-reduced-motion:reduce) { .agent-model-load-step.is-loading > span { animation:none; } }
+
+.chat-permission-menu .select-option.is-full-access > svg,
+.chat-permission-menu .select-option.is-full-access .select-option-description {
+  color:inherit;
+}
+
+.agent-composer-actions > .button,
+.agent-composer-actions > .tooltip-trigger > .button {
+  color:var(--composer-control-color, #d0d0d0);
+}
+
+/* Reserve the same icon and selection columns for both permission options. */
+.chat-permission-menu .select-option {
+  display:grid;
+  grid-template-columns:15px minmax(0, 1fr) 13px;
+  justify-content:normal;
+  align-items:start;
+}
+.chat-permission-menu .select-option > span { grid-column:2; max-width:none; }
+.chat-permission-menu .select-option > svg[data-icon="check"] { grid-column:3; }

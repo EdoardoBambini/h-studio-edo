@@ -34,6 +34,16 @@ const session = (status: string): AgentSession =>
     ],
   } as AgentSession);
 describe("compact work transcript", () => {
+  it("keeps model loading as a standalone non-expandable delimiter", () => {
+    const chat=session("running");
+    chat.messages.splice(1,0,{id:"load",role:"model_load",content:"Qwen",modelLoadStatus:"loading"});
+    const html=renderToStaticMarkup(createElement(ChatTranscript,{session:chat,workingLabel:"Loading model",onCopy:()=>{}}));
+    expect(html).toContain("Loading Qwen");
+    const marker=html.match(/<div class="agent-model-load-step[^]*?<\/div>/)?.[0];
+    expect(marker).toBeDefined();expect(marker).not.toContain("<button");expect(marker).not.toContain("disclosure");
+    chat.status="idle";chat.messages[1].modelLoadStatus="ready";
+    expect(renderToStaticMarkup(createElement(ChatTranscript,{session:chat,workingLabel:"Working",onCopy:()=>{}}))).toContain("Qwen ready");
+  });
   it("closes completed work and leaves the final Markdown answer outside it", () => {
     const html = renderToStaticMarkup(
       createElement(ChatTranscript, {

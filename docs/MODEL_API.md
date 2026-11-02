@@ -24,6 +24,8 @@ Known fields additionally include:
 | `reasoning_effort_levels`, `reasoning_effort_default` | Verified chat-template domain and verified profile/model default. |
 | `capabilities` | Known reasoning, thinking-toggle, effort and tool-call booleans. |
 | `h_studio.schema_version` | Extension version, currently `1`. |
+| `h_studio.provider` | Versioned provider identity and explicitly supported features. |
+| `h_studio.runtime.state` | Current model state, when reported by the provider. |
 | `h_studio.model` | Structured context, capabilities, sampling defaults, architecture, quantization and parameter count. |
 
 The `h_studio.model` extension uses the app's camelCase metadata fields:
@@ -69,3 +71,27 @@ Compatibility references: [llama.cpp model-list API](https://github.com/ggml-org
 and the repository's pinned `b11889` server documentation. The versioned
 `h_studio` extension is specific to this app, rather than a universal reasoning
 metadata standard.
+
+## Provider capabilities and model lifecycle
+
+hStudio publishes `h_studio.provider` with `id: "h-studio"`, `protocolVersion: 1`
+and `features: ["model-load-status", "input-tokens"]`. Clients match the selected
+model's versioned metadata, never its display name or a user-entered provider ID.
+The identity is a capability declaration, not an authentication credential.
+Older hStudio metadata can identify the provider without declaring these features.
+
+For model-load-status, `GET /v1/models` reads the internal router's state and
+publishes only the matching exposed profile's `h_studio.runtime.state`:
+`loaded`, `loading`, `unloaded`, `sleeping` or `unloading`. This read does not load
+a model. Router arguments, paths and unexposed profiles stay private.
+
+The chat observes this state only to display a standalone loading/ready step
+when an actual submitted turn wakes a model. Selecting a model, opening a chat
+or editing an external connection does not activate it. These display-only steps
+are excluded from model requests and compaction summaries.
+
+The input-tokens feature supports `POST /v1/chat/completions/input_tokens` on
+loopback and authenticated inference endpoints. Passive estimates use
+`autoload: false`; an active submitted turn may use `autoload: true`. Existing
+idle unloading remains unchanged. An external hStudio connection uses the same
+capability checks, saved authentication and lifecycle display as an internal model.

@@ -947,7 +947,7 @@ export function Connections({
                     <div className="catalog-id-row">
                       <strong>{profile.apiAlias}</strong>
                       <button
-                        className="icon-button"
+                        className="icon-button copy-control"
                         aria-label={`Copy profile ID ${profile.apiAlias}`}
                         onClick={() => onCopy(profile.apiAlias)}
                       >
@@ -1042,7 +1042,7 @@ function CopyField({
         <code>{value}</code>
         <ControlHint reason={disabled ? disabledReason : `Copy ${label}`}>
           <button
-            className="icon-button"
+            className="icon-button copy-control"
             aria-label={`Copy ${label}`}
             disabled={disabled}
             onClick={() => onCopy(value)}
@@ -1082,7 +1082,7 @@ function Code({
   return (
     <div className="code-wrap">
       <button
-        className="code-copy"
+        className="code-copy copy-control"
         aria-label="Copy configuration"
         onClick={() => onCopy(text)}
       >

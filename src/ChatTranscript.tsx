@@ -150,6 +150,17 @@ function Turn({
     </Disclosure>);
   };
   for (const message of turn.messages) {
+    if (message.role === "model_load") {
+      flushSteps(true);
+      const loading = message.modelLoadStatus === "loading" && active;
+      const label = message.modelLoadStatus === "ready" ? `${message.content} ready`
+        : message.modelLoadStatus === "failed" ? `Failed to load ${message.content}`
+        : !loading ? `Loading ${message.content} interrupted` : `Loading ${message.content}`;
+      flow.push(<div key={message.id} className={`agent-model-load-step${loading ? " is-loading" : ""}`} role="status">
+        <Icon name={loading ? "memory" : message.modelLoadStatus === "ready" ? "check" : "alert"}/><span>{label}</span>
+      </div>);
+      continue;
+    }
     if (message.role === "compaction") {
       flushSteps(true);
       flow.push(<CompactionStep key={message.id} message={message} active={active} onCopy={onCopy} />);

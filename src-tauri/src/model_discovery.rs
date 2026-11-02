@@ -46,6 +46,12 @@ pub(super) async fn discover(model: &SavedModel) -> Option<ModelDetails> {
             if let Some(details) = selected(&value, &model.model_id) {
                 return Some(details);
             }
+            if value.get("data").or_else(|| value.get("models")).and_then(Value::as_array)
+                .is_some_and(|rows| rows.iter().any(|row| row["id"].as_str() == Some(&model.model_id))) {
+                return Some(ModelDetails { provider: Some(crate::model_api::ProviderIdentity {
+                    id: "openai-compatible".into(), protocol_version: 0, features: vec![],
+                }), ..Default::default() });
+            }
         }
         None
     })
@@ -104,6 +110,16 @@ pub(super) fn selected(catalog: &Value, id: &str) -> Option<ModelDetails> {
     } else {
         ModelDetails::default()
     };
+    // Identity is declared through the versioned extension, never a display name.
+    details.provider = if own["schema_version"] == 1 && own["model"].is_object() {
+        let mut identity = crate::model_api::ProviderIdentity { id: "h-studio".into(), protocol_version: 1, features: vec![] };
+        if own["provider"]["id"] == "h-studio" && own["provider"]["protocolVersion"] == 1 {
+            identity.features = own["provider"]["features"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                .filter(|value| value.len() <= 64 && value.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+                .take(32).map(str::to_owned).collect();
+        }
+        Some(identity)
+    } else { Some(crate::model_api::ProviderIdentity { id: "openai-compatible".into(), protocol_version: 0, features: vec![] }) };
     // Effective runtime context always takes precedence over a training maximum.
     details.context_tokens = context(entry.get("context_length"))
         .or_else(|| context(entry.get("context_window")))
@@ -227,6 +243,7 @@ pub(super) fn selected(catalog: &Value, id: &str) -> Option<ModelDetails> {
     }
     .into();
     if details.context_tokens.is_none()
+        && details.provider.as_ref().is_none_or(|provider| provider.id != "h-studio")
         && details.model_context_tokens.is_none()
         && cap.reasoning.is_none()
         && cap.tool_calls.is_none()

@@ -4,8 +4,9 @@ import type {
   RunnerModel,
 } from "./lib/types";
 import { runnerControlState } from "./lib/runnerControls";
-import { useId } from "react";
-import { ControlHint } from "./ui";
+import { useId, useState } from "react";
+import { createPortal } from "react-dom";
+import { Button, ControlHint, Modal } from "./ui";
 
 /** One control surface for the runner, regardless of its process owner. */
 export function RunnerControls({
@@ -17,6 +18,7 @@ export function RunnerControls({
   operation,
   blockedReason,
   onToggle,
+  remoteDeviceName,
 }: {
   runner: AppSnapshot["runner"] | null | undefined;
   service: Pick<SystemServiceStatus, "active"> | null | undefined;
@@ -26,7 +28,9 @@ export function RunnerControls({
   operation?: "starting" | "stopping" | null;
   blockedReason?: string;
   onToggle: () => void;
+  remoteDeviceName?: string;
 }) {
+  const [confirmStop, setConfirmStop] = useState(false);
   const statusId = useId();
   const { running, runnerReady, transitioning } = runnerControlState(
     runner,
@@ -49,7 +53,7 @@ export function RunnerControls({
         modelTransition.name || modelTransition.id
       }`
     : loaded
-    ? `${loaded.name || loaded.id} loaded`
+    ? `${loaded.name || loaded.id} ready`
     : "Provider online";
   const status = !native
     ? "Browser preview"
@@ -88,7 +92,10 @@ export function RunnerControls({
       } ${changing || modelTransition ? "is-transitioning" : ""} ${
         state === "error" ? "is-error" : ""
       }`}
-      onClick={onToggle}
+      onClick={() => {
+        if (running && loaded && !changing) setConfirmStop(true);
+        else onToggle();
+      }}
       disabled={!!reason}
       aria-label={action}
       aria-describedby={statusId}
@@ -104,11 +111,17 @@ export function RunnerControls({
         <span className="runner-tag-state">{status}</span>
         <span className="runner-tag-action">{changing ? status : action}</span>
       </span>
+
     </button>
   );
   return (
     <div className="runner-controls" role="group" aria-label="Provider controls">
       {reason ? <ControlHint reason={reason}>{control}</ControlHint> : control}
+      {confirmStop && createPortal(<Modal title={remoteDeviceName ? `Stop the provider on ${remoteDeviceName}?` : "Stop the provider?"}
+        onClose={() => setConfirmStop(false)}
+        footer={<><Button onClick={() => setConfirmStop(false)}>Cancel</Button><Button variant="danger" disabled={!running || changing || !!blockedReason} onClick={() => { setConfirmStop(false); onToggle(); }}>Stop provider</Button></>}>
+        <p className="form-help">{loaded ? `${loaded.name || loaded.id} is currently running. ` : ""}Stopping the provider will interrupt any generations in progress.</p>
+      </Modal>, document.body)}
       <span
         id={statusId}
         className="runner-status-announcement"

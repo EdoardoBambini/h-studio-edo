@@ -75,6 +75,7 @@ export function Sessions({
       <div className="dashboard-grid">
         <Panel
           title="Inference slots"
+          className="inference-slots-panel"
           icon="activity"
           action={<Badge tone="neutral">{slots.length} available</Badge>}
         >

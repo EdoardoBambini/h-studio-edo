@@ -60,7 +60,7 @@ describe("provider header", () => {
 
   it("reports model lifecycle without disabling stop or treating sleeping as loaded", () => {
     for (const [state, label] of [
-      ["loaded", "Qwen Coder loaded"],
+      ["loaded", "Qwen Coder ready"],
       ["loading", "Loading Qwen Coder"],
       ["unloading", "Unloading Qwen Coder"],
       ["sleeping", "Provider online"],

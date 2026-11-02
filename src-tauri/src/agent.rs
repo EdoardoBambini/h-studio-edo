@@ -6,6 +6,8 @@ mod compaction;
 mod sandbox;
 #[path = "agent_stream.rs"]
 mod stream;
+#[path = "agent_model_loading.rs"]
+mod model_loading;
 use stream::{ResponseAccumulator, SseDecoder};
 #[cfg(test)]
 #[path = "agent_compaction_tests.rs"]
@@ -105,6 +107,8 @@ pub struct AgentMessage {
     pub turn_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_load_status: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +133,7 @@ impl AgentMessage {
             turn_status: None,
             turn_error: None,
             compaction_status: None,
+            model_load_status: None,
             reasoning: String::new(),
             tool_name: None,
             tool_call_id: None,
@@ -406,6 +411,7 @@ pub struct AgentSkill {
 }
 /// Construct only from a validated API profile or a user-saved provider connection.
 pub struct AgentTarget {
+    pub provider: Option<crate::model_api::ProviderIdentity>,
     pub endpoint: String,
     pub chat_url: String,
     pub profile_alias: String,
@@ -416,6 +422,7 @@ pub struct AgentTarget {
 impl AgentTarget {
     pub fn internal(endpoint: String, profile_alias: String, context_tokens: u32) -> Self {
         Self {
+            provider: Some(crate::model_api::ProviderIdentity::hstudio()),
             chat_url: format!("{}/v1/chat/completions", endpoint.trim_end_matches('/')),
             endpoint,
             profile_alias,
@@ -426,6 +433,12 @@ impl AgentTarget {
     }
     pub fn is_internal(&self) -> bool {
         self.external_model_id.is_none()
+    }
+    pub fn supports(&self, feature: &str) -> bool {
+        self.provider.as_ref().is_some_and(|provider| provider.supports(feature))
+    }
+    pub fn api_base(&self) -> String {
+        if self.is_internal() { format!("{}/v1", self.endpoint.trim_end_matches('/')) } else { self.endpoint.trim_end_matches('/').to_owned() }
     }
     pub fn redact_error(&self, value: &str) -> String {
         self.headers.values().filter_map(|v| v.to_str().ok()).fold(
@@ -518,6 +531,9 @@ impl AgentManager {
             ) {
                 session.status = "interrupted".into();
                 for message in &mut session.messages {
+                    if message.model_load_status.as_deref() == Some("loading") {
+                        message.model_load_status = Some("cancelled".into());
+                    }
                     if message.compaction_status.as_deref() == Some("running") {
                         message.compaction_status = Some("cancelled".into());
                     }
@@ -1160,6 +1176,11 @@ impl AgentManager {
             let error = result.err();
             let cancelled = error.as_deref() == Some("Cancelled");
             let _ = this.update(&id, |s| {
+                for message in &mut s.messages {
+                    if message.model_load_status.as_deref() == Some("loading") {
+                        message.model_load_status = Some(if cancelled { "cancelled" } else { "failed" }.into());
+                    }
+                }
                 close_unresolved_tools(&mut s.messages, if cancelled { "Cancelled. The operation may have started; inspect its state before retrying." } else { "No confirmed result was received. Inspect state before retrying." });
                 s.status = if cancelled { "cancelled" } else if error.is_some() { "error" } else { "idle" }.into();
                 s.last_error = error.clone();
@@ -1466,15 +1487,16 @@ async fn native_input_tokens(
     request: &Value,
     autoload: bool,
 ) -> Option<u64> {
-    if !target.is_internal() || validate_local_endpoint(&target.endpoint).is_err() {
+    if !target.supports("input-tokens") || (target.is_internal() && validate_local_endpoint(&target.endpoint).is_err()) {
         return None;
     }
     let response = client
         .post(format!(
-            "{}/v1/chat/completions/input_tokens",
-            target.endpoint.trim_end_matches('/')
+            "{}/chat/completions/input_tokens",
+            target.api_base()
         ))
         .query(&[("autoload", if autoload { "true" } else { "false" })])
+        .headers(target.headers.clone())
         .json(request)
         .send()
         .await
@@ -1548,6 +1570,7 @@ impl AgentManager {
         let mut overflow_recoveries = 0u32;
         for _ in 0..max_steps {
             cancelled(&cancel)?;
+            self.observe_model_loading(id, &target, &client, app, run_id, &mut cancel).await?;
             let session = self
                 .prepare_context_for_target(id, &target, &client, app, run_id, &mut cancel)
                 .await?;
@@ -1613,6 +1636,7 @@ impl AgentManager {
                     truncate(&body_text, 4096)
                 )));
             }
+            self.model_ready(id, app, run_id)?;
             let assistant = AgentMessage::text("assistant", String::new());
             let message_id = assistant.id.clone();
             self.update(id, |s| s.messages.push(assistant))?;
@@ -1850,7 +1874,7 @@ impl AgentManager {
                 .iter()
                 .enumerate()
                 .skip(session.context_start)
-                .filter(|(_, message)| message.role != "compaction")
+                .filter(|(_, message)| !matches!(message.role.as_str(), "compaction" | "model_load"))
                 .map(|(index, message)| {
                     let mut wire = message.wire();
                     // Keep reasoning for an unfinished tool loop when its template
@@ -1879,7 +1903,7 @@ impl AgentManager {
         for attempt in 0..2 {
             cancelled(cancel)?;
             let request = self.inference_request(&session, target);
-            let native_count = if target.is_internal() && target.context_tokens > 0 {
+            let native_count = if target.supports("input-tokens") && target.context_tokens > 0 {
                 tokio::select! {
                     _=cancel.changed()=>return Err("Cancelled".into()),
                     count=tokio::time::timeout(Duration::from_secs(180),native_input_tokens(client,target,&request,true))=>count.ok().flatten(),
@@ -1887,6 +1911,7 @@ impl AgentManager {
             } else {
                 None
             };
+            if native_count.is_some() { self.model_ready(id, app, run)?; }
             let count = native_count.unwrap_or_else(|| request_token_estimate(&request));
             if target.context_tokens == 0 || count <= budget {
                 return self.begin_context_request(id, count, native_count.is_none());

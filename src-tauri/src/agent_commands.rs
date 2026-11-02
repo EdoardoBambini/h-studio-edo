@@ -199,6 +199,12 @@ pub async fn agent_save_external_model(
     manager.providers.refresh_metadata(&saved.id).await
 }
 #[tauri::command]
+pub async fn agent_refresh_external_model(manager: State<'_, Arc<AgentManager>>, id: String) -> Result<ExternalModel, String> {
+    if let Some(result) = forward_agent(&manager, "agent_refresh_external_model", json!({"id":id})).await { return result; }
+    let _operation = manager.begin_local_operation()?;
+    manager.providers.refresh_metadata(&id).await
+}
+#[tauri::command]
 pub async fn agent_delete_external_model(
     manager: State<'_, Arc<AgentManager>>,
     id: String,
@@ -357,7 +363,10 @@ async fn send_request(
     }
     let session = manager.get(&id)?;
     if let Some(external_id) = session.external_model_id.as_deref() {
-        let model = manager.providers.get(external_id)?;
+        let mut model = manager.providers.get(external_id)?;
+        if model.metadata.as_ref().and_then(|metadata| metadata.provider.as_ref()).is_none() {
+            model = manager.providers.refresh_metadata(external_id).await?;
+        }
         if let Some(effort) = session.config.reasoning_effort.as_deref() {
             if !model
                 .reasoning_effort_levels

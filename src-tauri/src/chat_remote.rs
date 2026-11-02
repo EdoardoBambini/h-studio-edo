@@ -1282,6 +1282,7 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             blocking(move || json_value(manager.rename(&id, title)?)).await
         }
         "agent_external_models" => blocking(move || json_value(manager.providers.list()?)).await,
+        "agent_refresh_external_model" => json_value(manager.providers.refresh_metadata(&field::<String>(&args, "id")?).await?),
         "agent_save_external_model" => {
             let model: ExternalModelInput = field(&args, "model")?;
             let for_save = manager.clone();
@@ -1340,10 +1341,18 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             )
             .await?,
         ),
-        // Paired devices may start inference for chat, but cannot install services,
-        // authorize elevation, change startup, or manage the provider otherwise.
+        // Paired devices can start/stop inference, never install services,
+        // authorize elevation or change startup.
         "start_runner" => {
             crate::change_runner(owner.core.clone(), true).await?;
+            Ok(Value::Null)
+        }
+        "stop_runner" => {
+            // A stale paired client must not turn inference Stop into owner
+            // shutdown by forwarding an already-stopped service to itself.
+            if owner.core.is_runner_running() {
+                crate::change_runner(owner.core.clone(), false).await?;
+            }
             Ok(Value::Null)
         }
         _ => Err("This operation is unavailable in remote chat".into()),
@@ -2038,7 +2047,6 @@ mod tests {
         assert_eq!(bootstrap["snapshot"]["logs"], json!([]));
         for command in [
             "save_settings",
-            "stop_runner",
             "start_download",
             "delete_model",
             "install_system_service",

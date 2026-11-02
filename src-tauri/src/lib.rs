@@ -1277,10 +1277,7 @@ async fn boot_diagnostics(
     report.issues.retain(|issue| !issue.blocks_now);
     if let Some(result) = service::forward::<boot_diagnostics::BootDiagnostics>(&state.data_dir, "boot_access", json!({})).await {
         let access = result?;
-        report.issues.extend(access.issues.into_iter().filter(|issue| issue.resource_path.as_ref().is_some_and(|path| !desktop_failures.contains(path))).map(|mut issue| {
-            issue.message = format!("The before-login service has no access to this resource. {}", issue.message);
-            issue
-        }));
+        report.issues.extend(access.issues.into_iter().filter(|issue| issue.resource_path.as_ref().is_some_and(|path| !desktop_failures.contains(path))));
     }
     Ok(report)
 }
@@ -1365,20 +1362,6 @@ async fn remove_boot_service(
         if let Err(error) = remote.reconcile().await { state.log("error", error); }
     }
     Ok(status)
-}
-
-#[tauri::command]
-async fn uninstall_runner_service(
-    app: tauri::AppHandle,
-    state: State<'_, CoreState>,
-) -> Result<service::SystemServiceStatus, String> {
-    let state = state.inner().clone();
-    let _action = RunnerAction::begin(&state, false)?;
-    let _operation = state.gui_save_gate.lock().await;
-    state
-        .gui_launch_start_pending
-        .store(false, std::sync::atomic::Ordering::Release);
-    remove_boot_service(app, state.clone()).await
 }
 
 #[tauri::command]
@@ -1776,7 +1759,6 @@ pub fn run() {
             boot_diagnostics,
             chat_storage_access,
             resolve_boot_issue,
-            uninstall_runner_service,
             install_system_service,
             agent_commands::get_connection_identity,
             agent_commands::agent_sessions,
@@ -1787,6 +1769,7 @@ pub fn run() {
             agent_commands::agent_delete,
             agent_commands::agent_rename,
             agent_commands::agent_external_models,
+            agent_commands::agent_refresh_external_model,
             agent_commands::agent_save_external_model,
             agent_commands::agent_delete_external_model,
             agent_commands::agent_estimate,

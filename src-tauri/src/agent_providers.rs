@@ -402,6 +402,7 @@ impl ExternalModelStore {
             .ok_or("External model connection was removed")?;
         let endpoint = normalize_base_url(&model.base_url)?;
         Ok(AgentTarget {
+            provider: model.metadata.as_ref().and_then(|metadata| metadata.provider.clone()),
             chat_url: format!("{endpoint}/chat/completions"),
             endpoint,
             profile_alias: model.model_id.clone(),

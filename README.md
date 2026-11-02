@@ -98,7 +98,7 @@ The default local endpoint is `http://127.0.0.1:8082/v1`.
 use it only on a trusted private network.
 **Remote client** uses SSH over Tailscale and a dedicated loopback endpoint.
 It needs no public domain, certificate import or router forwarding.
-Browser **Chat remotely** is separate from harness API access and uses device
+Browser **Remote session** is separate from harness API access and uses device
 pairing. See [connections](docs/CONNECTIONS.md) and
 [remote chat](docs/CHAT_REMOTE.md).
 

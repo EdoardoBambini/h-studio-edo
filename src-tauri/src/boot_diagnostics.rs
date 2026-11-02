@@ -74,7 +74,14 @@ fn inaccessible(
     path: &Path,
     host: &str,
     error: &std::io::Error,
+    startup: bool,
 ) -> BootIssue {
+    let purpose = match scope {
+        BootScope::Storage => "open and save your chats",
+        BootScope::Models => "load this model",
+        BootScope::Projects => "work with this project",
+        BootScope::Startup => "start the provider",
+    };
     let (title, default_remedy) = match scope {
         BootScope::Storage => (
             "Chat storage is unavailable",
@@ -103,6 +110,13 @@ fn inaccessible(
         }
         _ => default_remedy,
     };
+    let startup_remedy = match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "grant the provider service access to the file or folder shown below",
+        std::io::ErrorKind::StorageFull => "free space on the disk containing this resource",
+        std::io::ErrorKind::ReadOnlyFilesystem => "move the affected data to a writable disk",
+        std::io::ErrorKind::NotFound => "restore the file or folder shown below, or choose an available location",
+        _ => "make the file or folder shown below accessible to the provider service",
+    };
     let guide_url = (error.kind() == std::io::ErrorKind::PermissionDenied).then(|| {
         if cfg!(target_os = "macos") {
             "https://support.apple.com/guide/mac-help/mchlp1203/mac"
@@ -117,14 +131,18 @@ fn inaccessible(
     let mut issue = BootIssue {
         id,
         title: title.into(),
-        message: format!(
-            "{} cannot access {}: {}. {} on {}.",
-            host,
-            path.display(),
-            error,
-            remedy,
-            host
-        ),
+        message: if startup {
+            format!("To let \"Provider before login\" {purpose}, {startup_remedy}. The service cannot access this resource: {error}.")
+        } else {
+            format!(
+                "{} cannot access {}: {}. {} on {}.",
+                host,
+                path.display(),
+                error,
+                remedy,
+                host
+            )
+        },
         scope,
         blocks_now: true,
         resource_path: Some(path.display().to_string()),
@@ -134,7 +152,11 @@ fn inaccessible(
     #[cfg(target_os = "linux")]
     if error.raw_os_error() == Some(libc::ENOKEY) {
         issue.title = "An encryption key is unavailable".into();
-        issue.message = format!("{} cannot read {} because its filesystem encryption key is unavailable. Unlock this volume or sign in to activate its encrypted home folder on {}. If it is already unlocked, review the encryption policy's access to background services.", host, path.display(), host);
+        issue.message = if startup {
+            format!("To let \"Provider before login\" {purpose}, unlock the encrypted location containing this resource and allow background services to use its encryption key. Unlocking it for the desktop session alone does not always make the key available to the service.")
+        } else {
+            format!("{} cannot read {} because its filesystem encryption key is unavailable. Unlock this volume or sign in to activate its encrypted home folder on {}. If it is already unlocked, review the encryption policy's access to background services.", host, path.display(), host)
+        };
         issue.guide_url = Some(
             "https://github.com/google/fscrypt#some-processes-cant-access-unlocked-encrypted-files"
                 .into(),
@@ -145,7 +167,11 @@ fn inaccessible(
         use std::os::windows::fs::MetadataExt;
         if fs::metadata(path).is_ok_and(|metadata| metadata.file_attributes() & 0x4000 != 0) {
             issue.title = "An encrypted resource is unavailable".into();
-            issue.message = format!("{} cannot access the EFS-encrypted resource {} from Windows passwordless background logon. Move this resource to an unencrypted folder, or decrypt only this resource in File Explorer → Properties → Advanced on {}.", host, path.display(), host);
+            issue.message = if startup {
+                format!("To let \"Provider before login\" {purpose}, move this resource to an unencrypted folder or turn off EFS for it in File Explorer → Properties → Advanced. Windows passwordless background logon cannot decrypt EFS-protected files.")
+            } else {
+                format!("{} cannot access the EFS-encrypted resource {} from Windows passwordless background logon. Move this resource to an unencrypted folder, or decrypt only this resource in File Explorer → Properties → Advanced on {}.", host, path.display(), host)
+            };
             issue.guide_url = Some(WINDOWS_EFS.into());
         }
     }
@@ -184,6 +210,24 @@ pub fn current_access(
     selected_profile: Option<&str>,
     project_paths: Vec<String>,
 ) -> BootDiagnostics {
+    resource_access(data_dir, settings, selected_profile, project_paths, false)
+}
+
+pub fn startup_access(
+    data_dir: &Path,
+    settings: &Settings,
+    project_paths: Vec<String>,
+) -> BootDiagnostics {
+    resource_access(data_dir, settings, None, project_paths, true)
+}
+
+fn resource_access(
+    data_dir: &Path,
+    settings: &Settings,
+    selected_profile: Option<&str>,
+    project_paths: Vec<String>,
+    startup: bool,
+) -> BootDiagnostics {
     let host = host_name();
     let mut issues = vec![];
     let mut checked_storage = HashSet::new();
@@ -208,6 +252,7 @@ pub fn current_access(
                         &directory,
                         &host,
                         &error,
+                        startup,
                     ));
                     continue;
                 }
@@ -223,6 +268,7 @@ pub fn current_access(
                 &target,
                 &host,
                 &error,
+                startup,
             ));
         }
     }
@@ -243,6 +289,7 @@ pub fn current_access(
                 &file,
                 &host,
                 &error,
+                startup,
             ));
         }
     }
@@ -265,6 +312,7 @@ pub fn current_access(
                     Path::new(&path),
                     &host,
                     &error,
+                    startup,
                 ));
             }
         }
@@ -280,6 +328,7 @@ pub fn current_access(
                 Path::new(&path),
                 &host,
                 &error,
+                startup,
             ));
         }
     }
@@ -389,7 +438,7 @@ pub async fn inspect(
         if filevault_requires_unlock(&status) {
             report.issues.push(BootIssue {
                 id: "filevault-startup-unlock".into(), title: "FileVault requires an initial unlock".into(),
-                message: format!("After a restart, unlock FileVault on {} before the provider and remote chat become available. The desktop can remain signed out after that unlock. For unattended startup, review FileVault in System Settings; turning it off reduces disk protection.", report.host_name),
+                message: "To use \"Provider before login\" without entering your password after a restart, turn off FileVault on this Mac. This allows hStudio to expose models and enable Remote session before you sign in, but reduces protection for data stored on your Mac.".into(),
                 scope: BootScope::Startup, blocks_now: false, resource_path: None,
                 action: Some(BootAction { kind: BootActionKind::Settings, label: "Open FileVault settings".into(), url: "x-apple.systempreferences:com.apple.preference.security?FileVault".into() }),
                 guide_url: Some("https://support.apple.com/guide/mac-help/mchlp2560/mac".into()),
@@ -467,7 +516,7 @@ async fn linux_inspect(
         {
             report.issues.push(BootIssue {
                 id: "linux-login-home".into(), title: "The home folder is activated at login".into(),
-                message: format!("{} uses a login-managed home folder. Provider files, models and projects in {} can remain unavailable until that account signs in. For startup without a user session, use persistent mounted storage for these resources, or adjust the home-volume setup in your distribution's storage tools.", report.host_name, home),
+                message: "To let \"Provider before login\" access your models, chats and projects, store its required files in a location available before you sign in, or configure your home folder to unlock at startup. This home folder is activated at login, so files stored inside it may be unavailable to the background service.".into(),
                 scope: BootScope::Startup, blocks_now: false, resource_path: Some(home.into()),
                 action: Some(guide(if homed_storage.is_some() { "https://freedesktop.org/software/systemd/man/latest/pam_systemd_home.html" } else if fscrypt_login { "https://github.com/google/fscrypt#pam-module" } else { LINUX_ENCRYPTION })),
                 guide_url: None,
@@ -502,22 +551,25 @@ async fn linux_inspect(
         }
     }
     let mut mappings = HashSet::new();
+    let mut formats = std::collections::HashMap::new();
     for source in sources {
         let Some(tree) = output(
             "lsblk",
-            &["--json", "--inverse", "--output", "NAME,TYPE", &source],
+            &["--json", "--inverse", "--output", "NAME,TYPE,FSTYPE", &source],
         )
         .await
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else {
             continue;
         };
-        collect_crypt_mappings(&tree, &mut mappings);
+        collect_crypt_mappings(&tree, &mut mappings, &mut formats);
     }
     for mapping in interactive_crypt_mappings(&crypttab, &mappings) {
+        let kind = crypttab_format(&crypttab, &mapping).or_else(|| formats.get(&mapping).copied());
+        let title = kind.map(|kind| format!("{kind} disk encryption")).unwrap_or_else(|| "Disk encryption".into());
         report.issues.push(BootIssue {
-            id: format!("linux-boot-unlock-{mapping}"), title: "An encrypted volume needs its boot unlock".into(),
-            message: format!("The provider uses encrypted volume {mapping} on {}. Its startup configuration requires an unlock during boot; after that, the provider can run without signing in to the desktop. Use your distribution's disk settings to configure unattended unlocking if needed.", report.host_name),
-            scope: BootScope::Startup, blocks_now: false, resource_path: None,
+            id: format!("linux-boot-unlock-{mapping}"), title,
+            message: "To use \"Provider before login\" without entering a disk password after a restart, configure automatic unlocking for the volume shown below. It contains files used by hStudio and currently waits for a password during startup. Removing encryption reduces protection for data stored on your PC.".into(),
+            scope: BootScope::Startup, blocks_now: false, resource_path: Some(mapping),
             action: Some(guide("https://www.freedesktop.org/software/systemd/man/latest/crypttab.html")),
             guide_url: None,
         });
@@ -563,8 +615,8 @@ async fn linux_mount_dependencies(
     if !missing.is_empty() {
         report.issues.push(BootIssue {
             id: "linux-model-mount-dependencies".into(), title: "A resource volume is missing from startup setup".into(),
-            message: format!("The current provider service does not wait for these volumes: {}. Stop the provider, then update startup setup to include the configured model folders and projects in its startup dependencies. Encrypted volumes still require their own unlock on {}.", missing.join(", "), report.host_name),
-            scope: BootScope::Startup, blocks_now: false, resource_path: None, action: Some(BootAction { kind: BootActionKind::Repair, label: "Update startup setup".into(), url: String::new() }), guide_url: None,
+            message: "To make \"Provider before login\" wait for all required disks, stop the provider and select \"Update startup setup\". The updated service will wait for the model and project volumes shown below before starting. Encrypted volumes still need to be unlocked.".into(),
+            scope: BootScope::Startup, blocks_now: false, resource_path: Some(missing.join(", ")), action: Some(BootAction { kind: BootActionKind::Repair, label: "Update startup setup".into(), url: String::new() }), guide_url: None,
         });
     }
 }
@@ -693,25 +745,55 @@ fn home_encryption(home: &str, mounts: &str, pam: &str, marker: bool) -> bool {
     }) || marker && active_pam(pam, "pam_ecryptfs.so")
 }
 #[cfg(any(target_os = "linux", test))]
-fn collect_crypt_mappings(value: &serde_json::Value, names: &mut HashSet<String>) {
+fn collect_crypt_mappings(
+    value: &serde_json::Value,
+    names: &mut HashSet<String>,
+    formats: &mut std::collections::HashMap<String, &'static str>,
+) {
     match value {
         serde_json::Value::Object(object) => {
             if object.get("type").and_then(|v| v.as_str()) == Some("crypt") {
                 if let Some(name) = object.get("name").and_then(|v| v.as_str()) {
                     names.insert(name.into());
+                    // In inverse lsblk output, immediate children are this
+                    // mapping's backing devices. More distant ancestors may
+                    // belong to a different, nested encryption layer.
+                    if object.get("children").and_then(|v| v.as_array()).is_some_and(|children| {
+                        children.iter().any(|child| child.get("fstype").and_then(|v| v.as_str()) == Some("crypto_LUKS"))
+                    }) {
+                        formats.insert(name.into(), "LUKS");
+                    }
                 }
             }
             for child in object.values() {
-                collect_crypt_mappings(child, names);
+                collect_crypt_mappings(child, names, formats);
             }
         }
         serde_json::Value::Array(children) => {
             for child in children {
-                collect_crypt_mappings(child, names);
+                collect_crypt_mappings(child, names, formats);
             }
         }
         _ => (),
     }
+}
+#[cfg(any(target_os = "linux", test))]
+fn crypttab_format(config: &str, mapping: &str) -> Option<&'static str> {
+    for line in config.lines().map(str::trim).filter(|line| !line.starts_with('#')) {
+        let words = line.split_whitespace().collect::<Vec<_>>();
+        if words.first().copied() != Some(mapping) { continue; }
+        for option in words.get(3).copied().unwrap_or("").split(',') {
+            match option {
+                "luks" => return Some("LUKS"),
+                "plain" => return Some("dm-crypt (plain)"),
+                "bitlk" => return Some("BitLocker"),
+                "tcrypt" => return Some("TrueCrypt/VeraCrypt"),
+                _ if option.starts_with("key-slot=") => return Some("LUKS"),
+                _ => (),
+            }
+        }
+    }
+    None
 }
 #[cfg(any(target_os = "linux", test))]
 fn interactive_crypt_mappings(crypttab: &str, active: &HashSet<String>) -> Vec<String> {
@@ -744,7 +826,7 @@ fn windows_account_issue_for_sid(sid: &str) -> Option<BootIssue> {
     Some(BootIssue {
         id: "windows-entra-startup".into(),
         title: "Startup before login is unavailable for this account".into(),
-        message: "hStudio's passwordless startup does not support Microsoft Entra-only Windows accounts. Open hStudio after signing in to start the provider.".into(),
+        message: "To use hStudio with this account, open the app after signing in. \"Provider before login\" is unavailable for Microsoft Entra-only accounts because this setup does not support their passwordless background logon.".into(),
         scope: BootScope::Startup,
         blocks_now: false,
         resource_path: None,
@@ -809,7 +891,7 @@ fn windows_inspect(
         if fs::metadata(&path).is_ok_and(|m| m.file_attributes() & 0x4000 != 0) {
             report.issues.push(BootIssue {
                 id: format!("efs-resource-{}", report.issues.len()), title: "A provider resource uses Windows file encryption".into(),
-                message: format!("{} is encrypted with EFS on {}. Windows passwordless background logon cannot decrypt EFS files, even when it runs as the same account. Move this resource to an unencrypted folder, or decrypt only this resource in File Explorer → Properties → Advanced.", path, report.host_name),
+                message: "To let \"Provider before login\" access this resource, move it to an unencrypted folder or turn off EFS for it in File Explorer → Properties → Advanced. Windows passwordless background logon cannot decrypt EFS-protected files.".into(),
                 scope, blocks_now: false, resource_path: Some(path), action: Some(guide(WINDOWS_EFS)), guide_url: None,
             });
         }
@@ -1025,10 +1107,34 @@ mod tests {
         let config = "# comment\nroot UUID=a none luks\ntpm UUID=b none luks,tpm2-device=auto\nkeyfile UUID=c /etc/key luks\nother UUID=d none luks";
         assert_eq!(interactive_crypt_mappings(config, &active), vec!["root"]);
         let mut found = HashSet::new();
+        let mut formats = std::collections::HashMap::new();
         collect_crypt_mappings(
             &serde_json::json!({"blockdevices":[{"name":"vg-root","type":"lvm","children":[{"name":"root","type":"crypt"}]}]}),
             &mut found,
+            &mut formats,
         );
         assert_eq!(found, HashSet::from(["root".into()]));
+        assert!(formats.is_empty());
+    }
+    #[test]
+    fn disk_encryption_labels_require_format_evidence() {
+        let config = "root UUID=a none\nforced UUID=b none luks\nraw UUID=c none plain\nwindows UUID=d none bitlk\ncontainer /file none tcrypt\nslot UUID=e none key-slot=1";
+        assert_eq!(crypttab_format(config, "root"), None);
+        assert_eq!(crypttab_format(config, "forced"), Some("LUKS"));
+        assert_eq!(crypttab_format(config, "raw"), Some("dm-crypt (plain)"));
+        assert_eq!(crypttab_format(config, "windows"), Some("BitLocker"));
+        assert_eq!(crypttab_format(config, "container"), Some("TrueCrypt/VeraCrypt"));
+        assert_eq!(crypttab_format(config, "slot"), Some("LUKS"));
+        let mut found = HashSet::new();
+        let mut formats = std::collections::HashMap::new();
+        collect_crypt_mappings(&serde_json::json!({"blockdevices":[
+            {"name":"root","type":"crypt","children":[{"name":"part1","type":"part","fstype":"crypto_LUKS"}]},
+            {"name":"inner-plain","type":"crypt","children":[{"name":"logical","type":"lvm","children":[
+                {"name":"outer","type":"crypt","children":[{"name":"part2","type":"part","fstype":"crypto_LUKS"}]}
+            ]}]}
+        ]}), &mut found, &mut formats);
+        assert_eq!(formats.get("root"), Some(&"LUKS"));
+        assert_eq!(formats.get("outer"), Some(&"LUKS"));
+        assert!(!formats.contains_key("inner-plain"));
     }
 }

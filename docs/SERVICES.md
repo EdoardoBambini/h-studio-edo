@@ -48,7 +48,7 @@ that fixture does not establish domain behavior.
 
 In before-login mode, Stop unloads inference while the background owner keeps
 chat and local controls available. Remote chat can still use external models.
-Quitting the desktop leaves that owner running. Disabling Chat remotely closes
+Quitting the desktop leaves that owner running. Disabling Remote session closes
 its listener. Disabling before-login mode, removing the service or installing an
 app update shuts down the owner when necessary.
 
@@ -63,8 +63,8 @@ result is reconciled.
 
 ## Removal
 
-Both the startup switch and Settings' Danger zone remove the selected provider
-integration. Models, downloads, settings, credentials and source remain intact.
+Turning off **Provider before login** removes the selected provider integration.
+Models, downloads, settings, credentials and source remain intact.
 Cancelling OS authorization preserves the prior mode.
 
 - Linux removes its managed systemd unit, enablement, scoped PolicyKit rule and

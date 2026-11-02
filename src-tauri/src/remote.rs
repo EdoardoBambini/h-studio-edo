@@ -326,6 +326,7 @@ fn allowed(method: &Method, path: &str) -> bool {
         || (method == Method::POST
             && [
                 "/v1/chat/completions",
+                "/v1/chat/completions/input_tokens",
                 "/v1/completions",
                 "/v1/embeddings",
                 "/v1/rerank",

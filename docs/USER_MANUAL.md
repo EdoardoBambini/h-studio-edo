@@ -32,7 +32,10 @@ included in the installed app; you supply the model files.
 The first message loads the model. Starting the provider, selecting a profile
 or opening an existing chat does not load model weights. The status shows model
 loading and the loaded model's name. A later request using another profile can
-unload the current model and load the requested one.
+unload the current model and load the requested one. Selecting a model or opening
+a conversation does not load it. When a sent message wakes a model, the chat
+shows **Loading model name**, then **model name ready**. The same status is
+available for external hStudio providers that advertise model-loading support.
 
 The left navigation opens **Home**, **Agent**, **Models**, **Discover**,
 **Activity** and **Connect**. **Settings**, updates when available, and this
@@ -218,11 +221,11 @@ model configuration imported in the harness.
 
 ## Chat from another device
 
-Use **Agent → Chat remotely** for a browser on a phone, tablet or another
+Use **Agent → Remote session** for a browser on a phone, tablet or another
 computer. This shares the host's conversations and tools. It is independent
 of Connect and needs no SSH tunnel.
 
-1. Enable **Chat remotely**. Its single setting enables LAN and Tailscale routes.
+1. Enable **Remote session**. Its single setting enables LAN and Tailscale routes.
 2. Choose **LAN** for the same trusted network, or **Remote · Tailscale** for
    another network.
 3. For Tailscale, use its explicit setup action if necessary. Install and sign
@@ -242,7 +245,7 @@ terminal actions still execute on the host under the selected permission mode.
 
 LAN chat uses HTTP on a trusted private network. Tailscale carries remote chat
 inside its encrypted network. Do not forward the chat port on your router.
-Turn sharing off in **Settings → Chat remotely**. Closing the browser does not
+Turn sharing off in **Settings → Remote session**. Closing the browser does not
 cancel an active task; reconnect to see its progress.
 
 ## Startup and closing the app
@@ -272,7 +275,7 @@ Detected startup limitations appear under the before-login switch. See
 With **Provider before login**, the system service keeps the chat available
 even when internal inference is stopped or the desktop app is closed. **Stop
 provider** unloads internal inference; remote chat can still use external
-models. Turning off Chat remotely closes sharing. Disabling before-login mode,
+models. Turning off Remote session closes sharing. Disabling before-login mode,
 uninstalling its service or installing an app update stops that service owner.
 Without before-login mode, quitting the desktop app closes its chat sharing.
 

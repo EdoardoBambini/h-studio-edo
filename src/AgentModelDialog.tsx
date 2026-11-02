@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { api } from "./lib/bridge";
 import type { AgentExternalModel, AgentExternalModelInput } from "./lib/agent";
-import { Button, Field, Modal, Notice, Select } from "./ui";
+import { isHStudioModel } from "./lib/agent";
+import { Badge, Button, Field, Modal, Notice, Select } from "./ui";
 import { Disclosure } from "./Disclosure";
 import { reportFieldError } from "./FieldErrors";
 
@@ -18,6 +20,13 @@ export function AgentModelDialog({
   onRemove?: (id: string) => Promise<void>;
 }) {
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl || "");
+  const [identityModel, setIdentityModel] = useState(initial);
+  useEffect(() => {
+    if (!initial) return;
+    let active = true;
+    void api.agentRefreshExternalModel(initial.id).then(model => { if (active) setIdentityModel(model); }).catch(() => {});
+    return () => { active = false; };
+  }, [initial?.id]);
   const [apiKey, setApiKey] = useState("");
   const [modelId, setModelId] = useState(initial?.modelId || "");
   const [displayName, setDisplayName] = useState(initial?.displayName || "");
@@ -179,6 +188,7 @@ export function AgentModelDialog({
       }
     >
       <div className="agent-model-form">
+        {isHStudioModel(identityModel) && baseUrl === initial?.baseUrl && modelId === initial?.modelId && <div className="agent-provider-identity"><Badge tone="neutral">hStudio provider</Badge></div>}
         <Field
           label="Base URL"
           help="For example http://localhost:1234/v1 or your provider’s HTTPS API URL."

@@ -43,7 +43,6 @@ import {
   hasDesktopStartupDraft,
   runnerControlState,
 } from "./lib/runnerControls";
-import { serviceRemovalAllowsDesktopRunner } from "./lib/serviceRemoval";
 import { memoryPresentation } from "./lib/memory";
 import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
@@ -144,10 +143,7 @@ export default function App() {
   const [serviceStatusError, setServiceStatusError] = useState<string | null>(
     null,
   );
-  const [confirmServiceRemoval, setConfirmServiceRemoval] = useState(false);
   const [confirmMacTailscaleBoot, setConfirmMacTailscaleBoot] = useState(false);
-  const [serviceRemoving, setServiceRemoving] = useState(false);
-  const [serviceRemovalError, setServiceRemovalError] = useState<string | null>(null);
   const notify = useCallback((text: string, error = false) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t.slice(-3), { id, text, error }]);
@@ -260,50 +256,6 @@ export default function App() {
       return { ...saved, ...dirty };
     });
   };
-  const uninstallService = async () => {
-    if (
-      JSON.stringify(settingsDraftRef.current) !== JSON.stringify(settingsRef.current) ||
-      ["runner", "service", "settings"].some((key) => pending.current.has(key))
-    ) return;
-    pending.current.add("service");
-    setBusy((value) => ({ ...value, service: true }));
-    setServiceRemoving(true);
-    setServiceRemovalError(null);
-    ++serviceStatusRequest.current;
-    setServiceStatusChecking(false);
-    try {
-      const status = await api.uninstallRunnerService();
-      if (!serviceRemovalAllowsDesktopRunner(status))
-        throw new Error(status.reason || status.warning || "The provider service is still installed. Try again.");
-      let warning = status.warning || null;
-      try {
-        const updated = await api.getSettings();
-        adoptSettings(updated, true);
-      } catch (error) {
-        warning = [
-          warning,
-          `The service was removed, but saved settings could not be refreshed: ${message(error)}`,
-        ].filter(Boolean).join(" ");
-      }
-      ++serviceStatusRequest.current;
-      setServiceStatus(status);
-      setServiceStatusError(null);
-      if (warning) notify(warning, true);
-      setConfirmServiceRemoval(false);
-      setDetail(null);
-      setConfirmModelDelete(false);
-      setEditingProfile(null);
-      setCreatingProfile(false);
-      void refresh();
-    } catch (error) {
-      setServiceRemovalError(message(error));
-      void refresh();
-    } finally {
-      pending.current.delete("service");
-      setBusy((value) => ({ ...value, service: false }));
-      setServiceRemoving(false);
-    }
-  };
   useEffect(() => {
     if (!native) return;
     let active = true;
@@ -372,7 +324,7 @@ export default function App() {
   const copy = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      notify("Copied to clipboard.");
+      notify("Copied");
     } catch {
       notify("Clipboard unavailable. Select and copy the text manually.", true);
     }
@@ -430,9 +382,11 @@ export default function App() {
     import.meta.env.DEV && !settings.runnerBeforeLogin && !settings.appAutostart
       ? "Configure desktop startup from a locally built native app. Development mode cannot register itself at login."
       : undefined;
-  const bootServiceIssue = serviceStatusError || serviceStatus?.warning ||
-    (serviceStatus && (!serviceStatus.supported || (serviceStatus.installed && !serviceStatus.controlReady)) ? serviceStatus.reason : null) ||
-    (settings.runnerBeforeLogin && serviceStatus && !serviceStatus.installed ? "Startup before login is enabled, but its provider setup is missing. Turn it off and enable it again to configure startup." : null);
+  const bootServiceDetails = serviceStatusError || serviceStatus?.warning ||
+    (serviceStatus && (!serviceStatus.supported || (serviceStatus.installed && !serviceStatus.controlReady)) ? serviceStatus.reason : null);
+  const bootServiceIssue = bootServiceDetails
+    ? `To check whether "Provider before login" is ready, select "Check service status". This refreshes the service status and reports any setup or permission issue. Details: ${bootServiceDetails}`
+    : (settings.runnerBeforeLogin && serviceStatus && !serviceStatus.installed ? "To restore \"Provider before login\", turn this switch off and on again. Its system service is missing, so hStudio cannot start automatically before you sign in." : null);
   const bootStartupReason = bootStartupBlockedReason({
     native,
     settingsReady,
@@ -450,15 +404,6 @@ export default function App() {
     : busy.settings
       ? "A settings operation is in progress."
       : undefined;
-  const serviceRemovalBlocked = settingsDirty
-    ? "Save or cancel your unsaved settings before uninstalling the provider service."
-    : !settingsReady
-      ? "Settings are loading."
-      : running
-        ? "Stop the provider before removing its system service."
-      : transitioning || !!busy.runner || !!busy.service || !!busy.settings
-        ? "Wait for the current provider or settings operation to finish."
-        : undefined;
   const downloadHistoryReason = snapshot?.downloadQueueError
     ? `Download history could not be loaded: ${snapshot.downloadQueueError}`
     : snapshot?.downloadQueueReady === false
@@ -1731,8 +1676,8 @@ export default function App() {
                   </Setting>
                 </Panel>
                 <Panel title="Remote chat" icon="globe">
-                  <Setting title="Chat remotely" description="Enable LAN and Tailscale access to your chats from another device.">
-                    <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => setChatRemoteOpen(true)}>Connection details</Button><Switch label="Chat remotely" checked={settings.remoteChat.enabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!(settings.remoteChat.enabled)).catch((e) => notify(message(e), true))}/></div>
+                  <Setting title="Remote session" description="Enable LAN and Tailscale access to your chats from another device.">
+                    <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => setChatRemoteOpen(true)}>Connection details</Button><Switch label="Remote session" checked={settings.remoteChat.enabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!(settings.remoteChat.enabled)).catch((e) => notify(message(e), true))}/></div>
                   </Setting>
                 </Panel>
                 <LockedSection {...lockProps}>
@@ -1887,27 +1832,6 @@ export default function App() {
                   </div>
                 </Panel>
                 <UpdateSettings />
-                {native && serviceStatus?.installed && (
-                  <Panel title="Danger zone" icon="alert" className="danger-zone">
-                    <Setting
-                      title="Uninstall provider service"
-                      description={serviceStatus.warning || "Remove the system service, its startup entries and its permissions. The app-managed provider remains available. Models, settings and downloads are kept."}
-                    >
-                      <Button
-                        icon="trash"
-                        variant="danger"
-                        disabled={!!serviceRemovalBlocked}
-                        disabledReason={serviceRemovalBlocked}
-                        onClick={() => {
-                          setServiceRemovalError(null);
-                          setConfirmServiceRemoval(true);
-                        }}
-                      >
-                        Uninstall service
-                      </Button>
-                    </Setting>
-                  </Panel>
-                )}
               </div>
             </>
           )}
@@ -1927,51 +1851,6 @@ export default function App() {
           </div>
         )}</PresenceList>
       </div>
-      {confirmServiceRemoval && (
-        <div className={`service-removal-modal ${serviceRemoving ? "is-busy" : ""}`}>
-          <Modal
-            title="Uninstall provider service?"
-            description="Remove startup before login and return to the app-managed provider."
-            onClose={() => {
-              if (!serviceRemoving) setConfirmServiceRemoval(false);
-            }}
-            footer={
-              <>
-                <Button
-                  disabled={serviceRemoving}
-                  onClick={() => setConfirmServiceRemoval(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  variant="danger"
-                  icon="trash"
-                  busy={serviceRemoving}
-                  disabled={!!serviceRemovalBlocked}
-                  disabledReason={serviceRemovalBlocked}
-                  onClick={() => void uninstallService()}
-                >
-                  {serviceRemoving ? "Uninstalling…" : "Uninstall service"}
-                </Button>
-              </>
-            }
-          >
-            <div className="service-removal-copy" aria-busy={serviceRemoving}>
-              <p>
-                This removes the provider service and disables its startup before
-                login. Your models, saved settings and downloads are kept.
-              </p>
-              <p>
-                You can still start and stop the provider from the app afterward.
-                Your system may ask you to approve removal.
-              </p>
-              {serviceRemovalError && (
-                <Notice tone="warning">{serviceRemovalError}</Notice>
-              )}
-            </div>
-          </Modal>
-        </div>
-      )}
       {powerModal && <Modal className="permission-dialog power-access-dialog" title="Power readings" description="The standard GPU power reading is unavailable. A fallback sampler requires administrator permission." onClose={() => { if (!powerBusy) setPowerModal(false); }} footer={<Button variant="primary" busy={powerBusy} onClick={async () => {
         setPowerBusy(true); setPowerError(null);
         try { const enabled = !(powerEnabled ?? (gpu?.powerAccess === "enabled")); await api.setPowerAccess(enabled); setPowerEnabled(enabled); setPowerModal(false); }
@@ -2086,7 +1965,7 @@ export default function App() {
           onClose={() => setEditingProfile(null)}
         />
       )}{" "}
-      {chatRemoteOpen && <RemoteChatDialog initialSection={chatRemoteSection} onSectionChange={setChatRemoteSection} onClose={() => setChatRemoteOpen(false)} onEnabledChange={setChatSharing} onNotify={notify}/>}
+      {chatRemoteOpen && <RemoteChatDialog deviceName={snapshot?.system.hostname} initialSection={chatRemoteSection} onSectionChange={setChatRemoteSection} onClose={() => setChatRemoteOpen(false)} onEnabledChange={setChatSharing} onNotify={notify}/>}
       {detail && (
         <Modal
           title={detail.name}

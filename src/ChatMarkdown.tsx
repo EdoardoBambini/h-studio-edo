@@ -84,10 +84,9 @@ export const ChatMarkdown = memo(function ChatMarkdown({
               small
               icon="copy"
               ariaLabel="Copy code"
+              title="Copy code"
               onClick={() => onCopy(code)}
-            >
-              Copy
-            </Button>
+            />
           </div>
           <pre>{children}</pre>
         </div>

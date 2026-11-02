@@ -15,6 +15,8 @@ use std::{net::TcpListener, sync::Arc, time::Duration};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderIdentity>,
     pub context_tokens: Option<u32>,
     pub model_context_tokens: Option<u64>,
     pub capabilities: gguf::ModelCapabilities,
@@ -22,6 +24,22 @@ pub struct ModelDetails {
     pub architecture: Option<String>,
     pub quantization: Option<String>,
     pub parameter_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderIdentity {
+    pub id: String,
+    pub protocol_version: u32,
+    pub features: Vec<String>,
+}
+impl ProviderIdentity {
+    pub fn hstudio() -> Self {
+        Self { id: "h-studio".into(), protocol_version: 1, features: vec!["model-load-status".into(), "input-tokens".into()] }
+    }
+    pub fn supports(&self, feature: &str) -> bool {
+        self.id == "h-studio" && self.protocol_version == 1 && self.features.iter().any(|value| value == feature)
+    }
 }
 
 pub fn catalog(settings: &Settings) -> Value {
@@ -56,7 +74,7 @@ pub fn catalog(settings: &Settings) -> Value {
         if let Some(n) = details.parameter_count { meta["n_params"] = json!(n); }
         if let Some(architecture) = &details.architecture { meta["architecture"] = json!(architecture); }
         let mut entry = json!({"id":p.api_alias,"object":"model","created":chrono::Utc::now().timestamp(),"owned_by":"h-studio","name":if p.name.is_empty() { &p.api_alias } else { &p.name },
-            "meta":meta,"h_studio":{"schema_version":1,"model":details}});
+            "meta":meta,"h_studio":{"schema_version":1,"provider":ProviderIdentity::hstudio(),"model":details}});
         if let Some(n) = details.context_tokens { entry["context_length"] = json!(n); }
         if let Some(levels) = &details.capabilities.reasoning_effort_levels { entry["reasoning_effort_levels"] = json!(levels); }
         if let Some(default) = &details.capabilities.reasoning_effort_default { entry["reasoning_effort_default"] = json!(default); }
@@ -144,7 +162,7 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
     }
     if request.method() == Method::GET && request.uri().path() == "/v1/models" {
         let mut response =
-            axum::response::IntoResponse::into_response(Json(state.catalog.as_ref().clone()));
+            axum::response::IntoResponse::into_response(Json(live_catalog(&state).await));
         response.headers_mut().insert(
             header::CACHE_CONTROL,
             header::HeaderValue::from_static("no-store"),
@@ -209,4 +227,33 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
         }
         Err(_) => error(StatusCode::BAD_GATEWAY, "Local provider unavailable"),
     }
+}
+
+/// Read-only router status; never expose process arguments, paths or controls.
+async fn live_catalog(state: &Gateway) -> Value {
+    let mut catalog = state.catalog.as_ref().clone();
+    if !catalog["data"].as_array().is_some_and(|rows| rows.iter().any(|row| {
+        row.pointer("/h_studio/provider/features").and_then(Value::as_array)
+            .is_some_and(|features| features.iter().any(|feature| feature == "model-load-status"))
+    })) { return catalog; }
+    let result = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut response = state.client.get(format!("{}/models", state.backend)).send().await.ok()?;
+        if !response.status().is_success() { return None; }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > 2 * 1024 * 1024 { return None; }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice::<Value>(&bytes).ok()
+    }).await.ok().flatten();
+    if let (Some(entries), Some(upstream)) = (catalog["data"].as_array_mut(), result.as_ref().and_then(|v| v.get("data").or_else(|| v.get("models"))).and_then(Value::as_array)) {
+        for entry in entries {
+            if let Some(model) = upstream.iter().find(|model| model["id"] == entry["id"]) {
+                if let Some(status) = model.pointer("/status/value").and_then(Value::as_str).filter(|value| ["loaded", "loading", "unloaded", "sleeping", "unloading"].contains(value)) {
+                    entry["h_studio"]["runtime"] = json!({"state":status});
+                }
+            }
+        }
+    }
+    catalog
 }

@@ -203,7 +203,12 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             let storage_only = request.params["storageOnly"].as_bool().unwrap_or(false);
             blocking(move || {
                 let projects = if storage_only { vec![] } else { crate::boot_diagnostics::configured_project_directories(&state.data_dir) };
-                serde_json::to_value(crate::boot_diagnostics::current_access(&state.data_dir, &settings, storage_only.then_some(""), projects)).map_err(|error| error.to_string())
+                let report = if storage_only {
+                    crate::boot_diagnostics::current_access(&state.data_dir, &settings, Some(""), projects)
+                } else {
+                    crate::boot_diagnostics::startup_access(&state.data_dir, &settings, projects)
+                };
+                serde_json::to_value(report).map_err(|error| error.to_string())
             }).await
         }
         "get_snapshot" => {

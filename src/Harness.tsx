@@ -1,6 +1,6 @@
 import { BrandMark } from "./BrandMark";
 import { supportedReasoningEffort } from "./lib/modelReasoning";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { api, listenAgentEvents } from "./lib/bridge";
 import { copyText } from "./lib/remoteChatTransport";
 import { Tooltip } from "./Tooltip";
@@ -83,7 +83,15 @@ export function Harness({
   onChatRemotely,
   remote = false,
   externalModelsSnapshot,
+  remoteDeviceName,
+  remoteControlsRef,
+  onRemoteViewChange,
+  runnerModels,
 }: {
+  remoteDeviceName?: string;
+  remoteControlsRef?: import("react").Ref<{newChat: () => void}>;
+  onRemoteViewChange?: (view: {title: string; project: string; canCreate: boolean}) => void;
+  runnerModels?: import("./lib/types").RunnerModel[];
   onDiscover?: () => void;
   onChatRemotely?: () => void;
   remote?: boolean;
@@ -185,7 +193,7 @@ export function Harness({
   const profile = usesExternal
     ? undefined
     : profiles.find((item) => item.apiAlias === session?.profileAlias);
-  const showStartProvider = !running && !!profile;
+  const showStartProvider = remote && !!profile;
   const model = library.find((item) => item.path === profile?.modelPath);
   const context = usesExternal
     ? externalModel?.contextTokens || null
@@ -405,6 +413,8 @@ export function Harness({
             "usage",
             "compaction",
             "compaction_start",
+            "model_loading",
+            "model_ready",
             "status",
           ].includes(event.kind)
         ) {
@@ -422,6 +432,8 @@ export function Harness({
             setActiveWork({kind: "idle"});
           }
           if (event.kind === "compaction") setWorkingLabel("Working");
+          if (event.kind === "model_loading") { setWorkingLabel("Loading model"); setActiveWork({kind: "idle"}); }
+          if (event.kind === "model_ready") setWorkingLabel("Working");
           const finished =
             event.kind === "status" &&
             ["finished", "cancelled"].includes(event.text || "");
@@ -492,7 +504,7 @@ export function Harness({
 
   const copyMessage = useCallback(
     (value: string) => {
-      void copyText(value).catch((error) => onNotify(errorText(error), true));
+      void copyText(value).then(() => onNotify("Copied")).catch((error) => onNotify(errorText(error), true));
     },
     [onNotify]
   );
@@ -532,6 +544,13 @@ export function Harness({
     setToolsOpen(false);
     if (!remote) requestAnimationFrame(() => messageInput.current?.focus({preventScroll: true}));
   };
+  useImperativeHandle(remoteControlsRef, () => ({newChat: create}));
+  const remoteTitle = selected ? session?.title || "Opening chat…" : "New chat";
+  const remoteProject = session?.projectDirectory ? sessionLabel(session) : "";
+  const canCreateRemote = native && !busy && loaded && !!draftTemplate.current;
+  useEffect(() => {
+    onRemoteViewChange?.({title: remoteTitle, project: remoteProject, canCreate: canCreateRemote});
+  }, [remoteTitle, remoteProject, canCreateRemote, onRemoteViewChange]);
   const configure = (
     patch: Partial<AgentConfig>,
     alias = session?.profileAlias,
@@ -667,7 +686,7 @@ export function Harness({
               aria-label="Chats"
             >
               <Button
-                icon="plus"
+                icon="compose"
                 disabled={!native || busy || !loaded || !draftTemplate.current}
                 disabledReason={
                   !native
@@ -849,18 +868,19 @@ export function Harness({
                           </Tooltip> : null}
                           <Button
                             small
-                            icon="settings"
+                            icon="tools"
+                            ariaLabel="Tools"
                             title="Tools, skills and token estimates"
                             onClick={() => setToolsOpen(true)}
                           >
-                            Tools
+                            <span className="agent-tools-label">Tools</span>
                             <span className="agent-enabled-count">
                               {estimate?.tools.length || ""}
                             </span>
                           </Button>
                           {(showStartProvider || onChatRemotely) && (
                             <div className="agent-composer-runner">
-                            {onChatRemotely && <Button small icon="globe" onClick={onChatRemotely}>Chat remotely</Button>}
+                            {onChatRemotely && <Button small icon="globe" onClick={onChatRemotely}>Remote session</Button>}
                             {showStartProvider &&
                               <RunnerControls
                                 runner={
@@ -871,6 +891,8 @@ export function Harness({
                                   } as import("./lib/types").AppSnapshot["runner"])
                                 }
                                 service={runnerService}
+                                models={runnerModels}
+                                remoteDeviceName={remoteDeviceName}
                                 native={native}
                                 busy={runnerBusy}
                                 operation={runnerOperation}
@@ -923,6 +945,7 @@ export function Harness({
                               onClick={() => fileInput.current?.click()}
                             />
                             <ChatModelPicker
+                              internalLabel={remote ? remoteDeviceName || "This device" : "Internal"}
                               options={[
                                 ...profiles.map((item) => {
                                   const data = library.find(
@@ -983,6 +1006,8 @@ export function Harness({
                                 className="chat-permission-trigger"
                                 menuClassName="chat-permission-menu"
                                 fitContent
+                                optionIcons={{ask: "hand", fullAccess: "alert"}}
+                                optionClassNames={{fullAccess: "is-full-access"}}
                                 optionDescriptions={{
                                   ask: "Always ask to edit external files and use the internet",
                                   fullAccess:

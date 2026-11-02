@@ -71,6 +71,7 @@ export function ChatModelPicker({
   onAddModel,
   onEditModel,
   onDownloadModel,
+  internalLabel = "Internal",
 }: {
   options: ChatModelOption[];
   value: string;
@@ -80,6 +81,7 @@ export function ChatModelPicker({
   onAddModel?: () => void;
   onEditModel?: (alias: string) => void;
   onDownloadModel?: () => void;
+  internalLabel?: string;
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -247,6 +249,7 @@ export function ChatModelPicker({
           }
         }}
       >
+        <Icon name="robot"/>
         <span>{selected?.label || value || "Select model"}</span>
         {selectedEffort && <small>{selectedEffort}</small>}
         <Icon name="chevronDown" />
@@ -317,14 +320,14 @@ export function ChatModelPicker({
                     <div
                       className="chat-model-group"
                       role="group"
-                      aria-label={source}
+                      aria-label={source === "internal" ? internalLabel : "External"}
                       key={source}
                     >
                       <div
                         className="chat-model-group-label"
                         role="presentation"
                       >
-                        <span>{source}</span>
+                        <span>{source === "internal" ? internalLabel : "External"}</span>
                         <i />
                       </div>
                       {options

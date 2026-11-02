@@ -9,7 +9,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { Icon } from "./icons";
+import { Icon, type IconName } from "./icons";
 import { useOverlayPosition } from "./overlays";
 import { scrollbarControlsTarget } from "./CapturedScrollbars";
 import { clearFieldError } from "./FieldErrors";
@@ -41,6 +41,8 @@ export function Select({
   menuClassName = "",
   fitContent = false,
   optionDescriptions,
+  optionIcons,
+  optionClassNames,
   "aria-label": label,
   "aria-describedby": describedBy,
   name,
@@ -55,6 +57,8 @@ export function Select({
   menuClassName?: string;
   fitContent?: boolean;
   optionDescriptions?: Record<string, string>;
+  optionIcons?: Record<string, IconName>;
+  optionClassNames?: Record<string, string>;
   "aria-label"?: string;
   "aria-describedby"?: string;
   name?: string;
@@ -252,7 +256,7 @@ export function Select({
         type="button"
         id={editing ? undefined : id}
         role="combobox"
-        className={`select-trigger ${className}`}
+        className={`select-trigger ${className} ${optionClassNames?.[String(value)] || ""}`}
         disabled={disabled}
         aria-label={editing ? `${label || "Value"} options` : label}
         aria-describedby={describedBy}
@@ -264,6 +268,7 @@ export function Select({
         onKeyDown={keyDown}
         onBlur={() => setOpen(false)}
       >
+        {!editing && optionIcons?.[String(value)] && <Icon name={optionIcons[String(value)]}/>}
         {!editing && <span>{options[selected]?.label || "Choose an option"}</span>}
         <Icon name="chevronDown" />
       </button>
@@ -305,7 +310,7 @@ export function Select({
                 role="option"
                 aria-selected={index === selected}
                 aria-disabled={option.disabled || undefined}
-                className={`select-option ${active === index ? "active" : ""} ${
+                className={`select-option ${optionClassNames?.[option.value] || ""} ${active === index ? "active" : ""} ${
                   index === selected ? "selected" : ""
                 }`}
                 onPointerMove={() => {
@@ -314,6 +319,7 @@ export function Select({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(index)}
               >
+                {optionIcons?.[option.value] && <Icon name={optionIcons[option.value]}/>}
                 <span>
                   {option.label}
                   {option.description && (

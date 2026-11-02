@@ -63,6 +63,7 @@ export const api = {
   agentConfigure: (id: string, profileAlias: string, config: AgentConfig, projectDirectory?: string, externalModelId: string | null = null) => call<AgentSession>("agent_configure", {id, profileAlias, config, projectDirectory, externalModelId}),
   agentRename: (id: string, title: string) => call<AgentSession>("agent_rename", {id, title}),
   agentExternalModels: () => call<AgentExternalModel[]>("agent_external_models"),
+  agentRefreshExternalModel: (id: string) => call<AgentExternalModel>("agent_refresh_external_model", {id}),
   agentSaveExternalModel: (model: AgentExternalModelInput) => call<AgentExternalModel>("agent_save_external_model", {model}),
   agentDeleteExternalModel: (id: string) => call<void>("agent_delete_external_model", {id}),
   getConnectionIdentity: () => call<{username: string | null}>("get_connection_identity"),
@@ -109,8 +110,6 @@ export const api = {
   getLanAccess: () => call<LanAccessStatus>("get_lan_access"),
   getSystemServiceStatus: () =>
     call<SystemServiceStatus>("system_service_status"),
-  uninstallRunnerService: () =>
-    call<SystemServiceStatus>("uninstall_runner_service"),
   installSystemService: (enabled: boolean) =>
     call<SystemServiceStatus>("install_system_service", { enabled }),
 };

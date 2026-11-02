@@ -8,6 +8,21 @@
 .boot-limitation p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
 .boot-limitation code { overflow-wrap: anywhere; font-size: 11px; color: var(--muted); user-select: text; }
 .boot-limitation .button { justify-self: start; margin-top: 2px; }
-.boot-limitation a { color: var(--muted); font-size: 11px; text-underline-offset: 3px; justify-self: start; }
+.boot-limitation a {
+  color: var(--muted);
+  font-size: 11px;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: #ffffff55;
+  text-underline-offset: 3px;
+  justify-self: start;
+  transition: color 150ms var(--ease-out), text-decoration-color 150ms var(--ease-out), opacity 100ms var(--ease-out);
+}
+.boot-limitation a:hover,
+.boot-limitation a:focus-visible {
+  color: var(--text);
+  text-decoration-color: currentColor;
+}
+.boot-limitation a:active { opacity: .65; }
 
 .boot-limitation :is(h4, p, a) { overflow-wrap: anywhere; }

@@ -111,9 +111,7 @@ export function ApiKeys({
         >
           <div className="connection-issued-secret">
             <code>{issued.secret}</code>
-            <Button small icon="copy" onClick={() => onCopy(issued.secret)}>
-              Copy key
-            </Button>
+            <Button small icon="copy" ariaLabel="Copy key" title="Copy key" onClick={() => onCopy(issued.secret)}/>
           </div>
         </Modal>
       )}

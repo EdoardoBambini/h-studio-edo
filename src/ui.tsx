@@ -35,7 +35,7 @@ export function Button({
   const button = (
     <button
       type={type}
-      className={`button ${variant} ${small ? "small" : ""}`}
+      className={`button ${icon === "copy" ? "copy-control" : ""} ${variant} ${small ? "small" : ""}`}
       onClick={(event) => {
         if (validate) {
           const scope = event.currentTarget.closest('[role="dialog"]') || event.currentTarget.closest("main");
