@@ -1,3 +1,5 @@
+import { ActivityIndicator } from "./ActivityIndicator";
+import { aggregateChatIndicator, useChatIndicators } from "./lib/chatIndicators";
 import { BootLimitations } from "./BootLimitations";
 import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -87,6 +89,7 @@ function normalizedSettings(value: Settings): Settings {
 }
 export default function App() {
   const native = isNative();
+  const chatIndicators = useChatIndicators(native);
   const platform = desktopPlatform(typeof navigator === "undefined" ? "" : navigator.userAgent);
   const contentRef = useRef<HTMLDivElement>(null);
   const criticalNoticesRef = useRef<HTMLDivElement>(null);
@@ -701,7 +704,8 @@ export default function App() {
                 aria-current={page === item.id ? "page" : undefined}
               >
                 <Icon name={item.icon} />
-                {item.id === "sessions" && processing.length > 0 && <span className="rail-activity-dot" />}
+                {item.id === "agent" && <ActivityIndicator state={aggregateChatIndicator(chatIndicators)} badge />}
+                {item.id === "sessions" && processing.length > 0 && <ActivityIndicator state="working" badge />}
               </button>
             </Tooltip>
           ))}

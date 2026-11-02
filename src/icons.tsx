@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
-import { Activity, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Minus, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Square, SquareTerminal, Sun, Trash2, TriangleAlert, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
+import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Monitor, Minus, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Square, SquareTerminal, Sun, Trash2, TriangleAlert, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
 export type IconName =
+  | "monitor"
   | "compose"
   | "hand"
   | "tools"
@@ -21,6 +22,7 @@ export type IconName =
   | "chevron"
   | "chevronDown"
   | "arrow"
+  | "arrowDown"
   | "arrowUp"
   | "arrowLeft"
   | "arrowRight"
@@ -55,6 +57,7 @@ export type IconName =
   | "trash"
   | "edit";
 const icons: Record<IconName, LucideIcon> = {
+  monitor: Monitor,
   compose: PencilLine,
   hand: Hand,
   tools: Wrench,
@@ -75,6 +78,7 @@ const icons: Record<IconName, LucideIcon> = {
   chevron: ChevronRight,
   chevronDown: ChevronDown,
   arrow: ArrowUpRight,
+  arrowDown: ArrowDown,
   arrowUp: ArrowUp,
   arrowLeft: ArrowLeft,
   arrowRight: ArrowRight,

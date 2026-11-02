@@ -261,7 +261,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       );
       const floating = [
         ...document.querySelectorAll<HTMLElement>(
-          ".select-menu, .chat-model-menu, .floating-tooltip, .toast-stack, .settings-save-bar, .remote-chat-session-status, .remote-chat-floating-controls > .button"
+          ".select-menu, .chat-model-menu, .floating-tooltip, .toast-stack, .settings-save-bar, .remote-chat-session-status, .remote-chat-floating-controls > .button, .agent-scroll-bottom.is-visible"
         ),
       ]
         .filter(

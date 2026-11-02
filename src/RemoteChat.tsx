@@ -138,7 +138,8 @@ export default function RemoteChat() {
         <Button small icon={sidebar ? "panelLeftClose" : "panelLeftOpen"} ariaLabel={sidebar ? "Hide chats" : "Show chats"} onClick={() => setSidebar((value) => !value)}/>
         <div className="remote-chat-session-status" role="status">
           <small><i className={`dot${connected ? "" : " gray"}`}/>{connected ? "Connected" : "Reconnecting…"}</small>
-          <span><b>{bootstrap.hostName || "hStudio"}</b><i>·</i><span>{chatView.project ? `${chatView.project} - ${chatView.title}` : chatView.title}</span></span>
+          <span className="remote-chat-device-name"><Icon name="monitor"/><b>{bootstrap.hostName || "hStudio"}</b></span>
+          <span className="remote-chat-conversation-name">{chatView.project ? `${chatView.project} - ${chatView.title}` : chatView.title}</span>
         </div>
         <Button small icon="compose" ariaLabel="New chat" disabled={!chatView.canCreate} onClick={() => { chatControls.current?.newChat(); if (window.innerWidth <= 760) setSidebar(false); }}/>
       </header>

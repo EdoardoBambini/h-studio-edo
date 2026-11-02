@@ -1,3 +1,5 @@
+import { ActivityIndicator } from "./ActivityIndicator";
+import { markChatRead, updateChatIndicators, useChatIndicators } from "./lib/chatIndicators";
 import { BrandMark } from "./BrandMark";
 import { supportedReasoningEffort } from "./lib/modelReasoning";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
@@ -118,6 +120,7 @@ export function Harness({
     return duplicate ? `${label} · ${item.apiAlias}` : label;
   };
   const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const chatIndicators = useChatIndicators(native && remote);
   const deletedChats = useRef(new Set<string>());
   const listEpoch = useRef(0);
   const [externalModels, setExternalModels] = useState<AgentExternalModel[]>(
@@ -179,6 +182,7 @@ export function Harness({
   const [searchUrl, setSearchUrl] = useState("");
   const transcript = useRef<HTMLDivElement>(null);
   const autoScroll = useRef(true);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const refreshEpoch = useRef(0);
@@ -186,6 +190,16 @@ export function Harness({
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const attachmentCount = useRef(0);
   const isWorking = agentIsWorking(session?.status);
+  useEffect(() => {
+    const read = () => {
+      if (session?.id === selected && !document.hidden && document.hasFocus()) markChatRead(session.id);
+    };
+    read();
+    window.addEventListener("focus", read);
+    document.addEventListener("visibilitychange", read);
+    return () => { window.removeEventListener("focus", read); document.removeEventListener("visibilitychange", read); };
+  }, [selected, session, chatIndicators]);
+
   const externalModel = externalModels.find(
     (item) => item.id === session?.externalModelId
   );
@@ -222,6 +236,7 @@ export function Harness({
     const received = await api.agentSessions();
     if (epoch !== listEpoch.current) return;
     const list = received.filter((item) => !deletedChats.current.has(item.id));
+    updateChatIndicators(list);
     setSessions(list);
     setLoaded(true);
     setSelected((current) =>
@@ -320,6 +335,7 @@ export function Harness({
     setSkills([]);
     setError(null);
     autoScroll.current = true;
+    setShowScrollToBottom(false);
     if (selected && native) void refreshSession(selected).catch(report);
   }, [selected, native, refreshSession, report]);
   useEffect(() => {
@@ -479,6 +495,7 @@ export function Harness({
     // A reader who has scrolled up retains control of the transcript.
     const observer = new ResizeObserver(() => {
       if (autoScroll.current) scroller.scrollTop = scroller.scrollHeight;
+      setShowScrollToBottom(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 160);
     });
     observer.observe(scroller);
     if (scroller.firstElementChild)
@@ -732,13 +749,8 @@ export function Harness({
                       }
                     }}
                   >
-                    <span>
-                      <i
-                        className={`dot ${
-                          agentIsWorking(item.status) ? "" : "gray"
-                        }`}
-                      />
-                      {item.title}
+                    <span className="agent-session-title"><span>{item.title}</span>
+                      <ActivityIndicator state={agentIsWorking(item.status) ? "working" : chatIndicators[item.id]} />
                     </span>
                     <small>{sessionLabel(item)}</small>
                   </button>
@@ -765,11 +777,9 @@ export function Harness({
                       ref={transcript}
                       onScroll={(event) => {
                         const node = event.currentTarget;
-                        autoScroll.current =
-                          node.scrollHeight -
-                            node.scrollTop -
-                            node.clientHeight <
-                          100;
+                        const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
+                        autoScroll.current = distance < 100;
+                        setShowScrollToBottom(distance > 160);
                       }}
                       aria-label="Conversation history"
                       role="log"
@@ -847,6 +857,15 @@ export function Harness({
                       </div>
                     </div>
                     <div className="agent-composer-wrap">
+                      <button className={`agent-scroll-bottom${showScrollToBottom ? " is-visible" : ""}`}
+                        aria-label="Scroll to latest message" aria-hidden={!showScrollToBottom}
+                        tabIndex={showScrollToBottom ? 0 : -1} disabled={!showScrollToBottom}
+                        onClick={() => transcript.current?.scrollTo({
+                          top: transcript.current.scrollHeight,
+                          behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+                        })}>
+                        <Icon name="arrowDown" />
+                      </button>
                       <div className="agent-composer">
                         <div className="agent-composer-model-row">
                           {!remote ? <Button

@@ -1,6 +1,6 @@
-/** The conversation occupies the visible frame at normal scale. Pinch zoom
- * magnifies that existing frame; it must never change the document geometry.
- * https://developer.chrome.com/blog/visual-viewport-api/
+/** Preserve the layout viewport while the keyboard pans the document.
+ * Floating chat controls belong to that document, not the visual viewport.
+ * Pinch zoom must likewise leave the existing page geometry unchanged.
  */
 export interface ChatViewportFrame { height: number; top: number }
 export function chatViewportFrame(
@@ -11,12 +11,7 @@ export function chatViewportFrame(
   if (viewport && Math.abs(viewport.scale - 1) > 0.0001) {
     return previous ?? {height: layoutHeight, top: 0};
   }
-  const height = Math.max(1, Math.min(layoutHeight, viewport?.height || layoutHeight));
-  // Safari may pan to reveal the caret. Follow that same coordinate frame once,
-  // rather than adding keyboard padding and then letting Safari pan it again.
-  const top = height < layoutHeight && viewport
-    ? Math.max(0, viewport.pageTop ?? viewport.offsetTop) : 0;
-  return {height, top};
+  return {height: Math.max(1, layoutHeight), top: 0};
 }
 
 /** Pairing is a normal scrolling form and does not use this conversation frame. */
@@ -29,7 +24,7 @@ export function observeRemoteChatViewport(): () => void {
     frame = 0;
     bounds = chatViewportFrame(root.clientHeight || window.innerHeight, viewport, bounds);
     root.style.setProperty("--remote-chat-height", `${bounds.height}px`);
-    root.style.setProperty("--remote-chat-top", `${bounds.top}px`);
+
   };
   const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
   update();
@@ -44,6 +39,6 @@ export function observeRemoteChatViewport(): () => void {
     window.removeEventListener("resize", schedule);
     window.removeEventListener("scroll", schedule);
     root.style.removeProperty("--remote-chat-height");
-    root.style.removeProperty("--remote-chat-top");
+
   };
 }

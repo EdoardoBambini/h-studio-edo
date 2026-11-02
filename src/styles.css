@@ -177,15 +177,14 @@ body,
   background: #ffffff0c;
   box-shadow: inset 0 1px 0 #ffffff06;
 }
-.rail-activity-dot {
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--success);
-  top: 7px;
-  right: 7px;
-}
+.activity-indicator { display: inline-block; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; }
+.activity-indicator.success { background: #80bfff; }
+.activity-indicator.error { background: var(--danger); }
+.activity-indicator.working { width: 12px; height: 12px; border: 1.5px solid #ffffff26; border-top-color: #bdbdbd; animation: activity-spin 850ms linear infinite; }
+.activity-indicator.is-badge { position: absolute; top: 6px; right: 6px; }
+.activity-indicator.working.is-badge { width: 9px; height: 9px; top: 4px; right: 4px; }
+@keyframes activity-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .activity-indicator.working { animation-duration: 2s; } }
 .rail-bottom {
   margin-top: auto;
   padding-top: 20px;
