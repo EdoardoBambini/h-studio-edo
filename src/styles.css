@@ -182,7 +182,7 @@ body,
 .activity-indicator.error { background: var(--danger); }
 .activity-indicator.working { width: 14px; height: 14px; color: #bdbdbd; border-radius: 0; }
 .activity-indicator.is-badge { position: absolute; top: 6px; right: 6px; }
-.activity-indicator.working.is-badge { top: 4px; right: 4px; }
+.activity-indicator.working.is-badge { width: 12px; height: 12px; top: 4px; right: 4px; }
 .rail-bottom {
   margin-top: auto;
   padding-top: 20px;
