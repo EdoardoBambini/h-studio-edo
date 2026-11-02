@@ -5,10 +5,11 @@ import {buildUpdateManifest} from '../build-update-manifest.mjs';
 
 const key = Buffer.from(`untrusted comment: minisign public key: test\nRW${'A'.repeat(54)}\n`).toString('base64');
 test('release configuration includes only a public key and repository, never credentials', () => {
-  const config = prepareUpdaterConfiguration({H_STUDIO_UPDATER_PUBLIC_KEY: key, GITHUB_REPOSITORY: 'owner/private', GITHUB_TOKEN: 'never-bundle-this'});
+  const config = prepareUpdaterConfiguration({H_STUDIO_UPDATER_PUBLIC_KEY: key, GITHUB_REPOSITORY: 'owner/private', GITHUB_TOKEN: 'never-bundle-this', H_STUDIO_UPDATE_TOKEN: 'native-only-token'});
   assert.equal(config.plugins.appUpdates.repository, 'owner/private');
   assert.equal(config.plugins.updater.requireSignedVersion, true);
   assert.equal(JSON.stringify(config).includes('never-bundle-this'), false);
+  assert.equal(JSON.stringify(config).includes('native-only-token'), false);
   assert.deepEqual(config.plugins.updater.endpoints, []);
 });
 test('missing keys, insecure feeds and private credential URLs are rejected', () => {

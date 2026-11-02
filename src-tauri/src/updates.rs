@@ -4,6 +4,50 @@ use serde::Serialize;
 use std::{sync::{atomic::Ordering, Mutex}, time::Duration};
 use tauri::State;
 use tauri_plugin_updater::{Update, UpdaterExt};
+use reqwest::header::{HeaderValue, AUTHORIZATION};
+
+// Deliberately separate from GITHUB_TOKEN and from serialized Tauri config.
+// A distributed build credential is extractable; scope it to this repository.
+fn github_authorization(repo: &str) -> Option<HeaderValue> {
+    repository_authorization(repo,
+        option_env!("H_STUDIO_UPDATE_REPOSITORY").unwrap_or("hammon5tl/h-studio"),
+        option_env!("H_STUDIO_UPDATE_TOKEN"))
+}
+fn repository_authorization(repo: &str, permitted_repo: &str, token: Option<&str>) -> Option<HeaderValue> {
+    if !valid_repository(permitted_repo) || !repo.eq_ignore_ascii_case(permitted_repo) { return None; }
+    let token = token?.trim();
+    if token.is_empty() { return None; }
+    let mut value = HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
+    value.set_sensitive(true);
+    Some(value)
+}
+fn needs_github_auth(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 401 | 403 | 404)
+}
+fn update_builder(app: &tauri::AppHandle) -> tauri_plugin_updater::UpdaterBuilder {
+    app.updater_builder()
+        .timeout(Duration::from_secs(20))
+        .configure_client(|client| client.https_only(true))
+        .version_comparator(|current, release| newer_release(&current.to_string(), &release.version.to_string()))
+}
+
+async fn check_github_manifest(app: &tauri::AppHandle, repo: &str, manifest: url::Url) -> Result<Option<Update>, String> {
+    // Always try public access first, including in old builds with revoked tokens.
+    let builder = || update_builder(app)
+        .endpoints(vec![manifest.clone()])?
+        .header("Accept", "application/octet-stream")?
+        .build();
+    let result = builder().map_err(|error| error.to_string())?.check().await;
+    match (result, github_authorization(repo)) {
+        (Ok(update), _) => Ok(update),
+        (Err(error), None) => Err(error.to_string()),
+        (Err(_), Some(authorization)) => update_builder(app)
+            .endpoints(vec![manifest]).map_err(|error| error.to_string())?
+            .header("Accept", "application/octet-stream").map_err(|error| error.to_string())?
+            .header(AUTHORIZATION, authorization).map_err(|_| "Invalid update authorization")?
+            .build().map_err(|error| error.to_string())?.check().await.map_err(|error| error.to_string()),
+    }
+}
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,14 +156,10 @@ pub async fn check_app_update(app: tauri::AppHandle, updates: State<'_, Updates>
     let Ok(_operation) = updates.operation.try_lock() else { return updates.snapshot(&app); };
     if updates.downloaded.lock().await.is_some() { return updates.snapshot(&app); }
     let result = async {
-        let mut builder = app.updater_builder()
-            .timeout(Duration::from_secs(20))
-            .configure_client(|client| client.https_only(true))
-            .version_comparator(|current, release| newer_release(&current.to_string(), &release.version.to_string()));
         let config = app.config().plugins.0.get("updater").cloned().ok_or("Update configuration unavailable")?;
         let uses_github = config.get("endpoints").and_then(|v| v.as_array()).is_none_or(|values| values.is_empty());
         let repo = repository(&app);
-        if uses_github {
+        let mut update = if uses_github {
             let repo = repo.as_ref().ok_or("Update repository unavailable")?;
             let manifest = github_manifest(repo).await?;
             let Some(manifest) = manifest else {
@@ -127,12 +167,11 @@ pub async fn check_app_update(app: tauri::AppHandle, updates: State<'_, Updates>
                 updates.change(|status| { status.phase = "idle".into(); status.version = None; status.error = None; });
                 return Ok(());
             };
-            builder = builder.endpoints(vec![manifest]).map_err(|e| e.to_string())?
-                .header("Accept", "application/octet-stream").map_err(|e| e.to_string())?;
-
-        }
-        let mut update = builder.build().map_err(|e| e.to_string())?
-            .check().await.map_err(|e| e.to_string())?;
+            check_github_manifest(&app, repo, manifest).await?
+        } else {
+            update_builder(&app).build().map_err(|e| e.to_string())?
+                .check().await.map_err(|e| e.to_string())?
+        };
         if let Some(update) = &mut update {
             if !secure_url(&update.download_url) { return Err("The update download must use HTTPS without embedded credentials.".into()); }
             if uses_github && !github_asset_url(&update.download_url, repo.as_deref().unwrap_or_default()) {
@@ -160,10 +199,9 @@ fn github_asset_url(url: &url::Url, repo: &str) -> bool {
         && url.path().to_ascii_lowercase().strip_prefix(&prefix).is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
 }
 async fn github_manifest(repo: &str) -> Result<Option<url::Url>, String> {
-    let client = reqwest::Client::builder().https_only(true).timeout(Duration::from_secs(20)).user_agent(concat!("hStudio/", env!("CARGO_PKG_VERSION"))).build().map_err(|_| "Cannot create update client")?;
-    let request = client.get(format!("https://api.github.com/repos/{repo}/releases/latest"))
-        .header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28");
-    let response = request.send().await.map_err(|_| "Cannot reach GitHub to check app updates")?;
+    let client = reqwest::Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).user_agent(concat!("hStudio/", env!("CARGO_PKG_VERSION"))).build().map_err(|_| "Cannot create update client")?;
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let response = github_release_response(&client, &url, github_authorization(repo)).await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
     if response.status() == reqwest::StatusCode::FORBIDDEN { return Err("The update server is temporarily unavailable. Try again later.".into()); }
     if !response.status().is_success() { return Err(format!("GitHub update check failed (HTTP {})", response.status().as_u16())); }
@@ -176,16 +214,51 @@ async fn github_manifest(repo: &str) -> Result<Option<url::Url>, String> {
     Ok(Some(url))
 }
 
+async fn github_release_response(client: &reqwest::Client, url: &str, authorization: Option<HeaderValue>) -> Result<reqwest::Response, String> {
+    let request = || client.get(url).header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    let response = request().send().await.map_err(|_| "Cannot reach GitHub to check app updates")?;
+    if needs_github_auth(response.status()) {
+        if let Some(authorization) = authorization {
+            return request().header(AUTHORIZATION, authorization).send().await
+                .map_err(|_| "Cannot reach GitHub to check app updates".into());
+        }
+    }
+    Ok(response)
+}
+
+fn update_auth_failure(error: &tauri_plugin_updater::Error) -> bool {
+    match error {
+        tauri_plugin_updater::Error::Network(message) => [401, 403, 404].iter()
+            .any(|code| message.starts_with(&format!("Download request failed with status: {code} "))),
+        tauri_plugin_updater::Error::Reqwest(error) => error.status().is_some_and(needs_github_auth),
+        _ => false,
+    }
+}
+
 #[tauri::command]
 pub async fn download_app_update(app: tauri::AppHandle, updates: State<'_, Updates>) -> Result<UpdateStatus, String> {
     if !enabled(&app) { return Err("Updates are available in configured release builds.".into()); }
     let _operation = updates.operation.try_lock().map_err(|_| "An update operation is already in progress")?;
-    let update = updates.update.lock().await.clone().ok_or("Check for an update first")?;
+    let mut update = updates.update.lock().await.clone().ok_or("Check for an update first")?;
     updates.change(|status| { status.phase = "downloading".into(); status.error = None; status.downloaded_bytes = 0; status.total_bytes = None; });
-    let result = update.download(|length, total| updates.change(|status| {
+    let repo = repository(&app);
+    let github = repo.as_deref().is_some_and(|repo| github_asset_url(&update.download_url, repo));
+    let authorization = if github {
+        update.headers.remove(AUTHORIZATION).or_else(|| github_authorization(repo.as_deref().unwrap_or_default()))
+    } else { None };
+    let progress = |length, total| updates.change(|status| {
         status.downloaded_bytes = status.downloaded_bytes.saturating_add(length as u64);
         status.total_bytes = total;
-    }), || {}).await;
+    });
+    let mut result = update.download(progress, || {}).await;
+    if result.as_ref().is_err_and(|error| update_auth_failure(error)) {
+        if let Some(authorization) = authorization {
+            update.headers.insert(AUTHORIZATION, authorization);
+            updates.change(|status| { status.downloaded_bytes = 0; status.total_bytes = None; });
+            result = update.download(progress, || {}).await;
+        }
+    }
     match result {
         Ok(bytes) => {
             // download() verifies the signature AND its signed version before this is retained.
@@ -259,6 +332,64 @@ pub async fn install_app_update(app: tauri::AppHandle, updates: State<'_, Update
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn embedded_authorization_is_repository_scoped_and_redacted() {
+        let header = repository_authorization("OWNER/repo", "owner/repo", Some("test-read-token")).unwrap();
+        assert_eq!(header.to_str().unwrap(), "Bearer test-read-token");
+        assert!(header.is_sensitive());
+        assert!(!format!("{header:?}").contains("test-read-token"));
+        assert!(repository_authorization("other/repo", "owner/repo", Some("secret")).is_none());
+        assert!(repository_authorization("owner/repo", "owner/repo", None).is_none());
+        assert!(repository_authorization("owner/repo", "owner/repo", Some("  ")).is_none());
+        assert!(repository_authorization("owner/repo", "owner/repo", Some("bad\r\nheader")).is_none());
+    }
+    #[tokio::test]
+    async fn release_discovery_prefers_public_access_and_authenticates_only_when_needed() {
+        use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
+        use std::sync::Arc;
+        for (anonymous, authorized, token, expected, request_count) in [
+            (200, 401, Some("revoked"), 200, 1),
+            (200, 200, None, 200, 1),
+            (404, 200, Some("private-read-token"), 200, 2),
+            (403, 200, Some("private-read-token"), 200, 2),
+            (404, 401, Some("revoked"), 401, 2),
+            (404, 200, None, 404, 1),
+            (500, 200, Some("private-read-token"), 500, 1),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let history = calls.clone();
+            let router = Router::new().route("/latest", get(move |headers: HeaderMap| {
+                let value = headers.get(AUTHORIZATION).cloned();
+                let code = if value.is_some() { authorized } else { anonymous };
+                history.lock().unwrap().push(value);
+                async move { StatusCode::from_u16(code).unwrap() }
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap(); });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let authorization = repository_authorization("owner/repo", "owner/repo", token);
+            let response = github_release_response(&client, &format!("http://{address}/latest"), authorization.clone()).await.unwrap();
+            assert_eq!(response.status().as_u16(), expected);
+            let history = calls.lock().unwrap();
+            assert_eq!(history.len(), request_count);
+            assert!(history[0].is_none(), "Public requests must never contain a token");
+            if request_count == 2 { assert_eq!(history[1], authorization); }
+            server.abort();
+        }
+    }
+    #[test]
+    fn download_auth_retry_is_limited_to_access_errors() {
+        for code in [401, 403, 404] {
+            assert!(update_auth_failure(&tauri_plugin_updater::Error::Network(
+                format!("Download request failed with status: {code} Test"))));
+        }
+        for code in [429, 500, 503] {
+            assert!(!update_auth_failure(&tauri_plugin_updater::Error::Network(
+                format!("Download request failed with status: {code} Test"))));
+        }
+        assert!(!update_auth_failure(&tauri_plugin_updater::Error::Network("Signature verification failed".into())));
+    }
     #[test]
     fn failed_install_keeps_the_verified_buffer_without_copying() {
         let payload = vec![1, 2, 3, 4];

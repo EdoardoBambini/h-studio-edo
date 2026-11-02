@@ -17,6 +17,8 @@ on:
         type: string
         default: '[{"id":"linux-x64","os":"ubuntu-24.04","bundles":"deb,appimage"},{"id":"windows-x64","os":"windows-2022","bundles":"nsis"},{"id":"macos-arm64","os":"macos-15","bundles":"app,dmg"}]'
     secrets:
+      H_STUDIO_UPDATE_TOKEN:
+        required: false
       TAURI_SIGNING_PRIVATE_KEY:
         required: false
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
@@ -190,6 +192,8 @@ jobs:
       - name: Build native installers
         if: inputs.release
         env:
+          H_STUDIO_UPDATE_TOKEN: ${{ secrets.H_STUDIO_UPDATE_TOKEN }}
+          H_STUDIO_UPDATE_REPOSITORY: ${{ vars.H_STUDIO_UPDATE_REPOSITORY || github.repository }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri -- build --config .runtime-build/ci-build-config.json --bundles ${{ matrix.bundles }}

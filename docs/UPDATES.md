@@ -24,6 +24,13 @@ The default channel is the public repository configured in `plugins.appUpdates.r
 
 If no public release is available, no update is offered. Network failures and temporary server limits can be retried from **Settings → App updates**.
 
+For temporary private distribution, maintainers can supply the optional
+`H_STUDIO_UPDATE_TOKEN` build secret described below. Release discovery, manifest
+checks and package downloads attempt anonymous access first. The native backend
+uses the credential only as a fallback for the repository selected at build time;
+custom update feeds never receive it. Public releases therefore work without a
+valid token even in older builds that still contain a revoked credential.
+
 ## Maintainer setup
 
 Store the signing key outside the repository in a private directory. On Unix, restrict the private key to its owner with mode `0600`. Use the `TAURI_SIGNING_PRIVATE_KEY` repository secret for the private key and the `H_STUDIO_UPDATER_PUBLIC_KEY` variable for the public key.
@@ -36,10 +43,23 @@ For another distribution, generate a dedicated key with Tauri's signer and confi
 | --- | --- | --- |
 | Secret | `TAURI_SIGNING_PRIVATE_KEY` | Complete protected private signing key |
 | Secret, optional | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password if the signing key is encrypted |
+| Secret, optional | `H_STUDIO_UPDATE_TOKEN` | Expiring fine-grained GitHub token: only the update repository, `Contents: read` |
 | Variable | `H_STUDIO_UPDATER_PUBLIC_KEY` | Complete base64 public key from `.pub` |
 | Variable, optional | `H_STUDIO_UPDATE_REPOSITORY` | `owner/repository`; defaults to the build repository |
 
 The public key in `src-tauri/tauri.conf.json` must match the release key. Changing it changes which future releases that build trusts.
+
+The packaging job passes `H_STUDIO_UPDATE_TOKEN` and the selected
+`H_STUDIO_UPDATE_REPOSITORY` directly to the native compiler. The token is never
+written to Tauri configuration, frontend assets, manifests or application settings.
+It is a shared credential extractable from distributed binaries: use only for
+trusted private testers, and remember that `Contents: read` also grants source
+access. Set it with `gh secret set H_STUDIO_UPDATE_TOKEN --repo owner/repository`;
+never use the workflow's `GITHUB_TOKEN` or the updater signing key for this purpose.
+For a local signed package, provide these same two environment variables to the
+native build. When the repository becomes public, revoke the token and remove the
+secret before building subsequent releases. Existing builds use public access
+without requiring replacement or user configuration.
 
 `scripts/prepare-updater.mjs` creates `.runtime-build/updater-config.json`, containing only public configuration. The release workflow builds with that overlay, signs all update package variants with `--app-version`, collects signatures/checksums and creates `latest.json` from the real uploaded asset URLs. It fails if a platform or signature is missing. The workflow continues to create **draft** releases; review and publication remain separate steps.
 
