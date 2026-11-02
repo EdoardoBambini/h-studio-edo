@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isNative } from "./lib/bridge";
@@ -27,7 +27,6 @@ interface ScrollTrack {
 
 interface ScrollFade {
   id: string;
-  host: HTMLElement;
   top: number;
   left: number;
   width: number;
@@ -35,6 +34,7 @@ interface ScrollFade {
   color: string;
   direction: string;
   clips: string[];
+  surface: HTMLElement;
 }
 
 /** Resolve the scroll container's background layer, never its child content.
@@ -87,6 +87,50 @@ function roundedScrollClips(host: HTMLElement) {
     clips.push(`inset(${rect.top + top}px calc(100% - ${rect.right - right}px) calc(100% - ${rect.bottom - bottom}px) ${rect.left + left}px round ${radii})`);
   }
   return clips;
+}
+
+// Keep each fade in its page/dialog/menu's stacking context. A global layer
+// cannot sit above its text and below floating children of an isolated surface.
+function fadeSurface(host: HTMLElement) {
+  return host.closest<HTMLElement>(
+    ".select-menu, .chat-model-menu, .floating-tooltip, .modal, .agent-sessions, .content, .remote-chat-app"
+  ) || document.body;
+}
+
+function alignFadeViewport(layer: HTMLDivElement) {
+  const viewport = layer.firstElementChild as HTMLElement | null;
+  if (!viewport) return;
+  const rect = layer.getBoundingClientRect();
+  // Backdrop filters and page transitions can establish a fixed containing
+  // block. Convert our viewport geometry into that block, including its scale.
+  const style = getComputedStyle(layer);
+  const sx = rect.width / (parseFloat(style.width) || layer.offsetWidth) || 1;
+  const sy = rect.height / (parseFloat(style.height) || layer.offsetHeight) || 1;
+  viewport.style.width = `${innerWidth}px`;
+  viewport.style.height = `${innerHeight}px`;
+  viewport.style.transform = `matrix(${1 / sx}, 0, 0, ${1 / sy}, ${-rect.left / sx}, ${-rect.top / sy})`;
+}
+
+function FadeSurface({ surface, fades, register }: {
+  surface: HTMLElement;
+  fades: ScrollFade[];
+  register: (surface: HTMLElement, layer: HTMLDivElement | null) => void;
+}) {
+  const layer = useRef<HTMLDivElement | null>(null);
+  const attach = useCallback((element: HTMLDivElement | null) => {
+    layer.current = element;
+    register(surface, element);
+  }, [surface, register]);
+  useLayoutEffect(() => { if (layer.current) alignFadeViewport(layer.current); });
+  return createPortal(<div ref={attach} className="captured-scrollbar-layer scroll-edge-layer" aria-hidden="true">
+    <div className="scroll-edge-viewport">
+      {fades.map(fade => fade.clips.reduceRight<ReactNode>((child, clipPath, index) =>
+        <div key={`${fade.id}-clip-${index}`} className="scroll-edge-clip" style={{clipPath}}>{child}</div>,
+        <div key={fade.id} className="scroll-edge-fade"
+          style={{top:fade.top, left:fade.left, width:fade.width, height:fade.height,
+            background:`linear-gradient(to ${fade.direction}, ${fade.color}, transparent)`}} />))}
+    </div>
+  </div>, surface);
 }
 
 interface DragState {
@@ -172,6 +216,13 @@ function visibleBounds(host: HTMLElement) {
 export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: boolean} = {}) {
   const [fades, setFades] = useState<ScrollFade[]>([]);
   const [tracks, setTracks] = useState<ScrollTrack[]>([]);
+  const fadeLayers = useRef(new Map<HTMLElement, HTMLDivElement>());
+  const surfaceIds = useRef(new WeakMap<HTMLElement, number>());
+  const surfaceSequence = useRef(0);
+  const registerFadeLayer = useCallback((surface: HTMLElement, layer: HTMLDivElement | null) => {
+    if (layer) { fadeLayers.current.set(surface, layer); alignFadeViewport(layer); }
+    else fadeLayers.current.delete(surface);
+  }, []);
   const drag = useRef<DragState | null>(null);
   const stopNative = useRef<(() => void) | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -273,16 +324,9 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
           element,
           rect: element.getBoundingClientRect(),
         }))
-        // Empty toast/save containers are not visual occluders. A zero-sized
-        // point inside the top edge must not hide its full-width fade.
+        // Empty floating containers do not occlude scrollbar hit targets.
         .filter(({rect}) => rect.width > 0 && rect.height > 0);
       for (const [host, id] of hosts) {
-        if (
-          modal &&
-          !modal.contains(host) &&
-          !host.matches(".select-menu, .chat-model-menu, .floating-tooltip")
-        )
-          continue;
         if (host.closest('[inert], [aria-hidden="true"]')) continue;
         if (
           !host.isConnected ||
@@ -325,7 +369,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
           const xSize = Math.min(18, width / 4);
           for (const edge of edges) {
             const y = edge === "top" || edge === "bottom";
-            nextFades.push({id:`${id}-${edge}`, host, color, clips,
+            nextFades.push({id:`${id}-${edge}`, color, clips, surface: fadeSurface(host),
               top:edge === "bottom" ? bounds.bottom - ySize : bounds.top,
               left:edge === "right" ? bounds.right - xSize : bounds.left,
               width:y ? width : xSize, height:y ? ySize : height,
@@ -333,7 +377,8 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
             });
           }
         }
-        if (!showScrollbars) continue;
+        if (!showScrollbars || (modal && !modal.contains(host) &&
+          !host.matches(".select-menu, .chat-model-menu, .floating-tooltip"))) continue;
         if (vertical) {
           next.push({
             id: `${id}-y`,
@@ -386,15 +431,15 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
             bottom > rect.top - 3
         );
       });
-      const visibleFades = nextFades.filter(fade => !floating.some(({element, rect}) =>
-        !element.contains(fade.host) && fade.left < rect.right && fade.left + fade.width > rect.left &&
-        fade.top < rect.bottom && fade.top + fade.height > rect.top));
-      setFades(before => before.length === visibleFades.length && before.every((fade, i) => {
-        const next = visibleFades[i];
-        return fade.id === next.id && fade.top === next.top && fade.left === next.left &&
+      // Floating controls are painted above this surface-local layer; their
+      // presence must not remove any part of a scroll edge.
+      for (const layer of fadeLayers.current.values()) alignFadeViewport(layer);
+      setFades(before => before.length === nextFades.length && before.every((fade, i) => {
+        const next = nextFades[i];
+        return fade.id === next.id && fade.surface === next.surface && fade.top === next.top && fade.left === next.left &&
           fade.width === next.width && fade.height === next.height && fade.color === next.color &&
           fade.clips.length === next.clips.length && fade.clips.every((clip, index) => clip === next.clips[index]);
-      }) ? before : visibleFades);
+      }) ? before : nextFades);
       setTracks((before) =>
         sameTracks(before, unobscured) ? before : unobscured
       );
@@ -611,13 +656,18 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
   }, [tracks, draggedId]);
 
   if (typeof document === "undefined") return null;
-  return createPortal(
-    <div className="captured-scrollbar-layer scroll-edge-layer">
-      {fades.map(fade => fade.clips.reduceRight<ReactNode>((child, clipPath, index) =>
-        <div key={`${fade.id}-clip-${index}`} className="scroll-edge-clip" style={{clipPath}} aria-hidden="true">{child}</div>,
-        <div key={fade.id} className="scroll-edge-fade" aria-hidden="true"
-          style={{top:fade.top, left:fade.left, width:fade.width, height:fade.height,
-            background:`linear-gradient(to ${fade.direction}, ${fade.color}, transparent)`}} />))}
+  const groups = new Map<HTMLElement, ScrollFade[]>();
+  for (const fade of fades) {
+    if (!surfaceIds.current.has(fade.surface)) surfaceIds.current.set(fade.surface, ++surfaceSequence.current);
+    const group = groups.get(fade.surface) || [];
+    group.push(fade);
+    groups.set(fade.surface, group);
+  }
+  return <>
+    {[...groups].map(([surface, group]) => <FadeSurface key={surfaceIds.current.get(surface)}
+      surface={surface} fades={group} register={registerFadeLayer} />)}
+    {createPortal(
+    <div className="captured-scrollbar-layer">
       {tracks.map((track) => (
         <div
           key={track.id}
@@ -682,5 +732,5 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       ))}
     </div>,
     document.body
-  );
+  )}</>;
 }
