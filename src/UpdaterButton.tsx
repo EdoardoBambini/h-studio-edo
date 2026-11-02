@@ -1,3 +1,4 @@
+import { Spinner } from "./Spinner";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
@@ -52,7 +53,7 @@ export function UpdaterButton() {
   return <>
     <Tooltip content={ready ? "Update ready to install" : `Download update ${status.version}`} side="right">
       <button className="rail-button app-update-button" onClick={() => setOpen(true)} aria-label={`Update hStudio to ${status.version}`}>
-        {busy ? <span className="spinner" /> : <Icon name="download" />}
+        {busy ? <Spinner /> : <Icon name="download" />}
         <span className="app-update-dot" />
       </button>
     </Tooltip>

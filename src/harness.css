@@ -1181,3 +1181,5 @@
 @media (prefers-reduced-motion: reduce) { .agent-scroll-bottom { transition: opacity 100ms, visibility 100ms; } }
 
 @media (max-width: 820px) { .agent-scroll-bottom { top: -46px; } }
+
+.chat-model-row > .tooltip-trigger { display: flex; flex: 0 0 32px; }

@@ -1,3 +1,4 @@
+import { Spinner } from "./Spinner";
 import { isValidElement, useEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
 import { Tooltip } from "./Tooltip";
@@ -48,7 +49,7 @@ export function Button({
       aria-label={ariaLabel}
       aria-busy={busy || undefined}
     >
-      {busy ? <span className="spinner" /> : icon ? <Icon name={icon} /> : null}
+      {busy ? <Spinner /> : icon ? <Icon name={icon} /> : null}
       {children}
     </button>
   );

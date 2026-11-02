@@ -392,3 +392,5 @@
 
 .connections-layout .form-field > label,
 .connection-advanced-form .form-field > label { font-size:11px; line-height:1.4; color:var(--muted); }
+
+.connection-guide > .panel-header { border-bottom: 0; }

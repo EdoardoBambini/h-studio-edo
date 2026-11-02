@@ -1,3 +1,5 @@
+import { getVersion } from "@tauri-apps/api/app";
+import { version as packageVersion } from "../package.json";
 import { ActivityIndicator } from "./ActivityIndicator";
 import { aggregateChatIndicator, useChatIndicators } from "./lib/chatIndicators";
 import { BootLimitations } from "./BootLimitations";
@@ -89,6 +91,10 @@ function normalizedSettings(value: Settings): Settings {
 }
 export default function App() {
   const native = isNative();
+  const [appVersion, setAppVersion] = useState(packageVersion);
+  useEffect(() => {
+    if (native) void getVersion().then(setAppVersion).catch(() => {});
+  }, [native]);
   const chatIndicators = useChatIndicators(native);
   const platform = desktopPlatform(typeof navigator === "undefined" ? "" : navigator.userAgent);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -411,6 +417,7 @@ export default function App() {
       : runner?.mutation?.catalogUpdating
         ? "The model catalog is updating."
       : undefined;
+  const profileEditorBlockedReason = !native ? nativeReason : configReason;
   const profileReason = (profile?: ModelProfile) => !native ? nativeReason
     : configReason || profileMutationReason(profile, runner);
   const inferenceReason = (field: HotRuntimeField) => !native ? nativeReason
@@ -748,7 +755,7 @@ export default function App() {
               })}><Icon name="close" /></button>
           </div></Presence>
         </div>
-        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : ""}`}>
+        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : "content-with-version"}`}>
           {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual /></Suspense>}
           {!native && (
             <Notice>
@@ -1017,16 +1024,6 @@ export default function App() {
                   </Panel>
                 </div>
               </div>
-              <footer className="footer-note">
-                <span>
-                  {snapshot
-                    ? `Updated ${new Date(
-                        snapshot.timestamp,
-                      ).toLocaleTimeString()}`
-                    : "No native telemetry in browser preview"}
-                </span>
-                <span>{enabledProfiles.length} API profiles exposed</span>
-              </footer>
             </>
           )}
           {page === "library" && (
@@ -1328,8 +1325,8 @@ export default function App() {
                                   <Button
                                     small
                                     icon="settings"
-                                    disabled={!native || !!configReason}
-                                    disabledReason={!native ? nativeReason : configReason}
+                                    disabled={!!profileEditorBlockedReason}
+                                    disabledReason={profileEditorBlockedReason}
                                     onClick={() => setEditingProfile(profile)}
                                   >
                                     Edit
@@ -1384,7 +1381,9 @@ export default function App() {
           )}
           {page === "agent" && (
             <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
-            <Harness sidebarOpen={agentSidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
+            <Harness internalProfileEditBlockedReason={profileEditorBlockedReason}
+              onEditInternalModel={alias => { const profile = profiles.find(item => item.apiAlias === alias); if (profile && !profileEditorBlockedReason) setEditingProfile(profile); }}
+              sidebarOpen={agentSidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
               onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Provider started.")}
               runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("discover")} onChatRemotely={native ? () => setChatRemoteOpen(true) : undefined} />
             </Suspense>
@@ -1808,6 +1807,7 @@ export default function App() {
               </div>
             </>
           )}
+          {page !== "agent" && <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>}
         </div>
       </main>
       <div className="toast-stack" aria-live="polite">

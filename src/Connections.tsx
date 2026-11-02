@@ -344,7 +344,8 @@ export function Connections({
       <div className="connections-layout">
         <div className="stack">
           <Panel
-            title="How to connect"
+            title="How to connect from"
+            className="connection-guide"
             icon="plug"
             action={
               <Button small icon="settings" onClick={() => setAdvanced(true)}>
@@ -362,7 +363,7 @@ export function Connections({
                   [
                     ["local", "This computer", "Local endpoint"],
                     ["lan", "Same network", "HTTP over LAN"],
-                    ["ssh", "Remote client", "Encrypted SSH + Tailscale"],
+                    ["ssh", "Anywhere", "Encrypted SSH over Tailscale"],
                   ] as const
                 ).map(([id, label, description]) => {
                   const selected = mode === id;

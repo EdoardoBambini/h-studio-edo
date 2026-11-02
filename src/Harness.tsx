@@ -82,6 +82,8 @@ export function Harness({
   onNotify,
   sidebarOpen = true,
   onDiscover,
+  onEditInternalModel,
+  internalProfileEditBlockedReason,
   onChatRemotely,
   remote = false,
   externalModelsSnapshot,
@@ -95,6 +97,8 @@ export function Harness({
   onRemoteViewChange?: (view: {title: string; project: string; canCreate: boolean}) => void;
   runnerModels?: import("./lib/types").RunnerModel[];
   onDiscover?: () => void;
+  onEditInternalModel?: (alias: string) => void;
+  internalProfileEditBlockedReason?: string;
   onChatRemotely?: () => void;
   remote?: boolean;
   externalModelsSnapshot?: AgentExternalModel[];
@@ -974,6 +978,8 @@ export function Harness({
                                     alias: item.apiAlias,
                                     label: profileLabel(item),
                                     source: "internal" as const,
+                                    editDisabledReason: onEditInternalModel ? internalProfileEditBlockedReason
+                                      : "Edit API profiles in the desktop app.",
                                     efforts:
                                       data?.capabilities
                                         ?.reasoningEffortLevels || [],
@@ -1014,6 +1020,10 @@ export function Harness({
                                 );
                               }}
                               onEditModel={(alias) => {
+                                if (profiles.some(item => item.apiAlias === alias)) {
+                                  onEditInternalModel?.(alias);
+                                  return;
+                                }
                                 const model = externalModels.find(item => `external:${item.id}` === alias);
                                 if (model) { setEditingModel(model); setModelDialogOpen(true); }
                               }}

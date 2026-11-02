@@ -1,3 +1,4 @@
+import { Tooltip } from "./Tooltip";
 import { supportedReasoningEffort } from "./lib/modelReasoning";
 import {
   useEffect,
@@ -18,6 +19,7 @@ export interface ChatModelOption {
   label: string;
   efforts: string[];
   defaultEffort?: string | null;
+  editDisabledReason?: string;
 }
 
 export function ChatModelMenuRow({
@@ -31,6 +33,9 @@ export function ChatModelMenuRow({
   onChoose: (option: ChatModelOption) => void;
   onEdit?: (alias: string) => void;
 }) {
+  const editButton = onEdit ? <button type="button" className="chat-model-edit" role="menuitem"
+    aria-label={`Edit ${option.label}`} aria-haspopup="dialog" disabled={!!option.editDisabledReason}
+    onClick={() => onEdit(option.alias)}><Icon name="settings" /></button> : null;
   return (
     <div className="chat-model-row" role="presentation">
       <button
@@ -46,18 +51,8 @@ export function ChatModelMenuRow({
         <span>{option.label}</span>
         {selected && <Icon name="check" />}
       </button>
-      {option.source === "external" && onEdit && (
-        <button
-          type="button"
-          className="chat-model-edit"
-          role="menuitem"
-          aria-label={`Edit ${option.label}`}
-          aria-haspopup="dialog"
-          onClick={() => onEdit(option.alias)}
-        >
-          <Icon name="settings" />
-        </button>
-      )}
+      {option.editDisabledReason && editButton
+        ? <Tooltip content={option.editDisabledReason}>{editButton}</Tooltip> : editButton}
     </div>
   );
 }

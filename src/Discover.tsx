@@ -1,3 +1,4 @@
+import { Spinner } from "./Spinner";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./lib/bridge";
 import type {
@@ -366,7 +367,7 @@ export function Discover({
             maxLength={200}
             disabled={!native}
           />
-          {searchLoading && <span className="spinner" aria-label="Searching" />}
+          {searchLoading && <Spinner label="Searching" />}
           {query && (
             <button
               className="icon-button"
@@ -605,7 +606,7 @@ export function Discover({
             ) : searchLoading ? (
               <Panel>
                 <Empty icon="search" title="Searching…">
-                  <span className="spinner" />
+                  <Spinner />
                 </Empty>
               </Panel>
             ) : null}
@@ -666,7 +667,7 @@ export function Discover({
             </Notice>
           ) : files === null ? (
             <Empty icon="download" title="Reading the repository…">
-              <span className="spinner" />
+              <Spinner />
             </Empty>
           ) : files.length ? (
             <>
@@ -811,7 +812,7 @@ export function Discover({
                             >
                               {selectedKey && inspecting.has(selectedKey) ? (
                                 <>
-                                  <span className="spinner" /> Reading header…
+                                  <Spinner /> Reading header…
                                 </>
                               ) : (
                                 "Header inspection queued…"
