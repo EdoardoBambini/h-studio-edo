@@ -1179,6 +1179,10 @@ async fn save_settings(
 }
 #[tauri::command]
 async fn get_snapshot(state: State<'_, CoreState>) -> Result<Value, String> {
+    desktop_snapshot(&state).await
+}
+
+async fn desktop_snapshot(state: &CoreState) -> Result<Value, String> {
     if let Some(result) = service::forward(&state.data_dir, "get_snapshot", json!({})).await {
         let mut snapshot: Value = result?;
         snapshot["runner"]["ownerConnected"] = json!(true);
@@ -1186,7 +1190,12 @@ async fn get_snapshot(state: State<'_, CoreState>) -> Result<Value, String> {
         return Ok(snapshot);
     }
     let mut snapshot = state.snapshot().await?;
-    snapshot["runner"]["ownerConnected"] = json!(false);
+    // An ordinary desktop app is itself the owner; it needs no IPC connection.
+    // A missing expected boot owner must still keep ownership-sensitive edits blocked.
+    snapshot["runner"]["ownerConnected"] = json!(
+        !state.settings_snapshot()?.runner_before_login
+            && !state.gui_service_uncertain.load(std::sync::atomic::Ordering::Acquire)
+    );
     Ok(snapshot)
 }
 #[tauri::command]
@@ -2052,6 +2061,37 @@ mod empty_provider_tests;
 #[cfg(test)]
 mod core_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn desktop_snapshots_keep_local_ownership_without_a_boot_service() {
+        let root = std::env::temp_dir().join(format!("hstudio-local-owner-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.clone(), root.join("missing-resources")).unwrap();
+        let mut settings = state.settings_snapshot().unwrap();
+        settings.api_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        state.persist_settings(settings).unwrap();
+        assert_eq!(desktop_snapshot(&state).await.unwrap()["runner"]["ownerConnected"], true);
+        state.start_runner().unwrap();
+        let running = desktop_snapshot(&state).await.unwrap();
+        assert_eq!(running["runner"]["ownerConnected"], true);
+        assert_eq!(running["runner"]["active"], true);
+        state.stop_runner().unwrap();
+        assert_eq!(desktop_snapshot(&state).await.unwrap()["runner"]["ownerConnected"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn desktop_snapshots_do_not_hide_missing_or_uncertain_service_ownership() {
+        let root = std::env::temp_dir().join(format!("hstudio-missing-owner-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.clone(), root.join("missing-resources")).unwrap();
+        state.gui_service_uncertain.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(desktop_snapshot(&state).await.unwrap()["runner"]["ownerConnected"], false);
+        state.gui_service_uncertain.store(false, std::sync::atomic::Ordering::Release);
+        let mut settings = state.settings_snapshot().unwrap();
+        settings.runner_before_login = true;
+        state.persist_settings(settings).unwrap();
+        assert_eq!(desktop_snapshot(&state).await.unwrap()["runner"]["ownerConnected"], false);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn empty_exposure_starts_healthy_without_an_engine_or_failure() {
