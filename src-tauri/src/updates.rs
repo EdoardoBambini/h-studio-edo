@@ -252,7 +252,7 @@ pub async fn download_app_update(app: tauri::AppHandle, updates: State<'_, Updat
         status.total_bytes = total;
     });
     let mut result = update.download(progress, || {}).await;
-    if result.as_ref().is_err_and(|error| update_auth_failure(error)) {
+    if result.as_ref().is_err_and(update_auth_failure) {
         if let Some(authorization) = authorization {
             update.headers.insert(AUTHORIZATION, authorization);
             updates.change(|status| { status.downloaded_bytes = 0; status.total_bytes = None; });

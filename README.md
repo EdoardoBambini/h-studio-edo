@@ -61,12 +61,12 @@ CPU fallback. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
 ## Getting started
 
 1. Open **Models** and add a folder containing GGUF files, or download a model
-   from **Discover**.
-2. Create and enable an **API profile** for that model. A profile holds its API
+   from **Store**.
+2. In **API access**, create and enable an **API profile** for that model. A profile holds its API
    alias and inference options; several profiles can share the same file.
 3. Start the provider. Model weights load only when a message or inference
    request uses a profile. Selecting a model or opening a chat does not load it.
-4. Open **Agent** to chat, or **Connect** for an external harness.
+4. Open **Chat** to chat, or **API access** to connect an external harness.
 
 The [user manual](docs/USER_MANUAL.md) is also available from the **?** button in
 the desktop app. It covers models, chat, remote access, startup and troubleshooting.
@@ -96,9 +96,9 @@ See [service lifecycle](docs/SERVICES.md).
 The default local endpoint is `http://127.0.0.1:8082/v1`.
 **Same network** enables an authenticated HTTP gateway, normally on port `8083`;
 use it only on a trusted private network.
-**Remote client** uses SSH over Tailscale and a dedicated loopback endpoint.
+**Anywhere** uses SSH over Tailscale and a dedicated loopback endpoint.
 It needs no public domain, certificate import or router forwarding.
-Browser **Remote session** is separate from harness API access and uses device
+Browser **Chat sharing** is separate from harness API access and uses device
 pairing. See [connections](docs/CONNECTIONS.md) and
 [remote chat](docs/CHAT_REMOTE.md).
 

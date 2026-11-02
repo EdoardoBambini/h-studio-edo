@@ -458,10 +458,13 @@ async fn native_context_budget_uses_exact_tokens_and_summarizes_working_context(
                 );
                 // A repetitive request can be much smaller in actual model tokens than
                 // in UTF-8 bytes. The compactor must honor the tokenizer, not /3.
-                let is_old = request["messages"][1]["content"]
-                    .as_str()
-                    .unwrap_or("")
-                    .starts_with("older ");
+                let is_old = request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|message| message["role"] == "user")
+                    .and_then(|message| message["content"].as_str())
+                    .is_some_and(|text| text.starts_with("older "));
                 Json(json!({"input_tokens":if is_old {4000} else {100}}))
             },
         ),

@@ -838,7 +838,7 @@ esac
         executable(&mock.join("ps"), "#!/bin/sh\necho 501\n");
         executable(
             &mock.join("sleep"),
-            "#!/bin/sh\nif [ \"$1\" = 8 ] || [ \"$1\" = 10 ]; then exec /bin/sleep 5; fi\nexit 0\n",
+            "#!/bin/sh\nif [ \"$1\" = 8 ] || [ \"$1\" = 10 ]; then exec /bin/sleep 1; fi\nexit 0\n",
         );
         executable(&mock.join("date"), "#!/bin/sh\nn=0; [ ! -f \"$SANDBOX/clock\" ] || n=$(/bin/cat \"$SANDBOX/clock\"); if [ \"$SCENARIO\" = stalled ]; then n=$((n+20)); else n=$((n+1)); fi; echo \"$n\" > \"$SANDBOX/clock\"; echo \"$n\"\n");
         executable(&mock.join("jot"), "#!/bin/sh\nprintf '1\\n2\\n'\n");
