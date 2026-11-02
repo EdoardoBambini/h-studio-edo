@@ -40,9 +40,24 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  windows-startup:
+    name: Windows startup permissions
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Check the app's Windows PowerShell host
+        shell: powershell
+        run: ./scripts/tests/test-windows-service.ps1 -PermissionsOnly
+      - name: Check PowerShell 7
+        shell: pwsh
+        run: ./scripts/tests/test-windows-service.ps1 -PermissionsOnly
+
   native:
     name: Native tests ${{ matrix.id }}
-    needs: source
+    needs: [source, windows-startup]
     strategy:
       fail-fast: true
       matrix:
@@ -67,14 +82,6 @@ jobs:
       - name: Verify macOS service removal
         if: runner.os == 'macOS'
         run: python3 scripts/tests/test-macos-service-cleanup.py
-      - name: Verify Windows service permissions with the app's PowerShell host
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: ./scripts/tests/test-windows-service.ps1 -PermissionsOnly
-      - name: Verify Windows service permissions with PowerShell 7
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/tests/test-windows-service.ps1 -PermissionsOnly
       - uses: actions/download-artifact@v8
         with:
           name: checked-frontend
