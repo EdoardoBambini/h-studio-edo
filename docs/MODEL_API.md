@@ -95,3 +95,18 @@ loopback and authenticated inference endpoints. Passive estimates use
 `autoload: false`; an active submitted turn may use `autoload: true`. Existing
 idle unloading remains unchanged. An external hStudio connection uses the same
 capability checks, saved authentication and lifecycle display as an internal model.
+
+## Empty provider
+
+The provider can be online with no exposed profiles. Its API returns an empty
+model list and healthy status without starting llama.cpp or allocating model
+memory. Inference requests return `404` with `code: model_not_found` and an
+explanation that a profile must be exposed. This state does not trigger startup
+retries or prevent remote chat with external models.
+
+The first exposure can be saved while the empty provider is online. The app
+starts the router without loading weights; an inference request still triggers
+model loading. If that transition fails, the empty provider and previous settings
+are restored. Once a router is running, stop the provider before editing runtime
+settings or exposures, including disabling the last profile. Starting again with
+no exposures returns to the empty API state.

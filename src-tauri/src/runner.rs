@@ -83,7 +83,9 @@ impl Runner {
     pub fn push(&self, level: &str, message: String) {
         push_log(&self.logs, level, message);
     }
+    pub fn catalog_only(&self) -> bool { self.child.is_none() && self.api_server.is_some() }
     pub fn running(&mut self) -> bool {
+        if self.catalog_only() { return true; }
         let lifecycle = self
             .memory_guard
             .as_ref()
@@ -170,8 +172,34 @@ impl Runner {
         if self.running() {
             return Err("The managed provider is already running".into());
         }
-        // The app never adopts another process that happens to use the API port.
-        let listener=TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port)).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?;
+        self.start_with_api(settings, data_dir, resources, None)
+    }
+    pub fn reconfigure_empty(&mut self, settings: &Settings, data_dir: &Path, resources: &Path) -> Result<(), String> {
+        if !self.catalog_only() { return Err("Stop the provider before changing runtime settings".into()); }
+        let reused = (self.endpoint.as_deref() == Some(format!("http://127.0.0.1:{}", settings.api_port).as_str()))
+            .then(|| self.api_server.clone()).flatten();
+        let mut replacement = Self::default();
+        replacement.logs = self.logs.clone();
+        replacement.start_with_api(settings, data_dir, resources, reused)?;
+        std::mem::swap(self, &mut replacement);
+        Ok(())
+    }
+    fn start_with_api(&mut self, settings: &Settings, data_dir: &Path, resources: &Path, reused: Option<crate::model_api::ApiServer>) -> Result<(), String> {
+        // Keep an empty provider's listener alive while its first runtime starts.
+        let listener = if reused.is_none() { Some(TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port)).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?) } else { None };
+        if !settings.effective_profiles().iter().any(|profile| profile.enabled) {
+            let api = match reused { Some(api) => api, None => crate::model_api::ApiServer::start_empty(listener.unwrap())? };
+            api.configure(String::new(), serde_json::json!({"object":"list","data":[]}))?;
+            self.api_server = Some(api);
+            if let Some(guard) = self.memory_guard.take() { guard.cancel(); }
+            self.started = Some(Instant::now());
+            self.endpoint = Some(format!("http://127.0.0.1:{}", settings.api_port));
+            self.runtime_path = None;
+            self.last_error = None;
+            self.acknowledged_memory_failure = None;
+            self.push("info", "Provider online; no API profiles exposed".into());
+            return Ok(());
+        }
         let selected = runtime_selection::select(resolve_binary(settings, resources)?, settings)?;
         if let Some(warning) = selected.warning {
             self.push("warning", warning);
@@ -233,11 +261,8 @@ impl Runner {
         }
         // Use the same isolated libraries during probing and actual inference.
         runtime_selection::configure_environment(&mut command, &binary, settings)?;
-        let api_server = crate::model_api::ApiServer::start(
-            listener,
-            format!("http://127.0.0.1:{backend_port}"),
-            catalog,
-        )?;
+        let backend = format!("http://127.0.0.1:{backend_port}");
+        let api_server = match reused { Some(api) => api, None => crate::model_api::ApiServer::start(listener.unwrap(), backend.clone(), catalog.clone())? };
         drop(backend_listener);
         let mut child = command
             .spawn()
@@ -291,6 +316,7 @@ impl Runner {
         self.started = Some(Instant::now());
         self.last_error = None;
         self.endpoint = Some(format!("http://127.0.0.1:{}", settings.api_port));
+        self.api_server.as_ref().unwrap().configure(backend, catalog)?;
         Ok(())
     }
     pub fn stop(&mut self) -> Result<(), String> {
@@ -306,6 +332,9 @@ impl Runner {
             None => {
                 self.api_server = None;
                 self.memory_guard.take();
+                self.started = None;
+                self.endpoint = None;
+                self.runtime_path = None;
                 return Ok(());
             }
         };

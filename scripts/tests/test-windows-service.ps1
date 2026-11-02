@@ -86,7 +86,7 @@ if(-not $PermissionsOnly){
  }
 }
 $bytes=[IO.File]::ReadAllBytes($Bootstrap)
-$request=@{action='install';operationId=[Guid]::NewGuid().ToString();name=$name;ownerSid=$ownerSid;executable=$Executable;dataDir=$data;resources=$Resources;enabled=$false;bootstrapBase64=[Convert]::ToBase64String($bytes);bootstrapSha256=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
+$request=@{action='install';operationId=[Guid]::NewGuid().ToString();name=$name;ownerSid=$ownerSid;executable=('\\?\'+[IO.Path]::GetFullPath($Executable));dataDir=$data;resources=('\\?\'+[IO.Path]::GetFullPath($Resources));enabled=$false;bootstrapBase64=[Convert]::ToBase64String($bytes);bootstrapSha256=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
 function Invoke-Helper{
  $json=[Text.Encoding]::UTF8.GetBytes(($request|ConvertTo-Json -Depth 8 -Compress))
  $path=Join-Path $root ('windows-request-'+[Guid]::NewGuid().ToString()+'.json')

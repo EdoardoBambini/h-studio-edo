@@ -627,9 +627,9 @@ mod startup_tests {
         assert!(completed.messages.iter().any(|message| message.content == "External reply while provider is off"));
         assert!(!control.desired.load(Ordering::Acquire));
         assert!(!control.core.is_runner_running());
-        // Explicit Start changes only inference intent; a missing model/runtime
-        // is a real error, and Stop cancels subsequent watchdog retries.
-        assert!(dispatch(control.clone(), call("start_runner", json!({}))).await.is_err());
+        // Start with no exposures is healthy and needs no model runtime.
+        dispatch(control.clone(), call("start_runner", json!({}))).await.unwrap();
+        assert!(control.core.is_runner_running());
         assert!(control.desired.load(Ordering::Acquire));
         dispatch(control.clone(), call("stop_runner", json!({}))).await.unwrap();
         control.runner_action(None).await.unwrap();

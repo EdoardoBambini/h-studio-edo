@@ -23,11 +23,18 @@ async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command
         manager.mark_service_owned();
         return Some(result);
     }
-    if manager.handoff_pending() { return Some(Err("Provider ownership is changing. Wait for setup to finish.".into())); }
-    match settings::load(&manager.data_dir().join("settings.json")) {
-        Ok(settings) if settings.runner_before_login && !read_only_agent_command(command) => return Some(Err("The provider service is unavailable. Start it or turn off startup before login in Settings.".into())),
+    let saved_settings = match settings::load(&manager.data_dir().join("settings.json")) {
+        Ok(settings) => settings,
         Err(error) => return Some(Err(error)),
-        _ => {}
+    };
+    if manager.handoff_pending() {
+        // Opening chat can display the frozen local snapshot during a handoff.
+        // Never refresh its store or allow writes while ownership is unsettled.
+        return if read_only_agent_command(command) { None }
+            else { Some(Err("Provider ownership is changing. Wait for setup to finish.".into())) };
+    }
+    if saved_settings.runner_before_login && !read_only_agent_command(command) {
+        return Some(Err("The provider service is unavailable. Start it or turn off startup before login in Settings.".into()));
     }
     let local = manager.clone();
     match tokio::task::spawn_blocking(move || local.refresh_after_service()).await {
@@ -553,13 +560,19 @@ mod identity_tests {
         std::fs::remove_dir_all(path).unwrap();
     }
     #[tokio::test]
-    async fn passive_chat_does_not_hide_invalid_configuration_or_a_pending_handoff() {
+    async fn passive_chat_preserves_invalid_configuration_errors_and_reads_frozen_handoff_snapshots() {
         let path = std::env::temp_dir().join(format!("h-studio-passive-agent-error-{}", uuid::Uuid::new_v4()));
         let manager = Arc::new(AgentManager::new(&path).unwrap());
         std::fs::write(path.join("settings.json"), "invalid json").unwrap();
         assert!(forward_agent::<Value>(&manager, "agent_sessions_page", json!({})).await.unwrap().unwrap_err().contains("Settings file is invalid"));
         manager.prepare_service_handoff().unwrap();
-        assert!(forward_agent::<Value>(&manager, "agent_sessions_page", json!({})).await.unwrap().unwrap_err().contains("ownership is changing"));
+        assert!(forward_agent::<Value>(&manager, "agent_sessions_page", json!({})).await.unwrap().unwrap_err().contains("Settings file is invalid"));
+        settings::save(&path.join("settings.json"), &settings::Settings::default()).unwrap();
+        for command in ["agent_sessions_page", "agent_session", "agent_external_models", "agent_estimate", "agent_skills", "agent_pending_approval"] {
+            assert!(forward_agent::<Value>(&manager, command, json!({})).await.is_none(), "{command}");
+        }
+        assert!(manager.handoff_pending());
+        assert!(forward_agent::<Value>(&manager, "agent_create", json!({})).await.unwrap().unwrap_err().contains("ownership is changing"));
         std::fs::remove_dir_all(path).unwrap();
     }
     #[test]

@@ -91,18 +91,35 @@ pub fn catalog(settings: &Settings) -> Value {
 
 /// Owns the public loopback port for exactly the managed runner's lifetime.
 /// The engine remains on a private loopback port; streaming is never buffered.
+#[derive(Clone)]
 pub struct ApiServer {
+    _lifetime: Arc<ApiLifetime>,
+    route: Arc<std::sync::RwLock<Arc<GatewayRoute>>>,
+}
+struct ApiLifetime {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 #[derive(Clone)]
 struct Gateway {
-    backend: String,
-    catalog: Arc<Value>,
+    route: Arc<std::sync::RwLock<Arc<GatewayRoute>>>,
     client: reqwest::Client,
 }
+struct GatewayRoute {
+    backend: String,
+    catalog: Arc<Value>,
+}
 impl ApiServer {
+    pub fn start_empty(listener: TcpListener) -> Result<Self, String> {
+        Self::start(listener, String::new(), json!({"object":"list","data":[]}))
+    }
+    pub fn configure(&self, backend: String, catalog: Value) -> Result<(), String> {
+        *self.route.write().map_err(|_| "Provider API routing unavailable")? = Arc::new(GatewayRoute {backend, catalog:Arc::new(catalog)});
+        Ok(())
+    }
     pub fn start(listener: TcpListener, backend: String, catalog: Value) -> Result<Self, String> {
+        let route = Arc::new(std::sync::RwLock::new(Arc::new(GatewayRoute {backend, catalog:Arc::new(catalog)})));
+        let serving_route = route.clone();
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -123,8 +140,7 @@ impl ApiServer {
                         return;
                     };
                     let app = Router::new().fallback(any(proxy)).with_state(Gateway {
-                        backend,
-                        catalog: Arc::new(catalog),
+                        route: serving_route,
                         client,
                     });
                     tokio::select! { _ = axum::serve(listener, app) => {}, _ = stopped => {} }
@@ -132,12 +148,12 @@ impl ApiServer {
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
-            stop: Some(stop),
-            thread: Some(thread),
+            _lifetime: Arc::new(ApiLifetime {stop:Some(stop), thread:Some(thread)}),
+            route,
         })
     }
 }
-impl Drop for ApiServer {
+impl Drop for ApiLifetime {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -160,18 +176,36 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
     if request.headers().contains_key(header::ORIGIN) {
         return error(StatusCode::FORBIDDEN, "Browser origins are not allowed");
     }
+    let route = match state.route.read() {
+        Ok(route) => route.clone(),
+        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "Provider API routing unavailable"),
+    };
     if request.method() == Method::GET && request.uri().path() == "/v1/models" {
         let mut response =
-            axum::response::IntoResponse::into_response(Json(live_catalog(&state).await));
+            axum::response::IntoResponse::into_response(Json(live_catalog(&state, &route).await));
         response.headers_mut().insert(
             header::CACHE_CONTROL,
             header::HeaderValue::from_static("no-store"),
         );
         return response;
     }
+    if route.backend.is_empty() {
+        if request.method() == Method::GET {
+            let value = match request.uri().path() {
+                "/health" => Some(json!({"status":"ok"})),
+                "/models" => Some(json!({"object":"list","data":[]})),
+                "/slots" => Some(json!([])),
+                "/props" => Some(json!({})),
+                _ => None,
+            };
+            if let Some(value) = value { return axum::response::IntoResponse::into_response(Json(value)); }
+        }
+        return Response::builder().status(StatusCode::NOT_FOUND).header(header::CONTENT_TYPE,"application/json")
+            .body(Body::from(json!({"error":{"message":"No model profiles are exposed. Expose a profile in Models before requesting inference.","type":"invalid_request_error","code":"model_not_found"}}).to_string())).unwrap();
+    }
     let target = format!(
         "{}{}",
-        state.backend,
+        route.backend,
         request
             .uri()
             .path_and_query()
@@ -230,14 +264,14 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
 }
 
 /// Read-only router status; never expose process arguments, paths or controls.
-async fn live_catalog(state: &Gateway) -> Value {
-    let mut catalog = state.catalog.as_ref().clone();
+async fn live_catalog(state: &Gateway, route: &GatewayRoute) -> Value {
+    let mut catalog = route.catalog.as_ref().clone();
     if !catalog["data"].as_array().is_some_and(|rows| rows.iter().any(|row| {
         row.pointer("/h_studio/provider/features").and_then(Value::as_array)
             .is_some_and(|features| features.iter().any(|feature| feature == "model-load-status"))
     })) { return catalog; }
     let result = tokio::time::timeout(Duration::from_secs(2), async {
-        let mut response = state.client.get(format!("{}/models", state.backend)).send().await.ok()?;
+        let mut response = state.client.get(format!("{}/models", route.backend)).send().await.ok()?;
         if !response.status().is_success() { return None; }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.ok()? {

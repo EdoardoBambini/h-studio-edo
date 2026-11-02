@@ -269,9 +269,8 @@ impl CoreState {
         // Check ownership after acquiring the operation lock: a queued desktop
         // start must not outlive a completed switch to the boot service.
         check(&settings)?;
-        // A missing exposure is a user configuration error, returned to the
-        // action toast. It must not become a persistent provider failure.
-        library::enabled_profiles(&settings)?;
+        // An empty catalogue is a healthy provider state; no engine is needed.
+        settings.validate()?;
         let mut owned = {
             let mut stored = self
                 .runner
@@ -347,12 +346,20 @@ impl CoreState {
         {
             next.model_directories.push(next.download_directory.clone());
         }
-        if self.is_runner_running() && runtime_settings_changed(&previous, &next) {
-            return Err(
-                "Stop the provider before changing exposed profiles or runtime settings".into(),
-            );
+        let mut owned = self.runner.lock().map_err(|_| "Provider state unavailable")?;
+        let reconfigure = owned.running() && runtime_settings_changed(&previous, &next);
+        if reconfigure && !owned.catalog_only() {
+            return Err("Stop the provider before changing exposed profiles or runtime settings".into());
         }
-        settings::save(&self.data_dir.join("settings.json"), &next)?;
+        let path = self.data_dir.join("settings.json");
+        settings::save(&path, &next)?;
+        if reconfigure {
+            if let Err(error) = owned.reconfigure_empty(&next, &self.data_dir, &self.resources) {
+                let restore_settings = settings::save(&path, &previous);
+                return Err(format!("{error}{}", restore_settings.err().map(|e|format!(". Could not restore settings: {e}")).unwrap_or_default()));
+            }
+        }
+        drop(owned);
         self.adopt_settings(next.clone())?;
         Ok(next)
     }
@@ -1808,27 +1815,40 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod empty_provider_tests;
+
+#[cfg(test)]
 mod core_tests {
     use super::*;
 
-    #[test]
-    fn missing_exposure_returns_validation_without_recording_provider_failure() {
-        let root =
-            std::env::temp_dir().join(format!("ld-start-validation-{}", uuid::Uuid::new_v4()));
-        let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
-        let error = state.start_runner().unwrap_err();
-        assert!(error.contains("Expose at least one model profile"));
-        let mut runner = state.runner.lock().unwrap();
-        assert!(!runner.running());
-        assert!(runner.last_error.is_none());
-        assert_eq!(
-            state
-                .runner_transition
-                .load(std::sync::atomic::Ordering::Acquire),
-            0
-        );
-        assert!(runner.logs.lock().unwrap().is_empty());
-        drop(runner);
+    #[tokio::test]
+    async fn empty_exposure_starts_healthy_without_an_engine_or_failure() {
+        let root = std::env::temp_dir().join(format!("hstudio-empty-provider-{}", uuid::Uuid::new_v4()));
+        let state = CoreState::new(root.clone(), root.join("missing-resources")).unwrap();
+        let mut settings = state.settings_snapshot().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        settings.api_port = port;
+        state.persist_settings(settings).unwrap();
+        state.start_runner().unwrap();
+        { let mut runner = state.runner.lock().unwrap(); assert!(runner.running()); assert!(runner.child.is_none()); assert!(runner.last_error.is_none()); }
+        let url = format!("http://127.0.0.1:{port}");
+        let health = state.client.get(format!("{url}/health")).send().await.unwrap();
+        assert!(health.status().is_success());
+        let models: Value = state.client.get(format!("{url}/v1/models")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(models["data"], json!([]));
+        let reply = state.client.post(format!("{url}/v1/chat/completions")).json(&json!({"model":"missing","messages":[]})).send().await.unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(reply.json::<Value>().await.unwrap()["error"]["code"],"model_not_found");
+        // A failed first exposure must restore both settings and the empty API.
+        let before = state.settings_snapshot().unwrap();
+        let mut invalid = before.clone();
+        invalid.model_profiles.push(settings::ModelProfile { id:"missing".into(), api_alias:"missing".into(), model_path:root.join("missing.gguf").to_string_lossy().into(), ..Default::default() });
+        assert!(state.persist_settings(invalid).is_err());
+        assert_eq!(state.settings_snapshot().unwrap().model_profiles, before.model_profiles);
+        assert!(state.is_runner_running());
+        assert!(state.client.get(format!("{url}/health")).send().await.unwrap().status().is_success());
+        state.stop_runner().unwrap();
+        assert!(!state.is_runner_running());
         std::fs::remove_dir_all(root).unwrap();
     }
 

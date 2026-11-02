@@ -17,6 +17,9 @@ if($action -notin @('install','remove','startup')){throw 'Invalid provider start
 $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if(-not $admin){throw 'Windows administrator approval is required for startup setup'}
 function Plain-Path([string]$Path){
+ # Tauri returns canonical Win32 drive paths with the extended-length prefix.
+ # Normalize only that drive form; UNC and device namespaces remain rejected.
+ if($Path.StartsWith('\\?\') -and $Path.Substring(4) -match '^[A-Za-z]:[\\/]'){$Path=$Path.Substring(4)}
  if($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path -match '["\r\n]' -or $Path.StartsWith('\\')){throw 'Provider startup paths must be absolute local paths'}
  $value=[IO.Path]::GetFullPath($Path)
  $item=Get-Item -LiteralPath $value -Force -ErrorAction SilentlyContinue

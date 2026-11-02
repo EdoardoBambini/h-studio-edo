@@ -127,7 +127,7 @@ fn bootstrap_directory(name: &str) -> Result<PathBuf,String> {
     let mut length=0;unsafe{while *raw.add(length)!=0{length+=1;}}
     let value=PathBuf::from(String::from_utf16_lossy(unsafe{std::slice::from_raw_parts(raw,length)}));
     unsafe{windows_sys::Win32::System::Com::CoTaskMemFree(raw.cast())};
-    Ok(value.join("hStudio/Services").join(name))
+    Ok(value.join("hStudio").join("Services").join(name))
 }
 fn bootstrap_command(name:&str)->Result<String,String>{Ok(format!("\"{}\" --service-name {name}",bootstrap_directory(name)?.join("h-studio-bootstrap.exe").display()))}
 
@@ -251,7 +251,8 @@ fn status_sync(data: &Path) -> SystemServiceStatus {
             status.control_ready = matches!(open_service(&name, CONTROL_RIGHTS), Ok(Some(_)));
             if !status.control_ready { status.reason = Some("The provider service exists, but this Windows account cannot control it. Repair provider setup in the app to restore its scoped permissions.".into()); }
         }
-        Ok(None) if bootstrap_directory(&name).is_ok_and(|path|path.exists()) => {
+        Ok(None) if bootstrap_directory(&name).is_ok_and(|path|
+            path.join("h-studio-bootstrap.exe").exists() || path.join("service.config").exists()) => {
             status.installed=true;
             status.reason=Some("Windows startup registration was removed, but its protected bootstrap files remain. Retry removing startup before login; models and data are retained.".into());
         }
@@ -259,7 +260,11 @@ fn status_sync(data: &Path) -> SystemServiceStatus {
             if let Some(issue)=crate::boot_diagnostics::windows_account_startup_issue(){status.supported=false;status.reason=Some(issue.message);return status;}
             status.reason = Some("Enable startup before login to install the Windows provider service. Ordinary provider controls do not need it.".into());
         },
-        Err(error) => status.reason = Some(error),
+        Err(error) => {
+            status.installed = bootstrap_directory(&name).is_ok_and(|path|
+                path.join("h-studio-bootstrap.exe").exists() || path.join("service.config").exists());
+            status.reason = Some(error);
+        }
     }
     status
 }
@@ -1080,6 +1085,12 @@ async fn run_service(arguments: Arguments) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bootstrap_command_uses_native_windows_separators() {
+        let command = bootstrap_command("HStudio-000000000000000000000000").unwrap();
+        assert!(!command.contains('/'), "{command}");
+        assert!(command.contains(r"\hStudio\Services\"), "{command}");
+    }
     #[test]
     fn identities_bind_each_user_and_data_directory(){
         let data=Path::new(r"C:\Users\example\AppData\Local\hStudio");

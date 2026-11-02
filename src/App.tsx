@@ -358,6 +358,8 @@ export default function App() {
     serviceStatus,
   );
   const runtimeLocked = running || transitioning || !!busy.runner || !!busy.service;
+  const catalogOnly = runnerReady && !transitioning && !busy.runner && !busy.service && !runner?.pid && !settings.modelProfiles.some(profile => profile.enabled);
+  const configurationLocked = runtimeLocked && !catalogOnly;
   useEffect(() => {
     void refreshServices();
   }, [running, runner?.pid, refreshServices]);
@@ -552,7 +554,7 @@ export default function App() {
     </Button>
   );
   const lockProps = {
-    locked: runtimeLocked,
+    locked: configurationLocked,
     title: busy.service
       ? "Boot startup is changing"
       : "Provider configuration is locked",
@@ -838,10 +840,10 @@ export default function App() {
                           <Icon name="layers" />
                         </div>
                         <div className="runner-model-copy">
-                          <h3>{activeModel?.name || "No model loaded"}</h3>
+                          <h3>{activeModel?.name || (enabledProfiles.length ? "No model loaded" : "No profiles exposed")}</h3>
                           <p>
                             {activeModel?.id ||
-                              "Models load when a client requests an exposed API alias."}
+                              (enabledProfiles.length ? "Models load when a client requests an exposed API alias." : "Expose an API profile in Models to make a model available.")}
                           </p>
                         </div>
                         {activeModel && <Badge tone="success">Loaded</Badge>}
@@ -1999,7 +2001,7 @@ export default function App() {
                 </>
               ) : (
                 <>
-                  {runtimeLocked && (
+                  {configurationLocked && (
                     <Button
                       busy={!!busy.runner}
                       onClick={() =>
