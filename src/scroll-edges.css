@@ -2,3 +2,5 @@
    page is never exposed, and these noninteractive layers preserve scrolling. */
 .scroll-edge-layer { position:fixed; inset:0; z-index:1900; pointer-events:none; }
 .scroll-edge-fade { position:absolute; pointer-events:none; }
+
+.scroll-edge-clip { position:absolute; inset:0; pointer-events:none; }

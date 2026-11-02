@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { KeyboardEvent, PointerEvent } from "react";
+import type { KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isNative } from "./lib/bridge";
 import {
@@ -34,6 +34,7 @@ interface ScrollFade {
   height: number;
   color: string;
   direction: string;
+  clips: string[];
 }
 
 /** Resolve the scroll container's background layer, never its child content.
@@ -57,6 +58,22 @@ function scrollSurfaceColor(host: HTMLElement) {
   }
   const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
   return `rgb(${r}, ${g}, ${b})`;
+}
+
+/** Portalled fades must obey the same rounded overflow clips as the content. */
+function roundedScrollClips(host: HTMLElement) {
+  const clips: string[] = [];
+  for (let node: HTMLElement | null = host; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (node !== host && !/(auto|scroll|hidden|clip)/.test(`${style.overflowX} ${style.overflowY}`)) continue;
+    const corners = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius]
+      .map(value => value.split(/\s+/));
+    if (!corners.some(parts => parts.some(value => parseFloat(value) > 0))) continue;
+    const rect = node.getBoundingClientRect();
+    const radii = `${corners.map(parts => parts[0]).join(" ")} / ${corners.map(parts => parts[1] || parts[0]).join(" ")}`;
+    clips.push(`inset(${rect.top}px calc(100% - ${rect.right}px) calc(100% - ${rect.bottom}px) ${rect.left}px round ${radii})`);
+  }
+  return clips;
 }
 
 interface DragState {
@@ -288,13 +305,14 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
         if (edges.length) {
           let color = surfaceColors.get(host);
           if (!color) { color = scrollSurfaceColor(host); surfaceColors.set(host, color); }
+          const clips = roundedScrollClips(host);
           const width = bounds.right - bounds.left;
           const height = bounds.bottom - bounds.top;
           const ySize = Math.min(18, height / 4);
           const xSize = Math.min(18, width / 4);
           for (const edge of edges) {
             const y = edge === "top" || edge === "bottom";
-            nextFades.push({id:`${id}-${edge}`, host, color,
+            nextFades.push({id:`${id}-${edge}`, host, color, clips,
               top:edge === "bottom" ? bounds.bottom - ySize : bounds.top,
               left:edge === "right" ? bounds.right - xSize : bounds.left,
               width:y ? width : xSize, height:y ? ySize : height,
@@ -361,7 +379,8 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       setFades(before => before.length === visibleFades.length && before.every((fade, i) => {
         const next = visibleFades[i];
         return fade.id === next.id && fade.top === next.top && fade.left === next.left &&
-          fade.width === next.width && fade.height === next.height && fade.color === next.color;
+          fade.width === next.width && fade.height === next.height && fade.color === next.color &&
+          fade.clips.length === next.clips.length && fade.clips.every((clip, index) => clip === next.clips[index]);
       }) ? before : visibleFades);
       setTracks((before) =>
         sameTracks(before, unobscured) ? before : unobscured
@@ -581,9 +600,11 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
   if (typeof document === "undefined") return null;
   return createPortal(
     <div className="captured-scrollbar-layer scroll-edge-layer">
-      {fades.map(fade => <div key={fade.id} className="scroll-edge-fade" aria-hidden="true"
-        style={{top:fade.top, left:fade.left, width:fade.width, height:fade.height,
-          background:`linear-gradient(to ${fade.direction}, ${fade.color}, transparent)`}} />)}
+      {fades.map(fade => fade.clips.reduceRight<ReactNode>((child, clipPath, index) =>
+        <div key={`${fade.id}-clip-${index}`} className="scroll-edge-clip" style={{clipPath}} aria-hidden="true">{child}</div>,
+        <div key={fade.id} className="scroll-edge-fade" aria-hidden="true"
+          style={{top:fade.top, left:fade.left, width:fade.width, height:fade.height,
+            background:`linear-gradient(to ${fade.direction}, ${fade.color}, transparent)`}} />))}
       {tracks.map((track) => (
         <div
           key={track.id}
