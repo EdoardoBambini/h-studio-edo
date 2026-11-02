@@ -1193,6 +1193,7 @@ export default function App() {
                                     <Button
                                       small
                                       icon="plus"
+                                      variant="profile-create-control"
                                       ariaLabel={`Create API profile for ${model.name}`}
                                       title="Create API profile"
                                       disabled={

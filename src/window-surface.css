@@ -34,9 +34,15 @@ html[data-desktop-surface] .main {
   height: 100%;
 }
 html[data-desktop-surface="linux"] .app {
+  /* Clip animated and fixed descendants to the window's actual shape. Keep
+     the exterior shadow on the stationary chrome, outside this paint clip. */
+  clip-path: inset(0 round var(--window-radius));
+}
+html[data-desktop-surface="linux"] .desktop-surface-border {
   box-shadow:
     0 2px 8px #0008,
-    0 1px 3px #0005;
+    0 1px 3px #0005,
+    inset 0 1px 0 rgb(255 255 255 / 3%);
 }
 .desktop-surface-border {
   position: fixed;

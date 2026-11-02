@@ -2398,6 +2398,12 @@ html:has(.settings-save-bar) {
 .raw-model-actions .model-details-button {
   margin-left: 0;
 }
+.raw-model-actions .button.profile-create-control {
+  width: 29px;
+  height: 29px;
+  padding: 0;
+  flex: 0 0 29px;
+}
 
 .sampling-mode {
   margin: -8px 0 18px;
