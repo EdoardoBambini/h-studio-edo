@@ -70,8 +70,21 @@ function roundedScrollClips(host: HTMLElement) {
       .map(value => value.split(/\s+/));
     if (!corners.some(parts => parts.some(value => parseFloat(value) > 0))) continue;
     const rect = node.getBoundingClientRect();
-    const radii = `${corners.map(parts => parts[0]).join(" ")} / ${corners.map(parts => parts[1] || parts[0]).join(" ")}`;
-    clips.push(`inset(${rect.top}px calc(100% - ${rect.right}px) calc(100% - ${rect.bottom}px) ${rect.left}px round ${radii})`);
+    // Overflow clips at the padding edge, inside the border. Using the outer
+    // curve lets a portalled fade paint over rounded input borders.
+    const top = parseFloat(style.borderTopWidth) || 0;
+    const right = parseFloat(style.borderRightWidth) || 0;
+    const bottom = parseFloat(style.borderBottomWidth) || 0;
+    const left = parseFloat(style.borderLeftWidth) || 0;
+    const length = (value: string, size: number) => value.endsWith("%") ? parseFloat(value) * size / 100 : parseFloat(value) || 0;
+    const xs = corners.map(parts => length(parts[0], rect.width));
+    const ys = corners.map(parts => length(parts[1] || parts[0], rect.height));
+    const scale = Math.min(1, rect.width / (xs[0] + xs[1] || 1), rect.width / (xs[2] + xs[3] || 1),
+      rect.height / (ys[0] + ys[3] || 1), rect.height / (ys[1] + ys[2] || 1));
+    const horizontalBorders = [left, right, right, left];
+    const verticalBorders = [top, top, bottom, bottom];
+    const radii = `${xs.map((r, i) => `${Math.max(0, r * scale - horizontalBorders[i])}px`).join(" ")} / ${ys.map((r, i) => `${Math.max(0, r * scale - verticalBorders[i])}px`).join(" ")}`;
+    clips.push(`inset(${rect.top + top}px calc(100% - ${rect.right - right}px) calc(100% - ${rect.bottom - bottom}px) ${rect.left + left}px round ${radii})`);
   }
   return clips;
 }
