@@ -1,11 +1,11 @@
 import type { CSSProperties } from "react";
-import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Box, Bot, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Monitor, Minus, Network, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, Share2, ShieldCheck, SlidersHorizontal, Square, Store, SquareTerminal, Sun, Trash2, TriangleAlert, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
+import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Box, Bot, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Monitor, MonitorSmartphone, Minus, Network, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, SlidersHorizontal, Square, Store, SquareTerminal, Sun, Trash2, TriangleAlert, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
 export type IconName =
   | "model"
   | "apiProfile"
   | "store"
   | "network"
-  | "share"
+  | "chatSharing"
   | "monitor"
   | "compose"
   | "hand"
@@ -66,7 +66,7 @@ const icons: Record<IconName, LucideIcon> = {
   apiProfile: SlidersHorizontal,
   store: Store,
   network: Network,
-  share: Share2,
+  chatSharing: MonitorSmartphone,
   monitor: Monitor,
   compose: PencilLine,
   hand: Hand,

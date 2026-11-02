@@ -905,7 +905,7 @@ export function Harness({
                           </Button>
                           {(showStartProvider || onChatRemotely) && (
                             <div className="agent-composer-runner">
-                            {onChatRemotely && <Button small icon="share" onClick={onChatRemotely}>Chat sharing</Button>}
+                            {onChatRemotely && <Button small icon="chatSharing" onClick={onChatRemotely}>Chat sharing</Button>}
                             {showStartProvider &&
                               <RunnerControls
                                 runner={

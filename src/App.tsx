@@ -1696,7 +1696,7 @@ export default function App() {
                     />
                   </Setting>
                 </Panel>
-                <Panel title="Chat sharing" icon="share">
+                <Panel title="Chat sharing" icon="chatSharing">
                   <Setting title="Chat sharing" description="Enable LAN and Tailscale access to your chats from another device.">
                     <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => setChatRemoteOpen(true)}>Connection details</Button><Switch label="Chat sharing" checked={settings.remoteChat.enabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!(settings.remoteChat.enabled)).catch((e) => notify(message(e), true))}/></div>
                   </Setting>
