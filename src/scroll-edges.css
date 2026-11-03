@@ -7,6 +7,11 @@
   contain: strict;
   pointer-events: none;
 }
+/* The remote chat document can move with mobile elastic scrolling and focus.
+   Keep its fades on that document, not on the browser's fixed visual viewport. */
+.remote-chat-app > .captured-scrollbar-layer.scroll-edge-layer {
+  position: absolute;
+}
 .scroll-edge-viewport { position: absolute; top: 0; left: 0; transform-origin: 0 0; pointer-events: none; }
 .scroll-edge-fade { position: absolute; pointer-events: none; }
 .scroll-edge-clip { position: absolute; inset: 0; pointer-events: none; }

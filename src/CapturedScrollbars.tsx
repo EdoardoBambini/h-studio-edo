@@ -6,7 +6,7 @@ import {
   watchScrollPointer,
   type NativePointerSample,
 } from "./lib/nativeScrollDrag";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import "./scroll-edges.css";
 import {
   draggedScrollOffset,
@@ -175,33 +175,50 @@ function sameTracks(before: ScrollTrack[], after: ScrollTrack[]) {
   );
 }
 
-function visibleBounds(host: HTMLElement) {
+function innerBounds(host: HTMLElement, precise: boolean) {
   const rect = host.getBoundingClientRect();
-  const bounds = {
-    top: Math.max(0, rect.top + host.clientTop),
-    left: Math.max(0, rect.left + host.clientLeft),
-    right: Math.min(innerWidth, rect.left + host.clientLeft + host.clientWidth),
-    bottom: Math.min(
-      innerHeight,
-      rect.top + host.clientTop + host.clientHeight
-    ),
-  };
+  if (precise) {
+    const style = getComputedStyle(host);
+    const top = parseFloat(style.borderTopWidth) || 0;
+    const right = parseFloat(style.borderRightWidth) || 0;
+    const bottom = parseFloat(style.borderBottomWidth) || 0;
+    const left = parseFloat(style.borderLeftWidth) || 0;
+    // clientWidth/Height round to CSS pixels. Use the actual padding edge for
+    // paint, retaining any native scrollbar gutter rather than painting over it.
+    const gutterX = Math.max(0, host.offsetWidth - host.clientWidth - Math.round(left + right));
+    const gutterY = Math.max(0, host.offsetHeight - host.clientHeight - Math.round(top + bottom));
+    return { top: rect.top + top, left: rect.left + left,
+      right: rect.right - right - gutterX, bottom: rect.bottom - bottom - gutterY };
+  }
+  return { top: rect.top + host.clientTop, left: rect.left + host.clientLeft,
+    right: rect.left + host.clientLeft + host.clientWidth,
+    bottom: rect.top + host.clientTop + host.clientHeight };
+}
+
+function visibleBounds(host: HTMLElement, precise = false, clipToViewport = true) {
+  const inner = innerBounds(host, precise);
+  const bounds = clipToViewport ? {
+    top: Math.max(0, inner.top),
+    left: Math.max(0, inner.left),
+    right: Math.min(innerWidth, inner.right),
+    bottom: Math.min(innerHeight, inner.bottom),
+  } : { ...inner };
   // A portalled thumb must respect the clipping of nested panels and modals.
   for (let parent = host.parentElement; parent; parent = parent.parentElement) {
     const style = getComputedStyle(parent);
-    const parentRect = parent.getBoundingClientRect();
+    const parentBounds = innerBounds(parent, precise);
     if (/(auto|scroll|hidden|clip)/.test(style.overflowY)) {
-      bounds.top = Math.max(bounds.top, parentRect.top + parent.clientTop);
+      bounds.top = Math.max(bounds.top, parentBounds.top);
       bounds.bottom = Math.min(
         bounds.bottom,
-        parentRect.top + parent.clientTop + parent.clientHeight
+        parentBounds.bottom
       );
     }
     if (/(auto|scroll|hidden|clip)/.test(style.overflowX)) {
-      bounds.left = Math.max(bounds.left, parentRect.left + parent.clientLeft);
+      bounds.left = Math.max(bounds.left, parentBounds.left);
       bounds.right = Math.min(
         bounds.right,
-        parentRect.left + parent.clientLeft + parent.clientWidth
+        parentBounds.right
       );
     }
   }
@@ -237,7 +254,9 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
     const disclosureRegions = new Set<HTMLElement>();
     const movingPages = new Set<Element>();
     const generatedIds = new Set<HTMLElement>();
-    const resize = new ResizeObserver(() => schedule());
+    // ResizeObserver runs after layout and before paint. Deferring its geometry
+    // to another frame leaves the overlay at the old bounds during live resize.
+    const resize = new ResizeObserver(() => synchronizeGeometry());
 
     function update() {
       frame = 0;
@@ -360,18 +379,22 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
           if (host.getAttribute("data-scroll-edges") !== value) host.setAttribute("data-scroll-edges", value);
         } else host.removeAttribute("data-scroll-edges");
         if (edges.length) {
+          const surface = fadeSurface(host);
+          // Mobile focus/overscroll can move the chat's real top above the
+          // screen. Its fade must leave with it, not relocate to viewport y=0.
+          const fadeBounds = visibleBounds(host, true, !surface.closest(".remote-chat-app"));
           let color = surfaceColors.get(host);
           if (!color) { color = scrollSurfaceColor(host); surfaceColors.set(host, color); }
           const clips = roundedScrollClips(host);
-          const width = bounds.right - bounds.left;
-          const height = bounds.bottom - bounds.top;
+          const width = fadeBounds.right - fadeBounds.left;
+          const height = fadeBounds.bottom - fadeBounds.top;
           const ySize = Math.min(18, height / 4);
           const xSize = Math.min(18, width / 4);
           for (const edge of edges) {
             const y = edge === "top" || edge === "bottom";
-            nextFades.push({id:`${id}-${edge}`, color, clips, surface: fadeSurface(host),
-              top:edge === "bottom" ? bounds.bottom - ySize : bounds.top,
-              left:edge === "right" ? bounds.right - xSize : bounds.left,
+            nextFades.push({id:`${id}-${edge}`, color, clips, surface,
+              top:edge === "bottom" ? fadeBounds.bottom - ySize : fadeBounds.top,
+              left:edge === "right" ? fadeBounds.right - xSize : fadeBounds.left,
               width:y ? width : xSize, height:y ? ySize : height,
               direction:({top:"bottom", bottom:"top", left:"right", right:"left"})[edge]!,
             });
@@ -446,8 +469,16 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       for (const page of movingPages) if (!page.isConnected) movingPages.delete(page);
       if (movingPages.size) schedule();
     }
+    function synchronizeGeometry() {
+      if (disposed) return;
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      // These portals are layout overlays: React must commit their measured
+      // bounds in this frame, rather than painting them after their scroll host.
+      flushSync(update);
+    }
     function schedule() {
-      if (!frame) frame = requestAnimationFrame(update);
+      if (!frame) frame = requestAnimationFrame(synchronizeGeometry);
     }
     const geometry = () => schedule();
     const appearanceChanged = () => {
@@ -462,7 +493,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       schedule();
     };
     const resized = () => {
-      schedule();
+      synchronizeGeometry();
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         pendingRoots.add(document.body);
