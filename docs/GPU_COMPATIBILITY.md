@@ -1,15 +1,24 @@
 # GPU and driver compatibility
 
-hStudio's Windows/Linux packages include a Vulkan runtime and an independent
-CPU runtime. macOS 13.3+ on Apple Silicon uses the system Metal and Accelerate frameworks.
-The Vulkan SDK, shader compiler, CMake and other development tools are only
-build prerequisites; an installed app does not need them.
+hStudio uses a pinned llama.cpp runtime. Windows/Linux releases include dynamic
+CPU and Vulkan modules, isolated CUDA variants and HIP/ROCm; Windows also includes
+SYCL. A module is usable only when its dependencies, driver and hardware work
+together. Apple Silicon macOS uses Metal and the system CPU frameworks.
+
+`npm start` downloads the exact, integrity-pinned upstream packages needed by
+the detected hardware and compiles the app, without compiling llama.cpp. It
+reuses verified packages and can acquire additional modules after a hardware
+change. Release preparation includes all supported packaged backends instead
+of the source launcher's hardware subset. Neither path installs graphics drivers.
+Rust and Tauri's native desktop prerequisites are still needed for source use.
+CMake, shader compilers and backend SDKs are required only when explicitly
+compiling the inference runtime with `--build`; installed apps need none of them.
 
 ## Drivers and hardware
 
 Vulkan is an API, not a replacement display driver. The installed hardware,
 operating system and driver must support the features required by the inference
-backend. The pinned llama.cpp backend requires a Vulkan 1.2 loader and suitable
+backend. The pinned Vulkan backend requires a Vulkan 1.2 loader and suitable
 compute capabilities; support for the Vulkan name alone is not a guarantee that
 a particular model will run or fit in VRAM.
 
@@ -36,28 +45,107 @@ maintains NVK for supported NVIDIA hardware. Having a working desktop or the
 GPU device is available. Distribution packages and supported GPU generations
 vary; use the OS/vendor's supported driver installation procedure.
 
-## CPU fallback
+## Availability and CPU fallback
 
-Before starting a bundled Vulkan provider, the app runs its device-list command.
-No model is opened by this check. A valid empty device report, a missing GPU
-runtime library, or unsupported optimized CPU instructions selects the separate
-CPU executable. The CPU executable is checked before provider startup. The app
-records the reason in Activity and reports the actual executable in its runtime
-path. Inference can be much slower and model/context RAM requirements still
-apply.
+The app runs the selected runtime's device-list command before choosing Auto.
+No model is opened. Modules whose dependencies or driver cannot load are not
+usable GPU devices. A successful report with no suitable GPU selects CPU
+inference and records a warning; model/context RAM requirements still apply.
+The packaged CPU implementations choose kernels appropriate to their supported
+host. A CPU fallback does not create a Vulkan driver or provide GPU acceleration.
 
-An unrelated executable failure, malformed report or timed-out driver check is
-reported as an error instead of being disguised as a successful fallback.
-Advanced executable overrides are used as configured and are not replaced.
-The pinned Vulkan implementation excludes software CPU devices by their Vulkan
-device type during normal enumeration; hStudio does not guess compatibility
-from a GPU's marketing name.
+An executable failure, malformed report or timed-out driver check is reported
+as an error rather than a successful fallback. A damaged or incompatible core
+runtime must still be repaired. Advanced executable overrides are not replaced
+by an app binary. The pinned Vulkan implementation excludes software CPU devices
+by device type during normal enumeration; display-adapter names are insufficient
+evidence of a usable inference backend.
 
-The x64 fallback is built without AVX/AVX2/FMA/F16C/BMI2/SSE4.2 requirements.
-The normal GPU runtime retains its optimized CPU kernels. Fallback does not
-provide CUDA, ROCm, DirectML or a synthetic Vulkan driver.
+Explicitly compiled static Vulkan runtimes retain their separately verified CPU
+executable fallback. The ordinary prebuilt path uses the dynamic CPU core and
+optional GPU modules in one runtime directory instead.
 
-## Sources
+## Device and GPU-layer selection
+
+Settings, API profiles and auxiliary-model controls use the same selectors.
+**GPU layers** offers All, Auto and a custom non-negative maximum. Zero keeps
+model layers on the CPU, but the upstream runtime can still accelerate other
+operations; choose **CPU only** in the device selector to disable device offload.
+**Default device** offers Auto, CPU only and the IDs/names reported by the selected
+runtime's `--list-devices` command. Auto identifies the resolved backend, such as
+**Auto — CUDA**. Profiles retain their provider-default option;
+draft device inheritance follows the primary model, while the draft's own
+GPU-layer runtime default is Auto.
+
+Detection runs off the UI thread, without opening a model or starting the
+provider. It uses the same runtime selection, driver environment and CPU fallback
+as inference, including the before-login owner's configuration. Concurrent
+selectors share an in-flight probe; reopening or returning to the app can refresh
+the list automatically. Stored IDs that are absent are retained as unavailable,
+not silently replaced. Selecting a device writes its runtime ID, not its display
+name. A custom provider build may expose additional backends without changing
+the selector. Display-adapter telemetry is separate from inference eligibility.
+
+## Backend assessment — 4 November 2026
+
+See [dynamic selection research](BACKEND_RESEARCH.md) for driver/architecture
+gates, device-specific tweak scope and the limits of hosted Windows/Linux tests.
+
+A device is hardware; Vulkan, CUDA, HIP, Metal and SYCL are implementations used
+to access it. The same GPU can appear under multiple backends. Auto selects a
+single backend group so it does not combine duplicate representations of a GPU.
+A dropdown cannot enable an absent or unusable module. Auto is resolved when the inference runtime
+starts; restart the provider after changing GPUs or drivers to refresh that
+default. On hybrid machines, a confirmed discrete GPU takes priority over
+integrated or unclassified adapters. Explicit device choices remain available.
+Custom executable overrides retain that engine's own Auto policy, displayed
+simply as Auto; enumeration still supplies its explicit device choices.
+
+| Hardware | Auto policy | Packaged choices when usable |
+| --- | --- | --- |
+| Apple Silicon | Metal | Metal and CPU operations |
+| NVIDIA on Windows/Linux | A CUDA variant compatible with the driver API and enumerated GPU generations; otherwise Vulkan, then CPU | Isolated CUDA 12/13 modules, Vulkan and CPU |
+| Supported AMD GPUs/APUs | Vulkan remains the conservative default for hStudio's previously tested Qwen/DFlash workload; HIP can be selected explicitly when usable | Vulkan, HIP/ROCm and CPU; support depends on the exact GPU target, OS and runtime |
+| Intel GPUs | Usable SYCL on Windows; otherwise Vulkan, then CPU. Linux packages use Vulkan | Windows SYCL, Vulkan and CPU; Linux Vulkan and CPU |
+| No usable accelerator | CPU | CPU; an OS-advertised NPU is not automatically a llama.cpp device |
+
+This is an availability-based recommendation, not a benchmark ranking. CUDA
+variants are gated conservatively against the installed driver and the whole
+detected GPU group. CUDA 13 excludes pre-Turing Maxwell, Pascal and Volta; CUDA
+12 packages have their own generation and driver limits. Older or unsupported
+NVIDIA devices can still use Vulkan if its own requirements are met. HIP/ROCm
+requires a compatible compiled target and dependencies; an AMD marketing name
+alone does not establish support. No Windows/Linux GPU performance comparison
+was run for this change.
+
+To compare another backend, use the same model/quantization,
+context, GPU placement and memory settings on the same host. Measure prompt
+processing and generation separately, first-token latency, peak memory and
+stability. Also check Flash Attention, KV-cache formats and draft/DFlash support.
+`llama-bench` distinguishes prompt processing (`pp`), generation (`tg`) and combined
+workloads (`pg`). A single token/s number or the GPU vendor name cannot establish
+the best backend for every workload.
+
+The optional AMD Vulkan allocation workaround is off by default. It is relevant
+to discrete-memory placement problems, not a universal AMD speed improvement.
+The environment flag affects all discrete Vulkan devices in that provider
+process, including non-AMD devices; Vulkan's unified-memory path bypasses it.
+Optional larger CUDA launch queues target multi-GPU prompt-processing stalls.
+Both flags are captured at provider startup and inherited by later workers, so
+changing them requires stopping the engine. Ordinary device/profile changes keep
+their existing catalog-update behavior.
+
+Primary references for the assessment:
+
+- [Pinned llama.cpp build options and combined backends](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/docs/build.md)
+- [NVIDIA CUDA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
+- [Pinned llama.cpp SYCL support](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/docs/backend/SYCL.md)
+- [AMD's llama.cpp/ROCm deployment guide](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/inference/llamacpp.html)
+- [Khronos platform support, including macOS portability](https://docs.vulkan.org/guide/latest/platforms.html)
+- [NVIDIA Vulkan driver support](https://developer.nvidia.com/vulkan-driver)
+- [Pinned llama-bench methodology](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/tools/llama-bench/README.md)
+
+## Driver and fallback sources
 
 - [Vulkan loader and installable drivers](https://docs.vulkan.org/guide/latest/loader.html)
 - [Microsoft Basic Display Adapter](https://support.microsoft.com/en-us/windows/hardware/display-graphics/microsoft-basic-display-adapter-in-windows)
@@ -77,9 +165,14 @@ and unrelated failures; Windows status-code cases cover missing DLLs and illegal
 instructions. The Windows-specific selection module and its tests were
 cross-typechecked, not executed on Windows hardware.
 
-`npm run test:runtime` also invokes the independent CPU smoke test for packaged
-Vulkan runtimes on native Windows/Linux CI. This configured check does not
-replace clean-OS installer validation or prove support for every GPU/driver.
+The subsequent prebuilt-runtime change adds a manual
+[Windows/Linux compatibility workflow](../.github/workflows/runtime-compatibility.yml).
+It verifies the CPU/Vulkan baseline without an inference SDK or native app build,
+checks PE/ELF dependencies and exercises CPU inference through the router. The
+router protocol fixture also passed locally on macOS with the pinned engine.
+Until an actual workflow run is recorded, configured Windows/Linux checks are
+not execution evidence. They do not replace clean-OS installer validation or
+establish CUDA/HIP/SYCL performance on physical GPUs.
 
 The download/library audit retained the shared pause/resume journal and safe
 no-overwrite promotion. Download directories currently require hard links

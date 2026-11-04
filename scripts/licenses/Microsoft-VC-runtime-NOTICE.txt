@@ -1,0 +1,15 @@
+Microsoft Visual C++ Runtime Libraries
+Copyright Microsoft Corporation. All rights reserved.
+
+These unmodified Microsoft-signed runtime DLLs are distributed app-locally under
+the applicable Visual Studio / Visual C++ Redistributable licence terms. They
+remain subject to Microsoft's terms and are not covered by hStudio's MIT licence.
+Only licensed Visual Studio users may redistribute the listed runtime files.
+
+Redistributable file list and licence information:
+https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution
+https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files
+
+The build copies only release VC14 CRT files from a Microsoft-verified Visual
+Studio redistributable folder or the installed Windows runtime. It does not copy
+debug CRTs, the Windows kernel, or graphics driver DLLs.

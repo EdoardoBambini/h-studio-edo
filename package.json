@@ -13,7 +13,7 @@
     "updates:prepare": "node scripts/prepare-updater.mjs",
     "check": "tsc -b --pretty false",
     "test": "vitest run",
-    "tauri": "tauri",
+    "tauri": "node scripts/tauri-cli.mjs",
     "runtime:prepare": "node scripts/prepare-runtime.mjs && npm run tailscale:prepare",
     "runtime:verify": "node scripts/verify-runtime.mjs && npm run tailscale:verify",
     "test:runtime": "node scripts/test-runtime.mjs",

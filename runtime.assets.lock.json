@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "repository": "ggml-org/llama.cpp",
+  "tag": "b11889",
+  "commit": "d854d98bae598388ecea1ed84396587e5edc326d",
+  "assets": {
+    "llama-b11889-bin-macos-arm64.tar.gz": {
+      "sha256": "4a3aa4a1e6425d6e0709dc3752943f5e58f4fde6ccb9cebdf0f5de8d1d694f57",
+      "size": 16294249
+    },
+    "llama-b11889-bin-ubuntu-x64.tar.gz": {
+      "sha256": "2076290f3b80b7642e2dc165c01fbf1be386a56b4612ba45576d20527834d350",
+      "size": 22491719
+    },
+    "llama-b11889-bin-ubuntu-vulkan-x64.tar.gz": {
+      "sha256": "1b0bce67a1c3dd683d5825b082de9d70ee718dcf186fdc67e0e00872b2626c89",
+      "size": 35158610
+    },
+    "llama-b11889-bin-ubuntu-cuda-12.8-x64.tar.gz": {
+      "sha256": "85bf5c3a64bb6b16219bc5381d952046460533ce5394a1e141b25b0e425f5409",
+      "size": 182213849
+    },
+    "cudart-llama-b11889-bin-ubuntu-cuda-12.8-x64.tar.gz": {
+      "sha256": "fea3678dcd01f05f8e76a5a5f8384c3376337c3ca9af7762410762d5f3afceb2",
+      "size": 594377923
+    },
+    "llama-b11889-bin-ubuntu-cuda-13.4-x64.tar.gz": {
+      "sha256": "37ffb694f6f66c0d71a9f42c94647aa8fd57442f40f87536753d1fe05e96f0a1",
+      "size": 163673918
+    },
+    "cudart-llama-b11889-bin-ubuntu-cuda-13.4-x64.tar.gz": {
+      "sha256": "15b089edfd03ea8b8daddfbc0062cc0697aa6b26ea3cf454dd6712f5fd53e802",
+      "size": 440236545
+    },
+    "llama-b11889-bin-ubuntu-rocm-10.0-x64.tar.gz": {
+      "sha256": "bb239d156ad7d8ce27c28d6e9016bcbdfde4db9f44a9b7d828ed418345707160",
+      "size": 250917721
+    },
+    "llama-b11889-bin-win-cpu-x64.zip": {
+      "sha256": "bf563dffb502a230ae06c9dc455b54cbc079e7e0bc270cd4d6191209b28d175d",
+      "size": 24226875
+    },
+    "llama-b11889-bin-win-vulkan-x64.zip": {
+      "sha256": "3874d6cb33c3540a68191c1ca31b774bd72914e8ca65e51dfe23e3dae8201f00",
+      "size": 37049027
+    },
+    "llama-b11889-bin-win-cuda-12.4-x64.zip": {
+      "sha256": "ce07031c3e4ab2a98d8b6addf1937b9f60d743208a569d3aad116cd25d6a41bd",
+      "size": 279414515
+    },
+    "cudart-llama-bin-win-cuda-12.4-x64.zip": {
+      "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+      "size": 391443627
+    },
+    "llama-b11889-bin-win-cuda-13.4-x64.zip": {
+      "sha256": "2001a5f37de39dced918cfb8d5b8f699822137c85cf58cb1a0d97e530f4f3363",
+      "size": 164718677
+    },
+    "cudart-llama-bin-win-cuda-13.4-x64.zip": {
+      "sha256": "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668",
+      "size": 423535356
+    },
+    "llama-b11889-bin-win-rocm-10.0-x64.zip": {
+      "sha256": "a6cda128b05ba9fc01a9ebd99546b93a0673fa7212c22b3fd836aa5b50db9944",
+      "size": 264309995
+    },
+    "llama-b11889-bin-win-sycl-x64.zip": {
+      "sha256": "5b9c55ddbb86726ebb908c8b30b43ff7dc7905dc6fd04f0d1048ff4607605afb",
+      "size": 155125278
+    }
+  },
+  "licenses": {
+    "NVIDIA-CUDA-12.4-EULA.txt": {
+      "sha256": "a0556626b9974ee2400986d69bee434ffa3f8d1cc2f525731d9f026db8776758",
+      "url": "https://docs.nvidia.com/cuda/archive/12.4.1/pdf/EULA.pdf"
+    },
+    "NVIDIA-CUDA-12.8-EULA.txt": {
+      "sha256": "fa81cfa9d368aa496c8e0ff118c8ff4c443937dc6aaa3241fb0dad73a3943d58",
+      "url": "https://docs.nvidia.com/cuda/archive/12.8.1/pdf/EULA.pdf"
+    },
+    "NVIDIA-CUDA-13.4-EULA.txt": {
+      "sha256": "ced3f5785bbbad6bd18e46865965b7fd7c1ecf330c83a614c2c6e2f6ca605615",
+      "url": "https://docs.nvidia.com/cuda/archive/13.4.1/pdf/EULA.pdf"
+    }
+  }
+}

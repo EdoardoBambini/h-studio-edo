@@ -499,7 +499,7 @@ impl Runner {
         } else {
             preset(previous)?
         };
-        let next_ini = preset(next)?;
+        let next_ini = self.auto_preset(next, preset(next)?);
         let affected = affected_aliases(&old_ini, &next_ini);
         Ok(CatalogPlan {
             path,

@@ -3,8 +3,6 @@
 Install Node.js 22.15+, Git and Rust 1.90+ with the MSVC toolchain. Native source builds also need:
 
 - Visual Studio C++ Build Tools, including **Desktop development with C++** and the Windows SDK.
-- CMake, available in the terminal's `PATH`.
-- The LunarG Vulkan SDK for the default Vulkan runtime.
 - Microsoft Edge WebView2 for the desktop interface.
 
 See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and [runtime build prerequisites](RELEASES.md).
@@ -32,7 +30,22 @@ winget install --exact --id Rustlang.Rustup
 
 Close and reopen the terminal, then check `cargo --version` and `rustc --version` (Rust 1.90 or newer) before running `npm start` again. The launcher also searches `%USERPROFILE%\.cargo\bin`, or `%CARGO_HOME%\bin` for a custom installation.
 
-## CMake not found
+## Optional engine compilation
+
+Ordinary `npm start` downloads checksum-pinned upstream runtime packages. It does
+not require CMake, CUDA/ROCm/oneAPI development packages or the Vulkan SDK. Auto
+uses the installed GPU/driver evidence and the native app probes the resulting
+backend modules. Without a working GPU backend, the dynamic core uses CPU.
+
+To compile the engine yourself, install CMake and the selected backend's SDK, then use:
+
+```powershell
+npm start -- --build-runtime --runtime-backend=vulkan
+# A CPU-only manual build does not need a GPU SDK:
+npm start -- --build-runtime --runtime-backend=cpu
+```
+
+### CMake not found during explicit compilation
 
 `spawn cmake ENOENT` means that the current process cannot find `cmake.exe`; it does not indicate a model or GPU error.
 
@@ -48,14 +61,14 @@ From the repository directory:
 
 ```powershell
 cmake --version
-npm start
+npm start -- --build-runtime --runtime-backend=vulkan
 ```
 
-The launcher prepares the pinned runtime when needed and then opens the app. It does not install native system tools or request administrative access implicitly. The first compilation may take several minutes. A packaged release already includes the runtime and does not need these build tools.
+The launcher verifies or acquires the pinned runtime and then opens the app. It does not install native system tools or request administrative access implicitly. The first Rust/Tauri compilation may take several minutes. Packaged releases already include their inference runtime, so users do not need these development tools.
 
 An npm warning about the user configuration key `python` is separate from a CMake failure. It is an old npm configuration entry; changing it does not resolve a missing CMake executable.
 
-## MSBuild FTK1011 / VCEnd during Vulkan compilation
+## MSBuild FTK1011 / VCEnd during explicit Vulkan compilation
 
 The nested Vulkan shader build can exceed the path length supported by MSBuild's file tracker. The underlying `FTK1011` error can be followed by `MSB8066` and a missing batch label `VCEnd`.
 

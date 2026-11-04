@@ -11,9 +11,7 @@ a chat agent with file, terminal and web tools.
 - Git, [Node.js 22.15+](https://nodejs.org/en/download) and
   [Rust 1.90+](https://rustup.rs/).
 - [Tauri's native prerequisites](https://v2.tauri.app/start/prerequisites/) for
-  your operating system, plus CMake.
-- Linux and Windows: Vulkan development tools for the default runtime build.
-  See the complete [Linux](docs/LINUX_SOURCE.md) or
+  your operating system. See the complete [Linux](docs/LINUX_SOURCE.md) or
   [Windows](docs/WINDOWS_SOURCE.md) setup instructions.
 - macOS: Apple Silicon, macOS 13.3+ and the Xcode command-line tools.
 
@@ -24,10 +22,17 @@ npm start
 ```
 
 `npm start` installs locked JavaScript dependencies when needed, prepares the
-pinned inference runtime and opens the native app. The first launch compiles
-the runtime and can take several minutes. Later launches reuse it. Native OS
-prerequisites are a one-time setup; the launcher does not install them or
+pinned inference runtime and opens the native app. It downloads verified upstream
+runtime packages for the detected hardware, then compiles the app's Rust core.
+Later launches reuse verified files. No Vulkan SDK, CUDA toolkit or CMake is
+needed for this default runtime setup; Rust and the native desktop prerequisites
+are still required. The launcher does not install OS development tools or
 request administrator access.
+
+Compiling llama.cpp itself is optional. On Windows/Linux,
+`npm start -- --build-runtime --runtime-backend=vulkan` uses the source-build path
+and requires CMake plus that backend's development dependencies.
+See [release builds](docs/RELEASES.md).
 
 Keep the terminal open. Frontend changes update live; restart `npm start` for
 Rust changes. Stop the provider and close the previous app before rebuilding.
@@ -54,9 +59,10 @@ Download an installer from [GitHub Releases](https://github.com/hammon5tl/h-stud
 | Linux x64 | Debian package or AppImage |
 
 Release packages include the inference runtime. Node.js, Rust, CMake and the
-Vulkan SDK are needed for development, not ordinary use. GPU acceleration still
-requires a compatible OS graphics driver. Windows/Linux packages include a
-CPU fallback. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
+GPU SDKs are not needed for ordinary use. GPU acceleration still requires a
+compatible OS graphics driver. Windows/Linux releases bundle CPU, Vulkan and
+supported vendor-backend modules; unavailable modules do not become selectable
+devices. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
 
 ## Getting started
 
@@ -73,7 +79,8 @@ the desktop app. It covers models, chat, remote access, startup and troubleshoot
 
 ## Features
 
-- Bundled, pinned llama.cpp with Metal on macOS and Vulkan/CPU on Windows/Linux.
+- Bundled, pinned llama.cpp with Metal on macOS and dynamically detected
+  CPU/Vulkan/CUDA/ROCm backends on Windows/Linux, plus SYCL on Windows.
 - Folder scanning, including existing LM Studio model folders, without copying weights.
 - API profiles with context, sampling, supported reasoning defaults and optional draft models.
 - Hugging Face search, per-file memory guidance and resumable, verified downloads.

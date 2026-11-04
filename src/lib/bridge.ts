@@ -1,4 +1,5 @@
 import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput, AgentEvent } from "./agent";
+import type { RuntimeDeviceReport } from "./runtimeDevices";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { remoteChatCall, isRemoteChat } from "./remoteChatTransport";
@@ -40,6 +41,7 @@ export async function listenAgentEvents(handler: (event: AgentEvent) => void): P
   return () => stream.close();
 }
 export const api = {
+  runtimeDevices: () => call<RuntimeDeviceReport>("runtime_devices"),
   imageProviderGet: () => call<{baseUrl:string;modelId:string;hasApiKey:boolean}>("image_provider_get"),
   imageProviderSave: (config:{baseUrl:string;modelId:string;apiKey?:string}) => call<{baseUrl:string;modelId:string;hasApiKey:boolean}>("image_provider_save",{config}),
   integrationChooseIcon: () => call<string|null>("integration_choose_icon"),
@@ -151,6 +153,7 @@ export const DEFAULT_SETTINGS: Settings = {
   gpuLayers: "all",
   device: "",
   amdVulkanWorkaround: false,
+  cudaLargerLaunchQueues: false,
   modelProfiles: [],
   lanAccess: {
     enabled: false,

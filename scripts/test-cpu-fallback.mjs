@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Real inference through the separately built, GPU-independent CPU executable. */
+/** Real CPU inference through a dynamic core or an independent compiled fallback. */
 import { spawn, spawnSync } from 'node:child_process';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -10,18 +10,19 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const runtimeRoot=path.join(root,'src-tauri/resources/runtimes');
 const manifest=JSON.parse(await readFile(path.join(runtimeRoot,'runtime-manifest.json'),'utf8'));
 const explicit=process.argv.find(arg=>arg.startsWith('--binary='))?.slice('--binary='.length);
-if(!manifest.fallback&&!explicit){console.log('No separate CPU fallback required for this platform runtime.');process.exit(0);}
-const binary=explicit?path.resolve(explicit):path.join(runtimeRoot,manifest.fallback.executable);
-const list=spawnSync(binary,['--list-devices'],{encoding:'utf8',windowsHide:true,timeout:15000});
+if(!manifest.fallback&&manifest.backend!=='dynamic'&&!explicit){console.log('No separate CPU fallback required for this platform runtime.');process.exit(0);}
+const binary=explicit?path.resolve(explicit):path.join(runtimeRoot,manifest.fallback?.executable||(process.platform==='win32'?'llama-server.exe':'llama-server'));
+const env={...process.env};delete env.GGML_BACKEND_PATH;
+const list=spawnSync(binary,['--list-devices'],{cwd:path.dirname(binary),env,encoding:'utf8',windowsHide:true,timeout:15000});
 if(list.error)throw list.error;
 const listed=list.stdout.split('Available devices:')[1]?.trim().split('\n').map(line=>line.trim()).filter(Boolean);
 // Apple's Accelerate BLAS is a CPU accelerator and may appear in this list.
-if(list.status!==0||!listed?.length||!listed.every(line=>line==='(none)'||line.startsWith('BLAS:')))throw Error(`CPU fallback must start without any GPU backend: ${list.stderr}\n${list.stdout}`);
+if(list.status!==0||!listed?.length||manifest.backend!=='dynamic'&&!listed.every(line=>line==='(none)'||line.startsWith('BLAS:')))throw Error(`CPU fallback must start independently of GPU inference: ${list.stderr}\n${list.stdout}`);
 const reservation=createServer();reservation.listen(0,'127.0.0.1');await once(reservation,'listening');
 const port=reservation.address().port;await new Promise(resolve=>reservation.close(resolve));
 const base=`http://127.0.0.1:${port}`;
 const model=path.join(root,'artifacts/models/SmolLM2-135M-Instruct.Q4_K_M.gguf');
-const child=spawn(binary,['--host','127.0.0.1','--port',String(port),'--model',model,'--ctx-size','512','--n-gpu-layers','0','--threads','2','--parallel','1','--offline','--no-mmproj','--no-ui','--log-colors','off'],{stdio:['ignore','pipe','pipe'],windowsHide:true});
+const child=spawn(binary,['--host','127.0.0.1','--port',String(port),'--model',model,'--ctx-size','512','--device','none','--n-gpu-layers','0','--threads','2','--parallel','1','--offline','--no-mmproj','--no-ui','--log-colors','off'],{cwd:path.dirname(binary),env,stdio:['ignore','pipe','pipe'],windowsHide:true});
 let diagnostics='',spawnError;
 child.on('error',error=>{spawnError=error;});
 for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{diagnostics=(diagnostics+chunk).slice(-32000);});
@@ -39,8 +40,8 @@ try{
  const result=await response.json();
  if(!response.ok||!result.choices?.[0]?.message?.content||!(result.usage?.completion_tokens>0))throw Error(`CPU inference failed: ${JSON.stringify(result)}\n${diagnostics}`);
  await mkdir(path.join(root,'artifacts'),{recursive:true});
- await writeFile(path.join(root,'artifacts/cpu-fallback-smoke.json'),JSON.stringify({passed:true,backend:'cpu',noGpuDevices:true,completionTokens:result.usage.completion_tokens},null,2)+'\n');
- console.log(`Independent CPU runtime generated ${result.usage.completion_tokens} tokens.`);
+ await writeFile(path.join(root,'artifacts/cpu-fallback-smoke.json'),JSON.stringify({passed:true,backend:'cpu',forcedCpu:true,completionTokens:result.usage.completion_tokens},null,2)+'\n');
+ console.log(`CPU fallback generated ${result.usage.completion_tokens} tokens.`);
 }finally{
  child.kill();
  await closed;

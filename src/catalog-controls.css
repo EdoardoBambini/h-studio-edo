@@ -5,7 +5,7 @@
 .catalog-search { width:230px; height:36px; padding:0 11px; display:flex; align-items:center; gap:8px; border-radius:var(--control-radius); }
 .catalog-search > svg { width:15px; height:15px; flex:none; color:var(--muted); }
 .catalog-search > input { width:100%; min-width:0; padding:0; font-size:var(--font-control); background:transparent; border:0; color:var(--text); appearance:none; -webkit-appearance:none; }
-.catalog-search:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+.catalog-search:focus-within { outline:1px solid var(--accent); outline-offset:-1px; }
 .catalog-search > input:focus-visible { outline:none; }
 .catalog-search > input::-webkit-search-cancel-button { -webkit-appearance:none; }
 .catalog-header-actions > .button.icon-only { width:36px; min-width:36px; height:36px; padding:0; }

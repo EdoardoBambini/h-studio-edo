@@ -4,7 +4,7 @@ type Runner = AppSnapshot["runner"] | null | undefined;
 
 /** These settings configure the router process itself, not an individual alias. */
 export const PROCESS_RUNTIME_FIELDS = [
-  "apiPort", "runnerPath", "amdVulkanWorkaround",
+  "apiPort", "runnerPath", "amdVulkanWorkaround", "cudaLargerLaunchQueues",
 ] as const;
 export const HOT_RUNTIME_FIELDS = ["contextSize", "modelIdleTimeoutSeconds", "gpuLayers", "device", "vramReserveMib", "memoryProtectionEnabled"] as const;
 export type HotRuntimeField = (typeof HOT_RUNTIME_FIELDS)[number];

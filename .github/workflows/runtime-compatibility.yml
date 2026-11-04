@@ -1,0 +1,150 @@
+name: Check prebuilt runtimes
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source ref to check, without building a desktop release
+        type: string
+        default: main
+      universal_package_check:
+        description: Also download all vendor modules and check universal packaging (larger download)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-compatibility-${{ inputs.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    name: Source checks before runtime downloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    outputs:
+      sha: ${{ steps.revision.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Pin the checked source revision
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: node --test scripts/tests/*.test.mjs
+
+  runtime:
+    name: SDK-free runtime ${{ matrix.id }}
+    needs: source
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - id: linux-x64
+            os: ubuntu-24.04
+          - id: windows-x64
+            os: windows-2022
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    # The baseline deliberately omits the large CUDA/HIP/SYCL packages.
+    # No compiler, Vulkan SDK, GPU driver, Rust or desktop packaging is installed.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Restore exact runtime downloads
+        uses: actions/cache@v5
+        with:
+          path: src-tauri/resources/runtimes
+          key: prebuilt-compatibility-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'runtime.assets.lock.json', 'scripts/*runtime*.mjs') }}
+      - name: Acquire and verify pinned CPU and optional Vulkan modules
+        run: node scripts/acquire-runtime.mjs --baseline
+      - name: Restore pinned tiny model
+        uses: actions/cache@v5
+        with:
+          path: artifacts/models
+          key: prebuilt-compatibility-model-v1-${{ hashFiles('scripts/fetch-smoke-model.mjs') }}
+          enableCrossOsArchive: true
+      - name: Fetch and verify bounded inference fixture
+        timeout-minutes: 2
+        run: node scripts/fetch-smoke-model.mjs
+      - name: Verify PE or ELF imports, device enumeration, CPU inference and router metadata
+        timeout-minutes: 3
+        run: node scripts/test-prebuilt-runtime.mjs
+      - name: Keep compatibility report
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: prebuilt-runtime-${{ matrix.id }}
+          path: artifacts/runtime-compatibility.json
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
+          retention-days: 7
+
+  universal:
+    name: Universal payload ${{ matrix.id }}
+    if: inputs.universal_package_check
+    needs: [source, runtime]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - id: linux-x64
+            os: ubuntu-24.04
+            script: test-runtime-packaging.mjs
+          - id: windows-x64
+            os: windows-2022
+            script: test-runtime-nsis.mjs
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Free unused hosted Linux toolchains before copying the payload
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          test "${GITHUB_ACTIONS:-}" = true
+          test "${RUNNER_OS:-}" = Linux
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - name: Install small Linux packaging utilities
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils patchelf
+      - name: Restore pinned vendor archives
+        uses: actions/cache@v5
+        with:
+          path: |
+            .runtime-build/prebuilt
+            .runtime-build/nsis-package-check
+          key: universal-runtime-archives-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'runtime.assets.lock.json') }}
+      - name: Acquire and verify the complete backend payload
+        timeout-minutes: 6
+        run: node scripts/acquire-runtime.mjs --all-backends
+      - name: Check universal package compression and extraction
+        timeout-minutes: 12
+        run: node scripts/${{ matrix.script }}
+      - name: Keep package report without publishing installers
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: universal-payload-${{ matrix.id }}
+          path: |
+            artifacts/runtime-nsis-packaging.json
+            artifacts/runtime-linux-packaging.json
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
+          retention-days: 7

@@ -58,6 +58,8 @@ import { ResourceBar } from "./ResourceBar";
 import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, memoryFitHeadroom, type HotRuntimeField } from "./lib/mutationPolicy";
 import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
+import { DeviceSelect, GpuLayersSelect, useRuntimeDevices } from "./InferenceControls";
+import { runtimeTweakAvailability } from "./lib/runtimeDevices";
 import { RemoteChatDialog } from "./RemoteChatDialog";
 import { migrateTailscaleSshHost } from "./lib/connections";
 import { FieldErrors, reportFieldError, clearFieldError } from "./FieldErrors";
@@ -144,6 +146,9 @@ export default function App() {
   const [creatingProfile, setCreatingProfile] = useState(false);
   const [profileModelPath, setProfileModelPath] = useState("");
   const [settingsReady, setSettingsReady] = useState(!native);
+  const runtimeDeviceKey = JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround, settings.cudaLargerLaunchQueues]);
+  const runtimeDevices = useRuntimeDevices(runtimeDeviceKey, native && settingsReady && page === "settings");
+  const runtimeTweaks = runtimeTweakAvailability(runtimeDevices.report, settingsDraft);
   const appearanceTheme = settingsReady ? (page === "settings" ? settingsDraft.theme : settings.theme) : undefined;
   const resolvedTheme = useAppTheme(appearanceTheme);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -1586,18 +1591,17 @@ export default function App() {
                       </Field>
                       <Field
                         label="GPU layers"
-                        help="Use all, auto or a non-negative layer count."
+                        help="All allows offloading every layer. Auto lets the provider choose. Custom sets a maximum; 0 keeps layers on the CPU."
                       >
                           <ControlHint id="gpu-layers" reason={inferenceReason("gpuLayers") || ""}>
-                          <input
+                          <GpuLayersSelect
                             id="gpu-layers"
                             disabled={!!inferenceReason("gpuLayers")}
-                            className="text-input"
                             value={settingsDraft.gpuLayers}
-                            onChange={(e) =>
+                            onChange={(value) =>
                               setSettingsDraft((s) => ({
                                 ...s,
-                                gpuLayers: e.target.value,
+                                gpuLayers: value,
                               }))
                             }
                           />
@@ -1605,29 +1609,30 @@ export default function App() {
                       </Field>
                       <Field
                         label="Default device"
-                        help="Empty uses the runtime’s automatic selection."
+                        help="Devices available to the provider. Auto uses its default selection."
                       >
                           <ControlHint id="default-device" reason={inferenceReason("device") || ""}>
-                          <input
+                          <DeviceSelect
                             id="default-device"
+                            configurationKey={runtimeDeviceKey}
+                            report={runtimeDevices.report}
+                            error={runtimeDevices.error}
                             disabled={!!inferenceReason("device")}
-                            className="text-input"
                             value={settingsDraft.device}
-                            onChange={(e) =>
+                            onChange={(value) =>
                               setSettingsDraft((s) => ({
                                 ...s,
-                                device: e.target.value,
+                                device: value,
                               }))
                             }
-                            placeholder="Auto"
                           />
                         </ControlHint>
                       </Field>
                     </div>
                   </div>
-                  <Setting
+                  {runtimeTweaks.amdVulkanWorkaround && <Setting
                     title="AMD Vulkan memory workaround"
-                    description="Disable host-visible VRAM allocation for Radeon systems affected by a small PCIe BAR aperture."
+                    description="Use an alternative VRAM allocation path on affected Radeon systems. Applies to all discrete Vulkan devices."
                   >
                     <Switch
                       label="AMD Vulkan memory workaround"
@@ -1643,7 +1648,19 @@ export default function App() {
                         !native ? nativeReason : configReason || "Stop the provider before changing its GPU runtime."
                       }
                     />
-                  </Setting>
+                  </Setting>}
+                  {runtimeTweaks.cudaLargerLaunchQueues && <Setting
+                    title="Larger CUDA launch queues"
+                    description="May improve prompt processing across multiple NVIDIA GPUs."
+                  >
+                    <Switch
+                      label="Larger CUDA launch queues"
+                      checked={settingsDraft.cudaLargerLaunchQueues}
+                      onChange={() => setSettingsDraft(s => ({...s, cudaLargerLaunchQueues: !s.cudaLargerLaunchQueues}))}
+                      disabled={!native || !!configReason || configurationLocked}
+                      disabledReason={!native ? nativeReason : configReason || "Stop the provider before changing its GPU runtime."}
+                    />
+                  </Setting>}
                 </Panel>
                 <MemoryProtectionSettings settings={settingsDraft} system={snapshot?.system} onChange={setSettingsDraft}
                   disabledReason={!native ? nativeReason : configReason} vramReserveBlockedReason={inferenceReason("vramReserveMib")}

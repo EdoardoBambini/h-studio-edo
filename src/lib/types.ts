@@ -98,6 +98,7 @@ export interface Settings {
   gpuLayers: string;
   device: string;
   amdVulkanWorkaround: boolean;
+  cudaLargerLaunchQueues: boolean;
   modelProfiles: ModelProfile[];
   lanAccess: LanAccessSettings;
   sshAccess: {enabled: boolean; port: number};

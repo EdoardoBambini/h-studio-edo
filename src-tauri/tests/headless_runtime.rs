@@ -170,6 +170,14 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
     assert_eq!(tray_status["phase"], "ready");
     let saved: Settings = control(&data, "get_settings", json!({})).await;
     assert_eq!(saved.model_profiles.len(), 2);
+    let devices: Value = control(&data, "runtime_devices", json!({})).await;
+    assert!(devices["devices"].as_array().unwrap().iter().all(|device| {
+        device["id"].as_str().is_some_and(|id| !id.is_empty())
+            && device["name"].as_str().is_some_and(|name| !name.is_empty())
+    }));
+    let after_detection: Settings = control(&data, "get_settings", json!({})).await;
+    assert_eq!(after_detection.device, saved.device);
+    assert_eq!(after_detection.gpu_layers, saved.gpu_layers);
     let scanned: Value = control(&data, "scan_models", json!({})).await;
     assert!(scanned
         .as_array()

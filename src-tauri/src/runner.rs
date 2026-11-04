@@ -4,7 +4,9 @@ mod catalog_updates;
 #[path = "memory_guard.rs"]
 mod memory_guard;
 #[path = "runtime_selection.rs"]
-mod runtime_selection;
+pub(crate) mod runtime_selection;
+#[path = "runtime_device_policy.rs"]
+mod runtime_device_policy;
 pub(crate) use memory_guard::available_memory as system_available_memory;
 pub(crate) use memory_guard::attributed_process_memory;
 use serde::{Deserialize, Serialize};
@@ -67,6 +69,7 @@ pub struct Runner {
     acknowledged_memory_failure: Option<String>,
     api_server: Option<crate::model_api::ApiServer>,
     backend_endpoint: Option<String>,
+    auto_device: Option<String>,
 }
 impl Default for Runner {
     fn default() -> Self {
@@ -81,10 +84,19 @@ impl Default for Runner {
             acknowledged_memory_failure: None,
             api_server: None,
             backend_endpoint: None,
+            auto_device: None,
         }
     }
 }
 impl Runner {
+    fn auto_preset(&self, settings: &Settings, ini: String) -> String {
+        if settings.device.is_empty() {
+            if let Some(device) = &self.auto_device {
+                return ini.replacen("[*]\n", &format!("[*]\ndevice = {device}\n"), 1);
+            }
+        }
+        ini
+    }
     pub fn push(&self, level: &str, message: String) {
         push_log(&self.logs, level, message);
     }
@@ -285,6 +297,9 @@ impl Runner {
             return Ok(());
         }
         let selected = runtime_selection::select(resolve_binary(settings, resources)?, settings)?;
+        self.auto_device = selected.report.as_ref().map(|report| report.recommended.device_ids.join(","))
+            .map(|ids| if ids.is_empty() {"none".into()} else {ids});
+        let runtime_devices = selected.report;
         if let Some(warning) = selected.warning {
             self.push("warning", warning);
         }
@@ -297,7 +312,7 @@ impl Runner {
             .port();
         let catalog = crate::model_api::catalog(settings);
         let memory_policy = memory_guard::MemoryPolicy::for_current_system(settings)?;
-        let ini = library::generate_preset(settings)?;
+        let ini = self.auto_preset(settings, library::generate_preset(settings)?);
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
         let preset = data_dir.join("models.ini");
         catalog_updates::atomic_write(&preset, ini.as_bytes())?;
@@ -345,6 +360,7 @@ impl Runner {
         }
         // Use the same isolated libraries during probing and actual inference.
         runtime_selection::configure_environment(&mut command, &binary, settings)?;
+        runtime_device_policy::launch_tweaks(&mut command, settings, runtime_devices.as_ref());
         let backend = format!("http://127.0.0.1:{backend_port}");
         let api_server = match reused {
             Some(api) => api,
@@ -556,6 +572,14 @@ pub(crate) fn resolve_binary(settings: &Settings, resources: &Path) -> Result<Pa
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn automatic_device_is_a_preset_default_and_never_a_cli_override() {
+        let mut runner=Runner::default();runner.auto_device=Some("CUDA0".into());
+        let mut settings=Settings::default();
+        let ini="[*]\nctx-size = 4096\n[explicit]\ndevice = Vulkan0\n".to_owned();
+        assert_eq!(runner.auto_preset(&settings,ini.clone()),"[*]\ndevice = CUDA0\nctx-size = 4096\n[explicit]\ndevice = Vulkan0\n");
+        settings.device="none".into();assert_eq!(runner.auto_preset(&settings,ini.clone()),ini);
+    }
     #[test]
     fn managed_process_stops_without_adopting_an_occupied_port() {
         let root = std::env::temp_dir().join(format!("h-studio-runner-{}", uuid::Uuid::new_v4()));

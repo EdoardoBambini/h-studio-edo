@@ -103,6 +103,7 @@ describe("router process configuration", () => {
     expect(runtimeDraftReason(saved, {...saved, contextSize: 4096}, runner, true)).toMatch(/processing a request/);
     expect(runtimeDraftReason(saved, {...saved, contextSize: 4096}, engine(), true)).toBeUndefined();
     expect(runtimeDraftReason(saved, {...saved, amdVulkanWorkaround: !saved.amdVulkanWorkaround}, engine(), true)).toMatch(/Stop the provider/);
+    expect(runtimeDraftReason(saved, {...saved, cudaLargerLaunchQueues: !saved.cudaLargerLaunchQueues}, engine(), true)).toMatch(/Stop the provider/);
     expect(runtimeDraftReason(saved, {...saved, memoryReserveMib: 1024, runnerMemoryLimitMib: 8192, runnerVramLimitMib: 8192}, runner, true)).toBeUndefined();
     expect(runtimeDraftReason(saved, {...saved, vramReserveMib: 2048}, runner, true)).toMatch(/processing a request/);
     expect(runtimeDraftReason(saved, {...saved, appAutostart: true, downloadDirectory: "/another"}, runner, true)).toBeUndefined();

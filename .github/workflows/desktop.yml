@@ -49,7 +49,6 @@ jobs:
     timeout-minutes: 50
     env:
       CARGO_TERM_COLOR: always
-      VULKAN_VERSION: 1.4.357.0
     steps:
       - uses: actions/checkout@v7
         with:
@@ -74,26 +73,11 @@ jobs:
             .runtime-build
             src-tauri/resources/runtimes
             src-tauri/resources/tailscale
-          key: runtime-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'scripts/prepare-runtime.mjs', 'tailscale.runtime.lock.json', 'scripts/prepare-tailscale-runtime.mjs', 'scripts/tailscale-runtime.mjs') }}
+          key: runtime-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'runtime.assets.lock.json', 'scripts/*runtime*.mjs', 'scripts/licenses/*', 'tailscale.runtime.lock.json') }}
       - name: Verify restored runtime before using the cache
         if: steps.runtime-cache.outputs.cache-hit == 'true'
         run: npm run runtime:verify
-      - name: Check the cached Windows runtime's Vulkan loader
-        id: runtime-loader
-        if: runner.os == 'Windows' && steps.runtime-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: |
-          $systemLoader = Join-Path $env:WINDIR 'System32\vulkan-1.dll'
-          $bundledLoader = Join-Path $env:GITHUB_WORKSPACE 'src-tauri\resources\runtimes\vulkan-1.dll'
-          $available = (Test-Path -LiteralPath $systemLoader) -or (Test-Path -LiteralPath $bundledLoader)
-          "available=$($available.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-      - name: Install inference SDK when runtime or Windows loader is missing
-        if: steps.runtime-cache.outputs.cache-hit != 'true' || (runner.os == 'Windows' && steps.runtime-loader.outputs.available != 'true')
-        uses: ./.github/actions/setup-inference-sdk
-        timeout-minutes: 15
-        with:
-          vulkan-version: ${{ env.VULKAN_VERSION }}
-      - name: Build and verify bundled llama.cpp runtime
+      - name: Acquire and verify pinned provider runtimes without GPU SDKs
         run: npm run runtime:prepare && npm run runtime:verify
       - name: Save bundled runtime cache
         if: steps.runtime-cache.outputs.cache-hit != 'true'
@@ -150,7 +134,6 @@ jobs:
     timeout-minutes: 75
     env:
       CARGO_TERM_COLOR: always
-      VULKAN_VERSION: 1.4.357.0
     steps:
       - uses: actions/checkout@v7
         with:

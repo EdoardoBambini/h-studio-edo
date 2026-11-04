@@ -131,6 +131,13 @@ Profile names, disabled profiles and unrelated files remain manageable.
 - **Sampling:** **Model default** keeps available model defaults and engine
   fallbacks. Turn it off to customize values. Higher randomness is not always
   better; follow the publisher's recommendations when supplied.
+- **GPU layers and device:** choose All, Auto or a custom layer maximum and a
+  device detected by the provider. **Auto** shows its recommended backend, such
+  as **Auto — CUDA**. Only devices enumerated by the inference runtime are offered;
+  an installed display adapter alone does not establish support. Profiles can
+  keep Provider default; auxiliary models retain their runtime defaults. CPU only
+  disables device offload. Detection does not load a model.
+  See [GPU compatibility and backends](GPU_COMPATIBILITY.md).
 - **Reasoning:** supported effort choices come from recognized model metadata
   and templates. An effort in the profile is a fallback; a supporting harness
   can choose it for each request. Missing choices are not invented.
@@ -146,8 +153,9 @@ output.
 
 Provider defaults follow the same rules for profiles that inherit them. Memory
 limits update without restarting the provider; settings that would immediately
-stop it are rejected. Changing the local API port or GPU runtime requires stopping
-an engine, but is allowed while the provider has an empty catalog.
+stop it are rejected. Changing the local API port, provider executable or
+process-wide GPU tweaks requires stopping an engine, but is allowed while the
+provider has an empty catalog.
 
 ## Using the chat
 
@@ -455,9 +463,20 @@ lighter model, reduce context or adjust the thresholds, then explicitly start
 the provider again. Dismissing the notice does not restart it.
 
 If generation is slow, check Activity for CPU fallback and loading errors.
-Windows/Linux need a supported Vulkan graphics driver for acceleration;
-macOS uses Metal. The app does not install GPU drivers. A smaller model or
-context can help when the working set exceeds available fast memory.
+macOS uses Metal. Windows/Linux select from available backends: matching CUDA on
+NVIDIA, Vulkan as the conservative AMD default, and usable SYCL on Windows Intel
+devices or Vulkan on Linux Intel devices. HIP/ROCm remains an explicit option
+when its runtime can use the GPU. Auto falls back to CPU when no usable GPU is
+enumerated. A recommendation is not a performance benchmark. The app does not
+install GPU drivers; a smaller model or context can help when the working set
+exceeds available fast memory.
+
+Hardware-specific tweaks appear only for relevant configurations. The AMD Vulkan
+memory workaround is off by default and changes allocation for all discrete
+Vulkan workers in the provider process, including other vendors; unified-memory
+devices use a separate path. Larger CUDA launch queues are an optional multi-GPU
+prompt-processing tweak, not a general speed setting. Both are inherited when
+the provider starts, so stop it before changing them.
 
 ## Updates and data
 

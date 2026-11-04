@@ -1,4 +1,4 @@
-//! Select a self-contained CPU build when the bundled Vulkan build cannot run.
+//! Resolve usable dynamic backends, with CPU fallback for static Vulkan builds.
 //! Probing enumerates devices only; it never opens a model or adopts a provider.
 use crate::settings::Settings;
 use std::{
@@ -13,20 +13,138 @@ use std::{
 pub(crate) struct Selection {
     pub binary: PathBuf,
     pub warning: Option<String>,
+    pub report: Option<RuntimeDevices>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeDevice {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) backend: String,
+    pub(super) vendor: String,
+    pub(super) memory_kind: String,
+    pub(super) total_memory_mib: u64,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeDevices {
+    pub(super) devices: Vec<RuntimeDevice>,
+    pub(super) warning: Option<String>,
+    pub(super) recommended: RuntimeRecommendation,
+    pub(super) capabilities: RuntimeCapabilities,
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RuntimeRecommendation {
+    pub backend: String,
+    pub device_ids: Vec<String>,
+    pub name: String,
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RuntimeCapabilities {
+    pub amd_vulkan_workaround: bool,
+    pub cuda_larger_launch_queues: bool,
+}
+
+// Enumerate the selected inference runtime, not the OS's display adapters.
+// This also handles custom builds with CUDA/HIP/SYCL without a vendor whitelist.
+pub(crate) fn devices(settings: &Settings, resources: &Path) -> Result<RuntimeDevices, String> {
+    #[cfg(windows)]
+    suppress_runtime_error_dialogs();
+    let selection = select(crate::runner::resolve_binary(settings, resources)?, settings)?;
+    if let Some(mut report) = selection.report {
+        report.warning = selection.warning;
+        return Ok(report);
+    }
+    let (status, output) = probe(&selection.binary, settings)?;
+    if !status.success() {
+        return Err(format!("Cannot read inference devices: {}", diagnostic(status, &output)));
+    }
+    let mut report = super::runtime_device_policy::report(parse_devices(&output)?, selection.warning);
+    if !settings.runner_path.is_empty() {
+        // Custom engines own their Auto policy; enumeration still provides
+        // explicit device choices without mislabelling the engine's default.
+        report.recommended = RuntimeRecommendation {backend: "other".into(), device_ids: vec![], name: "Runtime default".into()};
+    }
+    Ok(report)
+}
+
+fn parse_devices(output: &str) -> Result<Vec<RuntimeDevice>, String> {
+    let (_, report) = output.split_once("Available devices:")
+        .ok_or("The inference runtime returned an unrecognized device report")?;
+    let mut devices = Vec::<RuntimeDevice>::new();
+    for line in report.lines() {
+        // Driver logs are collected after stdout too. Only accept actual CLI
+        // records, not e.g. "ggml_vulkan: Found 2 Vulkan devices" diagnostics.
+        let Some((id, description)) = line.strip_prefix("  ").and_then(|line| line.split_once(':')) else { continue; };
+        if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+            continue;
+        }
+        let description = description.trim();
+        let Some((name, memory)) = description.rsplit_once(" (") else { continue; };
+        let Some((total, free)) = memory.strip_suffix(" MiB free)").and_then(|memory| memory.split_once(" MiB, ")) else { continue; };
+        if total.parse::<u64>().is_err() || free.parse::<u64>().is_err() { continue; }
+        let name = name.trim();
+        if !name.is_empty() && !devices.iter().any(|device| device.id == id) {
+            devices.push(RuntimeDevice {id: id.into(), name: name.chars().take(256).collect(),
+                backend: "other".into(), vendor: "other".into(), memory_kind: "unknown".into(), total_memory_mib: total.parse().unwrap_or(0)});
+        }
+    }
+    if devices.is_empty() && !report.lines().any(|line| line.trim() == "(none)") {
+        return Err("The inference runtime returned an unrecognized device report".into());
+    }
+    Ok(devices)
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+    #[test]
+    fn enumeration_accepts_backend_ids_without_inventing_hardware() {
+        let output = "driver diagnostics\nAvailable devices:\n  MTL0: Apple M1 Max (12124 MiB, 12000 MiB free)\n  BLAS: Accelerate (0 MiB, 0 MiB free)\n  Vulkan0: AMD Radeon RX 6800 XT (RADV NAVI21) (24576 MiB, 22000 MiB free)\n  CUDA0: NVIDIA GPU (100 MiB, 90 MiB free)\n  ROCm0: AMD GPU (100 MiB, 90 MiB free)\n  SYCL0: Intel Arc (100 MiB, 90 MiB free)\n  CUDA0: duplicate (100 MiB, 90 MiB free)\nggml_vulkan: Found 2 Vulkan devices\n  warning: diagnostic\nnot a device: diagnostic";
+        let devices = parse_devices(output).unwrap();
+        assert_eq!(devices.len(), 6);
+        assert_eq!(devices[0].id, "MTL0");
+        assert_eq!(devices[0].name, "Apple M1 Max");
+        assert_eq!(devices[2].name, "AMD Radeon RX 6800 XT (RADV NAVI21)");
+        assert_eq!(devices[5].id, "SYCL0");
+        assert!(parse_devices("Available devices:\n  (none)\n").unwrap().is_empty());
+        assert!(parse_devices("driver failed").is_err());
+        assert!(parse_devices("Available devices:\nunrecognized report").is_err());
+    }
+    #[test]
+    fn cuda_variant_requires_the_driver_and_every_gpu_to_match() {
+        use crate::cuda_compat::{CudaCompatibility, CudaDeviceCompatibility};
+        let variants: Vec<CudaVariant> = serde_json::from_value(serde_json::json!([
+            {"version":"12.4","directory":"cuda/12","library":"cuda/12/ggml-cuda.dll","minimumDriverApi":12040,"minCompute":[5,0],"maxComputeMajor":9},
+            {"version":"13.4","directory":"cuda/13","library":"cuda/13/ggml-cuda.dll","minimumDriverApi":13040,"minCompute":[7,5]}
+        ])).unwrap();
+        let mut c=CudaCompatibility{driver_version:13040,devices:vec![CudaDeviceCompatibility{name:"NVIDIA".into(),compute_major:8,compute_minor:6}]};
+        assert_eq!(compatible_cuda(&variants,&c).unwrap().version,"13.4");
+        c.devices[0].compute_major=6;c.devices[0].compute_minor=1;
+        assert_eq!(compatible_cuda(&variants,&c).unwrap().version,"12.4");
+        c.devices.push(CudaDeviceCompatibility{name:"NVIDIA".into(),compute_major:12,compute_minor:0});
+        assert!(compatible_cuda(&variants,&c).is_none(),"Mixed old and new cards cannot silently use an incompatible module");
+        c.devices.remove(0);c.driver_version=13000;
+        assert!(compatible_cuda(&variants,&c).is_none(),"PTX compatibility is not inferred from a major version alone");
+        c.driver_version=13040;assert_eq!(compatible_cuda(&variants,&c).unwrap().version,"13.4");
+        c.devices.clear();assert!(compatible_cuda(&variants,&c).is_none());
+    }
 }
 
 pub(crate) fn select(primary: PathBuf, settings: &Settings) -> Result<Selection, String> {
     // User overrides are intentional, and are never replaced by an app binary.
     if !settings.runner_path.is_empty() {
-        return Ok(Selection {
-            binary: primary,
-            warning: None,
-        });
+        return Ok(Selection {binary: primary, warning: None, report: None});
     }
     let Some(directory) = primary.parent() else {
         return Ok(Selection {
             binary: primary,
             warning: None,
+            report: None,
         });
     };
     let manifest = directory.join("runtime-manifest.json");
@@ -37,14 +155,27 @@ pub(crate) fn select(primary: PathBuf, settings: &Settings) -> Result<Selection,
             return Ok(Selection {
                 binary: primary,
                 warning: None,
+                report: None,
             });
         }
         Err(error) => return Err(format!("Cannot read bundled runtime manifest: {error}")),
     };
+    if value["backend"] == "dynamic" || value["backend"] == "metal" {
+        #[cfg(windows)]
+        suppress_runtime_error_dialogs();
+        let (status, output) = probe(&primary, settings)?;
+        if !status.success() {
+            return Err(format!("The bundled runtime could not enumerate devices: {}", diagnostic(status, &output)));
+        }
+        let report = super::runtime_device_policy::report(parse_devices(&output)?, None);
+        let warning = (report.recommended.backend == "cpu").then(|| "No compatible GPU device is available. Using CPU inference.".to_owned());
+        return Ok(Selection {binary:primary, warning, report:Some(report)});
+    }
     if value["backend"] != "vulkan" {
         return Ok(Selection {
             binary: primary,
             warning: None,
+            report: None,
         });
     }
     let fallback_name = if cfg!(windows) {
@@ -67,6 +198,7 @@ pub(crate) fn select(primary: PathBuf, settings: &Settings) -> Result<Selection,
         return Ok(Selection {
             binary: primary,
             warning: None,
+            report: parse_devices(&output).ok().map(|devices| super::runtime_device_policy::report(devices, None)),
         });
     };
     // Verify the fallback itself starts; never hide an unrelated damaged install.
@@ -80,6 +212,7 @@ pub(crate) fn select(primary: PathBuf, settings: &Settings) -> Result<Selection,
     Ok(Selection {
         binary: fallback,
         warning: Some(format!("{reason}. Using the bundled CPU runtime; inference may be slower. GPU acceleration requires a compatible GPU and graphics driver.")),
+        report: parse_devices(&cpu_output).ok().map(|devices| super::runtime_device_policy::report(devices, None)),
     })
 }
 
@@ -219,10 +352,20 @@ pub(crate) fn configure_environment(
 ) -> Result<(), String> {
     if settings.amd_vulkan_workaround {
         command.env("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", "1");
+    } else {
+        // This option is enabled by presence, so even an inherited "0" is on.
+        command.env_remove("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM");
     }
+    command.env_remove("CUDA_SCALE_LAUNCH_QUEUES");
+    command.env_remove("GGML_BACKEND_PATH");
     let Some(directory) = binary.parent() else {
         return Ok(());
     };
+    // Dynamic ggml backends also search the current directory. Never allow a
+    // repository or an agent's project to become an implicit native-code source.
+    command.current_dir(directory);
+    let cuda = selected_cuda_variant(directory);
+    if let Some((_, library)) = &cuda {command.env("GGML_BACKEND_PATH", library);}
     #[cfg(target_os = "linux")]
     let (variable, mut paths) = (
         "LD_LIBRARY_PATH",
@@ -235,6 +378,7 @@ pub(crate) fn configure_environment(
     );
     #[cfg(windows)]
     let (variable, mut paths) = ("PATH", vec![directory.to_path_buf()]);
+    if let Some((directory, _)) = cuda {paths.insert(0, directory);}
     paths.extend(std::env::split_paths(
         &std::env::var_os(variable).unwrap_or_default(),
     ));
@@ -243,6 +387,44 @@ pub(crate) fn configure_environment(
         std::env::join_paths(paths).map_err(|e| e.to_string())?,
     );
     Ok(())
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CudaVariant {
+    version: String,
+    directory: String,
+    library: String,
+    minimum_driver_api: u32,
+    min_compute: [u32;2],
+    max_compute_major: Option<u32>,
+}
+fn safe_runtime_file(root: &Path, relative: &str) -> Option<PathBuf> {
+    let path = Path::new(relative);
+    if path.as_os_str().is_empty() || path.components().any(|part| !matches!(part,std::path::Component::Normal(_))) {return None;}
+    let root = root.canonicalize().ok()?;
+    let path = root.join(path).canonicalize().ok()?;
+    path.starts_with(root).then_some(path)
+}
+fn compatible_cuda<'a>(variants: &'a [CudaVariant], compatibility: &crate::cuda_compat::CudaCompatibility) -> Option<&'a CudaVariant> {
+    variants.iter().filter(|variant| compatibility.driver_version >= variant.minimum_driver_api
+        && !compatibility.devices.is_empty() && compatibility.devices.iter().all(|device| {
+            [device.compute_major,device.compute_minor] >= variant.min_compute
+                && variant.max_compute_major.is_none_or(|maximum| device.compute_major <= maximum)
+        }))
+        .max_by_key(|variant| variant.version.split('.').map(|part|part.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>())
+}
+fn selected_cuda_variant(root: &Path) -> Option<(PathBuf,PathBuf)> {
+    let metadata = fs::metadata(root.join("runtime-manifest.json")).ok()?;
+    if metadata.len() > 256*1024 {return None;}
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(root.join("runtime-manifest.json")).ok()?).ok()?;
+    let variants: Vec<CudaVariant> = serde_json::from_value(manifest["cudaVariants"].clone()).ok()?;
+    let compatible = crate::cuda_compat::query()?;
+    let variant = compatible_cuda(&variants,&compatible)?;
+    let directory = safe_runtime_file(root,&variant.directory)?;
+    let library = safe_runtime_file(root,&variant.library)?;
+    (directory.is_dir() && library.is_file() && library.starts_with(&directory)
+        && manifest["files"].get(&variant.library).is_some()).then_some((directory,library))
 }
 
 #[cfg(test)]
@@ -331,7 +513,9 @@ mod tests {
             runner_path: primary.to_string_lossy().into(),
             ..Default::default()
         };
-        assert_eq!(select(primary.clone(), &explicit).unwrap().binary, primary);
+        let selected = select(primary.clone(), &explicit).unwrap();
+        assert_eq!(selected.binary, primary);
+        assert!(selected.report.is_none());
         fs::write(&cpu, "#!/bin/sh\nexit 2\n").unwrap();
         assert!(select(primary, &Settings::default())
             .err()

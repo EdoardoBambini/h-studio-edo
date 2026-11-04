@@ -150,6 +150,60 @@ The before-compaction log intentionally records the reproduced regression;
 corrected/final runs are named separately. Temporary providers, test bridges,
 MCP servers and the copied connection credentials are removed after the audit.
 
+## Inference selector and control-style follow-up
+
+The subsequent device-selector change passes 288 frontend and 446 native library
+tests, TypeScript, Clippy and both production UI builds. The real headless fixture
+also requests `runtime_devices` from the owner and verifies settings and unloaded
+models remain unchanged before ordinary inference/model-switch tests. Enumeration
+parsing rejects driver diagnostics instead of presenting them as devices.
+
+Chromium/WebKit checks cover All/Auto/custom layer values (including zero), profile
+inheritance, detected device IDs, CPU only, retained unavailable IDs, shared probes
+and stale-result rejection after a runtime configuration change. Actual Settings
+save paths are exercised with the native bridge mocked. Dark/light screenshots,
+in-place focus rings, mobile input sizes, reduced motion and inset item rules are
+checked separately; section/header and sidebar boundaries remain intact. These
+browser checks do not claim native Windows/Linux execution or performance tests.
+Evidence: `artifacts/inference-{app-ui,controls-ui,device-race,device-headless}.log`,
+`inference-final-{check,tests,native,clippy,build}.log`. Backend research and its
+primary references are in [GPU compatibility](GPU_COMPATIBILITY.md).
+
+## Prebuilt runtime acquisition and backend policy follow-up
+
+Ordinary `npm start` now obtains exact upstream packages from
+`runtime.assets.lock.json`, with pinned engine identity, archive size and SHA-256.
+It does not compile llama.cpp or require a Vulkan/CUDA inference SDK. The native
+Rust app and its OS webview prerequisites are still development requirements.
+Explicit `--build-runtime` retains the separately documented compiler path.
+Source preparation chooses a detected hardware subset; release preparation
+includes the supported backend packages and isolates different CUDA versions.
+
+The isolated macOS acquisition/probe and the real router smoke protocol were
+exercised locally. The latter listed an unloaded preset without waking it,
+generated eight CPU tokens through the router, and verified the worker's
+512-token context metadata. PE parser fixtures cover x64 imports, other
+architectures, truncation and invalid import addresses. Windows archive assembly
+also compared shared CPU/Vulkan core files for ABI collisions. These are not
+Windows/Linux GPU execution or performance measurements.
+
+Independent native-policy review checked that enumeration opens no model, Auto
+is written into the preset's global defaults rather than a router CLI override,
+and explicit profile settings retain precedence during catalog updates. It
+found and corrected an acquisition/native compatibility mismatch: acquisition
+must require a CUDA variant to support the entire detected GPU group, not just
+one device, before selecting that variant alone. Process-wide tuning flags are
+documented as inherited startup options rather than per-request switches.
+
+The manual-only `runtime-compatibility.yml` workflow runs source tests first,
+then a fail-fast Windows/Linux matrix without installing an inference SDK or
+building Rust. Its CPU/Vulkan-only plan avoids unused CUDA downloads. It checks
+manifest integrity, PE/ELF imports, version/device enumeration, lazy router
+loading, actual CPU inference and context metadata using the pinned 105 MB
+fixture. A configured workflow is not a completed platform test; record its run
+before claiming native results. It cannot certify GPU drivers, clean-machine
+installers or CUDA/HIP/SYCL model correctness.
+
 ## Shared application
 
 - `npm test` covers context accounting, conversation traces, tool rendering,

@@ -11,7 +11,7 @@ Install native development dependencies with OS administrator authentication:
 sudo apt-get update
 sudo apt-get install -y build-essential pkg-config libssl-dev \
   libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev \
-  librsvg2-dev patchelf cmake ninja-build libvulkan-dev glslc spirv-headers \
+  librsvg2-dev patchelf libvulkan1 \
   curl git ca-certificates
 ```
 
@@ -33,8 +33,9 @@ git pull --ff-only
 npm run start
 ```
 
-The first runtime build compiles the pinned Vulkan/CPU engine. Subsequent runs
-reuse its cache. The native app owns the engine; no external llama.cpp installation
+The first launch downloads checksum-pinned upstream engine packages. Subsequent
+runs verify and reuse the compatible runtime. Auto selects additions using
+installed hardware/driver evidence; CMake and GPU SDKs are not required. The native app owns the engine; no external llama.cpp installation
 is used. Keep this terminal open during development. Editing the frontend updates
 the interface; restart `npm run start` to rebuild Rust changes. The launcher
 adds the standard `~/.cargo/bin` toolchain location to its child PATH, installs
@@ -45,6 +46,11 @@ from the checkout. Git updates remain explicit.
 Desktop login startup is disabled in `tauri dev`: its interface depends on the
 Vite development server. Unrelated settings changes preserve any existing login
 entry. The headless Linux boot service remains available in development.
+
+To compile the engine explicitly instead, install CMake and the chosen GPU SDK
+(`cmake ninja-build libvulkan-dev glslc spirv-headers` for Vulkan on Ubuntu), then
+run `npm start -- --build-runtime --runtime-backend=vulkan`. A manual CPU-only
+build uses `--runtime-backend=cpu` and needs no GPU SDK.
 
 For a stable executable built locally, without creating an installer/release:
 

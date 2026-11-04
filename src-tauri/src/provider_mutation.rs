@@ -11,6 +11,7 @@ pub(crate) fn runtime_process_settings_changed(previous: &Settings, next: &Setti
     previous.api_port != next.api_port
         || previous.runner_path != next.runner_path
         || previous.amd_vulkan_workaround != next.amd_vulkan_workaround
+        || previous.cuda_larger_launch_queues != next.cuda_larger_launch_queues
 }
 
 /// Memory protection can be updated in the existing owner's guard.

@@ -21,6 +21,7 @@ mod skill_metadata;
 mod integration_transport;
 mod gguf;
 mod gpu_memory;
+mod cuda_compat;
 #[cfg(any(target_os = "linux", test))]
 mod gpu_name;
 mod library;
@@ -1224,6 +1225,15 @@ async fn desktop_snapshot(state: &CoreState) -> Result<Value, String> {
     Ok(snapshot)
 }
 #[tauri::command]
+async fn runtime_devices(state: State<'_, CoreState>) -> Result<runner::runtime_selection::RuntimeDevices, String> {
+    if let Some(result) = service::forward::<runner::runtime_selection::RuntimeDevices>(&state.data_dir, "runtime_devices", json!({})).await {
+        return result;
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runner::runtime_selection::devices(&state.settings_snapshot()?, &state.resources))
+        .await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
 async fn scan_models(state: State<'_, CoreState>) -> Result<Vec<LocalModel>, String> {
     if let Some(result) = service::forward::<Vec<LocalModel>>(&state.data_dir, "scan_models", json!({})).await {
         let models = result?;
@@ -2001,6 +2011,7 @@ pub fn run() {
             save_settings,
             get_snapshot,
             scroll_pointer::get_scroll_pointer,
+            runtime_devices,
             scan_models,
             delete_model,
             choose_directories,

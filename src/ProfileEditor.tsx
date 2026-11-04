@@ -1,6 +1,7 @@
 import { reportFieldError } from "./FieldErrors";
 import { useEffect, useState } from "react";
 import { api } from "./lib/bridge";
+import { DeviceSelect, GpuLayersSelect } from "./InferenceControls";
 import { contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
 import type {
   ModelDefaults,
@@ -578,26 +579,25 @@ export function ProfileEditor({
           </div>
           <Field
             label="GPU layers"
-            help={`Leave empty to inherit “${settings.gpuLayers}”. Use all, auto or a non-negative number.`}
+            help="All allows offloading every layer. Auto lets the provider choose. Custom sets a maximum; 0 keeps layers on the CPU."
           >
-            <input
+            <GpuLayersSelect
               id="gpu-layers"
-              className="text-input"
               value={draft.gpuLayers ?? ""}
-              placeholder="Inherit default"
-              onChange={(e) => set("gpuLayers", e.target.value || null)}
+              inherit={settings.gpuLayers}
+              onChange={(value) => set("gpuLayers", value || null)}
             />
           </Field>
           <Field
             label="Device"
-            help={`Leave empty to inherit ${settings.device || "automatic device selection"}.`}
+            help="Use the provider default or choose a device for this profile."
           >
-            <input
+            <DeviceSelect
               id="device"
-              className="text-input"
+              configurationKey={JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround, settings.cudaLargerLaunchQueues])}
               value={draft.device ?? ""}
-              placeholder="Inherit default"
-              onChange={(e) => set("device", e.target.value || null)}
+              inherit={settings.device}
+              onChange={(value) => set("device", value || null)}
             />
           </Field>
         </>
@@ -734,29 +734,29 @@ export function ProfileEditor({
                   </Select>
                 </Field>
                 <Field label="Draft GPU layers">
-                  <input
+                  <GpuLayersSelect
                     id="draft-gpu-layers"
-                    className="text-input"
                     value={draft.draft.gpuLayers ?? ""}
-                    placeholder="Inherit default"
-                    onChange={(e) =>
+                    inherit="auto"
+                    inheritLabel="Runtime default (Auto)"
+                    onChange={(value) =>
                       set("draft", {
                         ...draft.draft!,
-                        gpuLayers: e.target.value || null,
+                        gpuLayers: value || null,
                       })
                     }
                   />
                 </Field>
                 <Field label="Draft device">
-                  <input
+                  <DeviceSelect
                     id="draft-device"
-                    className="text-input"
+                    configurationKey={JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround, settings.cudaLargerLaunchQueues])}
                     value={draft.draft.device ?? ""}
-                    placeholder="Inherit default"
-                    onChange={(e) =>
+                    inherit={draft.device || settings.device}
+                    onChange={(value) =>
                       set("draft", {
                         ...draft.draft!,
-                        device: e.target.value || null,
+                        device: value || null,
                       })
                     }
                   />

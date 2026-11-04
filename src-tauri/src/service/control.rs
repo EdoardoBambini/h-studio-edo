@@ -231,6 +231,10 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             status.active |= retrying;
             serde_json::to_value(status).map_err(|error| error.to_string())
         }
+        "runtime_devices" => {
+            serde_json::to_value(blocking(move || crate::runner::runtime_selection::devices(&state.settings_snapshot()?, &state.resources)).await?)
+                .map_err(|error| error.to_string())
+        }
         "scan_models" => {
             serde_json::to_value(blocking(move || state.scan()).await?).map_err(|e| e.to_string())
         }

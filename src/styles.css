@@ -2615,6 +2615,46 @@ textarea:not(:disabled),
 .select-control-custom > .select-trigger { width: 32px; flex: 0 0 32px; border: 0; background: transparent; padding: 9px; box-shadow: none; }
 .select-custom-input { flex: 1; min-width: 28px; width: 0; border: 0; outline: 0; box-shadow: none; background: transparent; color: var(--text); padding: 9px 0; font-size: var(--font-control); }
 .select-affix { flex: 0 0 auto; color: var(--muted); font-size: var(--font-control); }
+.inference-device-select { display: grid; gap: 8px; width: 100%; min-width: 0; }
+
+/* Filled controls need a focus edge, not a permanent outline. Preserve their
+   border-box geometry and animate the focus ring in the former border's place. */
+.text-input, .select-trigger, .search-field, .select-control-custom {
+  border: 1px solid transparent;
+  outline: 1px solid transparent;
+  outline-offset: -1px;
+  box-shadow: none;
+  transition: outline-color 160ms var(--ease-out), background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+}
+.text-input:focus, .select-trigger:focus-visible, .select-trigger[aria-expanded="true"],
+.search-field:focus-within, .search-field.catalog-search:focus-within, .select-control-custom:focus-within {
+  border-color: transparent;
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+.select-control-custom > .select-trigger, .select-control-custom > .select-custom-input,
+.search-field > input:focus, .search-field > input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.text-input[aria-invalid="true"], .select-trigger[aria-invalid="true"] { outline-color: var(--danger); }
+.select-trigger:hover:not(:disabled) { border-color: transparent; }
+
+/* Item separators stay inside their card; headers/major section rules retain
+   their full width. Match each list's own content padding. */
+.activity-row, .setting-row, .slot-card, .boot-startup-setting { position: relative; border-bottom: 0; }
+.activity-row:not(:last-child)::after, .setting-row:not(:last-child)::after,
+.slot-card:not(:last-child)::after, .boot-startup-setting::after {
+  content: ""; position: absolute; bottom: 0; left: var(--item-rule-inset, 20px); right: var(--item-rule-inset, 20px);
+  height: 1px; background: var(--line); pointer-events: none;
+}
+.setting-row, .boot-startup-setting { --item-rule-inset: 22px; }
+.slot-card { --item-rule-inset: 16px; }
+.boot-startup-setting > .setting-row::after { content: none; }
+@media (prefers-reduced-motion: reduce) {
+  .text-input, .select-trigger, .search-field, .select-control-custom { transition: none; }
+}
 .field-validation-error { border-color: var(--danger-tint-55); color: var(--danger); animation: overlay-fade-in 140ms var(--ease-out); }
 .field-validation-error::before { content: ""; position: absolute; left: var(--field-error-arrow); width: 8px; height: 8px; background: var(--surface-raised); border: 1px solid var(--danger-tint-55); transform: translateX(-50%) rotate(45deg); }
 .field-validation-error[data-side="bottom"]::before { top: -5px; border-right: 0; border-bottom: 0; }

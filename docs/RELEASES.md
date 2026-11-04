@@ -6,17 +6,28 @@ Generated binaries, runtime build directories, downloaded dependencies and relea
 
 ## Build prerequisites
 
-Use Node.js 22 LTS, npm, a current Rust stable toolchain (at least 1.90), Git, CMake and a C++ compiler. The lockfiles capture package versions; the host SDK and compiler also affect the result.
+Use Node.js 22 LTS, npm, a current Rust stable toolchain (at least 1.90), Git and the native Tauri build prerequisites. Engine preparation downloads pinned packages by default; CMake and GPU SDKs are needed only for explicit engine compilation. The lockfiles capture package versions; the host SDK and compiler also affect the result.
 
 | Platform | Native requirements | Bundled inference backend |
 |---|---|---|
-| Linux x64 | GCC/Clang, WebKitGTK 4.1, GTK/AppIndicator dependencies, Vulkan development headers and `glslc` | Vulkan + CPU |
-| Windows x64 | Visual Studio C++ build tools, Windows SDK, WebView2, Vulkan SDK | Vulkan + CPU |
+| Linux x64 | GCC/Clang, WebKitGTK 4.1, GTK/AppIndicator dependencies | Dynamic CPU/Vulkan/CUDA, optional HIP |
+| Windows x64 | Visual Studio C++ build tools, Windows SDK, WebView2 | Dynamic CPU/Vulkan/CUDA/HIP/SYCL |
 | macOS arm64 (Apple Silicon, 13.3+) | Xcode command line tools and macOS SDK | Metal + CPU |
 
-The Vulkan SDK is a build dependency; it is not a substitute for an installed GPU driver on the user's machine. A CPU path does not imply that every model fits in available system memory. CUDA and ROCm builds are not part of this initial matrix. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and [llama.cpp build instructions](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
+GPU SDKs are not required for default source launch or package acquisition. GPU
+execution still requires a compatible installed driver. The dynamic core includes
+scored CPU variants, so failure to load an optional graphics backend does not
+prevent CPU inference. Source Auto downloads only applicable additions; CI
+preparation includes every supported pinned module. CUDA 12 and 13 libraries are
+isolated so the native driver/compute checks choose a compatible variant. Linux
+SYCL is excluded because the pinned upstream package has a different static
+layout. HIP requires the installed ROCm runtime; its presence in the bundle alone
+does not make an unsupported AMD GPU usable. See [GPU compatibility](GPU_COMPATIBILITY.md).
 
-Windows/Linux Vulkan packages also include a separate CPU executable, so a missing Vulkan runtime library does not prevent CPU inference. Device probing selects it when appropriate and records the reason in Activity. See [GPU compatibility](GPU_COMPATIBILITY.md). Native smoke checks exercise this executable separately.
+Windows preparation copies only Microsoft-signed release VC14 runtime DLLs from
+Visual Studio redistributable folders or the installed Windows runtime. It never
+copies GPU driver DLLs. The build and redistribution must comply with the
+applicable Visual Studio licence; see `scripts/licenses` for vendor terms/notices.
 
 Apple Silicon packages require macOS 13.3 or newer. The pinned inference runtime uses the modern Accelerate LAPACK/BLAS interface introduced in 13.3; the app and its bundled executable use the same minimum OS version.
 
@@ -25,13 +36,15 @@ On Ubuntu 24.04:
 ```sh
 sudo apt-get update
 sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev \
-  libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf cmake \
-  ninja-build libvulkan-dev glslc spirv-headers
+  libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf libvulkan1
 ```
 
 Linux release builds produce a Debian package and an optional AppImage. The Debian package keeps the provider executable and resources at persistent paths required by its before-login service. Temporary AppImage mounts are not a supported first-install service path; ordinary desktop inference works in the AppImage. The packages are built on Ubuntu 24.04; compatibility with older distributions is not guaranteed.
 
-On Windows, use a Visual Studio developer terminal with the C++ workload and CMake available. The workflows install the official LunarG Vulkan SDK **1.4.357.0**, validate the installer's Authenticode signature, and add its `Bin` directory to `PATH`. They follow the unattended installation interface in the [LunarG Windows guide](https://vulkan.lunarg.com/doc/view/1.4.313.0/windows/getting_started.html). The current upstream [llama.cpp Vulkan workflow](https://github.com/ggml-org/llama.cpp/blob/master/.github/workflows/build-vulkan.yml) uses the same SDK version.
+On Windows, use the Visual Studio C++ workload and Windows SDK for the Rust/Tauri
+app. Ordinary runtime preparation does not install a GPU SDK. Explicit manual
+engine compilation supports `node scripts/prepare-runtime.mjs --build --backend=vulkan`
+(with the Vulkan SDK) or `--backend=cpu` (without a GPU SDK).
 
 ## Local build
 
@@ -48,7 +61,26 @@ npm run test:runtime
 npm run tauri -- build
 ```
 
-`runtime:prepare` compiles the pinned llama.cpp commit and stages its runtime resources under `src-tauri/resources/runtimes`. It requires Internet access the first time to obtain source, unless the required source has already been archived. This is a build-time operation. The installed release runs its packaged runtime locally.
+`runtime:prepare` acquires exact upstream release assets from `runtime.assets.lock.json`,
+checks their sizes/SHA-256, stages them atomically and probes the pinned engine's
+router, DFlash and Jinja support. Resources live under `src-tauri/resources/runtimes`.
+The previous bundle is retained if acquisition or verification fails. Downloaded
+archives are content-addressed under `.runtime-build/prebuilt`. Public downloads
+never use the app's GitHub update token. The installed app runs packaged files;
+it does not acquire a new runtime on startup.
+
+`npm start` uses Auto acquisition. `node scripts/acquire-runtime.mjs --baseline`
+prepares only CPU/Vulkan on Windows/Linux; `--all-backends` prepares the full
+platform module set. CI preparation uses all backends. The complete Windows and
+Linux download set is about 1.74 GB and 1.69 GB respectively before repeated cores
+are removed. This is larger than the baseline and must pass the optional payload
+packaging checks before a release. The dispatch-only runtime compatibility workflow
+can test baseline CPU inference and, when requested, full NSIS/AppImage payload
+compression/dependency handling without compiling the desktop app.
+
+Manual engine compilation remains available with
+`node scripts/prepare-runtime.mjs --build --backend=vulkan`. Compiler mode has
+its own CMake/GPU SDK prerequisites and does not add the other dynamic backends.
 
 On macOS, `runtime:prepare` also builds the system Tailscale component from the source revision in `tailscale.runtime.lock.json` (currently Tailscale **v1.104.4**, commit `27047635f237d1f3e0b08c0f487674757f30d2f7`). The recipe uses pinned **Go 1.27.3**, downloading its checksum-verified Apple Silicon archive into `.runtime-build/tailscale` when needed. It never installs Go globally. `npm start` performs the same preparation when resources are missing. The CLI, daemon, manifest and license notices are staged under `src-tauri/resources/tailscale` and remain ignored by git. `runtime:verify` checks the pinned revision, inventory and file hashes. The native app compiles in the manifest digest and checks the bundled files again before privileged setup; packaging checks verify those resources after bundling.
 
@@ -64,14 +96,34 @@ The CI and Build release entrypoints are **manual only**. Pushes, pull requests 
 
 1. **Release preflight** (release only): check the existing tag and commit, verify all five package/lockfile version entries, and validate updater configuration and perform a real signature with its protected key/password, checking the resulting key ID against the public key. A setup error stops here before native runners start.
 2. **Source checks and frontend**: one Ubuntu job runs TypeScript, frontend/unit tests, build-script tests and the frontend build. The checked desktop and remote-chat assets are reused on every platform instead of rebuilt and retested three times.
-3. **Windows startup permissions** run alongside the source gate, using both Windows PowerShell 5.1 (the app’s host) and PowerShell 7. Both gates must pass before a fail-fast Linux/Windows/macOS matrix checks the remaining OS service helpers, runs Rust tests and verifies pinned download resume. Vulkan/llama.cpp compilation has not started yet.
-4. **Inference tests**: only after every native-test job passes, a second fail-fast matrix builds or restores the pinned inference runtime and runs real CPU inference plus CPU fallback tests. Every platform must pass before installer compilation begins. Verified runtime resources are archived with executable permissions preserved and passed to packaging.
+3. **Windows startup permissions** run alongside the source gate, using both Windows PowerShell 5.1 (the app’s host) and PowerShell 7. Both gates must pass before a fail-fast Linux/Windows/macOS matrix checks the remaining OS service helpers, runs Rust tests and verifies pinned download resume. Runtime acquisition has not started yet.
+4. **Inference tests**: only after every native-test job passes, a second fail-fast matrix acquires or restores the pinned inference runtime and runs real CPU inference plus CPU fallback tests. Every platform must pass before installer compilation begins. Verified runtime resources are archived with executable permissions preserved and passed to packaging.
 5. **Desktop compile / packaging**: only after all inference jobs pass, a fail-fast matrix compiles the app (CI) or creates installers (release). Real Windows SCM lifecycle and macOS launchd lifecycle checks run against the resulting executable before its artifacts are accepted. For Linux AppImages, linuxdeploy changes inference ELF RUNPATH after the source runtime inventory was generated. A postbundle step refreshes only the packaged inventory hashes, retains the original AppImage runtime prefix, and repacks with appimagetool from the same Tauri builder cache. It re-extracts the result and verifies every runtime hash and that all other packaged file bytes/modes/symlinks are unchanged. Release jobs only then sign the complete final update assets and generate checksums; Debian packages keep their original verified runtime inventory.
 6. **Draft assembly** (release only): after all three packaging jobs succeed, assemble a draft and signed update manifest. Published releases cannot be overwritten.
 
 The matrices use `fail-fast: true`: a failing platform cancels queued and running peers in the same stage. Later stages stay skipped. Re-dispatching the same CI ref or release tag cancels its obsolete run. There is no separate CI dispatch needed before a release: its validation stages already cover the same checks. This avoids paying for the entire native pipeline twice.
 
-The supported runners are Ubuntu 24.04 x64, Windows Server 2022 x64 and macOS 15 arm64. The native dependency/toolchain setup is shared in `.github/actions/setup-native`; inference SDKs are installed only in the inference stage when its exact runtime cache is missing. Cached Windows runtime tests also require the Vulkan loader for the primary executable: the workflow checks the system and bundled loader, installing the official SDK if neither is available. Linux always installs the small `libvulkan1` loader, including on cache hits. Exact hits are integrity-checked before use; a corrupt cache fails immediately rather than skipping verification or triggering an unexplained rebuild. Rust dependencies are cached across stages, with separate debug/test and release/packaging caches so that an existing test cache cannot prevent saving release dependencies. Failed jobs also preserve compiled dependencies; workspace application/test binaries stay excluded. The compiled inference runtime and its build tree have an OS/architecture cache keyed by `runtime.lock.json` plus its build recipe. macOS runtime cache keys also include `tailscale.runtime.lock.json` and the Tailscale preparation/verification scripts. Runtime resources are verified before testing and packaging. The pinned, content-verified smoke model has a separate shared cache. Cache misses rebuild or download normally; model weights are never release assets. Native inference reports remain available as workflow artifacts.
+The supported runners are Ubuntu 24.04 x64, Windows Server 2022 x64 and macOS 15
+arm64. Native toolchain setup is shared in `.github/actions/setup-native`; default
+inference preparation installs no GPU SDK. Caches are keyed by the engine and
+asset locks plus acquisition/extraction recipes and the Tailscale lock. Exact
+cache hits are integrity-checked before use. Rust dependencies are cached with
+separate debug and release keys; the pinned smoke model has a separate cache.
+
+Linux AppImage packaging uses the verified bundled library paths and the pinned
+Tauri linuxdeploy version's exclusions for host graphics/ROCm SONAMEs. Required
+CPU/core/OpenSSL dependencies still fail if missing. This retains optional GPU
+modules without bundling a builder's graphics driver or requiring a GPU on CI.
+The postbundle inventory refresh still covers linuxdeploy's ELF RUNPATH changes.
+The current macOS resource layout is not recursively re-signed by Tauri; an
+actual outer ad-hoc signing check preserves the upstream runtime file hashes.
+Moving runtime code into Frameworks or introducing new signing steps must include
+an updated inventory/signing validation.
+
+The universal NSIS/AppImage checks are explicit, more expensive workflow options;
+a baseline hosted CPU pass does not validate their package sizes or any GPU's
+throughput. Release packaging remains gated by native/inference checks and must
+also fit GitHub's asset and the installer's format limits.
 
 The build jobs have read-only repository access; only the final draft assembly job has `contents: write`. Signed app updates require the protected updater signing key and public verification key described in [UPDATES.md](UPDATES.md). No model host keys are required. The workflow must exist in GitHub before it can run; writing YAML files locally does not execute remote CI or publish a repository.
 

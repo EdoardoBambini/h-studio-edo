@@ -70,11 +70,13 @@ try {
     await writeFile(stamp, fingerprint);
   }
   const verify = path.join(root, 'scripts', 'verify-runtime.mjs');
-  if (await run([verify], true) !== 0) {
-    console.log('Preparing the bundled provider runtime. The first build may take a few minutes…');
-    await requireSuccess([path.join(root, 'scripts', 'prepare-runtime.mjs'), '--force']);
-    await requireSuccess([verify]);
-  }
+  const sourceArguments=process.argv.slice(2), buildRuntime=sourceArguments.includes('--build-runtime');
+  const runtimeBackend=sourceArguments.find(argument=>argument.startsWith('--runtime-backend='));
+  // Hardware may have changed since the last launch. Acquisition reuses a
+  // verified compatible bundle, and only downloads additional modules if needed.
+  console.log(buildRuntime?'Building the pinned provider runtime…':'Checking the bundled provider runtime…');
+  await requireSuccess([path.join(root,'scripts','prepare-runtime.mjs'),buildRuntime?'--build':'--auto',...(runtimeBackend?[`--backend=${runtimeBackend.slice(18)}`]:[])]);
+  await requireSuccess([verify]);
   if (process.platform === 'darwin') {
     const verifyNetwork = path.join(root, 'scripts', 'verify-tailscale-runtime.mjs');
     if (await run([verifyNetwork], true) !== 0) {
@@ -84,7 +86,7 @@ try {
     }
   }
   console.log('Starting hStudio from source…');
-  process.exitCode = await run([cli, 'dev', '--no-watch', ...process.argv.slice(2)]);
+  process.exitCode = await run([cli, 'dev', '--no-watch', ...sourceArguments.filter(argument=>argument!=='--build-runtime'&&!argument.startsWith('--runtime-backend='))]);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = interrupted ? 130 : 1;
