@@ -29,6 +29,12 @@ The first release run caught a Windows-only process-wrap 10 API type mismatch
 in MCP subprocess creation. The wrapper now uses the existing Windows SDK
 dependency's typed `CREATE_NO_WINDOW` flag, preserving Job Object cleanup.
 The exact wrapper composition passed a Windows cross-target check before retry.
+The subsequent Windows tests identified an open package-inventory handle during
+directory publication and CRLF conversion of bundled skill resources. The handle
+is now closed before rename; repository text uses LF on all platforms, with pinned
+license bytes explicitly exempt. A simulated Windows checkout preserved all six
+builtin skill bodies and every pinned license byte. Marketplace and real MCP
+lifecycle regressions pass locally before the next native platform run.
 
 Evidence is retained in `artifacts/release-024-*.log` and
 `artifacts/release-*-qa.log`, with screenshots alongside the UI fixtures.

@@ -2925,8 +2925,12 @@ async fn materialize(
         file.write_all(inventory.to_string().as_bytes())
             .and_then(|_| file.sync_all())
             .map_err(|_| "Cannot save package inventory")?;
+        // Windows cannot move the staged package while its inventory file is
+        // still open. Release it before changing permissions and publishing.
+        drop(file);
         crate::agent_providers::protect_path(&marker, false)?;
-        fs::rename(&stage, &target).map_err(|_| "Cannot commit the reviewed package")?;
+        fs::rename(&stage, &target)
+            .map_err(|error| format!("Cannot commit the reviewed package: {error}"))?;
         Ok(target.clone())
     }).await.unwrap_or_else(|_|Err("Package download timed out. Try the installation again when the connection is stable.".into()));
     if result.is_err() {
