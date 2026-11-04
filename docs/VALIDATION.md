@@ -204,6 +204,54 @@ fixture. A configured workflow is not a completed platform test; record its run
 before claiming native results. It cannot certify GPU drivers, clean-machine
 installers or CUDA/HIP/SYCL model correctness.
 
+
+### Completed checks for dynamic backend selection
+
+The manual compatibility run
+passed all five jobs. No release was created.
+Windows/Linux jobs acquired pinned binaries rather than compiling llama.cpp;
+they installed no inference SDK. Hosted images still contain their normal system
+and development libraries, so these are not clean-machine GUI installation tests.
+
+Local checks passed: 295 frontend tests, 455 native tests (18 opt-in cases
+excluded), 40 build-script tests, TypeScript, Clippy and desktop/browser builds.
+Six separate real-runtime tests exercised the official macOS package: inference,
+headless control, profile switching, idle sleep during active generation, LAN
+and private-tunnel API behavior, empty catalogs and lazy model loading. Settings
+and model state were unchanged by device enumeration. The source launcher also
+completed runtime preparation/verification through its `--help` path.
+
+| Native CI check | Result |
+| --- | --- |
+| Windows CPU/Vulkan baseline | Integrity and PE dependencies, version/device enumeration, unloaded router catalog, real CPU generation and context metadata passed |
+| Linux CPU/Vulkan baseline | Integrity and ELF dependencies, version/device enumeration, unloaded router catalog, real CPU generation and context metadata passed |
+| Universal Windows payload | 74 files, 3,551,678,247 expanded bytes; NSIS per-file Deflate level 6 produced 1,635,520,142 bytes in 168 seconds; extracted inventory hashes verified |
+| Universal Linux AppImage payload | Complete CPU/Vulkan/CUDA/HIP dependency scan and packaging passed; 1,512,704,504 bytes |
+| Universal Linux Debian payload | gzip level 6 produced 1,604,644,172 bytes; extracted inventory hashes verified, with 542,839,476 bytes below the asset limit |
+
+These sizes cover runtime payload probes with a small placeholder executable,
+not a complete hStudio desktop release. Both compression and extraction were
+performed on the native hosted OS. CUDA, HIP and SYCL hardware kernels,
+throughput, real GPU memory fitting and native Windows/Linux GUI behavior were
+not certified by CPU-hosted runners.
+
+The checks found and corrected a Windows PowerShell 5/7 module-path collision
+that broke signature checking and could also hide CIM GPU detection. Child
+PowerShell environments are isolated and Microsoft signatures remain mandatory.
+Pinned license files preserve their exact bytes across Windows checkouts.
+The universal Windows payload also reproduced NSIS's solid-data mapping limit;
+non-solid LZMA exceeded the bounded test time, so production and the test share a
+per-file Deflate level-6 hook. Timeout cleanup terminates the compiler process
+tree and retains the original failure reason. Temporary diagnostic workflows
+were removed after diagnosis.
+
+Linux ELF inspection identified the prebuilt core's OpenMP and OpenSSL 3 runtime
+dependencies. The Debian package now declares `libgomp1` and
+`libssl3t64 | libssl3`, in addition to its desktop dependencies. AppImages bundle
+the portable dependencies while leaving graphics drivers/optional ROCm runtime
+libraries on the host. The before-login resource paths and existing updater do
+not impose a total runtime-tree size limit below these payloads.
+
 ## Shared application
 
 - `npm test` covers context accounting, conversation traces, tool rendering,

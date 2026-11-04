@@ -9,7 +9,10 @@ together. Apple Silicon macOS uses Metal and the system CPU frameworks.
 the detected hardware and compiles the app, without compiling llama.cpp. It
 reuses verified packages and can acquire additional modules after a hardware
 change. Release preparation includes all supported packaged backends instead
-of the source launcher's hardware subset. Neither path installs graphics drivers.
+of the source launcher's hardware subset. Neither path installs graphics drivers. The Debian package declares the
+OpenMP and OpenSSL 3 libraries required by the upstream core, so the package
+manager can install them with the app; AppImage packaging includes their portable
+libraries.
 Rust and Tauri's native desktop prerequisites are still needed for source use.
 CMake, shader compilers and backend SDKs are required only when explicitly
 compiling the inference runtime with `--build`; installed apps need none of them.

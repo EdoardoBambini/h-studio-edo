@@ -163,7 +163,7 @@ pub(super) fn launch_tweaks(
                 .any(|d| d.backend == "vulkan" && d.vendor == "amd" && d.memory_kind != "unified")
         });
     let cuda = settings.cuda_larger_launch_queues
-        && report.is_some_and(|report| {
+        && report.is_none_or(|report| {
             report
                 .devices
                 .iter()
@@ -272,6 +272,11 @@ mod tests {
             command.get_envs().all(|(_, v)| v.is_some()),
             "Opt-in flags must remain available to later hot-added profiles"
         );
+        // Custom engines own startup enumeration. Keep an explicit opt-in that
+        // Settings offered after a successful standalone device probe.
+        let mut custom = Command::new("fixture");
+        launch_tweaks(&mut custom, &s, None);
+        assert!(custom.get_envs().all(|(_, value)| value.is_some()));
         s.cuda_larger_launch_queues = false;
         s.amd_vulkan_workaround = false;
         let mut command = Command::new("fixture");

@@ -54,6 +54,8 @@
           "libayatana-appindicator3-1",
           "librsvg2-2",
           "libvulkan1",
+          "libgomp1",
+          "libssl3t64 | libssl3",
           "polkitd",
           "pkexec"
         ]
