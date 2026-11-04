@@ -170,7 +170,13 @@ export async function mergePackage(stage, extracted, entries, item, {platform, p
 
 /** MSVC's redistributable DLLs are app-local; never copy a graphics driver DLL.
  * Sources are Windows' own System32 or Microsoft's signed VS redistributables. */
-export async function collectWindowsRuntime(directory) {
+export function windowsRuntimeDiagnostic(result) {
+  const raw=String(result.error?.message||result.stderr||result.stdout||`PowerShell exited with status ${result.status}`).slice(0,12000);
+  // Windows PowerShell serializes -EncodedCommand errors as CLIXML. Keep the
+  // useful text, discard XML/control formatting, and bound what reaches logs.
+  return raw.replace(/_x([a-f0-9]{4})_/gi,(_whole,hex)=>String.fromCharCode(parseInt(hex,16))).replace(/<[^>]*>/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/\s+/g,' ').trim().slice(0,3000);
+}
+export async function collectWindowsRuntime(directory,{run=spawnSync}={}) {
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 $names = @('msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','msvcp140_atomic_wait.dll','msvcp140_codecvt_ids.dll','vcruntime140.dll','vcruntime140_1.dll','vcruntime140_threads.dll','concrt140.dll')
@@ -200,8 +206,8 @@ foreach ($name in $names) {
 }
 ConvertTo-Json -InputObject @($result) -Compress
 `;
-  const result = spawnSync('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{encoding:'utf8',windowsHide:true,timeout:60000,maxBuffer:128*1024});
-  if (result.status !== 0 || result.error) throw Error('Cannot verify the Microsoft VC runtime. Install Visual Studio C++ Build Tools, then retry preparing the provider.');
+  const result = run('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{encoding:'utf8',windowsHide:true,timeout:60000,maxBuffer:128*1024});
+  if (result.status !== 0 || result.error) throw Error(`Cannot verify the Microsoft VC runtime: ${windowsRuntimeDiagnostic(result)}. Install Visual Studio C++ Build Tools, then retry preparing the provider.`);
   let files; try {files=JSON.parse(result.stdout.trim());}catch {throw Error('Invalid Microsoft VC runtime report.');}
   if (!Array.isArray(files) || !['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll'].every(name=>files.some(file=>file.name===name))) throw Error('Microsoft VC runtime files are missing. Install the current Visual C++ x64 Redistributable or Visual Studio C++ Build Tools, then retry.');
   for (const file of files) {

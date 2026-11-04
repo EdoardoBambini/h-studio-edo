@@ -7,7 +7,7 @@ import path from 'node:path';
 import {deflateRawSync,gzipSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
 import {archivePath,extractTarGz,extractZip} from '../runtime-archive.mjs';
-import {acquireRuntime,compatibleCuda,cudaVariantsFor,downloadAsset,fileHash,mergePackage,packagePlan,validateAssetLock,verifyRuntimeDirectory} from '../runtime-packages.mjs';
+import {acquireRuntime,collectWindowsRuntime,compatibleCuda,cudaVariantsFor,downloadAsset,fileHash,mergePackage,packagePlan,validateAssetLock,verifyRuntimeDirectory,windowsRuntimeDiagnostic} from '../runtime-packages.mjs';
 import {runtimeArguments} from '../acquire-runtime.mjs';
 import {hostGraphicsLibraries,missingDependencies,runtimePackagingEnvironment} from '../runtime-packaging.mjs';
 
@@ -69,6 +69,13 @@ test('CUDA Auto needs complete driver and compute evidence, including mixed GPUs
   assert.ok(!packagePlan({platform:'linux',arch:'x64',hardware:{vendors:['amd']}}).backends.includes('hip'));
   assert.ok(packagePlan({platform:'win32',arch:'x64',hardware:{vendors:['amd'],rocmRuntime:true}}).backends.includes('hip'));
   assert.ok(packagePlan({platform:'win32',arch:'x64',hardware:{vendors:['intel']}}).backends.includes('sycl'));
+});
+
+test('Windows runtime errors retain bounded native PowerShell diagnostics',async()=>{
+  const stderr='#< CLIXML\r\n<Objs><S S="Error">Test-Path: failed_x000D__x000A_ More details &amp; context</S></Objs>';
+  const text=windowsRuntimeDiagnostic({status:1,stderr});assert.ok(text.includes('Test-Path: failed'));assert.ok(!text.includes('<Objs>'));assert.ok(!text.includes('_x000D_'));
+  assert.ok(windowsRuntimeDiagnostic({status:1,stderr:'x'.repeat(100000)}).length<=3000);
+  await assert.rejects(collectWindowsRuntime('/unused',{run:()=>({status:1,stderr})}),/Test-Path: failed/);
 });
 
 test('download pins size and SHA before caching and never sends repository credentials',()=>scratch(async directory=>{
