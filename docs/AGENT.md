@@ -231,10 +231,11 @@ Unsaved chats use the same estimator without creating a stored session. Opening 
 chat, changing its model and viewing estimates never contact a model endpoint.
 The pinned runtime wakes sleeping models even for input-token requests with
 `autoload=false`, so background estimates stay approximate. An explicit Send
-uses the native tokenizer and chat template for exact request/context budgeting;
-reported provider usage remains the source of actual consumed tokens.
+uses the model's tokenizer and chat template for exact request/context budgeting
+when the local or verified remote hStudio provider advertises input-token
+counting; reported provider usage remains the source of actual consumed tokens.
 
-If exact counting is unavailable, including external connections, the interface
+If exact counting is unavailable, including other external providers, the interface
 labels an estimate based on actual UTF-8 request bytes divided by three and
 rounded up. Draft text and skill-body load costs remain estimates. The retained
 request includes project instructions, tool schemas/results, current-turn
@@ -262,7 +263,8 @@ replayed by the harness.
 Input/stream thresholds reserve a quarter of context (256–8192 tokens) plus a
 128-token margin for summarization. This reserve does not cap the internal
 model's response: generation can use remaining context while live compaction
-monitors it. Internal input counts use the native tokenizer when available.
+monitors it. Input, summary and checkpoint validation use the model's tokenizer
+when the local or verified remote hStudio provider advertises input-token counting.
 Summary generation may disable thinking through the local runtime's template
 switch; external providers retain their existing request-output cap. Unknown
 context has no invented automatic budget and must be supplied for compaction.

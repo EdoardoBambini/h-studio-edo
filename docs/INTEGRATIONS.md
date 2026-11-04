@@ -24,6 +24,15 @@ Disabling a connection prevents new tool use; removing it deletes its saved
 credentials and pending sign-in. Changing the destination does not silently
 forward old credentials to another server.
 
+Public plugin connections keep their reviewed server URL, executable and package
+identity fixed. Open the connection's details and choose **Credentials** to supply
+a bearer token or values for the environment variables and headers declared by
+the package. Stored values are never displayed: leave a field blank to keep it,
+or select its clear/remove option to erase it. **Save and check** contacts an
+enabled connection after saving; a disabled connection stays disabled. This form
+cannot add undeclared variables or headers. Use a reviewed custom connection for
+a recipe that requires different configuration.
+
 For OAuth, hStudio opens your browser and uses a short-lived loopback callback
 with PKCE, state and issuer checks. Authorization is granted by the service;
 hStudio cannot grant itself access to an account. Some services require their

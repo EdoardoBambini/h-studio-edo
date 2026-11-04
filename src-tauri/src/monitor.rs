@@ -14,6 +14,8 @@ pub struct Monitor {
     last_process_sample: Option<Instant>,
     provider_pid: Option<u32>,
     identities: HashMap<u32, u64>,
+    #[cfg(target_os = "macos")]
+    cpu_baselines: HashMap<u32, u64>,
     app_cpu: Option<f64>,
     app_memory: Option<u64>,
 }
@@ -25,6 +27,8 @@ impl Monitor {
             last_process_sample: None,
             provider_pid: None,
             identities: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            cpu_baselines: HashMap::new(),
             app_cpu: None,
             app_memory: None,
         }
@@ -66,12 +70,11 @@ impl Monitor {
         let mut roots = vec![std::process::id()];
         roots.extend(provider_pid);
         let owned = owned_processes(&processes, &roots);
-        self.app_cpu = process_cpu_percent(
-            &processes,
-            &owned,
-            &self.identities,
-            self.system.cpus().len(),
-        );
+        #[cfg(not(target_os = "macos"))]
+        let previous = &self.identities;
+        #[cfg(target_os = "macos")]
+        let previous = &self.cpu_baselines;
+        self.app_cpu = process_cpu_percent(&processes, &owned, previous, self.system.cpus().len());
         // No RSS fallback: summing resident mappings can count a shared model
         // or library repeatedly. If the OS cannot attribute a process, keep the
         // total bar rather than draw a misleading System/hStudio split.
@@ -82,6 +85,21 @@ impl Monitor {
                     .and_then(|bytes| total.checked_add(bytes))
             })
             .filter(|_| owned.contains(&std::process::id()));
+        #[cfg(target_os = "macos")]
+        {
+            // sysinfo first creates the Darwin process record, then primes its
+            // task-time delta on the following scan. That priming scan reports
+            // zero even for a busy process. Keep it unknown until a stable
+            // identity has completed both baselines, including newly spawned
+            // model/helper processes during a later snapshot.
+            self.cpu_baselines = owned
+                .iter()
+                .filter_map(|pid| {
+                    let started = processes.get(pid)?.started;
+                    (self.identities.get(pid) == Some(&started)).then_some((*pid, started))
+                })
+                .collect();
+        }
         self.identities = owned
             .iter()
             .filter_map(|pid| processes.get(pid).map(|p| (*pid, p.started)))
@@ -260,5 +278,19 @@ mod tests {
         assert_eq!(monitor.app_cpu, None); // First CPU reading has no delta.
         monitor.refresh_process_usage(None);
         assert_eq!(monitor.last_process_sample, sampled_at);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_priming_sample_is_unknown_instead_of_a_false_zero() {
+        let mut monitor = Monitor::new();
+        monitor.refresh_process_usage(None);
+        assert!(monitor.app_cpu.is_none());
+        assert!(monitor.cpu_baselines.is_empty());
+        // Exercise another real process refresh without waiting on wall time.
+        monitor.last_process_sample = None;
+        monitor.refresh_process_usage(None);
+        assert!(monitor.app_cpu.is_none());
+        assert!(monitor.cpu_baselines.contains_key(&std::process::id()));
     }
 }

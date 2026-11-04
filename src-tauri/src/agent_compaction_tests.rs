@@ -109,6 +109,107 @@ async fn checkpoint_that_cannot_leave_room_to_continue_is_never_committed() {
     );
     assert_tools_free_summary(&requests[1]);
 }
+
+#[tokio::test]
+async fn remote_hstudio_compaction_checks_advertised_tokenizer_before_committing() {
+    for verified in [true, false] {
+        let router = Router::new().route(
+            "/v1/chat/completions",
+            post(|Json(request): Json<Value>| async move {
+                assert!(is_summary(&request));
+                summary_response("Continue TASK_REMOTE_CHECKPOINT.", "stop")
+            }),
+        );
+        // The candidate looks small by bytes but is too large according to the
+        // selected model's exact tokenizer. Only advertised hStudio features
+        // may trigger this provider-specific request.
+        let server = serve_with_continuation_count(router, 1322, 7000).await;
+        let data = Temp::new();
+        let manager = AgentManager::new(&data.0).unwrap();
+        let session = start(&manager, "TASK_REMOTE_CHECKPOINT");
+        manager
+            .update(&session.id, |session| {
+                session.context_summary = "Prior confirmed checkpoint".into();
+            })
+            .unwrap();
+        let mut model = target(&server);
+        model.endpoint = format!("{}/v1", server.endpoint);
+        model.external_model_id = Some(Uuid::new_v4().to_string());
+        if !verified {
+            model.provider = Some(crate::model_api::ProviderIdentity {
+                id: "openai-compatible".into(),
+                protocol_version: 0,
+                features: vec!["input-tokens".into()],
+            });
+        }
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_tx, mut cancel) = watch::channel(false);
+        let result = manager
+            .compact_conversation(&session.id, &model, &client, None, "run", &mut cancel)
+            .await;
+        let saved = manager.get(&session.id).unwrap();
+        if verified {
+            let error = result.unwrap_err();
+            assert!(
+                error.contains("Automatic compaction did not free enough context"),
+                "{error}"
+            );
+            assert_eq!(saved.context_summary, "Prior confirmed checkpoint");
+            assert_eq!(saved.context_start, 0);
+            assert_eq!(
+                saved.messages.last().unwrap().compaction_status.as_deref(),
+                Some("failed")
+            );
+        } else {
+            assert!(
+                result.is_ok(),
+                "An unverified provider must use the ordinary estimate"
+            );
+            assert!(saved.context_summary.contains("h-studio-checkpoint-v1"));
+            assert_eq!(
+                saved.messages.last().unwrap().compaction_status.as_deref(),
+                Some("completed")
+            );
+            assert!(saved.usage.current_context_estimated);
+        }
+    }
+}
+
+#[tokio::test]
+async fn remote_hstudio_compaction_sizes_preserved_tasks_with_exact_tokens() {
+    let task = "x".repeat(24_000);
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(request): Json<Value>| async move {
+            assert!(is_summary(&request));
+            let payload: Value =
+                serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                payload["latestUserTask"]["content"].as_str().unwrap().len(),
+                24_000
+            );
+            summary_response("Continue the original long task.", "stop")
+        }),
+    );
+    let server = serve(router, 1322).await;
+    let data = Temp::new();
+    let manager = AgentManager::new(&data.0).unwrap();
+    let session = start(&manager, &task);
+    let mut model = target(&server);
+    model.endpoint = format!("{}/v1", server.endpoint);
+    model.external_model_id = Some(Uuid::new_v4().to_string());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let (_tx, mut cancel) = watch::channel(false);
+    let saved = manager
+        .compact_conversation(&session.id, &model, &client, None, "run", &mut cancel)
+        .await
+        .unwrap();
+    let checkpoint: Value = serde_json::from_str(&saved.context_summary).unwrap();
+    assert_eq!(checkpoint["latestUserTask"]["content"], task);
+    assert_eq!(saved.usage.current_context_tokens, Some(1800));
+    assert!(!saved.usage.current_context_estimated);
+}
+
 fn is_summary(request: &Value) -> bool {
     request["messages"][0]["content"]
         .as_str()

@@ -53,6 +53,7 @@ export const api = {
   integrationCatalogEntry: (id:string) => call<import("./integrations").IntegrationCatalogEntry>("integration_catalog_entry", {id}),
   integrationsList: () => call<import("./integrations").McpIntegration[]>("integrations_list"),
   integrationsSave: (integration: import("./integrations").McpIntegrationInput) => call<import("./integrations").McpIntegration>("integrations_save", {integration}),
+  integrationsSaveCredentials: (credentials: import("./integrations").McpIntegrationCredentialsInput) => call<import("./integrations").McpIntegration>("integrations_save_credentials", {credentials}),
   integrationsCheck: (id: string) => call<import("./integrations").McpIntegration>("integrations_check", {id}),
   integrationsProbe: (id: string) => call<import("./integrations").McpIntegration>("integrations_check", {id, reconnect: false}),
   integrationsDelete: (id: string) => call<void>("integrations_delete", {id}),

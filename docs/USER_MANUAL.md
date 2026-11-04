@@ -257,8 +257,12 @@ to sign in or enable it when needed. Checks never execute tools or begin account
 authorization.
 Click the connection card to open its details, then use the header's back arrow
 to return to the plugin. Public catalog connections show their icon, description,
-status and tools; custom connections open their configuration editor. The card
-itself has no settings button.
+status and tools; custom connections open their configuration editor. Public
+connections also offer **Credentials** for a bearer token or the package's declared
+environment variables and headers. Leave a field blank to keep its saved value,
+or select the clear/remove option to erase it. Saving checks an enabled connection
+without changing its server or command. A disabled connection remains disabled.
+The card itself has no settings button.
 
 Plugin details list their MCP connections, included skills and any declared app
 dependencies. Registered app references that require ChatGPT services are

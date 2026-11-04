@@ -764,28 +764,20 @@ fn finish(mut public: MarketplaceEntry, package: Value) -> Result<CachedEntry, S
     Ok(CachedEntry { public, package })
 }
 fn skill_metadata(body: &[u8], fallback: &str) -> (String, String) {
-    let body = String::from_utf8_lossy(body);
-    let front = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))
-        .and_then(|s| s.split("\n---").next())
-        .unwrap_or("");
-    let field = |name: &str| {
-        front
-            .lines()
-            .find_map(|line| line.strip_prefix(name))
-            .map(|s| s.trim().trim_matches(['\'', '"']).to_owned())
-            .unwrap_or_default()
-    };
-    let name = field("name:");
-    (
-        if name.is_empty() {
-            fallback.into()
-        } else {
-            name
-        },
-        field("description:"),
-    )
+    std::str::from_utf8(body)
+        .ok()
+        .and_then(|body| crate::skill_metadata::parse(body).ok())
+        .map(|metadata| (metadata.name, metadata.description))
+        .unwrap_or_else(|| (fallback.into(), String::new()))
+}
+
+#[test]
+fn marketplace_skill_metadata_uses_the_same_yaml_rules_as_imports_and_discovery() {
+    assert_eq!(
+        skill_metadata(b"---\nname: audit\ndescription: >-\n  Review patches and\n  identify regressions\n---\nInstructions", "fallback"),
+        ("audit".into(), "Review patches and identify regressions".into())
+    );
+    assert_eq!(skill_metadata(b"---\nname: broken\ndescription: [not, text]\n---\nInstructions", "fallback"), ("fallback".into(), String::new()));
 }
 fn raster(bytes: &[u8], path: &str) -> Option<String> {
     let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -1012,6 +1004,16 @@ fn validate_mcp(value: &Value) -> Result<(), String> {
         if name.is_empty() || name.len() > 120 || !server.is_object() {
             return Err("Invalid plugin MCP server".into());
         }
+        // Only package-root substitution is portable. User environment and
+        // command placeholders need a manually reviewed connection recipe.
+        for text in ["command", "url", "cwd"].into_iter().filter_map(|key| server[key].as_str())
+            .chain(server["args"].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .chain(["env", "headers"].into_iter().flat_map(|key| server[key].as_object().into_iter().flatten().filter_map(|(_, value)| value.as_str())))
+        {
+            if unresolved_setting(text) {
+                return Err("This plugin needs values that must be configured manually. Add its MCP connection using the reviewed settings.".into());
+            }
+        }
         if let Some(url) = server["url"].as_str() {
             crate::integrations::validate_endpoint(url)?;
             if server["type"]
@@ -1075,6 +1077,11 @@ fn validate_mcp(value: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+fn unresolved_setting(value: &str) -> bool {
+    value.replace("${CLAUDE_PLUGIN_ROOT}", "")
+        .replace("${CODEX_PLUGIN_ROOT}", "")
+        .replace("${PLUGIN_ROOT}", "").contains("${")
 }
 async fn plugin_entry(
     source: &MarketplaceSource,
@@ -2396,7 +2403,7 @@ async fn live_entries(
             );
             public.version = value_string(record, "version").into();
             public.website = value_string(record, "website").into();
-            public.compatible = record["supported"] == true;
+            public.compatible = record["supported"] == true && record["requiresManualArguments"] != true;
             public.setup_notes = value_string(record, "setupNotes").into();
             public.review = record.clone();
             entries.push(finish(
@@ -3029,18 +3036,41 @@ pub async fn install_skill(
     }
     installation
 }
+fn substitute_package_roots(value: &str, root: &str, windows: bool) -> String {
+    const MARKERS: [&str; 3] = ["${CLAUDE_PLUGIN_ROOT}", "${CODEX_PLUGIN_ROOT}", "${PLUGIN_ROOT}"];
+    let next_marker = |text: &str| MARKERS.iter().filter_map(|marker| text.find(marker).map(|offset| (offset, marker.len()))).min_by_key(|(offset, _)| *offset);
+    let mut remaining = value;
+    let mut result = String::new();
+    while let Some((offset, length)) = next_marker(remaining) {
+        result.push_str(&remaining[..offset]);
+        result.push_str(root);
+        remaining = &remaining[offset + length..];
+        if windows {
+            // canonicalize() returns Windows verbatim paths, where '/' is not
+            // a separator. Normalize only the substituted path's suffix. A
+            // Windows-invalid filename character terminates that fragment;
+            // e.g. a subsequent https:// URL keeps its own slashes.
+            let boundary = remaining.find(['<', '>', ':', '"', '|', '?', '*', '\0', '\r', '\n']).unwrap_or(remaining.len());
+            let boundary = next_marker(remaining).map_or(boundary, |(offset, _)| boundary.min(offset));
+            result.push_str(&remaining[..boundary].replace('/', "\\"));
+            remaining = &remaining[boundary..];
+        }
+    }
+    result.push_str(remaining);
+    result
+}
 fn resolved_text(value: &str, package: Option<&Path>) -> Result<String, String> {
     let Some(package) = package else {
         if value.contains("PLUGIN_ROOT") {
             return Err("This command requires an installed plugin package".into());
         }
+        if unresolved_setting(value) {
+            return Err("This plugin needs environment configuration. Add its MCP connection manually using the reviewed settings.".into());
+        }
         return Ok(value.into());
     };
     let root = package.to_string_lossy();
-    let mut result = value
-        .replace("${CLAUDE_PLUGIN_ROOT}", &root)
-        .replace("${CODEX_PLUGIN_ROOT}", &root)
-        .replace("${PLUGIN_ROOT}", &root);
+    let mut result = substitute_package_roots(value, &root, cfg!(windows));
     if result.starts_with("./") {
         result = local_file(package, &relative(&result)?)?
             .to_string_lossy()
@@ -3070,6 +3100,9 @@ fn integration_input(
         )?);
     }
     let mut env = BTreeMap::new();
+    for name in server["requiredEnvironment"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        env.insert(name.to_owned(), String::new());
+    }
     for (name, value) in server["env"].as_object().into_iter().flatten() {
         env.insert(
             name.clone(),
@@ -3077,6 +3110,9 @@ fn integration_input(
         );
     }
     let mut headers = BTreeMap::new();
+    for name in server["requiredHeaders"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        headers.insert(name.to_owned(), String::new());
+    }
     for (name, value) in server["headers"].as_object().into_iter().flatten() {
         headers.insert(
             name.clone(),
@@ -3085,12 +3121,21 @@ fn integration_input(
     }
     let cwd = if transport == "stdio" {
         if let Some(package) = package {
-            let requested = server["cwd"].as_str().unwrap_or(".");
+            let package = package.canonicalize().map_err(|_| "The installed plugin package is unavailable")?;
+            let requested = resolved_text(server["cwd"].as_str().unwrap_or("."), Some(&package))?;
+            let requested = Path::new(&requested);
+            let requested = if requested.is_absolute() {
+                requested.strip_prefix(&package).map_err(|_| "Plugin working directories must remain inside their package")?
+            } else { requested };
             Some(
-                if requested == "." {
-                    package.to_path_buf()
+                if requested.as_os_str().is_empty() || requested == Path::new(".") {
+                    package
                 } else {
-                    local_file(package, &relative(requested)?)?
+                    let path = requested.components().map(|component| match component {
+                        std::path::Component::Normal(part) => Ok(part.to_string_lossy().into_owned()),
+                        _ => Err("Plugin working directories must remain inside their package"),
+                    }).collect::<Result<Vec<_>, _>>()?.join("/");
+                    local_file(&package, &path)?
                 }
                 .to_string_lossy()
                 .into(),
@@ -3981,16 +4026,9 @@ mod tests {
         .await
         .unwrap();
         let id = installed_item["integrationIds"][0].as_str().unwrap();
-        let mut input = integration_input(
-            &entry,
-            "fixture",
-            &entry.package["mcpServers"]["fixture"],
-            Some(&package),
-        )
-        .unwrap();
-        input.id = Some(id.to_owned());
-        input.secret = Some("private-fixture-bearer".into());
-        manager.integrations.save(input).unwrap();
+        manager.integrations.save_credentials(crate::integrations::IntegrationCredentialsInput {
+            id: id.to_owned(), secret: Some("private-fixture-bearer".into()), env: None, headers: None,
+        }).unwrap();
         set_enabled(&manager, &source.id, "portable", false).unwrap();
         let disabled = detail(&manager, &source.id, "portable").unwrap();
         assert!(disabled.installed);
@@ -4138,6 +4176,75 @@ mod tests {
         )
         .is_err());
         assert!(raster(b"<svg onload='alert(1)'/>", "icon.svg").is_none());
+    }
+    #[test]
+    fn nonportable_placeholders_are_identified_before_installing_and_declared_credentials_are_retained() {
+        for server in [
+            json!({"command":"node","env":{"API_KEY":"${API_KEY}"}}),
+            json!({"command":"node","args":["${USER_SCRIPT}"]}),
+            json!({"url":"https://example.com/mcp","headers":{"Authorization":"Bearer ${TOKEN}"}}),
+        ] {
+            let error = validate_mcp(&json!({"fixture":server})).unwrap_err();
+            assert!(error.contains("configured manually"));
+        }
+        assert!(validate_mcp(&json!({"fixture":{"command":"node","args":["${PLUGIN_ROOT}/server.mjs"],"env":{"API_KEY":""}}})).is_ok());
+        assert!(resolved_text("${API_KEY}", None).is_err());
+        let source = defaults().remove(2).public;
+        let entry = finish(new_entry(&source,"fixture","Fixture",""),json!({})).unwrap();
+        let input = integration_input(&entry,"fixture",&json!({"command":"npx","args":["--yes","fixture@1.0.0"],"requiredEnvironment":["API_KEY"]}),None).unwrap();
+        assert_eq!(input.env.unwrap()["API_KEY"], "");
+        let input = integration_input(&entry,"fixture",&json!({"url":"https://example.com/mcp","requiredHeaders":["X-API-Key"]}),None).unwrap();
+        assert_eq!(input.headers.unwrap()["X-API-Key"], "");
+    }
+    #[test]
+    fn plugin_root_working_directories_resolve_without_escaping_the_installed_package() {
+        let root = std::env::temp_dir().join(format!("hstudio-package-cwd-{}", uuid::Uuid::new_v4()));
+        let package = root.join("package");
+        fs::create_dir_all(package.join("scripts/nested")).unwrap();
+        let source = defaults().remove(2).public;
+        let entry = finish(new_entry(&source,"fixture","Fixture",""),json!({})).unwrap();
+        for (cwd, expected) in [("${PLUGIN_ROOT}", package.clone()), ("${CODEX_PLUGIN_ROOT}/scripts/nested", package.join("scripts/nested")), ("./scripts/nested", package.join("scripts/nested"))] {
+            let input = integration_input(&entry,"fixture",&json!({"command":"node","cwd":cwd}),Some(&package)).unwrap();
+            assert_eq!(PathBuf::from(input.cwd.unwrap()), expected.canonicalize().unwrap());
+        }
+        for cwd in ["${PLUGIN_ROOT}/../outside", "../outside"] {
+            assert!(integration_input(&entry,"fixture",&json!({"command":"node","cwd":cwd}),Some(&package)).is_err());
+        }
+        assert!(integration_input(&entry,"fixture",&json!({"command":"node","cwd":root.to_string_lossy()}),Some(&package)).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn package_root_substitution_uses_windows_separators_without_rewriting_unrelated_text() {
+        for root in [r"\\?\C:\Users\Test User\plugin", r"\\?\UNC\server\share\plugin"] {
+            assert_eq!(substitute_package_roots("${PLUGIN_ROOT}/scripts/server.mjs", root, true), format!(r"{root}\scripts\server.mjs"));
+            assert_eq!(substitute_package_roots("--file=${CODEX_PLUGIN_ROOT}/scripts/a file.mjs", root, true), format!(r"--file={root}\scripts\a file.mjs"));
+            assert_eq!(substitute_package_roots("--map=${PLUGIN_ROOT}/config.json=https://example.com/a/b", root, true), format!(r"--map={root}\config.json=https://example.com/a/b"));
+            assert_eq!(substitute_package_roots("${PLUGIN_ROOT}/a;${CLAUDE_PLUGIN_ROOT}/b", root, true), format!(r"{root}\a;{root}\b"));
+            for text in ["https://example.com/a/b", "--url=https://example.com/a/b", "plain/value"] {
+                assert_eq!(substitute_package_roots(text, root, true), text);
+            }
+        }
+        assert_eq!(substitute_package_roots("${PLUGIN_ROOT}/scripts/a file.mjs", "/tmp/plugin", false), "/tmp/plugin/scripts/a file.mjs");
+        // A literal marker in the filesystem path is not expanded recursively.
+        assert_eq!(substitute_package_roots("${PLUGIN_ROOT}/server.mjs", r"\\?\C:\${PLUGIN_ROOT}", true), r"\\?\C:\${PLUGIN_ROOT}\server.mjs");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_canonical_package_paths_work_for_commands_arguments_and_working_directories() {
+        let root = std::env::temp_dir().join(format!("hstudio-verbatim-package-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("scripts/nested")).unwrap();
+        fs::write(root.join("scripts/nested/server.mjs"), "// fixture").unwrap();
+        let package = root.canonicalize().unwrap();
+        assert!(package.to_string_lossy().starts_with(r"\\?\"));
+        let source = defaults().remove(2).public;
+        let entry = finish(new_entry(&source,"fixture","Fixture",""),json!({})).unwrap();
+        let input = integration_input(&entry,"fixture",&json!({"command":"${PLUGIN_ROOT}/scripts/nested/server.mjs","args":["${CODEX_PLUGIN_ROOT}/scripts/nested/server.mjs","https://example.com/a/b"],"cwd":"${CLAUDE_PLUGIN_ROOT}/scripts/nested"}),Some(&package)).unwrap();
+        assert!(Path::new(&input.command).is_file());
+        assert!(Path::new(&input.args[0]).is_file());
+        assert!(Path::new(input.cwd.as_ref().unwrap()).is_dir());
+        assert_eq!(input.args[1], "https://example.com/a/b");
+        assert_eq!(Path::new(input.cwd.as_ref().unwrap()).canonicalize().unwrap(), package.join("scripts").join("nested"));
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn immutable_github_packages_select_only_their_files_and_preserve_source_notices() {

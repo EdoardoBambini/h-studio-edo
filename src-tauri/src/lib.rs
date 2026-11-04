@@ -17,6 +17,7 @@ mod integration_schema;
 mod integration_auth;
 mod integration_catalog;
 mod integration_skills;
+mod skill_metadata;
 mod integration_transport;
 mod gguf;
 mod gpu_memory;
@@ -2055,6 +2056,7 @@ pub fn run() {
             agent_commands::integrations_search_catalog,
             agent_commands::integrations_list,
             agent_commands::integrations_save,
+            agent_commands::integrations_save_credentials,
             agent_commands::integrations_delete,
             agent_commands::integrations_check,
             agent_commands::agent_sessions,

@@ -1278,6 +1278,10 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             let input=field(&args,"integration")?;
             blocking(move || json_value(manager.integrations.save(input)?)).await
         }
+        "integrations_save_credentials" if desktop => {
+            let input=field(&args,"credentials")?;
+            blocking(move || json_value(manager.integrations.save_credentials(input)?)).await
+        }
         "integrations_delete" if desktop => {
             let id:String=field(&args,"id")?;
             blocking(move || {manager.integrations.delete(&id)?;Ok(Value::Null)}).await
@@ -1519,6 +1523,7 @@ mod tests {
         let store=core.data_dir.join("integrations/connections.json");let before=std::fs::read(&store).unwrap();
         let kept_before=std::fs::read(kept.join("SKILL.md")).unwrap();
         for (command,args) in [
+            ("integrations_save_credentials",json!({"credentials":{"id":connection["id"],"secret":"must-not-be-saved"}})),
             ("integrations_save",json!({"integration":input})),
             ("integrations_delete",json!({"id":connection["id"]})),
             ("integrations_check",json!({"id":"not-configured-no-network"})),

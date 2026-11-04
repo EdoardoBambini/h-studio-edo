@@ -12,8 +12,8 @@ import { reportFieldError } from "./FieldErrors";
 import { Spinner } from "./Spinner";
 import { Button, Empty, Field, Modal, Select, Switch, number } from "./ui";
 import {
-  integrationDraft, integrationInput, integrationStatusLabel, isMcpLoopbackHost, checkSavedIntegration, IntegrationFieldError, canSearchIntegrationRegistry,
-  type IntegrationCatalogEntry, type IntegrationDraft, type IntegrationSecretRow, type McpIntegration, type IntegrationCheckResult,
+  integrationDraft, integrationInput, integrationCredentialsDraft, integrationCredentialsInput, integrationStatusLabel, isMcpLoopbackHost, checkSavedIntegration, IntegrationFieldError, canSearchIntegrationRegistry,
+  type IntegrationCatalogEntry, type IntegrationDraft, type IntegrationCredentialsDraft, type IntegrationCredentialRow, type IntegrationSecretRow, type McpIntegration, type IntegrationCheckResult,
 } from "./lib/integrations";
 import { MarketplaceManager } from "./MarketplaceManager";
 import { CatalogAddMenu, CatalogHeader, CatalogItemMenu } from "./CatalogControls";
@@ -82,20 +82,55 @@ function PluginConnectionCard({item, checking = false, busy = false, onOpen}: {i
   </div>;
 }
 
-function PluginConnection({item, checking = false, busy = false, onAuthenticate, onEnable, title}: {
+function PluginConnection({item, checking = false, busy = false, onAuthenticate, onEnable, onCredentials, title}: {
   item: McpIntegration; checking?: boolean; busy?: boolean; title?: string;
-  onAuthenticate?: () => void; onEnable?: () => void;
+  onAuthenticate?: () => void; onEnable?: () => void; onCredentials?: () => void;
 }) {
   const view = connectionView(item, checking);
   return <section className="plugin-connection-info" aria-label={`Connection to ${item.name}`}>
     {title && <h4>{title}</h4>}
     <div className="plugin-connection-info-row"><ConnectionStatus item={item} checking={checking}/>
+      {onCredentials && <Button small icon="shield" disabled={busy} onClick={onCredentials}>Credentials</Button>}
       {view.signIn && onAuthenticate && <Button small icon="external" disabled={busy} onClick={onAuthenticate}>Sign in</Button>}
       {!item.enabled && onEnable && <Button small disabled={busy} onClick={onEnable}>Enable connection</Button>}
     </div>
     {view.failed && item.error && <p className="plugin-connection-error">{item.error}</p>}
     {item.enabled && !!item.tools.length && <section className="plugin-connection-tools"><h3>Tools</h3>{item.tools.map(tool => <div className="integration-tool" key={tool.name}><div><code>{tool.name}</code>{tool.readOnly && <span>Read only</span>}</div>{tool.description && <p>{tool.description}</p>}</div>)}</section>}
   </section>;
+}
+
+function ConnectionCredentialsEditor({draft, setDraft, busy, onSave, onClose}: {
+  draft: IntegrationCredentialsDraft; setDraft: (draft: IntegrationCredentialsDraft) => void;
+  busy: boolean; onSave: () => void; onClose: () => void;
+}) {
+  const rows = (kind: "env" | "headers", values: IntegrationCredentialRow[]) => <section className="integration-credential-rows" id={`integration-${kind}`}>
+    <h3>{kind === "env" ? "Environment variables" : "HTTP headers"}</h3>
+    {values.map((row,index) => <div key={row.name} className="form-field">
+      <label htmlFor={`integration-credential-${kind}-${index}`}>{row.name}</label>
+      <input id={`integration-credential-${kind}-${index}`} className="text-input" type="password" value={row.value} disabled={row.clear}
+        placeholder={row.clear ? "Will be cleared" : "Unchanged"} autoComplete="new-password" spellCheck={false}
+        onChange={event => setDraft({...draft,[kind]:values.map((item,i) => i === index ? {...item,value:event.target.value} : item)})}/>
+      {!row.value && <label className="integration-trust integration-token-remove"><input type="checkbox" checked={!!row.clear}
+        onChange={event => setDraft({...draft,[kind]:values.map((item,i) => i === index ? {...item,clear:event.target.checked} : item)})}/><span>Clear saved value</span></label>}
+    </div>)}
+  </section>;
+  return <Modal title={`${draft.name} credentials`} description="Leave fields blank to keep their current values." className="integration-editor integration-credentials-editor"
+    onBack={onClose} backLabel={`Back to ${draft.name}`} backDisabled={busy} onClose={() => {if (!busy) onClose();}}
+    footer={<><Button disabled={busy} onClick={onClose}>Cancel</Button><Button variant="primary" busy={busy} onClick={onSave} validate>{draft.enabled ? "Save and check" : "Save credentials"}</Button></>}>
+    <dl className="plugin-review-metadata"><div><dt>{draft.transport === "http" ? "Server" : "Command"}</dt><dd><code>{draft.transport === "http" ? draft.url : [draft.command,...draft.args].join(" ")}</code></dd></div></dl>
+    <fieldset className="integration-editor-fields" disabled={busy}>
+      {draft.transport === "http" && <>
+        <Field label="Bearer token" help={draft.hasSecret ? "A token is saved on this computer." : "Use a token supplied by the service, if required."}>
+          <input id="integration-credential-token" className="text-input" type="password" value={draft.secret} placeholder={draft.hasSecret ? "Unchanged" : "Optional"}
+            autoComplete="new-password" spellCheck={false} onChange={event => setDraft({...draft,secret:event.target.value,removeSecret:false})}/>
+        </Field>
+        {draft.hasSecret && !draft.secret && <label className="integration-trust integration-token-remove"><input type="checkbox" checked={draft.removeSecret}
+          onChange={event => setDraft({...draft,removeSecret:event.target.checked})}/><span>Remove saved token</span></label>}
+      </>}
+      {draft.transport === "stdio" && rows("env",draft.env)}
+      {draft.transport === "http" && !!draft.headers.length && rows("headers",draft.headers)}
+    </fieldset>
+  </Modal>;
 }
 
 function ExtensionCard({name, description, icon, installed, enabled = true, supported = true, pending, onOpen, onInstall, onToggle, onUninstall, uninstallReason, busy}: {
@@ -271,6 +306,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const searchEpoch = useRef(0);
   const catalogContext = useRef("");
   const [draft, setDraft] = useState<IntegrationDraft | null>(null);
+  const [credentialsDraft, setCredentialsDraft] = useState<IntegrationCredentialsDraft | null>(null);
   const [deleting, setDeleting] = useState<McpIntegration | null>(null);
   const [authentication, setAuthentication] = useState<{item: McpIntegration; clientId: string; authorizationUrl?: string; waiting: boolean} | null>(null);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -357,7 +393,8 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
     return () => { window.removeEventListener("hstudio-integrations-changed", changed); window.removeEventListener("hstudio-marketplaces-changed", sourcesChanged); };
   }, [refresh, refreshSkills, refreshSources]);
   const sourceMatches = (source: MarketplaceSource) => isSearching || activeFilter === "all" || (activeFilter === "public" && source.builtin) || (activeFilter === "custom" && !source.builtin);
-  const sourceKey = sources.filter(source => source.kind === activeSection && source.enabled && sourceMatches(source)).map(source => source.id).join("\n");
+  const registryQueryPending = activeSection === "plugins" && !!query.trim() && !canSearchIntegrationRegistry(query) && sources.some(source => source.enabled && source.format === "mcp-registry");
+  const sourceKey = sources.filter(source => source.kind === activeSection && source.enabled && sourceMatches(source) && (source.format !== "mcp-registry" || !query.trim() || canSearchIntegrationRegistry(query))).map(source => source.id).join("\n");
   useEffect(() => {
     const request = ++searchEpoch.current;
     const term = query.trim();
@@ -366,7 +403,6 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
     setMarketCursors({}); setSearchError(null);
     const ids = sourceKey ? sourceKey.split("\n") : [];
     if (!native || !ids.length) { setSearchLoading(false); return; }
-    if (term && !canSearchIntegrationRegistry(term)) { setSearchLoading(false); return; }
     setSearchLoading(true);
     const timer = window.setTimeout(() => {
       const failures = new Map<string, string>();
@@ -489,9 +525,27 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       const result = saved.enabled ? await checkSavedIntegration(saved, api.integrationsCheck, api.integrationsList) : {integration: saved};
       const item = result.integration; replace(item);
       if (mounted.current) closeEditor();
-      if (needsSignIn(result)) onNotify("Plugin saved. Sign in to finish connecting.");
+      if (needsSignIn(result)) onNotify("Plugin saved. Authentication is required to connect.");
       else if (saved.enabled && (result.failure || item.status !== "ready")) onNotify(result.failure || item.error || "Plugin saved; connection could not be verified.", true);
       else onNotify("Plugin saved.");
+    });
+  };
+  const closeCredentials = () => {
+    if (!credentialsDraft) return;
+    setConnectionDetailsId(credentialsDraft.id);setCredentialsDraft(null);
+  };
+  const saveCredentials = () => {
+    if (!credentialsDraft) return;
+    let input;
+    try {input = integrationCredentialsInput(credentialsDraft);} catch (error) {if (error instanceof IntegrationFieldError) reportFieldError(error.field,error.message);return;}
+    void operation("credentials", async () => {
+      const saved = await api.integrationsSaveCredentials(input);replace(saved);
+      const result = saved.enabled ? await checkSavedIntegration(saved,api.integrationsCheck,api.integrationsList) : {integration:saved};
+      replace(result.integration);
+      if (mounted.current) {setCredentialsDraft(null);setConnectionDetailsId(saved.id);}
+      if (needsSignIn(result)) onNotify("Credentials saved. Authentication is required to connect.");
+      else if (saved.enabled && (result.failure || result.integration.status !== "ready")) onNotify(result.failure || result.integration.error || "Credentials saved; connection could not be verified.",true);
+      else onNotify("Credentials saved.");
     });
   };
   const authenticate = () => {
@@ -642,8 +696,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const currentSourceIds = new Set(sources.filter(sourceMatches).map(source => source.id));
   const combinedEntries = orderMarketplaceEntries([...new Map([...marketEntries.filter(entry => currentSourceIds.has(entry.sourceId)), ...installedPackages.filter(entry => entry.kind === activeSection)].map(entry => [`${entry.sourceId}:${entry.id}`, entry])).values()], sources);
   const visibleEntries = combinedEntries.filter(entry => packageMatches(entry) && allowed(originForPackage(entry))).map(entry => {
-    const linked = items.filter(item => item.catalogId?.startsWith(`marketplace:${entry.sourceId}:${entry.id}:`));
-    const integrationIds = [...new Set([...(entry.installedIntegrationIds || []), ...linked.map(item => item.id)])];
+    const integrationIds = [...new Set(entry.installedIntegrationIds || [])];
     const members = [...integrationIds.map(id => items.find(item => item.id === id)), ...(entry.installedSkillIds || []).map(id => skills.find(skill => skill.id === id))].filter((item): item is McpIntegration | InstalledSkill => !!item);
     return {...entry, installedIntegrationIds: integrationIds, installed: entry.installed || !!members.length, enabled: members.length ? members.every(item => item.enabled !== false) : entry.enabled};
   });
@@ -662,7 +715,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const hasResults = installedCount + availableCount;
   const connectionDetails = items.find(item => item.id === connectionDetailsId);
   const connectionProbes = useIntegrationProbes({
-    enabled: native && !authentication && !Object.values(busy).some(Boolean), items,
+    enabled: native && !authentication && !credentialsDraft && !Object.values(busy).some(Boolean), items,
     ids: [...(connectionDetailsId ? [connectionDetailsId] : []), ...(packageDetails?.installedIntegrationIds || []), ...(draft?.id ? [draft.id] : [])],
     probe: probePluginConnection, onUpdate: replace,
   });
@@ -710,13 +763,13 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
         {!isSearching && <div className="plugins-source-row"><div className="workspace-tabs" role="tablist" aria-label="Catalog filters">{extensionFilters(activeSection).map(value => <button key={value} role="tab" aria-selected={activeFilter === value} onClick={() => setFilter(value)}>{{all: "All", public: "Public", system: "System", custom: "Custom"}[value]}</button>)}</div></div>}
         {(loading || (activeSection === "skills" && skillsLoading)) && <div className="integration-loading"><Spinner/>Loading {activeSection}…</div>}
         {searchLoading && <div className="plugins-catalog-status" role="status"><Spinner/>Searching marketplaces…</div>}
-        {activeSection === "plugins" && sources.some(source => source.id === "mcp-registry" && source.enabled) && !!query.trim() && !canSearchIntegrationRegistry(query) && <div className="plugins-catalog-status" role="status">Type at least 3 characters to search the MCP Registry.</div>}
+        {registryQueryPending && <div className="plugins-catalog-status" role="status">Type at least 3 characters to search the MCP Registry.</div>}
         {(loadError || searchError || (activeSection === "skills" && skillsError)) && <div className="integration-search-error" role="status"><span>{loadError || searchError || skillsError}</span></div>}
         <>
           {!!installedCount && <section className="extension-catalog-section"><h2>Installed</h2><div className="plugins-catalog-grid">{installedCards}</div></section>}
           {!!availableCount && <section className="extension-catalog-section"><h2>Available {activeSection}</h2><div className="plugins-catalog-grid">{availableCards}</div></section>}
         </>
-        {!loading && !searchLoading && !hasResults && (!query.trim() || canSearchIntegrationRegistry(query)) && <Empty icon="search" title={isSearching ? "No matching results" : activeFilter === "custom" ? `No custom ${activeSection}` : `No ${activeSection} available`}/>}
+        {!loading && !searchLoading && !hasResults && (!registryQueryPending || !!sourceKey) && <Empty icon="search" title={isSearching ? "No matching results" : activeFilter === "custom" ? `No custom ${activeSection}` : `No ${activeSection} available`}/>}
         {!!Object.keys(marketCursors).length && <div className="integration-catalog-more"><Button small busy={searchLoading} onClick={searchMore}>View more</Button></div>}
         {appVersion && <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>}
       </div>
@@ -744,6 +797,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       <ExtensionIdentity icon={marketplaceIcon(connectionDetails.icon || connectionParent?.icon) ? <img src={marketplaceIcon(connectionDetails.icon || connectionParent?.icon)} alt=""/> : <Icon name={connectionDetails.transport === "stdio" ? "terminal" : "globe"}/>} description={connectionDetails.description}/>
       <PluginConnection item={connectionDetails} title="Connection" checking={connectionProbes[connectionDetails.id]} busy={!!busy[`enable:${connectionDetails.id}`]}
         onEnable={() => toggleConnection(connectionDetails)} onAuthenticate={() => authenticateConnection(connectionDetails)}
+        onCredentials={connectionDetails.transport === "http" || !!connectionDetails.envNames.length ? () => {setCredentialsDraft(integrationCredentialsDraft(connectionDetails));setConnectionDetailsId(null);} : undefined}
         />
     </Modal>}
     {packageDetails && <Modal title={packageName(packageDetails)} className="plugin-details-dialog" onClose={closePackage}
@@ -776,6 +830,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       {(skillDetails.id.endsWith(":image-generation") || skillDetails.name === "image-generation") && <Button icon="settings" busy={!!busy["image-provider"]} onClick={() => { closeSkill(); configureImage(); }}>Configure image provider</Button>}
       {skillDetailLoading ? <p className="plugins-catalog-status" role="status"><Spinner/>Reading skill…</p> : skillDetailError ? <div className="integration-search-error"><span>{skillDetailError}</span></div> : skillDetails.content && <div className="extension-content extension-skill-source" tabIndex={0} role="region" aria-label="Skill instructions"><ChatMarkdown text={skillDetails.content} onCopy={copy}/></div>}
     </Modal>}
+    {credentialsDraft && <ConnectionCredentialsEditor draft={credentialsDraft} setDraft={setCredentialsDraft} busy={!!busy.credentials} onSave={saveCredentials} onClose={closeCredentials}/>}
     {imageProvider && <Modal title="Image generation" className="integration-editor" onClose={() => { if (!busy["image-save"]) setImageProvider(null); }} footer={<><Button disabled={!!busy["image-save"]} onClick={() => setImageProvider(null)}>Cancel</Button><Button variant="primary" busy={!!busy["image-save"]} validate
       onClick={() => void operation("image-save", async () => { await api.imageProviderSave({baseUrl: imageProvider.baseUrl.trim(), modelId: imageProvider.modelId.trim(), ...(imageProvider.apiKey ? {apiKey: imageProvider.apiKey} : imageProvider.removeKey ? {apiKey: ""} : {})}); await refreshSkills(); setImageProvider(null); window.dispatchEvent(new Event("hstudio-integrations-changed")); onNotify("Image provider saved."); })}>Save provider</Button></>}>
       <fieldset className="integration-editor-fields" disabled={!!busy["image-save"]}>

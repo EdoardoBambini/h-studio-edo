@@ -148,3 +148,9 @@
 .plugin-connection-info-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .plugin-connection-tools { min-width: 0; }
 .plugin-connection-tools > h3 { margin: 3px 0 10px; font-size: var(--font-section-title); font-weight: 550; color: var(--text-secondary); }
+
+.integration-credential-rows { display:grid; gap:14px; }
+.integration-credential-rows > h3 { font-size:var(--font-body); font-weight:550; margin:0; }
+.integration-credential-rows .integration-token-remove { margin-top:8px; }
+.integration-credentials-editor .plugin-review-metadata { margin-bottom:18px; }
+.integration-credentials-editor .plugin-review-metadata code { overflow-wrap:anywhere; white-space:pre-wrap; }

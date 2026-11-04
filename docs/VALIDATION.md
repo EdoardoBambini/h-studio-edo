@@ -4,6 +4,152 @@ Checks are run locally unless a GitHub Actions run is explicitly requested.
 CI and release workflows use manual dispatch; source checks gate native builds,
 and matrix jobs cancel their siblings after a failure.
 
+## 4 November 2026 audit
+
+The audit covers the catalog and
+folder-picker changes, marketplace ordering, resource charts, memory-protection
+switch, extension lifecycle and real hChat tool use. No release workflow or
+system-service installation was started. Live chat checks used OpenRouter with isolated test data.
+
+### Regressions found and corrected
+
+| Area | Observed problem | Correction and verification |
+| --- | --- | --- |
+| Search | The MCP Registry's three-character rule also suppressed short searches in unrelated skill/plugin sources. | Apply it only to sources with MCP Registry format; Chromium and WebKit cover short queries and no-result states. |
+| Automatic catalog refresh | A newer read could supersede refresh completion without notifying the parent catalog of changed metadata. | Notify on changed read results and re-read after superseded synchronization; verify late responses and parent updates. |
+| Model retries | Retrying one source cleared cards already returned successfully by others. | Preserve ready results for the same search context; still clear changed queries and prune disabled/removed sources. |
+| Source ordering | Repeated Space/Enter could prematurely drop a keyboard-dragged marketplace. | Ignore repeated pick/drop keys, cancel on resize and scroll keyboard moves into view; retain failed-save rollback. |
+| Skill discovery | Directory-entry and global caps silently hid valid installed skills. | Search all installed skills; keep the model-facing initial index at 12 descriptions. A 180-skill/140-unrelated-file fixture covers late entries, load, disable and deletion. |
+| Skill metadata | Several hand-written YAML readers disagreed on folded/literal scalars, quoting, comments and delimiters. | One bounded YAML reader serves import, discovery, catalog and presentation metadata; reject ambiguous/unsafe extensions and preserve CRLF instruction bodies. |
+| Public plugin setup | Reviewed public connections had no credentials-only editor; required Registry fields could be lost, while unresolved substitutions appeared installable. | Preserve declared fields and expose restricted credential editing. Omitted values retain secrets, explicit clear removes them, unchanged saves preserve OAuth. Changed credentials invalidate the old grant/connection. Reject unsupported substitutions before install. |
+| Plugin paths | Package-root working directories could fail to resolve, and raw substitutions could mix `/` with Windows verbatim paths. | Resolve and confine working directories; normalize only substituted Windows path suffixes. Portable cases cover drive/UNC roots, spaces, repeated markers and unchanged URLs. A native filesystem regression is Windows-gated. |
+| Remote hStudio compaction | Compaction used estimates even when a verified remote hStudio advertised exact input-token counting. | Use its tokenizer for summary and checkpoint budgets. A reproduced checkpoint estimated at 3,205 tokens but measured at 7,000 is now rejected; a long token-efficient task is retained. Ordinary providers keep the estimate fallback. |
+| Completion parsing | JSON responses could accept the first of multiple choices while SSE rejected the same ambiguity. | Both require one choice before executing tools; reported usage remains accounted for. |
+| macOS CPU charts | The second process sample could show a false zero before sysinfo's Darwin counter was primed. | Wait for sufficient stable samples on macOS; a real busy child verifies the first meaningful normalized value. Windows/Linux readiness is unchanged. |
+
+Removed obsolete frontend reconstruction of installed catalog IDs; native
+installation receipts remain the source of package membership. Updated the
+typography document to match the agreed 12 px support text and 11 px secondary
+labels, without enlarging those styles. Manuals now describe automatic catalog
+updates and public-plugin credential setup.
+
+### Protocol, lifecycle and security checks
+
+Native fixtures exercise real local HTTP and stdio MCP processes, negotiation,
+tool pagination/calls, authentication, OAuth callbacks/refresh/revocation,
+cancellation and process-tree cleanup. A portable plugin fixture installs a
+bundled skill and token-protected MCP connection, configures credentials, discovers
+and uses both from the agent, disables/re-enables them, then uninstalls/reinstalls.
+Installation itself makes no MCP request. Duplicate installation, changed-package
+review and stale authorization are checked.
+
+The credential update API cannot change a reviewed endpoint, command, arguments,
+package provenance or enabled state. It accepts only declared environment/header
+names and HTTP bearer credentials; arbitrary additions such as `NODE_OPTIONS`
+are rejected. Secrets are never returned in public records. Paired remote chat
+cannot call this desktop-only update API. Browser tests verify masked empty
+fields, preservation/explicit deletion, save failure, cancellation, parent-modal
+Back, disabled connections and paused automatic probes while editing.
+
+Live optional fixtures separately installed actual OpenAI/community skills and
+portable plugin packages, retained licenses, installed Cloudflare's nine skills
+including its 316-reference-file package, and ran a pinned npm MCP server using
+the managed private Node/npm runtime. These checks do not sign into external
+personal accounts or execute plugin installation hooks.
+
+The YAML decoder is `serde-saphyr` 2.1 with only deserialization enabled. Its Rust
+1.89 minimum is compatible with the repository's Rust 1.90 requirement. Parsing
+has explicit input, scalar, event/node and depth limits; includes, interpolation,
+aliases, anchors, merge keys and custom tags are unavailable. Parser errors do
+not include source snippets. See [marketplace limits](MARKETPLACES.md).
+
+### Live hChat and platform boundaries
+
+Live OpenRouter tests use the actual Harness and Integrations components,
+native session persistence, AgentManager, tool execution and event stream through
+a private loopback test bridge. The bridge substitutes Tauri transport/window
+plumbing; the folder-picker fixture returns a known temporary project. It does
+not emulate model answers, file writes, package installation or MCP responses.
+The MCP fixture is an actual separate local HTTP server. These checks are not a
+claim of native-window or mobile-keyboard testing.
+
+The live chat checks completed these workflows:
+
+- A normal external-model turn with local inference stopped.
+- Create skill: actual system-skill loading, file creation/readback, reviewed
+  `import_skill`, persistence, discovery and loading in a new conversation. The
+  new turn returned exactly `HELLO_FROM_AUDIT_SKILL`.
+- Create plugin: the Add shortcut opens a focused prefilled draft; the model
+  writes a valid local catalog, manifest, MCP recipe and bundled skill. The
+  package is then added, reviewed and installed through the real UI. A new chat
+  loads its skill, discovers the MCP connection/tools and requests approval for
+  the actual call. Its result is exactly `HELLO_FROM_REAL_MCP`. The separate
+  server recorded zero calls at installation and one call after approval.
+- Manual configuration: add an HTTP MCP connection, complete its handshake,
+  disable/re-enable and uninstall it through card menus. Import a manually
+  authored skill, verify its folded YAML description, disable/re-enable and
+  uninstall it; the source folder is retained.
+- Restart the native owner and verify installed skills, connections and chats
+  persist. With the rebuilt backend, save a declared header through the
+  credentials dialog and authenticate against a real protected MCP endpoint.
+  A blank save retains authentication, explicit clearing removes it, and
+  re-entering the value restores readiness. Public records never expose the
+  value. A plain HTTP 401 is described as requiring authentication, without
+  claiming that browser/OAuth sign-in is necessarily the solution.
+
+The model initially produced an invalid skill layout and recovered using the
+reported tool errors. An import denied by the test driver remained uninstalled until
+subsequent explicit approval. These are recorded model/tool interactions, not
+counted as application regressions. Test-driver corrections to selectors,
+asynchronous waits and macOS canonical temporary paths are likewise excluded
+from the findings above. All completed live turns had no uncaught UI exception.
+
+Chromium and WebKit checks cover progressive results, pagination, stale requests,
+pointer/keyboard ordering, picker pending/cancel/failure states, nested modal and
+page navigation, square controls, bounded descriptions, light/dark themes and
+mobile input size. OS-specific checks were performed on macOS only. Production
+monitor/memory modules also compile in isolated Windows/Linux target harnesses
+with unrelated GPU adapters stubbed; sandboxed service-helper checks mock OS
+registration. Latest Windows/Linux installers, drivers, native window behavior,
+clean-machine installation and cold boot were not exercised in this audit.
+
+### Final check results and evidence
+
+| Check | Result |
+| --- | --- |
+| TypeScript | Passed |
+| Frontend unit tests | 288 passed across 42 files |
+| Native library tests | 445 passed, 18 optional fixtures ignored in the default run |
+| Clippy, library and test targets with warnings denied | Passed |
+| Desktop and separate browser-chat production bundles | Passed |
+| Bundled inference/lifecycle suite | 8 actual-runtime tests passed: gateway, headless owner, serving/stop, idle sleep during work, CPU agent, empty catalog and live catalog updates |
+| Node packaging/theme/environment/updater checks | 21 passed |
+| Composite Action metadata and its Ruby regression tests | Passed; 2 tests, 5 assertions |
+| App version consistency and bundled runtime inventories | Passed; llama.cpp b11889 and Tailscale 1.104.4 on macOS arm64 |
+| Browser audits | Passed in Chromium and WebKit; native-backed manual/credentials and live-model workflows additionally passed in Chromium |
+
+Ignored native fixtures are not included in the passing default-suite count.
+Applicable inference, pinned npm and public-package fixtures were run explicitly
+and separately; native Windows-only/service-installation fixtures remain outside
+this Mac-only audit. Production bundling still emits Vite's advisory for chunks
+over 500 kB; this is not a build failure. Installer signing and new native release
+artifacts were intentionally not invoked.
+
+Local evidence is under the ignored `artifacts/` directory:
+`audit-native-full-final.log`, `audit-clippy-latest.log`,
+`audit-frontend-tests-final.log`, `audit-build-final.log`,
+`audit-runtime-final.log`, `audit-script-tests.log`,
+`audit-hchat-followup.log`, `audit-real-plugin.log`,
+`audit-plugin-install-use.log`, `audit-manual-ui.log`,
+`audit-credentials-native-ui.log`, `ui-audit-regressions.log`,
+`ui-audit-credentials.log`, `ui-audit-suite-more.log`,
+`audit-public-packages-live-final.log`, `audit-cloudflare-live.log`,
+`audit-mcp-private-node-live.log`, `audit-plugin-windows-paths.log`,
+`audit-remote-compaction-before.log` and `audit-remote-compaction-after.log`.
+The before-compaction log intentionally records the reproduced regression;
+corrected/final runs are named separately. Temporary providers, test bridges,
+MCP servers and the copied connection credentials are removed after the audit.
+
 ## Shared application
 
 - `npm test` covers context accounting, conversation traces, tool rendering,

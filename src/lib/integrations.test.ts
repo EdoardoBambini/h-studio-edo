@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { integrationDraft, integrationInput, integrationSecretValues, integrationStatusLabel, checkSavedIntegration, canSearchIntegrationRegistry, type McpIntegration } from "./integrations";
+import { integrationDraft, integrationInput, integrationCredentialsDraft, integrationCredentialsInput, integrationSecretValues, integrationStatusLabel, checkSavedIntegration, canSearchIntegrationRegistry, type McpIntegration } from "./integrations";
 
 it("waits for three trimmed Unicode characters before registry search", () => {
   for (const query of ["", " ", "r", "re", " re ", "é", "你好", "😀😀"])
@@ -97,4 +97,26 @@ describe("connection check recovery", () => {
     expect(result.integration.error).toBe("Provider connection unavailable");
     expect(result.failure).toBe("Provider connection unavailable");
   });
+});
+
+
+it("public connection credentials are an isolated patch with no recipe or identity edits", () => {
+  const installed: McpIntegration = {...saved, transport:"http", url:"https://service.example/mcp", envNames:[], headerNames:["X-Service-Key"],hasSecret:true};
+  const draft = integrationCredentialsDraft(installed);
+  expect(draft.secret).toBe("");expect(draft.headers).toEqual([{name:"X-Service-Key",value:""}]);
+  expect(integrationCredentialsInput(draft)).toEqual({id:installed.id});
+  draft.secret="replacement";draft.headers[0].value="header-replacement";
+  expect(integrationCredentialsInput(draft)).toEqual({id:installed.id,secret:"replacement",headers:{"X-Service-Key":"header-replacement"}});
+  draft.secret="";draft.removeSecret=true;draft.headers[0]={...draft.headers[0],value:"",clear:true};
+  expect(integrationCredentialsInput(draft)).toEqual({id:installed.id,secret:"",headers:{"X-Service-Key":""}});
+  draft.headers[0]={...draft.headers[0],value:"unsafe\r\nheader",clear:false};
+  expect(()=>integrationCredentialsInput(draft)).toThrow("cannot contain line breaks");
+});
+
+it("stdio credential edits preserve untouched declared environment variables", () => {
+  const draft=integrationCredentialsDraft({...saved,transport:"stdio",envNames:["TOKEN","ORGANIZATION"],headerNames:[]});
+  draft.env[0].value="new-token";
+  expect(integrationCredentialsInput(draft)).toEqual({id:saved.id,env:{TOKEN:"new-token"}});
+  draft.env[0]={...draft.env[0],value:"",clear:true};
+  expect(integrationCredentialsInput(draft)).toEqual({id:saved.id,env:{TOKEN:""}});
 });

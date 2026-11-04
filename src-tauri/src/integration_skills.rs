@@ -193,29 +193,14 @@ fn package_name(path: &Path) -> Result<String, String> {
     }
     let body = String::from_utf8(read_bounded(&file, 64 * 1024)?)
         .map_err(|_| "SKILL.md must contain UTF-8 text")?;
-    let front = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))
-        .and_then(|text| text.split("\n---").next())
-        .ok_or("SKILL.md needs Agent Skills frontmatter")?;
-    let name = front
-        .lines()
-        .find_map(|line| line.strip_prefix("name:"))
-        .map(|s| s.trim().trim_matches(['\'', '"']))
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-        .ok_or("Skill name must use up to 64 letters, numbers, hyphens or underscores")?;
-    if !front.lines().any(|line| {
-        line.strip_prefix("description:")
-            .is_some_and(|value| !value.trim().is_empty())
-    }) {
-        return Err("SKILL.md needs a description for automatic discovery".into());
+    let metadata = crate::skill_metadata::parse(&body)?;
+    if metadata.name.is_empty()
+        || metadata.name.len() > 64
+        || !metadata.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Skill name must use up to 64 letters, numbers, hyphens or underscores".into());
     }
-    Ok(name.to_string())
+    Ok(metadata.name)
 }
 pub fn review(source: &Path) -> Result<Value, String> {
     let name = package_name(source)?;
@@ -279,91 +264,51 @@ pub fn review(source: &Path) -> Result<Value, String> {
         json!({"name":name,"files":files,"bytes":total,"revision":format!("{:x}",digest.finalize()),"instructions":instructions}),
     )
 }
-/// Only the small, documented interface fields are interpreted. YAML tags,
-/// aliases and executable/plugin instructions are never evaluated.
+/// Only the documented presentation fields are retained. Use the same bounded
+/// YAML reader as SKILL.md, including quoted and multiline scalar semantics.
 pub(crate) fn parse_interface(bytes: &[u8]) -> Value {
+    #[derive(Default, serde::Deserialize)]
+    struct Interface {
+        display_name: Option<String>,
+        short_description: Option<String>,
+        icon_small: Option<String>,
+        icon_large: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Document {
+        #[serde(default)]
+        interface: Interface,
+    }
     if bytes.len() > 32 * 1024 {
         return json!({});
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let Some(document) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| crate::skill_metadata::parse_yaml::<Document>(text).ok())
+    else {
         return json!({});
     };
-    let lines = text.lines().collect::<Vec<_>>();
-    let mut interface = false;
+    let interface = document.interface;
     let mut result = json!({});
-    let mut index = 0;
-    while index < lines.len() {
-        let line = lines[index];
-        index += 1;
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let indentation = line.len() - line.trim_start_matches(' ').len();
-        if indentation == 0 {
-            interface = line.trim() == "interface:";
-            continue;
-        }
-        if !interface {
-            continue;
-        }
-        let Some((key, value)) = line.trim().split_once(':') else {
-            continue;
-        };
-        let field = match key {
-            "display_name" => "displayName",
-            "short_description" => "shortDescription",
-            "icon_small" => "iconSmall",
-            "icon_large" => "iconLarge",
-            _ => continue,
-        };
-        let value = value.trim();
-        let parsed = if matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
-            let mut parts = vec![];
-            while index < lines.len() {
-                let continuation = lines[index];
-                let indent = continuation.len() - continuation.trim_start_matches(' ').len();
-                if !continuation.trim().is_empty() && indent <= indentation {
-                    break;
-                }
-                parts.push(continuation.trim().to_owned());
-                index += 1;
+    for (field, value, limit) in [
+        ("displayName", interface.display_name, 160),
+        ("shortDescription", interface.short_description, 512),
+        ("iconSmall", interface.icon_small, 2048),
+        ("iconLarge", interface.icon_large, 2048),
+    ] {
+        if let Some(value) = value {
+            let value = value.trim().chars().take(limit).collect::<String>();
+            if !value.is_empty() {
+                result[field] = json!(value);
             }
-            parts.join(if value.starts_with('>') { " " } else { "\n" })
-        } else if value.starts_with('"') {
-            serde_json::from_str::<String>(value)
-                .ok()
-                .unwrap_or_default()
-        } else if value.starts_with('\'') && value.ends_with('\'') && value.len() > 1 {
-            value[1..value.len() - 1].replace("''", "'")
-        } else if value.starts_with(['!', '&', '*', '{', '[']) {
-            String::new()
-        } else {
-            value.split(" #").next().unwrap_or("").trim().to_owned()
-        };
-        let limit = if field == "displayName" {
-            160
-        } else if field == "shortDescription" {
-            512
-        } else {
-            2048
-        };
-        let parsed = parsed.chars().take(limit).collect::<String>();
-        if !parsed.is_empty() {
-            result[field] = json!(parsed);
         }
     }
     result
 }
 pub(crate) fn markdown_body(body: &str) -> String {
-    if let Some(front) = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))
-    {
-        if let Some((_, body)) = front.split_once("\n---") {
-            return body.trim_start_matches(['\r', '\n']).to_owned();
-        }
-    }
-    body.to_owned()
+    crate::skill_metadata::split_frontmatter(body)
+        .map(|(_, instructions)| instructions.trim_start_matches(['\r', '\n']).to_owned())
+        .unwrap_or_else(|| body.to_owned())
 }
 fn local_asset(root: &Path, path: &str) -> Result<PathBuf, String> {
     let path = path.strip_prefix("./").unwrap_or(path);
@@ -624,6 +569,34 @@ pub fn delete(manager: &AgentManager, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_yaml_block_descriptions_are_searchable_by_the_agent() {
+        let root = std::env::temp_dir().join(format!("hstudio-yaml-skill-{}", uuid::Uuid::new_v4()));
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: review-changes\ndescription: >-\n  Review patches and\n  identify regressions\n---\n# Instructions\nRead the selected patch.\n").unwrap();
+        let data = root.join("data");
+        let manager = AgentManager::new(&data).unwrap();
+        assert_eq!(review(&source).unwrap()["name"], "review-changes");
+        import(&data, &source).unwrap();
+        let rows = list(&manager).unwrap();
+        let skill = rows.as_array().unwrap().iter().find(|skill| skill["name"] == "review-changes").unwrap();
+        assert_eq!(skill["description"], "Review patches and identify regressions");
+        assert_eq!(skill["shortDescription"], "Review patches and identify regressions");
+        assert_eq!(detail(&manager, skill["id"].as_str().unwrap()).unwrap()["content"], "# Instructions\nRead the selected patch.\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn presentation_yaml_uses_standard_scalars_and_rejects_unsafe_extensions() {
+        let parsed = parse_interface(b"interface:\n  display_name: 'Figma: don''t guess' # display\n  short_description: >-\n    Read designs\n    using MCP\n  icon_small: \"./assets/icon.png\" # icon\n");
+        assert_eq!(parsed["displayName"], "Figma: don't guess");
+        assert_eq!(parsed["shortDescription"], "Read designs using MCP");
+        assert_eq!(parsed["iconSmall"], "./assets/icon.png");
+        assert_eq!(parse_interface(b"interface:\n  display_name: !include /etc/passwd"), json!({}));
+        assert_eq!(parse_interface(b"interface:\n  display_name: one\n  display_name: two"), json!({}));
+    }
+
     #[test]
     fn openai_interface_metadata_controls_presentation_without_replacing_agent_instructions() {
         let root = std::env::temp_dir().join(format!(

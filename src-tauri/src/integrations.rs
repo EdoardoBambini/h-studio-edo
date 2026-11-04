@@ -56,6 +56,16 @@ pub struct IntegrationInput {
     pub env: Option<BTreeMap<String, String>>,
     pub headers: Option<BTreeMap<String, String>>,
 }
+/// Installed packages keep their reviewed recipe. This command can only patch
+/// credentials already declared by that recipe, plus HTTP bearer authentication.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrationCredentialsInput {
+    pub id: String,
+    pub secret: Option<String>,
+    pub env: Option<BTreeMap<String, String>>,
+    pub headers: Option<BTreeMap<String, String>>,
+}
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct IntegrationTool {
@@ -359,6 +369,59 @@ impl Integrations {
             .lock()
             .map_err(|_| "Integration connections unavailable")?
             .remove(&saved.id);
+        self.public(&saved)
+    }
+    pub fn save_credentials(&self, input: IntegrationCredentialsInput) -> Result<Integration, String> {
+        let _gate = self.store_gate.lock().map_err(|_| "Integrations storage unavailable")?;
+        let mut entries = self.read()?;
+        let index = entries.iter().position(|entry| entry.id == input.id)
+            .ok_or("Integration no longer exists")?;
+        let previous = &entries[index];
+        let mut saved = previous.clone();
+        if let Some(secret) = input.secret {
+            if saved.transport != "http" {
+                return Err("Supply local MCP credentials through its declared environment variables".into());
+            }
+            saved.secret = secret;
+        }
+        if let Some(env) = input.env {
+            if saved.transport != "stdio" || env.keys().any(|name| !saved.env.contains_key(name)) {
+                return Err("Only environment variables declared by this connection can be changed".into());
+            }
+            saved.env.extend(env);
+        }
+        if let Some(headers) = input.headers {
+            if saved.transport != "http" {
+                return Err("HTTP headers are unavailable for this connection".into());
+            }
+            let mut patched = std::collections::HashSet::new();
+            for (name, value) in headers {
+                let original = saved.headers.keys().find(|declared| declared.eq_ignore_ascii_case(&name))
+                    .cloned().ok_or("Only headers declared by this connection can be changed")?;
+                if !patched.insert(original.clone()) {
+                    return Err("Each HTTP header can be changed only once".into());
+                }
+                saved.headers.insert(original, value);
+            }
+        }
+        saved.validate()?;
+        let _ = saved.config()?;
+        for value in saved.secrets() {
+            if value.len() >= 4 && (saved.command.contains(value)
+                || saved.args.iter().any(|arg| arg.contains(value))
+                || saved.url.contains(value) || saved.description.contains(value)) {
+                return Err("Keep credentials in the secret fields, not the command, URL or description".into());
+            }
+        }
+        if saved.fingerprint()? == previous.fingerprint()? {
+            return self.public(&saved);
+        }
+        // Invalidate pending callbacks and token refresh before committing the
+        // change, so old OAuth credentials cannot override an explicit key.
+        crate::integration_auth::clear(&self.directory, &saved.id)?;
+        entries[index] = saved.clone();
+        self.write(&entries)?;
+        self.connections.lock().map_err(|_| "Integration connections unavailable")?.remove(&saved.id);
         self.public(&saved)
     }
     /// Pause/resume a connection without reconstructing its private credentials.
@@ -906,7 +969,10 @@ impl SavedIntegration {
         }
     }
     fn config(&self) -> Result<TransportConfig, String> {
-        let mut headers = self.headers.clone();
+        // Empty fields retain the recipe's declarations for later editing but
+        // must not be transmitted as authentication headers.
+        let mut headers = self.headers.iter().filter(|(_, value)| !value.is_empty())
+            .map(|(name, value)| (name.clone(), value.clone())).collect::<BTreeMap<_, _>>();
         if !self.secret.is_empty() {
             if headers
                 .keys()
@@ -980,6 +1046,107 @@ fn same_http_origin(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn credential_patches_preserve_recipes_provenance_and_omitted_secrets() {
+        let (root, manager) = temp();
+        let mut source = input("https://example.com/mcp");
+        source.catalog_id = Some("marketplace:fixture:reviewed".into());
+        source.headers = Some(BTreeMap::from([("X-API-Key".into(), "old-private-key".into())]));
+        source.enabled = false;
+        let entry = manager.save(source).unwrap();
+        let previous = manager.saved(&entry.id).unwrap();
+        let oauth = root.join("integrations/oauth");
+        fs::create_dir_all(&oauth).unwrap();
+        let oauth_file = oauth.join(format!("{}.json", entry.id));
+        fs::write(&oauth_file, json!({"url":entry.url,"epoch":"fixture-epoch","credentials":null}).to_string()).unwrap();
+        let no_change = manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: None}).unwrap();
+        assert_eq!(no_change.id, entry.id);
+        assert!(oauth_file.exists(), "An unchanged form must not sign the user out");
+        let patched = manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: Some(BTreeMap::from([("x-api-key".into(), "new-private-key".into())]))}).unwrap();
+        let saved = manager.saved(&entry.id).unwrap();
+        assert_eq!(saved.secret, previous.secret);
+        assert_eq!(saved.headers["X-API-Key"], "new-private-key");
+        assert_eq!(saved.catalog_id, previous.catalog_id);
+        assert_eq!(saved.url, previous.url);
+        assert_eq!(saved.name, previous.name);
+        assert_eq!(saved.enabled, previous.enabled);
+        assert_eq!(saved.command, previous.command);
+        assert_ne!(saved.fingerprint().unwrap(), previous.fingerprint().unwrap());
+        assert!(!oauth_file.exists(), "Changed credentials invalidate prior OAuth state");
+        let public = serde_json::to_string(&patched).unwrap();
+        assert!(!public.contains("new-private-key") && !public.contains("private-token-123"));
+        let before = fs::read(root.join("integrations/connections.json")).unwrap();
+        assert!(manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: Some(BTreeMap::from([("X-New-Header".into(), "injected".into())]))}).is_err());
+        assert_eq!(fs::read(root.join("integrations/connections.json")).unwrap(), before);
+        assert!(serde_json::from_value::<IntegrationCredentialsInput>(json!({"id":entry.id,"url":"https://another.invalid/mcp"})).is_err());
+        manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: Some(String::new()), env: None, headers: Some(BTreeMap::from([("X-API-Key".into(), String::new())]))}).unwrap();
+        let cleared = manager.saved(&entry.id).unwrap();
+        assert!(!manager.get(&entry.id).unwrap().has_secret);
+        assert_eq!(cleared.headers["X-API-Key"], "");
+        assert!(cleared.config().unwrap().headers.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn credential_environment_patches_cannot_inject_unreviewed_runtime_options() {
+        let (root, manager) = temp();
+        let mut source = input("");
+        source.transport = "stdio".into();
+        source.command = "fixture-executable".into();
+        source.args = vec!["fixture-argument".into()];
+        source.env = Some(BTreeMap::from([("API_KEY".into(), "previous-key".into()), ("REGION".into(), "eu".into())]));
+        let entry = manager.save(source).unwrap();
+        let before = fs::read(root.join("integrations/connections.json")).unwrap();
+        assert!(manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, headers: None, env: Some(BTreeMap::from([("NODE_OPTIONS".into(), "--require injected.js".into())]))}).is_err());
+        assert_eq!(fs::read(root.join("integrations/connections.json")).unwrap(), before);
+        manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, headers: None, env: Some(BTreeMap::from([("API_KEY".into(), "next-key".into())]))}).unwrap();
+        let saved = manager.saved(&entry.id).unwrap();
+        assert_eq!(saved.env["API_KEY"], "next-key");
+        assert_eq!(saved.env["REGION"], "eu");
+        assert_eq!(saved.command, "fixture-executable");
+        assert_eq!(saved.args, ["fixture-argument"]);
+        assert!(manager.save_credentials(IntegrationCredentialsInput {id: entry.id, secret: Some("inappropriate-bearer".into()), env: None, headers: None}).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn saved_credentials_authenticate_real_mcp_requests_without_changing_the_recipe() {
+        use axum::{http::{HeaderMap, StatusCode}, response::IntoResponse, routing::post, Json, Router};
+        let app = Router::new().route("/mcp", post(|headers: HeaderMap, Json(request): Json<Value>| async move {
+            if headers.get("x-api-key").and_then(|header| header.to_str().ok()) != Some("fixture-private-key") {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            if request["method"] == "notifications/initialized" { return StatusCode::ACCEPTED.into_response(); }
+            let result = match request["method"].as_str().unwrap_or("") {
+                "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"credential-fixture","version":"1"}}),
+                "tools/list" => json!({"tools":[{"name":"check_authentication","inputSchema":{"type":"object"}}]}),
+                "tools/call" => json!({"content":[{"type":"text","text":"Authenticated request completed"}]}),
+                _ => json!({}),
+            };
+            Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result})).into_response()
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (root, manager) = temp();
+        let mut source = input(&endpoint);
+        source.catalog_id = Some("marketplace:fixture:reviewed".into());
+        source.secret = None;
+        source.headers = Some(BTreeMap::from([("X-API-Key".into(), String::new())]));
+        let entry = manager.save(source).unwrap();
+        let (_tx, mut cancel) = watch::channel(false);
+        assert!(manager.check(&entry.id, &mut cancel).await.is_err());
+        let patched = manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: Some(BTreeMap::from([("X-API-Key".into(), "fixture-private-key".into())]))}).unwrap();
+        assert_eq!(patched.url, endpoint);
+        assert_eq!(patched.catalog_id, entry.catalog_id);
+        assert_eq!(manager.check(&entry.id, &mut cancel).await.unwrap().status, "ready");
+        let result = manager.call(&entry.id, "check_authentication", json!({}), &mut cancel).await.unwrap();
+        assert_eq!(result["content"][0]["text"], "Authenticated request completed");
+        manager.clear_connections();
+        server.abort();
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn catalog_has_no_fixed_suggestions_and_preserves_saved_connections() {
         let (root, manager) = temp();

@@ -27,6 +27,7 @@ semver = "1"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde-saphyr = { version = "2.1", default-features = false, features = ["deserialize"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream"] }
 tokio = { version = "1", features = ["fs", "io-util", "process", "sync", "time", "macros", "net", "signal", "rt-multi-thread"] }
 futures-util = "0.3"

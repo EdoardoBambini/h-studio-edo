@@ -270,6 +270,7 @@ fn normalize_page(value: &Value) -> Result<Value, String> {
             entry["args"] = json!(args);
             entry["supported"] = json!(true);
             entry["requiredEnvironment"] = json!(required);
+            entry["requiresManualArguments"] = json!(incomplete);
             entry["requiresConfiguration"] = json!(incomplete || !required.is_empty());
             entry["setupNotes"] = json!(if incomplete {
                 "Review this npm package and complete its arguments and environment before connecting. Node.js/npm are required. Connecting runs third-party code with your account's permissions; publication is not a safety review."
@@ -320,6 +321,9 @@ mod tests {
             json!(["API_KEY"])
         );
         assert!(!page.to_string().contains("do-not-copy"));
+        assert_eq!(page["entries"][0]["requiresManualArguments"], false);
+        let incomplete = normalize_page(&json!({"servers":[{"server":{"name":"example/incomplete","version":"1","packages":[{"registryType":"npm","identifier":"@example/mcp","version":"1.2.3","transport":{"type":"stdio"},"packageArguments":[{"type":"positional","value":"{workspace_path}"}]}]}}]})).unwrap();
+        assert_eq!(incomplete["entries"][0]["requiresManualArguments"], true);
         for identifier in [
             "-e",
             "file:./target",

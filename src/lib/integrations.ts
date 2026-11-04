@@ -42,6 +42,36 @@ export interface McpIntegrationInput {
   env?: Record<string, string>;
   headers?: Record<string, string>;
 }
+export interface McpIntegrationCredentialsInput {
+  id: string;
+  secret?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+}
+export interface IntegrationCredentialRow extends IntegrationSecretRow {clear?: boolean}
+export interface IntegrationCredentialsDraft {
+  id: string; name: string; transport: McpTransport; command: string; args: string[]; url: string;
+  enabled: boolean; hasSecret: boolean; secret: string; removeSecret: boolean;
+  env: IntegrationCredentialRow[]; headers: IntegrationCredentialRow[];
+}
+export function integrationCredentialsDraft(item: McpIntegration): IntegrationCredentialsDraft {
+  return {id:item.id, name:item.name, transport:item.transport, command:item.command, args:item.args, url:item.url,
+    enabled:item.enabled, hasSecret:item.hasSecret, secret:"", removeSecret:false,
+    env:item.envNames.map(name => ({name,value:""})), headers:(item.headerNames || []).map(name => ({name,value:""}))};
+}
+/** Only edited credentials leave the form; identity/recipe fields never enter this API. */
+export function integrationCredentialsInput(draft: IntegrationCredentialsDraft): McpIntegrationCredentialsInput {
+  const result: McpIntegrationCredentialsInput = {id:draft.id};
+  const changes = (rows: IntegrationCredentialRow[], kind: "env" | "headers") => integrationSecretValues(
+    rows.filter(row => row.clear || row.value !== "").map(row => ({name:row.name,value:row.clear ? "" : row.value})), kind);
+  if (draft.transport === "http") {
+    if (draft.secret || draft.removeSecret) result.secret = draft.removeSecret && !draft.secret ? "" : draft.secret;
+    const headers = changes(draft.headers,"headers");if (Object.keys(headers).length) result.headers = headers;
+  } else {
+    const env = changes(draft.env,"env");if (Object.keys(env).length) result.env = env;
+  }
+  return result;
+}
 export interface IntegrationCatalogEntry {
   id: string;
   name: string;

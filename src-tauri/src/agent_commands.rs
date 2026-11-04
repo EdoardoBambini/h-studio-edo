@@ -596,6 +596,11 @@ pub async fn integrations_save(manager: State<'_, Arc<AgentManager>>,integration
     task(&manager,move |manager|manager.integrations.save(integration)).await
 }
 #[tauri::command]
+pub async fn integrations_save_credentials(manager: State<'_, Arc<AgentManager>>,credentials:crate::integrations::IntegrationCredentialsInput) -> Result<crate::integrations::Integration,String> {
+    if let Some(result)=forward_agent(&manager,"integrations_save_credentials",json!({"credentials":credentials})).await{return result;}
+    task(&manager,move |manager|manager.integrations.save_credentials(credentials)).await
+}
+#[tauri::command]
 pub async fn integrations_delete(manager: State<'_, Arc<AgentManager>>,id:String) -> Result<(),String> {
     if let Some(result)=forward_agent(&manager,"integrations_delete",json!({"id":id})).await{return result;}
     task(&manager,move |manager|manager.integrations.delete(&id)).await

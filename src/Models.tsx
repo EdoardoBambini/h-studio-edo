@@ -91,7 +91,7 @@ export function Models({
   const [hubStatus, setHubStatus] = useState("");
   const [review, setReview] = useState<MarketplaceEntry | null>(null),
     [installing, setInstalling] = useState(false);
-  const request = useRef(0);
+  const request = useRef(0), catalogContext = useRef("");
   const searching = query.trim().length > 0;
   const effectiveFilter = searching ? "all" : filter;
   const effectiveSource = searching ? "" : source;
@@ -129,7 +129,9 @@ export function Models({
   }, [native, epoch]);
   useEffect(() => {
     const version = ++request.current;
-    setEntries([]);
+    const context = `${query}\n${effectiveSource}\n${effectiveFilter}`;
+    if (catalogContext.current !== context) {catalogContext.current = context;setEntries([]);}
+    else setEntries(current => current.filter(entry => sources.some(item => item.id === entry.sourceId) && (!effectiveSource || entry.sourceId === effectiveSource)));
     setMore({});
     setError(null);
     if (!native || !sources.length || effectiveFilter !== "all") {

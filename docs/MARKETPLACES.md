@@ -12,6 +12,8 @@ The built-in sources are:
 
 A plugin may contain several MCP connections and skills. Installation saves the reviewed MCP configuration and copies the skill packages; it does not start those connections or complete service sign-in. Use the installed connection's controls to connect and, if required, authenticate. Imported scripts are ordinary skill resources and run only through the chat's tool permission policy.
 
+Installed public connections keep their reviewed endpoint or command. Their credentials dialog accepts an HTTP bearer token and the environment variables or headers declared by the package or MCP Registry. Saved values are not displayed; leave a field unchanged to keep it, or clear it explicitly. Updating credentials disconnects the previous connection and clears its previous browser sign-in. Packages requiring other substitutions, such as `${API_KEY}` inside a recipe, or custom command arguments are marked as requiring manual setup before installation.
+
 ## Add a source
 
 Choose **Add → Marketplace** in Models, Skills or Plugins, then enter a name and a location. Existing sources are managed by the settings button beside search; Models separates Folders and Marketplaces into tabs. Supported locations:
@@ -102,6 +104,8 @@ Example MCP configuration:
 Portable Agent Plugins can use root `plugin.json`, root `mcp.json`, and `skills/`. Root identity and components remain canonical. OpenAI presentation and hosted-app mappings are read from `extensions["com.openai"]`; an inline object replaces the separate `.codex-plugin/plugin.json` overlay rather than merging with it. Existing `.codex-plugin` and `.claude-plugin` manifests are also supported. Details distinguish bundled MCP connections and skills from registered ChatGPT app mappings, which do not provide a portable endpoint. Publisher, category, capabilities and policy links are displayed only when supplied by the package.
 
 Supported connections are Streamable HTTP and stdio. Local scripts can use `${CLAUDE_PLUGIN_ROOT}`, `${CODEX_PLUGIN_ROOT}` or `${PLUGIN_ROOT}` for their package root. Relative `./` command arguments and working directories stay within the installed package. Public manifests must not embed API keys or other credentials; configure those in the installed connection. Unsupported transports, hosted-only apps and nonportable configuration are identified in the catalog.
+
+Skill frontmatter and `agents/openai.yaml` presentation fields use YAML scalar syntax, including quoted and multiline descriptions. Metadata is limited to 64 KiB (32 KiB for presentation files), with bounded nesting and parsing work. Aliases, anchors, merge keys, custom tags, includes and interpolation are not supported; metadata never reads other files or environment values.
 
 PNG, JPEG and WebP icons are copied into bounded image data URLs. SVG icons and remote image URLs are not executed or loaded. A generic icon is used when the package has no supported image.
 

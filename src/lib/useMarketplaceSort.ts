@@ -66,8 +66,8 @@ export function useMarketplaceSort({disabled, active, onMove}: {disabled: boolea
     const cancel = () => finish.current(false);
     const key = (event: globalThis.KeyboardEvent) => {if (event.key === "Escape" && gesture.current) {event.preventDefault();event.stopPropagation();cancel();}};
     const visibility = () => {if (document.hidden) cancel();};
-    window.addEventListener("blur", cancel);document.addEventListener("keydown",key,true);document.addEventListener("visibilitychange",visibility);
-    return () => {finish.current(false,false);window.removeEventListener("blur",cancel);document.removeEventListener("keydown",key,true);document.removeEventListener("visibilitychange",visibility);};
+    window.addEventListener("blur", cancel);window.addEventListener("resize", cancel);document.addEventListener("keydown",key,true);document.addEventListener("visibilitychange",visibility);
+    return () => {finish.current(false,false);window.removeEventListener("blur",cancel);window.removeEventListener("resize",cancel);document.removeEventListener("keydown",key,true);document.removeEventListener("visibilitychange",visibility);};
   }, []);
   useEffect(() => {if (disabled) finish.current(false);}, [disabled]);
   const bind = (id: string) => ({
@@ -89,13 +89,15 @@ export function useMarketplaceSort({disabled, active, onMove}: {disabled: boolea
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
       if (disabled || event.target !== event.currentTarget) return;
       const current = gesture.current;
-      if (event.key === " " || event.key === "Enter") {event.preventDefault();if (current?.id === id) finish.current(true);else if (!current) start(event.currentTarget,id,null,0);return;}
+      if (event.key === " " || event.key === "Enter") {event.preventDefault();if (event.repeat) return;if (current?.id === id) finish.current(true);else if (!current) start(event.currentTarget,id,null,0);return;}
       if (current?.id !== id || current.pointer != null || !["ArrowUp","ArrowDown","Home","End"].includes(event.key)) return;
       event.preventDefault();
       current.to = event.key === "Home" ? 0 : event.key === "End" ? current.items.length-1 : Math.max(0,Math.min(current.items.length-1,current.to+(event.key === "ArrowUp" ? -1 : 1)));
       const offset = current.items[current.to].top-current.items[current.from].top + (current.to > current.from ? current.items[current.to].height-current.items[current.from].height : 0);
       setPreview({id,from:current.from,to:current.to,offset,space:current.items[current.from].height+current.gap});
       setAnnouncement(`Position ${current.to+1} of ${current.items.length}. Press Enter to save.`);
+      cancelAnimationFrame(frame.current);
+      frame.current = requestAnimationFrame(() => {if (gesture.current === current) current.node.scrollIntoView({block:"nearest",inline:"nearest"});});
     },
   });
   const style = (index: number): CSSProperties | undefined => {

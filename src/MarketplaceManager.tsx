@@ -37,14 +37,16 @@ export function MarketplaceManager({kind, native = true, onNotify, onClose, onSo
     setSources(filtered); setError(null); setLoading(false);
     if (notify && changed) callbacks.current.onSourcesChanged?.();
   }, [kind]);
-  const read = useCallback(async () => {
+  const read = useCallback(async (notify = false) => {
     if (!native) { setLoading(false); return; }
     if (sorting.current) return;
     const request = ++sequence.current;
-    try { const values = await marketplaceApi.list(); if (active.current && request === sequence.current && !pending.current && !sorting.current) applySources(values); }
+    try { const values = await marketplaceApi.list(); if (active.current && request === sequence.current && !pending.current && !sorting.current) applySources(values, notify); }
     catch (error) { if (active.current && request === sequence.current) setError(error instanceof Error ? error.message : String(error)); }
     finally { if (active.current && request === sequence.current) setLoading(false); }
   }, [native, applySources]);
+  const latestRead = useRef(read);
+  latestRead.current = read;
   const synchronize = useCallback(async () => {
     if (!native || syncing.current || pending.current || sorting.current) return;
     const request = sequence.current;
@@ -54,7 +56,12 @@ export function MarketplaceManager({kind, native = true, onNotify, onClose, onSo
       if (active.current && request === sequence.current && !pending.current && !sorting.current) { sequence.current++; applySources(values, true); }
     } catch (error) {
       if (active.current && request === sequence.current && !pending.current && !sorting.current) setError(error instanceof Error ? error.message : String(error));
-    } finally { syncing.current = false; }
+    } finally {
+      syncing.current = false;
+      // A focus/poll may supersede this response while its native cache was
+      // still updating. Read that cache and propagate it to the browser too.
+      if (active.current && request !== sequence.current && !pending.current && !sorting.current) void latestRead.current(true);
+    }
   }, [native, kind, applySources]);
   useEffect(() => {
     active.current = true;
@@ -62,7 +69,7 @@ export function MarketplaceManager({kind, native = true, onNotify, onClose, onSo
   }, []);
   useEffect(() => {
     if (!visible) return;
-    const check = () => { if (document.visibilityState !== "hidden") { void read(); void synchronize(); } };
+    const check = () => { if (document.visibilityState !== "hidden") { void read(true); void synchronize(); } };
     check();
     const timer = window.setInterval(check, 15_000);
     window.addEventListener("focus", check);

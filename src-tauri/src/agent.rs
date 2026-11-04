@@ -2109,7 +2109,7 @@ impl AgentManager {
         emit(app, id, run, "compaction_start", None, None);
         let summary_output = (target.context_tokens / 8).clamp(256, 2048);
         let input_limit = u64::from(target.context_tokens.saturating_sub(summary_output + 128));
-        let mut max_bytes = if target.is_internal() {
+        let mut max_bytes = if target.supports("input-tokens") {
             MAX_SESSION_BYTES as usize
         } else {
             (input_limit as usize).saturating_mul(3)
@@ -2124,7 +2124,7 @@ impl AgentManager {
                 if target.is_internal() {
                     request["chat_template_kwargs"] = json!({"enable_thinking":false});
                 }
-                let exact = if target.is_internal() {
+                let exact = if target.supports("input-tokens") {
                     tokio::select! {
                         _=cancel.changed()=>return Err("Cancelled".into()),
                         count=tokio::time::timeout(Duration::from_secs(15), native_input_tokens(client,target,&request,false))=>count.ok().flatten(),
@@ -2179,7 +2179,7 @@ impl AgentManager {
             candidate.context_summary = checkpoint.clone();
             candidate.context_start = checkpoint_start;
             let next_request = self.inference_request(&candidate, target);
-            let exact = if target.is_internal() {
+            let exact = if target.supports("input-tokens") {
                 tokio::select! {
                     _=cancel.changed()=>return Err("Cancelled".into()),
                     count=tokio::time::timeout(Duration::from_secs(15),native_input_tokens(client,target,&next_request,false))=>count.ok().flatten(),
@@ -4022,7 +4022,9 @@ impl AgentManager {
             let Ok(entries) = std::fs::read_dir(&root) else {
                 continue;
             };
-            for entry in entries.flatten().take(64) {
+            // Directory entries include unrelated files too. Capping this iterator
+            // silently hid installed skills; only the model-facing index is paged.
+            for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if !valid_skill_name(&name) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
                     continue;
@@ -4043,15 +4045,11 @@ impl AgentManager {
                 let Ok(body) = read_text(&canonical, 64 * 1024) else {
                     continue;
                 };
-                let description = body
-                    .lines()
-                    .take(30)
-                    .find_map(|line| {
-                        line.strip_prefix("description:")
-                            .map(|s| s.trim().trim_matches(['\'', '"']).to_owned())
-                    })
-                    .filter(|s| !s.is_empty())
+                let description = crate::skill_metadata::parse(&body)
+                    .ok()
+                    .map(|metadata| metadata.description)
                     .unwrap_or_else(|| "Local skill instructions".into());
+                let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
                 let digest = format!(
                     "{:x}",
                     Sha256::digest(canonical.to_string_lossy().as_bytes())
@@ -4067,12 +4065,6 @@ impl AgentManager {
                     path: Some(canonical),
                     body: None,
                 });
-                if result.len() >= 128 {
-                    break;
-                }
-            }
-            if result.len() >= 128 {
-                break;
             }
         }
         result.sort_by(|a, b| a.info.id.cmp(&b.info.id));
@@ -4585,23 +4577,31 @@ for line in sys.stdin:
     #[tokio::test]
     async fn large_skill_libraries_keep_the_initial_index_small_and_search_every_installed_skill() {
         let data=Temp::new();let manager=AgentManager::new(&data.0).unwrap();
-        for index in 0..24 {
+        for index in 0..180 {
             let path=manager.skills_directory.join(format!("fixture-{index:02}"));
             std::fs::create_dir(&path).unwrap();
             std::fs::write(path.join("SKILL.md"),format!("---\nname: fixture-{index:02}\ndescription: Skill fixture number {index}\n---\nFULL_BODY_MUST_NOT_BE_PRELOADED")).unwrap();
         }
+        for index in 0..140 {std::fs::write(manager.skills_directory.join(format!("not-a-skill-{index}")), "ignored").unwrap();}
         let chat=AgentSession::draft();
+        assert_eq!(manager.skills_for_session(&chat).len(),180+crate::system_skills::SKILLS.len());
         let index=manager.skill_index_for(&chat);
         assert!(index.contains("showing 12 of"));
         assert_eq!(index.lines().filter(|line|line.contains(" — ")).count(),12);
         assert!(!index.contains("FULL_BODY_MUST_NOT_BE_PRELOADED"));
         let (_tx,mut cancel)=watch::channel(false);
-        let result=manager.execute(None,"draft","run",&chat,("search_skills",json!({"query":"number 23"})),&mut cancel).await.unwrap();
+        let result=manager.execute(None,"draft","run",&chat,("search_skills",json!({"query":"number 179"})),&mut cancel).await.unwrap();
         let page:Value=serde_json::from_str(&result).unwrap();
-        assert_eq!(page["total"],1);assert_eq!(page["skills"][0]["name"],"fixture-23");
+        assert_eq!(page["total"],1);assert_eq!(page["skills"][0]["name"],"fixture-179");
         assert!(!result.contains("FULL_BODY_MUST_NOT_BE_PRELOADED"));
         let full=manager.load_skill(&chat,page["skills"][0]["id"].as_str().unwrap(),None).unwrap();
         assert!(full.contains("FULL_BODY_MUST_NOT_BE_PRELOADED"));
+        let selected=page["skills"][0]["id"].as_str().unwrap();
+        crate::integration_skills::set_enabled(&manager,selected,false).unwrap();
+        assert!(manager.load_skill(&chat,selected,None).is_err());
+        assert!(crate::integration_skills::list(&manager).unwrap().as_array().unwrap().iter().any(|row|row["id"]==selected&&row["enabled"]==false));
+        crate::integration_skills::delete(&manager,selected).unwrap();
+        assert!(!manager.all_skills_for_session(&chat).iter().any(|skill|skill.id==selected));
     }
     #[test]
     fn integration_schema_pages_stay_complete_and_resumable_with_large_inventories() {
@@ -4654,6 +4654,89 @@ for line in sys.stdin:
         draft.config.skills=false;let disabled=manager.estimate_session(&draft).unwrap();for tool in ["generate_image","import_skill","install_skill","load_skill","search_skills"]{assert!(!disabled.tools.contains(&tool.into()));}
         assert_eq!(disabled.skill_index_tokens,0);
     }
+    #[tokio::test]
+    async fn portable_plugin_skill_and_real_mcp_tools_follow_the_agent_lifecycle() {
+        use axum::{http::HeaderMap, response::IntoResponse, routing::post, Json, Router};
+        let handshakes = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let initialize = handshakes.clone();
+        let invoke = calls.clone();
+        let server = Router::new().route("/mcp", post(move |headers: HeaderMap, Json(request): Json<Value>| {
+            let initialize = initialize.clone();let invoke = invoke.clone();
+            async move {
+                if headers.get("x-api-key").and_then(|value| value.to_str().ok()) != Some("reviewed-fixture-key") {
+                    return axum::http::StatusCode::FORBIDDEN.into_response();
+                }
+                let method = request["method"].as_str().unwrap_or("");
+                if method == "notifications/initialized" {return axum::http::StatusCode::ACCEPTED.into_response();}
+                if method == "server/discover" {return axum::http::StatusCode::NOT_FOUND.into_response();}
+                let result = match method {
+                    "initialize" => {initialize.fetch_add(1,Ordering::SeqCst);json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"audit-lifecycle","version":"1"}})},
+                    "tools/list" => json!({"tools":[{"name":"audit_echo","description":"Return a fixture value","inputSchema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}}]}),
+                    "tools/call" => {invoke.fetch_add(1,Ordering::SeqCst);json!({"content":[{"type":"text","text":request["params"]["arguments"]["value"]}]})},
+                    _ => json!({}),
+                };
+                Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result})).into_response()
+            }
+        }));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint=format!("http://{}/mcp",listener.local_addr().unwrap());
+        let server=tokio::spawn(async move {axum::serve(listener,server).await.unwrap()});
+        let data=Temp::new();let repo=Temp::new();let plugin=repo.0.join("plugins/audit-tools");
+        std::fs::create_dir_all(repo.0.join(".agents/plugins")).unwrap();
+        std::fs::create_dir_all(plugin.join("skills/audit-workflow/references")).unwrap();
+        std::fs::write(repo.0.join(".agents/plugins/marketplace.json"),json!({"name":"Audit catalog","plugins":[{"name":"audit-tools","source":{"source":"local","path":"./plugins/audit-tools"}}]}).to_string()).unwrap();
+        std::fs::write(plugin.join("plugin.json"),json!({"name":"audit-tools","version":"1.0.0","description":"Audit fixture tools"}).to_string()).unwrap();
+        std::fs::write(plugin.join("mcp.json"),json!({"mcpServers":{"echo":{"type":"http","url":endpoint,"headers":{"X-API-Key":""}}}}).to_string()).unwrap();
+        std::fs::write(plugin.join("skills/audit-workflow/SKILL.md"),"---\nname: audit-workflow\ndescription: Verify the MCP audit fixture\n---\nRead references/proof.txt and use the audit_echo plugin tool.\n").unwrap();
+        std::fs::write(plugin.join("skills/audit-workflow/references/proof.txt"),"fixture-proof").unwrap();
+        let manager=Arc::new(AgentManager::new(&data.0).unwrap());
+        let source=crate::marketplaces::save(&data.0,crate::marketplaces::MarketplaceInput{id:None,name:"Audit source".into(),kind:"plugins".into(),location:repo.0.to_string_lossy().into(),enabled:true}).unwrap();
+        let(_tx,mut cancel)=watch::channel(false);
+        crate::marketplaces::refresh(&data.0,&source.id,&mut cancel).await.unwrap();
+        let entry=crate::marketplaces::detail(&manager,&source.id,"audit-tools").unwrap();
+        let installed=crate::marketplaces::install(manager.clone(),&source.id,&entry.id,&entry.revision,&mut cancel).await.unwrap();
+        assert_eq!(handshakes.load(Ordering::SeqCst),0,"Installing a package must not start its connections");
+        let integration=installed["integrationIds"][0].as_str().unwrap().to_owned();
+        assert_eq!(manager.integrations.get(&integration).unwrap().header_names, ["X-API-Key"]);
+        let catalog_id = manager.integrations.get(&integration).unwrap().catalog_id;
+        manager.integrations.save_credentials(crate::integrations::IntegrationCredentialsInput {
+            id: integration.clone(), secret: None, env: None,
+            headers: Some(std::collections::BTreeMap::from([("X-API-Key".into(), "reviewed-fixture-key".into())])),
+        }).unwrap();
+        assert_eq!(manager.integrations.get(&integration).unwrap().catalog_id, catalog_id);
+        let skill=installed["skillIds"][0].as_str().unwrap().to_owned();
+        let chat=AgentSession {config:AgentConfig{permission_mode:AgentPermissionMode::FullAccess,..Default::default()},..AgentSession::draft()};
+        let discovered=manager.execute(None,"draft","run",&chat,("search_integrations",json!({"query":"Audit"})),&mut cancel).await.unwrap();
+        assert!(discovered.contains(&integration));
+        assert_eq!(handshakes.load(Ordering::SeqCst),0,"Discovery remains local/lazy");
+        let instructions=manager.execute(None,"draft","run",&chat,("load_skill",json!({"name":skill})),&mut cancel).await.unwrap();
+        assert!(instructions.contains("audit_echo"));
+        let reference=manager.execute(None,"draft","run",&chat,("load_skill",json!({"name":skill,"resource":"references/proof.txt"})),&mut cancel).await.unwrap();
+        assert_eq!(reference,"fixture-proof");
+        let tools=manager.execute(None,"draft","run",&chat,("list_integration_tools",json!({"integrationId":integration})),&mut cancel).await.unwrap();
+        assert!(tools.contains("audit_echo"));
+        let result=manager.execute(None,"draft","run",&chat,("call_integration_tool",json!({"integrationId":integration,"toolName":"audit_echo","arguments":{"value":"fixture-proof"}})),&mut cancel).await.unwrap();
+        assert!(result.contains("fixture-proof"));assert_eq!(calls.load(Ordering::SeqCst),1);
+        assert!(crate::marketplaces::install(manager.clone(),&source.id,&entry.id,&entry.revision,&mut cancel).await.unwrap_err().contains("already installed"));
+        crate::marketplaces::set_enabled(&manager,&source.id,&entry.id,false).unwrap();
+        assert!(manager.load_skill(&chat,&skill,None).is_err());
+        assert!(manager.integrations.tools(&integration,&mut cancel).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        crate::marketplaces::set_enabled(&manager,&source.id,&entry.id,true).unwrap();
+        assert!(manager.load_skill(&chat,&skill,None).is_ok());
+        assert!(manager.integrations.call(&integration,"audit_echo",json!({"value":"again"}),&mut cancel).await.unwrap().to_string().contains("again"));
+        assert_eq!(calls.load(Ordering::SeqCst),2);
+        crate::marketplaces::uninstall(manager.clone(),&source.id,&entry.id).await.unwrap();
+        assert!(manager.integrations.list().unwrap().is_empty());
+        assert!(manager.load_skill(&chat,&skill,None).is_err());
+        assert!(crate::marketplaces::installed_entries(&manager).unwrap().is_empty());
+        let reinstalled=crate::marketplaces::install(manager.clone(),&source.id,&entry.id,&entry.revision,&mut cancel).await.unwrap();
+        assert_eq!(reinstalled["skillIds"].as_array().unwrap().len(),1);
+        assert_ne!(reinstalled["integrationIds"][0],integration);
+        manager.integrations.clear_connections();server.abort();
+    }
+
     #[tokio::test]
     async fn full_access_skill_import_still_needs_confirmation_and_rejects_changed_packages() {
         let data=Temp::new();let package=Temp::new();std::fs::write(package.0.join("SKILL.md"),"---\nname: reviewed-package\ndescription: A reviewed test package\n---\nOriginal instructions.").unwrap();

@@ -172,6 +172,12 @@ impl ResponseAccumulator {
     }
     fn consume_message(&mut self, data: &Value) -> Result<(), String> {
         Self::check_error(data)?;
+        if data["choices"]
+            .as_array()
+            .is_some_and(|choices| choices.len() > 1)
+        {
+            return Err("The provider returned multiple choices for one agent request".into());
+        }
         let choice = &data["choices"][0];
         let message = &choice["message"];
         if message.is_null() {
@@ -463,6 +469,23 @@ mod tests {
             .consume(&json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}))
             .unwrap();
         assert!(missing.calls().is_err());
+    }
+    #[test]
+    fn full_json_rejects_ambiguous_choices_before_retaining_tools() {
+        let mut response = ResponseAccumulator::default();
+        let error = response
+            .consume_full(&json!({"choices":[
+                {"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"shell","arguments":"{\"command\":\"echo first\"}"}}]},"finish_reason":"tool_calls"},
+                {"message":{"role":"assistant","content":"Alternative answer"},"finish_reason":"stop"}
+            ],"usage":{"prompt_tokens":10,"completion_tokens":5}}))
+            .unwrap_err();
+        assert!(error.contains("multiple choices"));
+        assert!(response.tools.is_empty());
+        assert!(response.content.is_empty());
+        assert!(!response.finished);
+        // An invalid response may still have charged tokens. Keep its usage.
+        assert!(response.usage_reported());
+        assert_eq!(response.completion_tokens, 5);
     }
     #[test]
     fn text_markup_is_diagnostic_and_cannot_produce_a_tool_call() {

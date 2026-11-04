@@ -48,4 +48,4 @@ A skill's folder contains `SKILL.md` with YAML `name` and `description` frontmat
 
 Paths must stay within the package. Exclude credentials, dependency trees, build outputs and unrelated files. Add real icons only when available and licensed for use; publishing metadata should describe actual contents. Read `references/marketplaces.md` for optional presentation fields, compatibility formats and limits before using them.
 
-To install, add the marketplace root or `.agents/plugins/marketplace.json` through Extensions settings, refresh it, open the plugin and review installation. Installing the plugin does not sign into external services.
+To install, add the marketplace root or `.agents/plugins/marketplace.json` through Extensions settings. hStudio reads the catalog automatically; open the plugin and review installation. Installing the plugin does not sign into external services.
