@@ -25,6 +25,11 @@ reasoning and send behavior. Browser App tests use a simulated native bridge;
 native GPU execution and physical Windows/Linux UI are not claimed by these
 checks. Native platform builds and installer checks remain release pipeline gates.
 
+The first release run caught a Windows-only process-wrap 10 API type mismatch
+in MCP subprocess creation. The wrapper now uses the existing Windows SDK
+dependency's typed `CREATE_NO_WINDOW` flag, preserving Job Object cleanup.
+The exact wrapper composition passed a Windows cross-target check before retry.
+
 Evidence is retained in `artifacts/release-024-*.log` and
 `artifacts/release-*-qa.log`, with screenshots alongside the UI fixtures.
 

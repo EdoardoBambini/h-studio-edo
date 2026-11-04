@@ -117,7 +117,9 @@ pub(crate) async fn connect(
             #[cfg(windows)]
             {
                 wrapped.wrap(process_wrap::tokio::JobObject);
-                wrapped.wrap(process_wrap::tokio::CreationFlags(0x08000000));
+                wrapped.wrap(process_wrap::tokio::CreationFlags(
+                    windows::Win32::System::Threading::CREATE_NO_WINDOW,
+                ));
             }
             // Server stderr can contain credentials and is never application log data.
             let (transport, _) = TokioChildProcess::builder(wrapped)
