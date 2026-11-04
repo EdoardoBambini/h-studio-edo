@@ -10,19 +10,23 @@ Use Node.js 22 LTS, npm, a current Rust stable toolchain (at least 1.90), Git an
 
 | Platform | Native requirements | Bundled inference backend |
 |---|---|---|
-| Linux x64 | GCC/Clang, WebKitGTK 4.1, GTK/AppIndicator dependencies | Dynamic CPU/Vulkan/CUDA, optional HIP |
-| Windows x64 | Visual Studio C++ build tools, Windows SDK, WebView2 | Dynamic CPU/Vulkan/CUDA/HIP/SYCL |
+| Linux x64 | GCC/Clang, WebKitGTK 4.1, GTK/AppIndicator dependencies | Dynamic CPU/Vulkan baseline |
+| Windows x64 | Visual Studio C++ build tools, Windows SDK, WebView2 | Dynamic CPU/Vulkan baseline |
 | macOS arm64 (Apple Silicon, 13.3+) | Xcode command line tools and macOS SDK | Metal + CPU |
 
 GPU SDKs are not required for default source launch or package acquisition. GPU
-execution still requires a compatible installed driver. The dynamic core includes
-scored CPU variants, so failure to load an optional graphics backend does not
-prevent CPU inference. Source Auto downloads only applicable additions; CI
-preparation includes every supported pinned module. CUDA 12 and 13 libraries are
-isolated so the native driver/compute checks choose a compatible variant. Linux
-SYCL is excluded because the pinned upstream package has a different static
-layout. HIP requires the installed ROCm runtime; its presence in the bundle alone
-does not make an unsupported AMD GPU usable. See [GPU compatibility](GPU_COMPATIBILITY.md).
+execution still requires a compatible installed driver. Both source and release
+preparation include the CPU/Vulkan baseline on Windows/Linux, or Metal on macOS.
+Optional vendor modules are offered from inside the app after hardware and
+runtime checks. They are not included indiscriminately in every installer.
+The CPU core remains usable when no supported GPU is available.
+
+The app obtains only explicitly requested, version-matched acceleration
+components into its managed data. Existing compatible runtime libraries can be
+used; drivers and global SDKs are not installed by hStudio. CUDA variants are
+isolated, SYCL is offered only with verified Windows Intel GPU support, and HIP
+requires the installed ROCm runtime and a supported target. See
+[GPU compatibility](GPU_COMPATIBILITY.md).
 
 Windows preparation copies only Microsoft-signed release VC14 runtime DLLs from
 Visual Studio redistributable folders or the installed Windows runtime. It never
@@ -66,17 +70,20 @@ checks their sizes/SHA-256, stages them atomically and probes the pinned engine'
 router, DFlash and Jinja support. Resources live under `src-tauri/resources/runtimes`.
 The previous bundle is retained if acquisition or verification fails. Downloaded
 archives are content-addressed under `.runtime-build/prebuilt`. Public downloads
-never use the app's GitHub update token. The installed app runs packaged files;
-it does not acquire a new runtime on startup.
+never use the app's GitHub update token. The installed app starts with these
+packaged files; optional acceleration setup inside the app is explicit, bounded
+and separate from app installation.
 
-`npm start` uses Auto acquisition. `node scripts/acquire-runtime.mjs --baseline`
-prepares only CPU/Vulkan on Windows/Linux; `--all-backends` prepares the full
-platform module set. CI preparation uses all backends. The complete Windows and
-Linux download set is about 1.74 GB and 1.69 GB respectively before repeated cores
-are removed. This is larger than the baseline and must pass the optional payload
-packaging checks before a release. The dispatch-only runtime compatibility workflow
-can test baseline CPU inference and, when requested, full NSIS/AppImage payload
-compression/dependency handling without compiling the desktop app.
+`npm start`, `npm run runtime:prepare`, and CI all use the same baseline.
+`node scripts/acquire-runtime.mjs --auto` and `--all-backends` remain explicit
+advanced acquisition tools for engine diagnostics; they are not standard release
+preparation. Normal preparation also rejects an expanded cached runtime as a
+baseline match, so previously downloaded CUDA/HIP/SYCL files cannot silently
+inflate an installer. The `npm run tauri -- build` wrapper also prepares the
+baseline when it finds an expanded vendor cache, preserving deliberate manual
+CPU/static Vulkan/Metal builds. CLI help does not change runtime files. The
+dispatch-only compatibility workflow verifies baseline CPU inference and
+dependencies without compiling the desktop app.
 
 Manual engine compilation remains available with
 `node scripts/prepare-runtime.mjs --build --backend=vulkan`. Compiler mode has
@@ -94,7 +101,7 @@ For frontend-only development, `npm run dev` provides the interface. Native file
 
 The CI and Build release entrypoints are **manual only**. Pushes, pull requests and tags do not start builds automatically. Both entrypoints reuse the same staged workflows:
 
-1. **Release preflight** (release only): check the existing tag and commit, verify all five package/lockfile version entries, and validate updater configuration and perform a real signature with its protected key/password, checking the resulting key ID against the public key. A setup error stops here before native runners start.
+1. **Release preflight** (release only): check the existing tag and commit, verify all five package/lockfile version entries, and validate updater configuration and perform a real signature with its protected key/password, checking the resulting key ID against the public key. For private GitHub update repositories, verify that the embedded update token exists and can read releases before packaging. Public repositories and custom public update feeds require no embedded token. A setup error stops here before native runners start.
 2. **Source checks and frontend**: one Ubuntu job runs TypeScript, frontend/unit tests, build-script tests and the frontend build. The checked desktop and remote-chat assets are reused on every platform instead of rebuilt and retested three times.
 3. **Windows startup permissions** run alongside the source gate, using both Windows PowerShell 5.1 (the app’s host) and PowerShell 7. Both gates must pass before a fail-fast Linux/Windows/macOS matrix checks the remaining OS service helpers, runs Rust tests and verifies pinned download resume. Runtime acquisition has not started yet.
 4. **Inference tests**: only after every native-test job passes, a second fail-fast matrix acquires or restores the pinned inference runtime and runs real CPU inference plus CPU fallback tests. Every platform must pass before installer compilation begins. Verified runtime resources are archived with executable permissions preserved and passed to packaging.
@@ -112,33 +119,20 @@ separate debug and release keys; the pinned smoke model has a separate cache.
 
 Linux AppImage packaging uses the verified bundled library paths and the pinned
 Tauri linuxdeploy version's exclusions for host graphics/ROCm SONAMEs. Required
-CPU/core/OpenSSL dependencies still fail if missing. This retains optional GPU
-modules without bundling a builder's graphics driver or requiring a GPU on CI.
+CPU/core/OpenSSL dependencies still fail if missing. This keeps the Vulkan baseline portable without bundling a builder's graphics
+driver or requiring a GPU on CI.
 The postbundle inventory refresh still covers linuxdeploy's ELF RUNPATH changes.
 The current macOS resource layout is not recursively re-signed by Tauri; an
 actual outer ad-hoc signing check preserves the upstream runtime file hashes.
 Moving runtime code into Frameworks or introducing new signing steps must include
 an updated inventory/signing validation.
 
-The universal NSIS/AppImage/Debian checks are explicit, more expensive workflow options;
-a baseline hosted CPU pass does not validate their package sizes or any GPU's
-throughput. The Linux payload check also builds a minimal Debian package with
-gzip level 6, matching Tauri's data-archive compression, then extracts it and
-verifies every runtime inventory hash. Its staging tree hardlinks the original
-resources; linuxdeploy modifies only the separate AppImage copy. This checks
-actual compressed size without relying on archive-size estimates or deduplication.
-Release packaging remains gated by native/inference checks and must
-also fit GitHub's asset and the installer's format limits.
-
-Windows uses `src-tauri/nsis/installer-hooks.nsh` to override Tauri's solid
-compression with per-file zlib at level 6. The universal runtime's expanded tree exceeds
-2 GiB and triggers NSIS's temporary solid-data mapping limit before compression.
-Per-file compression avoids that combined mapping. zlib keeps compression time
-practical for the full runtime payload; the resulting download can be larger
-than LZMA. Every individual file and the
-final compressed installer must still remain below NSIS's 2 GiB boundary. The
-payload probe includes the same production hook, measures the compressed size
-and verifies all extracted runtime hashes. See the [upstream NSIS issue](https://sourceforge.net/p/nsis/bugs/1284/).
+The previous all-vendor payload probes and custom NSIS compression hook were
+removed with that distribution mode. Standard installers contain the small
+baseline and use the normal Tauri packaging path. Optional components are
+verified and stored separately by the native app, rather than added to release
+assets. Complete desktop packaging still needs platform installation checks and
+must remain within GitHub's asset and installer-format limits.
 
 The build jobs have read-only repository access; only the final draft assembly job has `contents: write`. Signed app updates require the protected updater signing key and public verification key described in [UPDATES.md](UPDATES.md). No model host keys are required. The workflow must exist in GitHub before it can run; writing YAML files locally does not execute remote CI or publish a repository.
 

@@ -50,6 +50,11 @@ entries. Returning to a chat restores
 its position without loading its model. Search text and filters remain when
 returning to the Models page.
 
+Desktop scrollbars appear while scrolling and fade after one second without
+activity. Hovering a visible scrollbar keeps it visible and widens its thumb;
+leaving it starts the one-second delay again. Dragging keeps it visible until
+release. Popups and dialogs remain above background scrollbars.
+
 hChat groups conversations with the same project under **Projects**. Expand a
 project to open its chats; conversations without a project appear under
 **Recent chats**.
@@ -82,6 +87,12 @@ entry in the **Downloads** panel in the top bar. The panel opens when a download
 starts and also lists plugin/skill installation progress. An installed file is marked in Models and cannot be downloaded twice.
 If you delete it, it can be downloaded again. Public gated repositories requiring
 sign-in or acceptance are not supported by the built-in downloader.
+
+Stopped entries have an X button on the right. Removing an unfinished model
+download cleans up its partial and quarantined files first, with progress in the
+same card. It discards the saved download progress. Completed model files and
+installed plugins/skills remain installed when their history entry is removed.
+If cleanup fails, the entry remains available to retry.
 
 To use files you already have, add their containing folder in **Models → Add → Model folder**. You can include another app's download folder, such as LM Studio's.
 Discovery runs automatically at startup, when opening Models or returning to the
@@ -233,7 +244,7 @@ New setup and account authorization always require your review. A task can wait
 for setup and continue once the connection is ready.
 
 Choose **Skills** in the Extensions sidebar to see instruction packages. Both
-catalogs separate **Installed** from **Available plugins** or **Available skills**.
+catalogs separate **Installed** from **Discover plugins** or **Discover skills**.
 **All** shows everything. **Public** includes installed and available public
 packages; **Custom** includes manual connections, imports and custom sources.
 Skills also has **System**, for skills included with hStudio. The sidebar provides
@@ -462,11 +473,26 @@ usage; it is not a hard OS allocation cap. If it stops the provider, use a
 lighter model, reduce context or adjust the thresholds, then explicitly start
 the provider again. Dismissing the notice does not restart it.
 
+### Optional GPU acceleration
+
+The installed app is ready with CPU/Vulkan on Windows/Linux or Metal on macOS.
+When another applicable backend is missing, a setup offer can appear at launch
+and below **Default device** in **Settings → Provider defaults**. Choose the setup
+action to obtain only the component needed for the detected hardware. Progress
+and verification appear in the same area; no global SDK installation is needed.
+Existing usable drivers and runtime libraries remain in place.
+
+**Ignore** closes the launch offer. **Don't ask again** prevents future launch
+offers while leaving manual setup available in Settings. Setup does not start
+just because the app or Settings is opened. Existing inference continues while
+a component is prepared; use it after the next provider start. A failed or
+cancelled setup leaves the previous working runtime available.
+
 If generation is slow, check Activity for CPU fallback and loading errors.
-macOS uses Metal. Windows/Linux select from available backends: matching CUDA on
-NVIDIA, Vulkan as the conservative AMD default, and usable SYCL on Windows Intel
-devices or Vulkan on Linux Intel devices. HIP/ROCm remains an explicit option
-when its runtime can use the GPU. Auto falls back to CPU when no usable GPU is
+macOS uses Metal. Windows/Linux select from prepared, available backends: compatible
+CUDA on NVIDIA, Vulkan as the conservative AMD default, and usable SYCL on Windows
+Intel devices or Vulkan on Linux Intel devices. HIP/ROCm is a fallback only when
+Vulkan cannot be used and its installed runtime and exact GPU target are supported. Auto falls back to CPU when no usable GPU is
 enumerated. A recommendation is not a performance benchmark. The app does not
 install GPU drivers; a smaller model or context can help when the working set
 exceeds available fast memory.

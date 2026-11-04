@@ -60,6 +60,12 @@ jobs:
         env:
           EXPECTED_SHA: ${{ steps.source.outputs.commit }}
         run: node recovery-tools/scripts/verify-packaging-recovery.mjs
+      - name: Verify private update access before native builds
+        env:
+          H_STUDIO_UPDATE_REPOSITORY: ${{ vars.H_STUDIO_UPDATE_REPOSITORY || github.repository }}
+          H_STUDIO_UPDATE_MANIFEST_URL: ${{ vars.H_STUDIO_UPDATE_MANIFEST_URL }}
+          H_STUDIO_UPDATE_TOKEN: ${{ secrets.H_STUDIO_UPDATE_TOKEN }}
+        run: node recovery-tools/scripts/check-update-access.mjs
       - run: npm ci
       - name: Verify release signing key before allocating package jobs
         env:

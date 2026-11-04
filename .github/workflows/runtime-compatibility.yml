@@ -7,10 +7,6 @@ on:
         description: Source ref to check, without building a desktop release
         type: string
         default: main
-      universal_package_check:
-        description: Also download all vendor modules and check universal packaging (larger download)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -89,62 +85,5 @@ jobs:
         with:
           name: prebuilt-runtime-${{ matrix.id }}
           path: artifacts/runtime-compatibility.json
-          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
-          retention-days: 7
-
-  universal:
-    name: Universal payload ${{ matrix.id }}
-    if: inputs.universal_package_check
-    needs: [source, runtime]
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - id: linux-x64
-            os: ubuntu-24.04
-            script: test-runtime-packaging.mjs
-          - id: windows-x64
-            os: windows-2022
-            script: test-runtime-nsis.mjs
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.source.outputs.sha }}
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-      - name: Free unused hosted Linux toolchains before copying the payload
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          test "${GITHUB_ACTIONS:-}" = true
-          test "${RUNNER_OS:-}" = Linux
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-      - name: Install small Linux packaging utilities
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils patchelf
-      - name: Restore pinned vendor archives
-        uses: actions/cache@v5
-        with:
-          path: |
-            .runtime-build/prebuilt
-            .runtime-build/nsis-package-check
-          key: universal-runtime-archives-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'runtime.assets.lock.json') }}
-      - name: Acquire and verify the complete backend payload
-        timeout-minutes: 6
-        run: node scripts/acquire-runtime.mjs --all-backends
-      - name: Check universal package compression and extraction
-        timeout-minutes: 12
-        run: node scripts/${{ matrix.script }}
-      - name: Keep package report without publishing installers
-        if: always() && !cancelled()
-        uses: actions/upload-artifact@v7
-        with:
-          name: universal-payload-${{ matrix.id }}
-          path: |
-            artifacts/runtime-nsis-packaging.json
-            artifacts/runtime-linux-packaging.json
           if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
           retention-days: 7

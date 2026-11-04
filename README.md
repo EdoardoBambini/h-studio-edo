@@ -22,9 +22,10 @@ npm start
 ```
 
 `npm start` installs locked JavaScript dependencies when needed, prepares the
-pinned inference runtime and opens the native app. It downloads verified upstream
-runtime packages for the detected hardware, then compiles the app's Rust core.
-Later launches reuse verified files. No Vulkan SDK, CUDA toolkit or CMake is
+pinned inference runtime and opens the native app. It downloads the small verified
+CPU/Vulkan baseline on Windows/Linux, or Metal on macOS, then compiles the app's
+Rust core. Later launches reuse verified files. Optional GPU acceleration is
+managed from the app, with the same explicit setup flow as installed releases. No Vulkan SDK, CUDA toolkit or CMake is
 needed for this default runtime setup; Rust and the native desktop prerequisites
 are still required. The launcher does not install OS development tools or
 request administrator access.
@@ -60,9 +61,10 @@ Download an installer from [GitHub Releases](https://github.com/hammon5tl/h-stud
 
 Release packages include the inference runtime. Node.js, Rust, CMake and the
 GPU SDKs are not needed for ordinary use. GPU acceleration still requires a
-compatible OS graphics driver. Windows/Linux releases bundle CPU, Vulkan and
-supported vendor-backend modules; unavailable modules do not become selectable
-devices. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
+compatible OS graphics driver. Windows/Linux releases include CPU and Vulkan;
+macOS uses Metal. Where another backend is appropriate, the app offers to obtain
+only its compatible components. Already usable drivers and runtime libraries are
+retained. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
 
 ## Getting started
 
@@ -79,8 +81,8 @@ the desktop app. It covers models, chat, remote access, startup and troubleshoot
 
 ## Features
 
-- Bundled, pinned llama.cpp with Metal on macOS and dynamically detected
-  CPU/Vulkan/CUDA/ROCm backends on Windows/Linux, plus SYCL on Windows.
+- Bundled, pinned llama.cpp with CPU/Vulkan on Windows/Linux and Metal on macOS.
+- Hardware-aware optional GPU acceleration, prepared from the app without a global SDK installation.
 - Folder scanning, including existing LM Studio model folders, without copying weights.
 - API profiles with context, sampling, supported reasoning defaults and optional draft models.
 - Hugging Face search, per-file memory guidance and resumable, verified downloads.

@@ -767,7 +767,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
         {(loadError || searchError || (activeSection === "skills" && skillsError)) && <div className="integration-search-error" role="status"><span>{loadError || searchError || skillsError}</span></div>}
         <>
           {!!installedCount && <section className="extension-catalog-section"><h2>Installed</h2><div className="plugins-catalog-grid">{installedCards}</div></section>}
-          {!!availableCount && <section className="extension-catalog-section"><h2>Available {activeSection}</h2><div className="plugins-catalog-grid">{availableCards}</div></section>}
+          {!!availableCount && <section className="extension-catalog-section"><h2>Discover {activeSection}</h2><div className="plugins-catalog-grid">{availableCards}</div></section>}
         </>
         {!loading && !searchLoading && !hasResults && (!registryQueryPending || !!sourceKey) && <Empty icon="search" title={isSearching ? "No matching results" : activeFilter === "custom" ? `No custom ${activeSection}` : `No ${activeSection} available`}/>}
         {!!Object.keys(marketCursors).length && <div className="integration-catalog-more"><Button small busy={searchLoading} onClick={searchMore}>View more</Button></div>}

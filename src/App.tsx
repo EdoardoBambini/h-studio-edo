@@ -60,6 +60,8 @@ import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 import { DeviceSelect, GpuLayersSelect, useRuntimeDevices } from "./InferenceControls";
 import { runtimeTweakAvailability } from "./lib/runtimeDevices";
+import { AccelerationSettings, AccelerationStartupPrompt } from "./AccelerationSetup";
+import { useAccelerationSetup } from "./lib/useAccelerationSetup";
 import { RemoteChatDialog } from "./RemoteChatDialog";
 import { migrateTailscaleSshHost } from "./lib/connections";
 import { FieldErrors, reportFieldError, clearFieldError } from "./FieldErrors";
@@ -146,9 +148,6 @@ export default function App() {
   const [creatingProfile, setCreatingProfile] = useState(false);
   const [profileModelPath, setProfileModelPath] = useState("");
   const [settingsReady, setSettingsReady] = useState(!native);
-  const runtimeDeviceKey = JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround, settings.cudaLargerLaunchQueues]);
-  const runtimeDevices = useRuntimeDevices(runtimeDeviceKey, native && settingsReady && page === "settings");
-  const runtimeTweaks = runtimeTweakAvailability(runtimeDevices.report, settingsDraft);
   const appearanceTheme = settingsReady ? (page === "settings" ? settingsDraft.theme : settings.theme) : undefined;
   const resolvedTheme = useAppTheme(appearanceTheme);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -183,6 +182,20 @@ export default function App() {
       6500,
     );
   }, []);
+  const [confirmAccelerationRestart, setConfirmAccelerationRestart] = useState(false);
+  const acceleration = useAccelerationSetup({
+    enabled: native && settingsReady,
+    canPrompt: settings.device !== "none" && !settings.runnerPath && !settingsDirty &&
+      !powerModal && !creatingProfile && !editingProfile && !detail && !chatRemoteOpen &&
+      !confirmMacTailscaleBoot && !pendingNavigation && !confirmAccelerationRestart,
+    onError: text => notify(text, true),
+  });
+  const runtimeDeviceKey = JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround,
+    settings.cudaLargerLaunchQueues, snapshot?.runner.runtimePath,
+    acceleration.status?.phase === "ready" ? acceleration.status.candidate?.id : ""]);
+  const runtimeDevices = useRuntimeDevices(runtimeDeviceKey, native && settingsReady && page === "settings");
+  const runtimeTweaks = runtimeTweakAvailability(runtimeDevices.report, settingsDraft);
+  useEffect(() => { void acceleration.refresh(); }, [acceleration.refresh, snapshot?.runner.runtimePath, snapshot?.runner.pid]);
   const refresh = useCallback(async () => {
     if (!native || snapshotPending.current) return;
     snapshotPending.current = true;
@@ -653,6 +666,19 @@ export default function App() {
       () => (running ? api.stopRunner() : api.startRunner()),
       running ? "Provider stopped." : "Provider started.",
     );
+  const requestAccelerationRestart = () => {
+    acceleration.closePrompt();
+    setConfirmAccelerationRestart(true);
+  };
+  const accelerationControls = {
+    status: acceleration.status,
+    onInstall: acceleration.install,
+    onCancel: acceleration.cancel,
+    onRestart: requestAccelerationRestart,
+    onError: acceleration.onError,
+    disabledReason: configReason || (busy.runner || transitioning ? "The provider is changing state." : undefined) ||
+      (settings.runnerPath !== settingsDraft.runnerPath ? "Save the provider path before preparing acceleration." : undefined),
+  };
   const [choosingModelFolders, setChoosingModelFolders] = useState(false);
   const addFolders = () =>
     action("settings", async () => {
@@ -1629,6 +1655,7 @@ export default function App() {
                         </ControlHint>
                       </Field>
                     </div>
+                    <AccelerationSettings {...accelerationControls} />
                   </div>
                   {runtimeTweaks.amdVulkanWorkaround && <Setting
                     title="AMD Vulkan memory workaround"
@@ -1727,6 +1754,25 @@ export default function App() {
           </div>
         )}</PresenceList>
       </div>
+      <AccelerationStartupPrompt {...accelerationControls}
+        open={acceleration.promptOpen} onClose={acceleration.closePrompt}
+        dontAskAgain={acceleration.dontAskAgain} onDontAskAgainChange={acceleration.changePreference} />
+      {confirmAccelerationRestart && <Modal title="Restart the provider?"
+        description="Restart to use the downloaded GPU components."
+        onClose={() => setConfirmAccelerationRestart(false)}
+        footer={<><Button onClick={() => setConfirmAccelerationRestart(false)}>Cancel</Button>
+          <Button variant="primary" disabled={!running || transitioning || !!busy.runner || !!configReason || !acceleration.status?.restartRequired}
+            onClick={() => {
+              setConfirmAccelerationRestart(false);
+              void action("runner", async () => {
+                await api.stopRunner();
+                setRunnerOperation("starting");
+                await api.startRunner();
+                await acceleration.refresh();
+              }, "Provider restarted.");
+            }}>Restart provider</Button></>}>
+        <p className="guard-description">{activeModel ? `${activeModel.name || activeModel.id} is currently running. ` : ""}Restarting the provider interrupts any generations in progress.</p>
+      </Modal>}
       {powerModal && <Modal className="permission-dialog power-access-dialog" title="Power readings" description="The standard GPU power reading is unavailable. A fallback sampler requires administrator permission." onClose={() => { if (!powerBusy) setPowerModal(false); }} footer={<Button variant="primary" busy={powerBusy} onClick={async () => {
         setPowerBusy(true); setPowerError(null);
         try { const enabled = !(powerEnabled ?? (gpu?.powerAccess === "enabled")); await api.setPowerAccess(enabled); setPowerEnabled(enabled); setPowerModal(false); }

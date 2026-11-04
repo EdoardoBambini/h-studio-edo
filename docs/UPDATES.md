@@ -12,7 +12,7 @@ For installation, the provider's before-login service is fully stopped, includin
 
 Debian replacement uses the package manager and the OS privilege prompt when necessary. Windows uses the NSIS installer in passive mode and requests UAC if its installation scope requires it. macOS uses the native updater's app replacement and permission handling. Checking and downloading do not request administrator access.
 
-Every installer is signed with the dedicated updater key. The app embeds only its public verification key. `requireSignedVersion` also binds the signed payload to the version announced by the manifest; a manifest cannot advertise a newer version while supplying an older validly signed package. Downgrades and prerelease offers are disabled. Manifest requests, artifact downloads and redirects require HTTPS.
+Every installer is signed with the dedicated updater key. The app embeds its public verification key, never its private signing key. `requireSignedVersion` also binds the signed payload to the version announced by the manifest; a manifest cannot advertise a newer version while supplying an older validly signed package. Downgrades and prerelease offers are disabled. Manifest requests, artifact downloads and redirects require HTTPS.
 
 Update signatures are separate from Apple Developer ID/notarization and Windows Authenticode. The current macOS bundle remains ad-hoc signed and Windows remains unsigned at OS publisher level. Updater signatures authenticate downloaded updates; they do not remove first-install platform trust dialogs.
 
@@ -60,6 +60,13 @@ For a local signed package, provide these same two environment variables to the
 native build. When the repository becomes public, revoke the token and remove the
 secret before building subsequent releases. Existing builds use public access
 without requiring replacement or user configuration.
+
+Release and packaging-recovery preflight check repository visibility using the
+workflow credential. Private GitHub distribution requires the separate
+`H_STUDIO_UPDATE_TOKEN` and verifies that it can read the selected repository's
+releases before starting native jobs. The check never logs credentials or remote
+error bodies. Public repositories and custom public update feeds skip that token
+requirement.
 
 `scripts/prepare-updater.mjs` creates `.runtime-build/updater-config.json`, containing only public configuration. The release workflow builds with that overlay, signs all update package variants with `--app-version`, collects signatures/checksums and creates `latest.json` from the real uploaded asset URLs. It fails if a platform or signature is missing. The workflow continues to create **draft** releases; review and publication remain separate steps.
 

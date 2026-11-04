@@ -232,7 +232,7 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             serde_json::to_value(status).map_err(|error| error.to_string())
         }
         "runtime_devices" => {
-            serde_json::to_value(blocking(move || crate::runner::runtime_selection::devices(&state.settings_snapshot()?, &state.resources)).await?)
+            serde_json::to_value(blocking(move || crate::runner::runtime_selection::devices(&state.settings_snapshot()?, &state.inference_resources())).await?)
                 .map_err(|error| error.to_string())
         }
         "scan_models" => {

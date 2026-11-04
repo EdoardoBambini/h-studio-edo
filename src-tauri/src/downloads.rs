@@ -1,3 +1,6 @@
+#[path = "download_removal.rs"]
+mod removal;
+pub use removal::{remove, RemovalProgress};
 use futures_util::StreamExt;
 use reqwest::{header, Client};
 use serde::{Deserialize, Serialize};
@@ -338,7 +341,7 @@ impl Downloads {
             .lock()
             .map_err(lock_err)?
             .values()
-            .filter(|job| active(&job.status))
+            .filter(|job| transfer_active(&job.status))
             .count())
     }
 
@@ -424,6 +427,7 @@ fn validate_job(job: &DownloadJob) -> Result<(), String> {
             "paused",
             "failed",
             "completed",
+            "removing",
         ]
         .contains(&job.status.as_str())
     {
@@ -984,6 +988,9 @@ async fn resume_existing(
     {
         return Err("This download is still finishing its previous operation".into());
     }
+    if !downloads.jobs.lock().map_err(lock_err)?.contains_key(&job.id) {
+        return Err("Download was removed".into());
+    }
     let fingerprint = FileFingerprint::read(Path::new(&job.destination))
         .ok_or("The downloaded file is unavailable")?;
     if fingerprint.size != job.total_bytes {
@@ -1072,6 +1079,11 @@ async fn start_inner(
     let _files = downloads.file_gate.lock().await;
     if downloads.closing.load(Ordering::Acquire) {
         return Err("The app is closing. Downloads will remain paused".into());
+    }
+    if let Some(job) = &retry {
+        if !downloads.jobs.lock().map_err(lock_err)?.contains_key(&job.id) {
+            return Err("Download was removed".into());
+        }
     }
     if let Some((path, _)) = crate::library::local_download_match(
         &local_models,
@@ -1751,11 +1763,16 @@ fn ensure_hard_link_support(directory: &Path) -> Result<(), String> {
 }
 
 fn active(status: &str) -> bool {
+    transfer_active(status) || status == "removing"
+}
+fn transfer_active(status: &str) -> bool {
     ["queued", "downloading", "verifying"].contains(&status)
 }
 fn reserved_bytes(jobs: &HashMap<String, DownloadJob>) -> u64 {
     jobs.values()
-        .filter(|j| active(&j.status))
+        // Cleanup is busy but never writes the missing model bytes. Counting
+        // those bytes could falsely stop another download during removal.
+        .filter(|j| transfer_active(&j.status))
         .fold(0u64, |acc, j| {
             acc.saturating_add(j.total_bytes.saturating_sub(j.downloaded_bytes))
         })

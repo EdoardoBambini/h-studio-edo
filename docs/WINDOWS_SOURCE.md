@@ -33,9 +33,11 @@ Close and reopen the terminal, then check `cargo --version` and `rustc --version
 ## Optional engine compilation
 
 Ordinary `npm start` downloads checksum-pinned upstream runtime packages. It does
-not require CMake, CUDA/ROCm/oneAPI development packages or the Vulkan SDK. Auto
-uses the installed GPU/driver evidence and the native app probes the resulting
-backend modules. Without a working GPU backend, the dynamic core uses CPU.
+not require CMake, CUDA/ROCm/oneAPI development packages or the Vulkan SDK. The
+same CPU/Vulkan baseline is used for source and release builds. Optional GPU
+components are offered inside the app only after checking the installed hardware
+and driver; source startup does not download them automatically. Without a
+working GPU backend, the dynamic core uses CPU.
 
 To compile the engine yourself, install CMake and the selected backend's SDK, then use:
 

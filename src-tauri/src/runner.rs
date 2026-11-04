@@ -296,6 +296,10 @@ impl Runner {
             self.push("info", "Provider online; no API profiles exposed".into());
             return Ok(());
         }
+        let prepared = if settings.runner_path.is_empty() {
+            crate::acceleration::cached_resources(data_dir, resources)
+        } else { None };
+        let resources = prepared.as_deref().unwrap_or(resources);
         let selected = runtime_selection::select(resolve_binary(settings, resources)?, settings)?;
         self.auto_device = selected.report.as_ref().map(|report| report.recommended.device_ids.join(","))
             .map(|ids| if ids.is_empty() {"none".into()} else {ids});

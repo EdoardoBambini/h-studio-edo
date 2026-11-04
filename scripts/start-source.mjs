@@ -72,10 +72,10 @@ try {
   const verify = path.join(root, 'scripts', 'verify-runtime.mjs');
   const sourceArguments=process.argv.slice(2), buildRuntime=sourceArguments.includes('--build-runtime');
   const runtimeBackend=sourceArguments.find(argument=>argument.startsWith('--runtime-backend='));
-  // Hardware may have changed since the last launch. Acquisition reuses a
-  // verified compatible bundle, and only downloads additional modules if needed.
+  // Prepare the same small baseline as an installed app. Optional GPU
+  // components are offered inside hStudio, never downloaded by source launch.
   console.log(buildRuntime?'Building the pinned provider runtime…':'Checking the bundled provider runtime…');
-  await requireSuccess([path.join(root,'scripts','prepare-runtime.mjs'),buildRuntime?'--build':'--auto',...(runtimeBackend?[`--backend=${runtimeBackend.slice(18)}`]:[])]);
+  await requireSuccess([path.join(root,'scripts','prepare-runtime.mjs'),buildRuntime?'--build':'--baseline',...(runtimeBackend?[`--backend=${runtimeBackend.slice(18)}`]:[])]);
   await requireSuccess([verify]);
   if (process.platform === 'darwin') {
     const verifyNetwork = path.join(root, 'scripts', 'verify-tailscale-runtime.mjs');

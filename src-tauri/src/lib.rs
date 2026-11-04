@@ -22,6 +22,8 @@ mod integration_transport;
 mod gguf;
 mod gpu_memory;
 mod cuda_compat;
+mod acceleration;
+mod acceleration_commands;
 #[cfg(any(target_os = "linux", test))]
 mod gpu_name;
 mod library;
@@ -63,6 +65,7 @@ pub struct CoreState {
     runner_configuration: Arc<Mutex<Option<RunnerObservation>>>,
     provider_health: Arc<Mutex<provider_health::HealthProbe>>,
     downloads: Arc<Downloads>,
+    acceleration: acceleration::AccelerationManager,
     download_restore_error: Arc<Mutex<Option<String>>>,
     system: Arc<Mutex<monitor::Monitor>>,
     library: Arc<Mutex<Vec<LocalModel>>>,
@@ -140,6 +143,7 @@ impl CoreState {
             runner_configuration: Arc::new(Mutex::new(None)),
             provider_health: Arc::new(Mutex::new(provider_health::HealthProbe::default())),
             downloads: Arc::new(Downloads::default()),
+            acceleration: acceleration::AccelerationManager::default(),
             download_restore_error: Arc::new(Mutex::new(None)),
             system: Arc::new(Mutex::new(monitor::Monitor::new())),
             library: Arc::new(Mutex::new(vec![])),
@@ -154,6 +158,28 @@ impl CoreState {
             gui_runner_action: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             gui_service_uncertain: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
+    }
+    pub(crate) fn inference_resources(&self) -> PathBuf {
+        // An active router keeps its own executable and backend set until the
+        // user restarts it. Device controls must describe that same runtime.
+        if let Ok(observed) = self.observe_runner() {
+            if let Some(binary) = observed.runtime_path {
+                // Static Vulkan builds can select runtimes/cpu/llama-server.
+                // Locate the owning manifest rather than assuming one level.
+                for runtime in binary.ancestors().skip(1).take(3) {
+                    if runtime.file_name().is_some_and(|name| name == "runtimes")
+                        && runtime.join("runtime-manifest.json").is_file()
+                    {
+                        if let Some(root) = runtime.parent() {
+                            return root.to_owned();
+                        }
+                    }
+                }
+                return self.resources.clone();
+            }
+        }
+        acceleration::cached_resources(&self.data_dir, &self.resources)
+            .unwrap_or_else(|| self.resources.clone())
     }
     pub(crate) fn memory_safety_blocked(&self) -> bool {
         if let Ok(configuration) = self.runner_configuration.lock() {
@@ -849,14 +875,27 @@ impl CoreState {
         }
         let system_state = self.system.clone();
         let resources = self.resources.clone();
+        let runtime_data = self.data_dir.clone();
         let runtime_settings = settings.clone();
         let (system, runtime_path) = tauri::async_runtime::spawn_blocking(move || {
             let mut sys = system_state
                 .lock()
                 .map_err(|_| "System telemetry unavailable")?;
             let system = monitor::sample(&mut sys, pid);
+            drop(sys);
             let path = active_runtime
-                .or_else(|| runner::resolve_binary(&runtime_settings, &resources).ok())
+                .or_else(|| {
+                    let prepared = if runtime_settings.runner_path.is_empty() {
+                        acceleration::cached_resources(&runtime_data, &resources)
+                    } else {
+                        None
+                    };
+                    runner::resolve_binary(
+                        &runtime_settings,
+                        prepared.as_deref().unwrap_or(&resources),
+                    )
+                    .ok()
+                })
                 .map(|p| p.to_string_lossy().to_string());
             Ok::<_, String>((system, path))
         })
@@ -1013,18 +1052,31 @@ fn request_app_quit(app: tauri::AppHandle) {
         return;
     }
     let active = state.downloads.active_count().unwrap_or(0);
-    if active > 0 {
-        let message = if active == 1 {
-            "A download is still in progress. Pause it and quit? You can resume it from Discover after reopening hStudio.".into()
+    let acceleration_active = state.acceleration.is_active();
+    if active > 0 || acceleration_active {
+        let message = if acceleration_active && active > 0 {
+            "Downloads and GPU component setup are still in progress. Pause downloads, cancel GPU setup and quit? You can resume downloads from Models and start GPU setup again in Settings.".into()
+        } else if acceleration_active {
+            "GPU components are still being prepared. Cancel setup and quit? You can start setup again in Settings.".into()
+        } else if active == 1 {
+            "A download is still in progress. Pause it and quit? You can resume it from Models after reopening hStudio.".into()
         } else {
-            format!("{active} downloads are still in progress. Pause them and quit? You can resume them from Discover after reopening hStudio.")
+            format!("{active} downloads are still in progress. Pause them and quit? You can resume them from Models after reopening hStudio.")
         };
         let callback_app = app.clone();
         app.dialog()
             .message(message)
-            .title("Pause downloads and quit?")
+            .title(if acceleration_active {
+                "Quit hStudio?"
+            } else {
+                "Pause downloads and quit?"
+            })
             .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
-                "Pause and quit".into(),
+                if acceleration_active {
+                    "Quit".into()
+                } else {
+                    "Pause and quit".into()
+                },
                 "Cancel".into(),
             ))
             .show(move |confirmed| {
@@ -1047,6 +1099,7 @@ fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
         let result = async {
             agent_commands::prepare_close(&app).await?;
             state.downloads.prepare_close().await?;
+            state.acceleration.prepare_close().await?;
             stop_owned_runner(state.clone()).await?;
             if let Some(remote) = app.try_state::<Arc<chat_remote::ChatRemote>>() {
                 remote.shutdown().await;
@@ -1230,7 +1283,7 @@ async fn runtime_devices(state: State<'_, CoreState>) -> Result<runner::runtime_
         return result;
     }
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || runner::runtime_selection::devices(&state.settings_snapshot()?, &state.resources))
+    tauri::async_runtime::spawn_blocking(move || runner::runtime_selection::devices(&state.settings_snapshot()?, &state.inference_resources()))
         .await.map_err(|error| error.to_string())?
 }
 #[tauri::command]
@@ -1798,6 +1851,10 @@ async fn cancel_download(state: State<'_, CoreState>, id: String) -> Result<(), 
     state.downloads.pause(&id).await
 }
 #[tauri::command]
+async fn remove_download(state: State<'_, CoreState>, id: String, progress: tauri::ipc::Channel<downloads::RemovalProgress>) -> Result<(), String> {
+    downloads::remove(state.downloads.clone(), id, move |update| { let _ = progress.send(update); }).await
+}
+#[tauri::command]
 async fn resume_download(state: State<'_, CoreState>, id: String) -> Result<DownloadJob, String> {
     if state
         .gui_exit_state
@@ -2012,6 +2069,11 @@ pub fn run() {
             get_snapshot,
             scroll_pointer::get_scroll_pointer,
             runtime_devices,
+            acceleration_commands::acceleration_status,
+            acceleration_commands::start_acceleration_setup,
+            acceleration_commands::cancel_acceleration_setup,
+            acceleration_commands::acceleration_prompt_dismissed,
+            acceleration_commands::set_acceleration_prompt_dismissed,
             scan_models,
             delete_model,
             choose_directories,
@@ -2024,6 +2086,7 @@ pub fn run() {
             start_download,
             cancel_download,
             resume_download,
+            remove_download,
             get_lan_access,
             inspect_repository_file,
             list_api_keys,

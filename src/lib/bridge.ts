@@ -1,6 +1,7 @@
+import type {AccelerationStatus} from "./acceleration";
 import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput, AgentEvent } from "./agent";
 import type { RuntimeDeviceReport } from "./runtimeDevices";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { remoteChatCall, isRemoteChat } from "./remoteChatTransport";
 import type {
@@ -41,6 +42,11 @@ export async function listenAgentEvents(handler: (event: AgentEvent) => void): P
   return () => stream.close();
 }
 export const api = {
+  accelerationStatus: () => call<AccelerationStatus>("acceleration_status"),
+  startAccelerationSetup: (candidateId: string) => call<AccelerationStatus>("start_acceleration_setup", {candidateId}),
+  cancelAccelerationSetup: () => call<AccelerationStatus>("cancel_acceleration_setup"),
+  accelerationPromptDismissed: () => call<boolean>("acceleration_prompt_dismissed"),
+  setAccelerationPromptDismissed: (dismissed: boolean) => call<boolean>("set_acceleration_prompt_dismissed", {dismissed}),
   runtimeDevices: () => call<RuntimeDeviceReport>("runtime_devices"),
   imageProviderGet: () => call<{baseUrl:string;modelId:string;hasApiKey:boolean}>("image_provider_get"),
   imageProviderSave: (config:{baseUrl:string;modelId:string;apiKey?:string}) => call<{baseUrl:string;modelId:string;hasApiKey:boolean}>("image_provider_save",{config}),
@@ -126,6 +132,11 @@ export const api = {
     call<DownloadJob>("start_download", { repo, file, revision }),
   resumeDownload: (id: string) => call<DownloadJob>("resume_download", { id }),
   cancelDownload: (id: string) => call<void>("cancel_download", { id }),
+  removeDownload: (id: string, onProgress: (progress: {completedFiles: number; totalFiles: number}) => void) => {
+    const progress = new Channel<{completedFiles: number; totalFiles: number}>();
+    progress.onmessage = onProgress;
+    return call<void>("remove_download", {id, progress});
+  },
   getLanAccess: () => call<LanAccessStatus>("get_lan_access"),
   getSystemServiceStatus: () =>
     call<SystemServiceStatus>("system_service_status"),

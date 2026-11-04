@@ -4,11 +4,11 @@ import { Spinner } from "./Spinner";
 import { api } from "./lib/bridge";
 import type { DownloadJob } from "./lib/types";
 import { Button, Tooltip, bytes, transferRate } from "./ui";
-import { useAppTransfers } from "./lib/transfers";
+import { removeAppTransfer, useAppTransfers } from "./lib/transfers";
 import "./download-panel.css";
 
 const active = (state: string) =>
-  ["queued", "downloading", "verifying", "installing", "checking"].includes(
+  ["queued", "downloading", "verifying", "installing", "checking", "removing"].includes(
     state,
   );
 export function DownloadPanel({
@@ -30,6 +30,8 @@ export function DownloadPanel({
   const transfers = useAppTransfers();
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const pendingRef = useRef(new Set<string>());
+  const [removing, setRemoving] = useState<Record<string, number>>({});
+  const [dismissed, setDismissed] = useState(() => new Set<string>());
   const states = useRef(new Map<string, string>());
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -86,16 +88,37 @@ export function DownloadPanel({
       setPending((value) => ({ ...value, [job.id]: false }));
     }
   };
+  const remove = async (job: DownloadJob) => {
+    if (pendingRef.current.has(job.id)) return;
+    pendingRef.current.add(job.id);
+    setRemoving(value => ({...value, [job.id]: 0}));
+    try {
+      // Paint the existing card before starting filesystem work.
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      await api.removeDownload(job.id, ({completedFiles, totalFiles}) => {
+        setRemoving(value => ({...value, [job.id]: totalFiles ? completedFiles / totalFiles * 100 : 100}));
+      });
+      setDismissed(value => new Set(value).add(job.id));
+      await onRefresh();
+    } catch (failure) {
+      onNotify(String(failure), true);
+      await onRefresh().catch(() => {});
+    } finally {
+      pendingRef.current.delete(job.id);
+      setRemoving(value => { const next = {...value}; delete next[job.id]; return next; });
+    }
+  };
+  const visibleDownloads = downloads.filter(job => !dismissed.has(job.id));
   const count =
-    downloads.filter((job) => active(job.state)).length +
+    visibleDownloads.filter((job) => active(job.state)).length +
     transfers.filter((job) => active(job.state)).length;
-  const total = downloads
+  const total = visibleDownloads
     .filter((job) => active(job.state))
     .reduce((sum, job) => sum + (job.totalBytes || 0), 0);
-  const received = downloads
+  const received = visibleDownloads
     .filter((job) => active(job.state))
     .reduce((sum, job) => sum + job.downloadedBytes, 0);
-  const jobs = [...downloads].reverse();
+  const jobs = [...visibleDownloads].reverse();
   return (
     <div className="downloads-control" ref={host}>
       <Tooltip content={count ? `Downloads · ${count} active` : "Downloads"}>
@@ -170,6 +193,9 @@ export function DownloadPanel({
                       name={job.state === "completed" ? "check" : "alert"}
                     />
                   )}
+                  {!active(job.state) && <Button small icon="close"
+                    ariaLabel={`Remove ${job.label} from downloads`} title="Remove from list"
+                    onClick={() => removeAppTransfer(job.id)} />}
                 </div>
                 {active(job.state) && (
                   <div className={`meter${typeof job.progress === "number" ? "" : " is-indeterminate"}`}
@@ -201,12 +227,14 @@ export function DownloadPanel({
                 </p>
               </article>
             ))}
-            {jobs.map((job) => (
-              <article className="compact-download" key={job.id}>
+            {jobs.map((job) => {
+              const cleaning = removing[job.id] !== undefined || job.state === "removing";
+              const cleaningPartial = cleaning && job.state !== "completed";
+              return <article className="compact-download" key={job.id}>
                 <div className="compact-download-name">
                   <Icon name="model" />
                   <strong title={job.file}>{job.file}</strong>
-                  {job.state === "completed" ? (
+                  {cleaning ? null : job.state === "completed" ? (
                     <Icon name="check" />
                   ) : (
                     <Button
@@ -221,17 +249,25 @@ export function DownloadPanel({
                       onClick={() => void operate(job)}
                     />
                   )}
+                  {(!active(job.state) || cleaning) && <Button small icon="close"
+                    ariaLabel={`Remove ${job.file} from downloads`}
+                    title={job.state === "completed" ? "Remove from list" : "Remove download and partial files"}
+                    busy={cleaning} disabled={cleaning || !!pending[job.id] || !native || !ready || !!error}
+                    onClick={() => void remove(job)} />}
                 </div>
-                <div className="meter">
+                <div className="meter" role={cleaningPartial ? "progressbar" : undefined}
+                  aria-label={cleaningPartial ? `Cleaning up ${job.file}` : undefined}
+                  aria-valuemin={cleaningPartial ? 0 : undefined} aria-valuemax={cleaningPartial ? 100 : undefined}
+                  aria-valuenow={cleaningPartial ? removing[job.id] || 0 : undefined}>
                   <i
                     style={{
-                      width: `${job.totalBytes ? Math.min(100, (100 * job.downloadedBytes) / job.totalBytes) : 0}%`,
+                      width: `${cleaningPartial ? removing[job.id] || 0 : job.totalBytes ? Math.min(100, (100 * job.downloadedBytes) / job.totalBytes) : 0}%`,
                     }}
                   />
                 </div>
                 <div className="compact-download-meta">
                   <span>
-                    {job.state === "verifying"
+                    {cleaning ? job.state === "completed" ? "Removing…" : "Cleaning up…" : job.state === "verifying"
                       ? "Verifying SHA-256"
                       : job.state === "completed"
                         ? "Completed"
@@ -242,12 +278,12 @@ export function DownloadPanel({
                             : `${bytes(job.downloadedBytes)} / ${bytes(job.totalBytes)}`}
                   </span>
                   <span>
-                    {job.bytesPerSecond ? transferRate(job.bytesPerSecond) : ""}
+                    {cleaningPartial ? `${Math.round(removing[job.id] || 0)}%` : !cleaning && job.bytesPerSecond ? transferRate(job.bytesPerSecond) : ""}
                   </span>
                 </div>
-                {job.error && <p className="download-failure">{job.error}</p>}
-              </article>
-            ))}
+                {job.error && !cleaning && <p className="download-failure">{job.error}</p>}
+              </article>;
+            })}
           </div>
         </section>
       )}

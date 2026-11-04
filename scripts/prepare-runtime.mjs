@@ -14,7 +14,6 @@ try {
     for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>child.kill(signal));
     process.exitCode=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve(code??(signal==='SIGINT'?130:1)));});
   } else {
-    // Releases include all compatible backend packages; npm start uses Auto.
-    await acquireRuntime({root,...runtimeArguments(args,{ci:process.env.CI==='true'||process.env.CI==='1'})});
+    await acquireRuntime({root,...runtimeArguments(args)});
   }
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exitCode=1;}

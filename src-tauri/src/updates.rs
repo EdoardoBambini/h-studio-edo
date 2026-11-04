@@ -289,6 +289,7 @@ pub async fn install_app_update(app: tauri::AppHandle, updates: State<'_, Update
     let prepare = async {
         agent_commands::prepare_close(&app).await?;
         state.downloads.prepare_close().await?;
+        state.acceleration.prepare_close().await?;
         crate::service::shutdown_owner(state.clone()).await?;
         if crate::service::system_status(&state.data_dir).await.active {
             return Err("The provider service has not stopped yet. Wait for it to stop, then try the update again.".into());

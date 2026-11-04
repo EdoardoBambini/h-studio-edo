@@ -78,7 +78,7 @@ jobs:
         if: steps.runtime-cache.outputs.cache-hit == 'true'
         run: npm run runtime:verify
       - name: Acquire and verify pinned provider runtimes without GPU SDKs
-        run: npm run runtime:prepare && npm run runtime:verify
+        run: node scripts/prepare-runtime.mjs --baseline && npm run tailscale:prepare && npm run runtime:verify
       - name: Save bundled runtime cache
         if: steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5

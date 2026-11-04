@@ -4,6 +4,30 @@ Checks are run locally unless a GitHub Actions run is explicitly requested.
 CI and release workflows use manual dispatch; source checks gate native builds,
 and matrix jobs cancel their siblings after a failure.
 
+## 0.2.4 release review — 4 November 2026
+
+The final local review passed 475 native tests (18 optional tests excluded),
+299 frontend tests, 41 build-script tests, Clippy with warnings denied and both
+frontend builds. Eight separate real-runtime tests exercised inference, agent
+tools, gateways, headless ownership, lazy loading, empty catalogs and catalog/idle
+transitions. The pinned live GGUF pause/reopen/resume/SHA-256 test also passed.
+The bundled Metal and Tailscale inventories were verified on macOS.
+
+Independent review corrected a cleanup-only download's false disk reservation
+and coordinated optional GPU setup with update installation. A release preflight
+now checks private update credentials before allocating native builders, while
+public repositories and public update feeds remain usable without a token.
+
+Chromium/WebKit checks covered all main pages in dark/light, fixed-width
+sidebars, download progress/removal, scrollbar timing and popup occlusion,
+optional-acceleration startup/preferences and local/remote hChat selection,
+reasoning and send behavior. Browser App tests use a simulated native bridge;
+native GPU execution and physical Windows/Linux UI are not claimed by these
+checks. Native platform builds and installer checks remain release pipeline gates.
+
+Evidence is retained in `artifacts/release-024-*.log` and
+`artifacts/release-*-qa.log`, with screenshots alongside the UI fixtures.
+
 ## 4 November 2026 audit
 
 The audit covers the catalog and
@@ -176,8 +200,9 @@ Ordinary `npm start` now obtains exact upstream packages from
 It does not compile llama.cpp or require a Vulkan/CUDA inference SDK. The native
 Rust app and its OS webview prerequisites are still development requirements.
 Explicit `--build-runtime` retains the separately documented compiler path.
-Source preparation chooses a detected hardware subset; release preparation
-includes the supported backend packages and isolates different CUDA versions.
+Source and release preparation use CPU/Vulkan on Windows/Linux and CPU/Metal on
+macOS. Optional CUDA, HIP and SYCL components are prepared separately after an
+explicit action in the desktop app; they are not included in the baseline.
 
 The isolated macOS acquisition/probe and the real router smoke protocol were
 exercised locally. The latter listed an unloaded preset without waking it,
@@ -225,34 +250,85 @@ completed runtime preparation/verification through its `--help` path.
 | --- | --- |
 | Windows CPU/Vulkan baseline | Integrity and PE dependencies, version/device enumeration, unloaded router catalog, real CPU generation and context metadata passed |
 | Linux CPU/Vulkan baseline | Integrity and ELF dependencies, version/device enumeration, unloaded router catalog, real CPU generation and context metadata passed |
-| Universal Windows payload | 74 files, 3,551,678,247 expanded bytes; NSIS per-file Deflate level 6 produced 1,635,520,142 bytes in 168 seconds; extracted inventory hashes verified |
-| Universal Linux AppImage payload | Complete CPU/Vulkan/CUDA/HIP dependency scan and packaging passed; 1,512,704,504 bytes |
-| Universal Linux Debian payload | gzip level 6 produced 1,604,644,172 bytes; extracted inventory hashes verified, with 542,839,476 bytes below the asset limit |
 
-These sizes cover runtime payload probes with a small placeholder executable,
-not a complete hStudio desktop release. Both compression and extraction were
-performed on the native hosted OS. CUDA, HIP and SYCL hardware kernels,
-throughput, real GPU memory fitting and native Windows/Linux GUI behavior were
-not certified by CPU-hosted runners.
+The same historical run tested payloads containing every optional backend.
+That distribution design was discarded because of its size; the corresponding
+packaging jobs and NSIS hook have been removed. It does not describe current
+installer contents or sizes. CUDA, HIP and SYCL hardware kernels, throughput,
+real GPU memory fitting and native Windows/Linux GUI behavior were not certified
+by CPU-hosted runners.
 
 The checks found and corrected a Windows PowerShell 5/7 module-path collision
 that broke signature checking and could also hide CIM GPU detection. Child
 PowerShell environments are isolated and Microsoft signatures remain mandatory.
 Pinned license files preserve their exact bytes across Windows checkouts.
-The universal Windows payload also reproduced NSIS's solid-data mapping limit;
-non-solid LZMA exceeded the bounded test time, so production and the test share a
-per-file Deflate level-6 hook. Timeout cleanup terminates the compiler process
-tree and retains the original failure reason. Temporary diagnostic workflows
-were removed after diagnosis.
+Temporary diagnostic workflows were removed after diagnosis.
 
 Linux ELF inspection identified the prebuilt core's OpenMP and OpenSSL 3 runtime
 dependencies. The Debian package now declares `libgomp1` and
 `libssl3t64 | libssl3`, in addition to its desktop dependencies. AppImages bundle
 the portable dependencies while leaving graphics drivers/optional ROCm runtime
-libraries on the host. The before-login resource paths and existing updater do
-not impose a total runtime-tree size limit below these payloads.
+libraries on the host. Before-login providers use the same verified private
+component cache. App updates keep optional components separate from bundled
+resources and accept them only when their base runtime matches the new build.
+
+## Optional GPU setup and startup prompt
+
+The baseline remains usable without optional setup. The desktop checks driver
+and hardware evidence without loading a model. A compatible optional component
+can be prepared from Provider defaults or the startup modal. Downloads start
+only after an explicit click. Ignore dismisses the offer for that launch;
+Don't ask again is persisted separately from pending provider settings.
+
+Chromium and WebKit fixtures cover the startup preference-read gate, deferred
+modal priority, StrictMode request coalescing, Ignore across polling/focus,
+persisted suppression with manual Settings access, stale status responses,
+preference-write failure and independence from Settings drafts. Component checks
+cover dark/light/narrow layouts, reduced motion, download progress, cancellation,
+background operation, retry and explicit restart confirmation.
+
+Source preparation checks cover the baseline on all supported target plans and
+atomic reduction of previously expanded runtime resources. An isolated macOS
+baseline acquisition succeeded without an inference SDK. No optional GPU package
+was installed into the user's runtime or data during these checks. Physical
+Windows/Linux GPU installation remains unverified on this Mac.
+
+Local results: 298 frontend tests, 466 native tests (18 opt-in tests excluded),
+35 build-script tests and eight separate real-runtime tests passed. The latter
+exercise inference, agent tool use, authenticated gateways, headless ownership,
+empty catalogs, lazy loading and idle/catalog transitions with isolated data.
+The actual hardware/library helper also typechecks for Windows x64 and Linux
+x64 using isolated app-boundary stubs; that verifies platform API types rather
+than a complete cross-built app or physical GPU behavior.
+The native extractor also successfully processed the actual pinned Windows/Linux
+CPU and Vulkan archives, including Linux library aliases; no GPU module was
+loaded by these archive-only checks.
+
+Evidence: `artifacts/acceleration-{hook,actual-app}-qa.log`,
+`acceleration-final-{frontend,native,scripts,real-runtime,clippy,build}.log`, and
+`acceleration-host-crosscheck-{windows,linux}.log`.
 
 ## Shared application
+
+Download-history removal has native coverage for partial/quarantine cleanup and
+actual file-count progress, preservation of published models and receipts,
+cross-process locks, shared partials, replacement links, active/finishing workers,
+journal-write failure and restoration after interrupted cleanup. A removed retry
+cannot recreate its old queue record. Chromium/WebKit checks cover terminal
+remove controls, same-card progress, disabled controls during cleanup, retained
+entries after errors, completed bars and plugin/skill history dismissal.
+Evidence: `artifacts/download-removal-{native-tests,frontend-tests,ui-qa,clippy,build}.log`.
+
+Scrollbar activity checks in Chromium and WebKit cover immediate reveal,
+one-second idle delay followed by a fade, hover retention and 50% thumb expansion,
+timer reset during repeated scrolling, drag continuation beyond the viewport,
+horizontal scrolling and textareas. Downloads retain their own interactive
+scrollbar while the background sidebar cannot paint or receive scrollbar input
+through the popup. Its uncovered portion stays visible and interactive while
+scrolling; overlapping a popup does not suppress the entire local track.
+Existing scroll-edge/color checks also pass in both engines.
+Evidence: `artifacts/scrollbar-activity-qa.log`,
+`scrollbar-fade-regression-qa.log`, `scrollbar-activity-{tests,build}.log`.
 
 - `npm test` covers context accounting, conversation traces, tool rendering,
   model selection, remote-chat transport, memory estimates, connection exports,

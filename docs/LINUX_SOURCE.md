@@ -33,10 +33,11 @@ git pull --ff-only
 npm run start
 ```
 
-The first launch downloads checksum-pinned upstream engine packages. Subsequent
-runs verify and reuse the compatible runtime. Auto selects additions using
-installed hardware/driver evidence; CMake and GPU SDKs are not required. The native app owns the engine; no external llama.cpp installation
-is used. Keep this terminal open during development. Editing the frontend updates
+The first launch downloads the checksum-pinned CPU/Vulkan baseline. Subsequent
+runs verify and reuse it. Optional acceleration is managed inside the app after
+checking installed hardware and libraries; source startup does not download
+vendor components automatically. CMake and GPU SDKs are not required for this
+path. The native app owns the engine; no external llama.cpp installation is used. Keep this terminal open during development. Editing the frontend updates
 the interface; restart `npm run start` to rebuild Rust changes. The launcher
 adds the standard `~/.cargo/bin` toolchain location to its child PATH, installs
 locked npm dependencies when needed and prepares missing/outdated runtime files.
@@ -59,8 +60,8 @@ npm run tauri -- build --no-bundle
 ```
 
 Do not start this alongside another hStudio instance on the same API port.
-The default port differs from the older `llama-local` service's port, but both
-runners still compete for the same GPU memory.
+Other inference software can still compete for the same GPU memory even when
+it uses another API port.
 
 ## Profiles and existing model files
 

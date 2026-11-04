@@ -7,7 +7,7 @@ import path from 'node:path';
 import {deflateRawSync,gzipSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
 import {archivePath,extractTarGz,extractZip} from '../runtime-archive.mjs';
-import {acquireRuntime,collectWindowsRuntime,compatibleCuda,cudaVariantsFor,downloadAsset,fileHash,mergePackage,packagePlan,validateAssetLock,verifyRuntimeDirectory,windowsPowerShellEnvironment,windowsRuntimeDiagnostic} from '../runtime-packages.mjs';
+import {acquireRuntime,collectWindowsRuntime,compatibleCuda,cudaVariantsFor,downloadAsset,ensureBuildBaseline,fileHash,mergePackage,packagePlan,validateAssetLock,verifyRuntimeDirectory,windowsPowerShellEnvironment,windowsRuntimeDiagnostic} from '../runtime-packages.mjs';
 import {runtimeArguments} from '../acquire-runtime.mjs';
 import {hostGraphicsLibraries,missingDependencies,runtimePackagingEnvironment} from '../runtime-packaging.mjs';
 
@@ -47,6 +47,7 @@ test('pinned public assets exactly match the engine; package policy is explicit 
   assert.throws(()=>validateAssetLock({...lock,commit:'0'.repeat(40)},engine),/engine pin/);
   for(const platform of ['linux','win32']) {
     const plan=packagePlan({platform,arch:'x64',mode:'baseline'});assert.deepEqual(plan.backends,['cpu','vulkan']);
+    assert.deepEqual(packagePlan({platform,arch:'x64',hardware:{vendors:['nvidia','amd','intel'],cudaDriverApi:13040,compute:[[8,9]],rocmRuntime:true}}).backends,['cpu','vulkan']);
     assert.ok(plan.assets.every(item=>lock.assets[item.name]));
     const all=packagePlan({platform,arch:'x64',mode:'all'});assert.deepEqual(all.cudaVariants.map(item=>item.directory),['cuda/12','cuda/13']);assert.ok(all.assets.every(item=>lock.assets[item.name]));
   }
@@ -54,21 +55,30 @@ test('pinned public assets exactly match the engine; package policy is explicit 
   assert.throws(()=>packagePlan({platform:'linux',arch:'x64',backend:'sycl'}),/no compatible/);
   assert.throws(()=>packagePlan({platform:'win32',arch:'x64',backend:'garbage'}),/Unsupported/);
   assert.deepEqual(packagePlan({platform:'darwin',arch:'arm64'}).backends,['cpu','metal']);
-  assert.equal(runtimeArguments([],{ci:true}).mode,'all');assert.equal(runtimeArguments(['--auto'],{ci:true}).mode,'auto');assert.throws(()=>runtimeArguments(['--no-probe']),/Unknown/);
+  assert.equal(runtimeArguments([]).mode,'baseline');assert.equal(runtimeArguments([],{ci:true}).mode,'baseline');assert.equal(runtimeArguments(['--auto']).mode,'auto');assert.equal(runtimeArguments(['--all-backends']).mode,'all');assert.throws(()=>runtimeArguments(['--no-probe']),/Unknown/);
 });
+
+test('direct builds prepare only old vendor-expanded payloads, preserving manual engine choices',()=>scratch(async root=>{
+  const file=path.join(root,'src-tauri/resources/runtimes/runtime-manifest.json');await mkdir(path.dirname(file),{recursive:true});
+  for(const manifest of [{backend:'cpu'},{backend:'vulkan',fallback:{backend:'cpu'}},{backend:'metal'},{backend:'dynamic',backends:['cpu','vulkan']}]) {
+    await writeFile(file,JSON.stringify(manifest));assert.equal(await ensureBuildBaseline(root,()=>{throw Error('Manual baseline changed');}),false);
+  }
+  await writeFile(file,JSON.stringify({backend:'dynamic',backends:['cpu','vulkan','sycl']}));
+  let called=0;assert.equal(await ensureBuildBaseline(root,async options=>{assert.deepEqual(options,{root,mode:'baseline'});called++;}),true);assert.equal(called,1);
+}));
 
 test('CUDA Auto needs complete driver and compute evidence, including mixed GPUs',()=>{
   const hardware={vendors:['nvidia'],cudaDriverApi:13040,compute:[[8,9]]};
-  const auto=extra=>packagePlan({platform:'win32',arch:'x64',hardware:{...hardware,...extra}});
+  const auto=extra=>packagePlan({platform:'win32',arch:'x64',mode:'auto',hardware:{...hardware,...extra}});
   assert.equal(auto({}).cudaVariants[0].directory,'cuda/13');
   assert.equal(auto({compute:[[6,1],[8,9]]}).cudaVariants[0].directory,'cuda/12');
   assert.ok(!auto({compute:[]}).backends.includes('cuda'));assert.ok(!auto({cudaDriverApi:null}).backends.includes('cuda'));
   assert.ok(!auto({compute:[[10,0]],cudaDriverApi:12040}).backends.includes('cuda'));
-  assert.equal(packagePlan({platform:'linux',arch:'x64',hardware:{...hardware,compute:[[10,0]],cudaDriverApi:12080}}).cudaVariants[0].directory,'cuda/12');
+  assert.equal(packagePlan({platform:'linux',arch:'x64',mode:'auto',hardware:{...hardware,compute:[[10,0]],cudaDriverApi:12080}}).cudaVariants[0].directory,'cuda/12');
   assert.equal(compatibleCuda(cudaVariantsFor('win32')[1],{cudaDriverApi:13000,compute:[[8,9]]}),false);
-  assert.ok(!packagePlan({platform:'linux',arch:'x64',hardware:{vendors:['amd']}}).backends.includes('hip'));
-  assert.ok(packagePlan({platform:'win32',arch:'x64',hardware:{vendors:['amd'],rocmRuntime:true}}).backends.includes('hip'));
-  assert.ok(packagePlan({platform:'win32',arch:'x64',hardware:{vendors:['intel']}}).backends.includes('sycl'));
+  assert.ok(!packagePlan({platform:'linux',arch:'x64',mode:'auto',hardware:{vendors:['amd']}}).backends.includes('hip'));
+  assert.ok(packagePlan({platform:'win32',arch:'x64',mode:'auto',hardware:{vendors:['amd'],rocmRuntime:true}}).backends.includes('hip'));
+  assert.ok(packagePlan({platform:'win32',arch:'x64',mode:'auto',hardware:{vendors:['intel']}}).backends.includes('sycl'));
 });
 
 test('Windows runtime errors retain bounded native PowerShell diagnostics',async()=>{
@@ -143,7 +153,7 @@ test('packaging exclusions cover host graphics only and never hide required core
 });
 
 test('failed acquisition preserves the working destination and releases its preparation lock',()=>scratch(async directory=>{
-  const modelRoot=path.join(directory,'checkout'),target=path.join(modelRoot,'runtimes');await mkdir(modelRoot);await mkdir(path.join(modelRoot,'scripts/licenses'),{recursive:true});
+  const modelRoot=path.join(directory,'checkout'),target=path.join(modelRoot,'src-tauri/resources/runtimes');await mkdir(target,{recursive:true});await mkdir(path.join(modelRoot,'scripts/licenses'),{recursive:true});
   await copyFile(path.join(root,'scripts/licenses/llama.cpp-LICENSE'),path.join(modelRoot,'scripts/licenses/llama.cpp-LICENSE'));
   await writeFile(path.join(modelRoot,'runtime.lock.json'),JSON.stringify(engine));
   const name=`llama-${engine.tag}-bin-macos-arm64.tar.gz`;
@@ -151,7 +161,15 @@ test('failed acquisition preserves the working destination and releases its prep
   const lock=()=>({schema:1,repository:'ggml-org/llama.cpp',tag:engine.tag,commit:engine.commit,assets:{[name]:{sha256:digest(archive),size:archive.length}}});
   await writeFile(path.join(modelRoot,'runtime.assets.lock.json'),JSON.stringify(lock()));
   const options={root:modelRoot,target,platform:'darwin',arch:'arm64',noProbe:true,log:quiet,fetcher:async()=>new Response(archive)};
-  await acquireRuntime(options);archive=tar([{name:'../llama-server',bytes:'unsafe'}]);await writeFile(path.join(modelRoot,'runtime.assets.lock.json'),JSON.stringify(lock()));
+  await acquireRuntime(options);
+  const expanded=JSON.parse(await readFile(path.join(target,'runtime-manifest.json'),'utf8'));
+  expanded.backends.push('cuda');await writeFile(path.join(target,'unused-gpu.dylib'),'unneeded');expanded.files['unused-gpu.dylib']=digest(Buffer.from('unneeded'));
+  await writeFile(path.join(target,'runtime-manifest.json'),JSON.stringify(expanded));
+  assert.equal(await ensureBuildBaseline(modelRoot,args=>acquireRuntime({...options,...args})),true);
+  const baseline=JSON.parse(await readFile(path.join(target,'runtime-manifest.json'),'utf8'));assert.deepEqual(baseline.backends,['cpu','metal']);
+  assert.equal(await ensureBuildBaseline(modelRoot,()=>{throw Error('A baseline must not download another runtime');}),false);
+  assert.ok(!(await readdir(target)).includes('unused-gpu.dylib'));
+  archive=tar([{name:'../llama-server',bytes:'unsafe'}]);await writeFile(path.join(modelRoot,'runtime.assets.lock.json'),JSON.stringify(lock()));
   await assert.rejects(acquireRuntime({...options,force:true}),/archive path/);
   assert.equal(await readFile(path.join(target,'llama-server'),'utf8'),'known-working');
   assert.ok(!(await readdir(path.join(modelRoot,'.runtime-build/prebuilt'))).includes('acquire.lock'));

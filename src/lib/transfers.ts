@@ -16,6 +16,14 @@ export function recordAppTransfer(item: AppTransfer) {
   ].slice(-40);
   for (const listener of listeners) listener();
 }
+/** Terminal installs have already committed or rolled back native staging. */
+export function removeAppTransfer(id: string) {
+  const item = transfers.find(item => item.id === id);
+  if (!item || !["completed", "failed"].includes(item.state)) return false;
+  transfers = transfers.filter(item => item.id !== id);
+  for (const listener of listeners) listener();
+  return true;
+}
 export function getAppTransfers() {
   return transfers;
 }

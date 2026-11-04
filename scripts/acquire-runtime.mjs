@@ -4,8 +4,10 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {acquireRuntime} from './runtime-packages.mjs';
 
-export function runtimeArguments(args, {ci=false}={}) {
-  const options={mode:ci?'all':'auto'};
+export function runtimeArguments(args) {
+  // Source launches and distributed builds share the small, immediately usable
+  // baseline. Optional acceleration is installed explicitly from the app.
+  const options={mode:'baseline'};
   for (const argument of args) {
     if(argument==='--baseline')options.mode='baseline';
     else if(argument==='--all-backends')options.mode='all';

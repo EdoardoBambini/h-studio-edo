@@ -1,21 +1,44 @@
 # GPU and driver compatibility
 
-hStudio uses a pinned llama.cpp runtime. Windows/Linux releases include dynamic
-CPU and Vulkan modules, isolated CUDA variants and HIP/ROCm; Windows also includes
-SYCL. A module is usable only when its dependencies, driver and hardware work
-together. Apple Silicon macOS uses Metal and the system CPU frameworks.
+hStudio uses a pinned llama.cpp runtime. Windows/Linux installers include the
+CPU and Vulkan baseline; Apple Silicon macOS uses Metal and the system CPU
+frameworks. Optional vendor backends are separate components managed by the app,
+not a complete CUDA/HIP/SYCL payload in every installer. A module is usable only
+when its driver, dependencies and hardware work together.
 
-`npm start` downloads the exact, integrity-pinned upstream packages needed by
-the detected hardware and compiles the app, without compiling llama.cpp. It
-reuses verified packages and can acquire additional modules after a hardware
-change. Release preparation includes all supported packaged backends instead
-of the source launcher's hardware subset. Neither path installs graphics drivers. The Debian package declares the
-OpenMP and OpenSSL 3 libraries required by the upstream core, so the package
-manager can install them with the app; AppImage packaging includes their portable
-libraries.
-Rust and Tauri's native desktop prerequisites are still needed for source use.
-CMake, shader compilers and backend SDKs are required only when explicitly
-compiling the inference runtime with `--build`; installed apps need none of them.
+`npm start` acquires the same baseline as an installed app and compiles the Rust
+core, without compiling llama.cpp or downloading every vendor backend. Rust and
+Tauri's native desktop prerequisites remain necessary for source use. CMake,
+shader compilers and GPU SDKs are required only for explicit engine compilation
+with `--build`.
+
+The Debian package declares the OpenMP and OpenSSL 3 libraries required by the
+upstream core, so the package manager can install them with the app. AppImages
+include their portable libraries. hStudio does not install graphics drivers.
+
+## Optional acceleration
+
+When an applicable acceleration component is missing, hStudio can offer setup
+at launch and below **Default device** in **Settings → Provider defaults**.
+**Ignore** closes the launch prompt. **Don't ask again** suppresses future launch
+prompts; the setting remains available for deliberate setup later.
+
+The app checks installed hardware, drivers and usable runtime libraries before
+making an offer. Setup begins only after the user chooses it. The same component
+shows download and verification progress, and completed components are retained
+in hStudio's data rather than installed as a global SDK. Only the needed package
+is obtained; matching, verified cached components can be reused. Downloading or
+checking acceleration never opens a model or interrupts active inference.
+A newly prepared component is used after the provider next starts.
+
+NVIDIA candidates require a driver-compatible CUDA variant and compatible GPU
+compute capabilities. Windows Intel candidates require a usable Level Zero GPU.
+AMD continues to prefer the existing Vulkan path; HIP is a conservative fallback
+only when Vulkan cannot be used and the installed ROCm runtime, compiled GPU
+target and loader dependencies have been verified. macOS Metal does not require
+an additional vendor-backend download. Custom or non-modular engine builds do
+not receive these managed-module offers.
+
 
 ## Drivers and hardware
 
@@ -66,7 +89,8 @@ evidence of a usable inference backend.
 
 Explicitly compiled static Vulkan runtimes retain their separately verified CPU
 executable fallback. The ordinary prebuilt path uses the dynamic CPU core and
-optional GPU modules in one runtime directory instead.
+the Vulkan module in the packaged runtime. Optional acceleration components use
+an app-managed runtime directory instead.
 
 ## Device and GPU-layer selection
 
@@ -104,12 +128,12 @@ integrated or unclassified adapters. Explicit device choices remain available.
 Custom executable overrides retain that engine's own Auto policy, displayed
 simply as Auto; enumeration still supplies its explicit device choices.
 
-| Hardware | Auto policy | Packaged choices when usable |
+| Hardware | Auto policy | Baseline and optional choices |
 | --- | --- | --- |
 | Apple Silicon | Metal | Metal and CPU operations |
-| NVIDIA on Windows/Linux | A CUDA variant compatible with the driver API and enumerated GPU generations; otherwise Vulkan, then CPU | Isolated CUDA 12/13 modules, Vulkan and CPU |
-| Supported AMD GPUs/APUs | Vulkan remains the conservative default for hStudio's previously tested Qwen/DFlash workload; HIP can be selected explicitly when usable | Vulkan, HIP/ROCm and CPU; support depends on the exact GPU target, OS and runtime |
-| Intel GPUs | Usable SYCL on Windows; otherwise Vulkan, then CPU. Linux packages use Vulkan | Windows SYCL, Vulkan and CPU; Linux Vulkan and CPU |
+| NVIDIA on Windows/Linux | A prepared CUDA variant compatible with the driver and detected GPU generations; otherwise Vulkan, then CPU | CPU/Vulkan baseline; applicable isolated CUDA module prepared from the app |
+| Supported AMD GPUs/APUs | Vulkan remains the conservative default for hStudio's previously tested Qwen/DFlash workload | CPU/Vulkan baseline; HIP fallback only after exact target and installed-runtime checks |
+| Intel GPUs | Prepared usable SYCL on Windows; otherwise Vulkan, then CPU. Linux uses Vulkan | CPU/Vulkan baseline; Windows SYCL component only when its GPU runtime is usable |
 | No usable accelerator | CPU | CPU; an OS-advertised NPU is not automatically a llama.cpp device |
 
 This is an availability-based recommendation, not a benchmark ranking. CUDA
@@ -173,9 +197,9 @@ The subsequent prebuilt-runtime change adds a manual
 It verifies the CPU/Vulkan baseline without an inference SDK or native app build,
 checks PE/ELF dependencies and exercises CPU inference through the router. The
 router protocol fixture also passed locally on macOS with the pinned engine.
-Until an actual workflow run is recorded, configured Windows/Linux checks are
-not execution evidence. They do not replace clean-OS installer validation or
-establish CUDA/HIP/SYCL performance on physical GPUs.
+Executed checks are recorded in [validation](VALIDATION.md). A configured
+workflow alone is not execution evidence. These checks do not replace clean-OS
+installer validation or establish CUDA/HIP/SYCL performance on physical GPUs.
 
 The download/library audit retained the shared pause/resume journal and safe
 no-overwrite promotion. Download directories currently require hard links

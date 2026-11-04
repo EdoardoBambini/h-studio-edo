@@ -31,7 +31,7 @@ export function compatibleCuda(variant, hardware) {
     && hardware.compute?.length > 0 && hardware.compute.every(cap => Array.isArray(cap) && cap.length===2 && cap.every(value=>Number.isInteger(value)&&value>=0) && compute(cap) >= compute(variant.minCompute) && (!variant.maxComputeMajor || cap[0] <= variant.maxComputeMajor));
 }
 
-export function packagePlan({platform, arch, mode = 'auto', hardware = {}, backend, cudaMajor, tag = 'b11889'}) {
+export function packagePlan({platform, arch, mode = 'baseline', hardware = {}, backend, cudaMajor, tag = 'b11889'}) {
   if (!supportedHosts.has(`${platform}-${arch}`)) throw Error('Prebuilt runtimes support Apple Silicon macOS, Windows x64 and Linux x64.');
   if (!['auto','baseline','all'].includes(mode) || backend && !ordered.includes(backend) || cudaMajor && !['12','13'].includes(String(cudaMajor))) throw Error('Unsupported runtime backend selection.');
   if (backend === 'metal' && platform !== 'darwin' || platform === 'darwin' && backend && !['metal','cpu'].includes(backend)) throw Error('This backend is not supported on this OS.');
@@ -281,12 +281,35 @@ async function preparationLock(cache) {
   }
 }
 
-export async function acquireRuntime({root, platform = process.platform, arch = process.arch, mode = 'auto', backend, cudaMajor, target = path.join(root,'src-tauri/resources/runtimes'), noProbe = false, force = false, hardware, fetcher = fetch, log = console.log} = {}) {
+/** A direct desktop build must not reuse an old all-vendor resource tree. Keep
+ * intentional CPU/static Vulkan/Metal builds; remove only known vendor additions. */
+export async function ensureBuildBaseline(root, acquire = acquireRuntime) {
+  let manifest;
+  try { manifest=JSON.parse(await readFile(path.join(root,'src-tauri/resources/runtimes/runtime-manifest.json'),'utf8')); }
+  catch { return false; } // The normal verifier reports missing/damaged resources.
+  const optional=['cuda','hip','sycl'];
+  if (!(Array.isArray(manifest.backends)&&manifest.backends.some(backend=>optional.includes(backend)))
+    && !(Array.isArray(manifest.cudaVariants)&&manifest.cudaVariants.length)) return false;
+  await acquire({root,mode:'baseline'});
+  return true;
+}
+
+export async function acquireRuntime({root, platform = process.platform, arch = process.arch, mode = 'baseline', backend, cudaMajor, target = path.join(root,'src-tauri/resources/runtimes'), noProbe = false, force = false, hardware, fetcher = fetch, log = console.log} = {}) {
   const engine = JSON.parse(await readFile(path.join(root,'runtime.lock.json'),'utf8')), assets = JSON.parse(await readFile(path.join(root,'runtime.assets.lock.json'),'utf8')); validateAssetLock(assets,engine);
-  const plan = packagePlan({platform,arch,mode,backend,cudaMajor,tag:assets.tag,hardware: hardware || await detectHardware({platform})});
+  const plan = packagePlan({platform,arch,mode,backend,cudaMajor,tag:assets.tag,hardware: hardware || (mode==='auto'||backend==='cuda'&&!cudaMajor?await detectHardware({platform}):{})});
   for (const item of plan.assets) if (!assets.assets[item.name]) throw Error(`Missing pinned runtime asset: ${item.name}`);
   if (!force) {
-    try { const current=await verifyRuntimeDirectory(target,engine,{platform,arch}); const backends=current.backends || [current.backend]; if (plan.backends.every(backend=>backends.includes(backend) || backend==='cpu'&&current.backend==='metal') && plan.cudaVariants.every(variant=>current.cudaVariants?.some(saved=>saved.version===variant.version))) {log(`Inference runtime ready: ${engine.tag} (${backends.join(', ')}).`);return current;} } catch { /* Acquire atomically instead of rebuilding an unchecked source copy. */ }
+    try {
+      const current=await verifyRuntimeDirectory(target,engine,{platform,arch});
+      const backends=[...new Set([...(current.backends || [current.backend]),...(current.backend==='metal'?['cpu']:[])])];
+      const variants=current.cudaVariants || [];
+      // A vendor-expanded cache must never silently turn a normal build back
+      // into a multi-gigabyte installer. Match the requested payload exactly.
+      if (backends.length===plan.backends.length && plan.backends.every(backend=>backends.includes(backend))
+        && variants.length===plan.cudaVariants.length && plan.cudaVariants.every(variant=>variants.some(saved=>saved.version===variant.version))) {
+        log(`Inference runtime ready: ${engine.tag} (${backends.join(', ')}).`);return current;
+      }
+    } catch { /* Acquire atomically instead of rebuilding an unchecked source copy. */ }
   }
   if (await exists(target)) { const stat=await lstat(target); if (!stat.isDirectory()||stat.isSymbolicLink()) throw Error('Runtime destination must be an ordinary directory.');const entries=await readdir(target);if(entries.some(entry=>entry!=='.gitkeep')&&!entries.includes('runtime-manifest.json'))throw Error('Refusing to replace an unrelated runtime destination.'); }
   const cache=path.join(root,'.runtime-build/prebuilt'), unlock=await preparationLock(cache), stage=path.join(path.dirname(target),`.runtimes-${randomUUID()}`); const packages=[];

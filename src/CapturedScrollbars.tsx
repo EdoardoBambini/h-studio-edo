@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent, PointerEvent, ReactNode } from "react";
+import type { HTMLAttributes, KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isNative } from "./lib/bridge";
 import {
@@ -18,6 +18,7 @@ import {
 interface ScrollTrack {
   id: string;
   host: HTMLElement;
+  surface: HTMLElement;
   axis: ScrollAxis;
   top: number;
   left: number;
@@ -89,15 +90,15 @@ function roundedScrollClips(host: HTMLElement) {
   return clips;
 }
 
-// Keep each fade in its page/dialog/menu's stacking context. A global layer
-// cannot sit above its text and below floating children of an isolated surface.
-function fadeSurface(host: HTMLElement) {
+// Keep overlays in their own page/dialog/menu stacking context. A global
+// layer cannot sit above local content and below floating siblings.
+function scrollSurface(host: HTMLElement) {
   return host.closest<HTMLElement>(
-    ".select-menu, .chat-model-menu, .floating-tooltip, .modal, .agent-sessions, .manual-sidebar, .content, .remote-chat-app"
+    ".select-menu, .chat-model-menu, .floating-tooltip, .modal, .downloads-popover, .catalog-action-menu, .agent-session-menu, .agent-sessions, .manual-sidebar, .workspace-sidebar, .content, .remote-chat-app"
   ) || document.body;
 }
 
-function alignFadeViewport(layer: HTMLDivElement) {
+function alignOverlayViewport(layer: HTMLDivElement) {
   const viewport = layer.firstElementChild as HTMLElement | null;
   if (!viewport) return;
   const rect = layer.getBoundingClientRect();
@@ -111,9 +112,11 @@ function alignFadeViewport(layer: HTMLDivElement) {
   viewport.style.transform = `matrix(${1 / sx}, 0, 0, ${1 / sy}, ${-rect.left / sx}, ${-rect.top / sy})`;
 }
 
-function FadeSurface({ surface, fades, register }: {
+function OverlaySurface({ surface, fades = [], register, children, layerClass = "scroll-edge-layer" }: {
   surface: HTMLElement;
-  fades: ScrollFade[];
+  fades?: ScrollFade[];
+  children?: ReactNode;
+  layerClass?: string;
   register: (surface: HTMLElement, layer: HTMLDivElement | null) => void;
 }) {
   const layer = useRef<HTMLDivElement | null>(null);
@@ -121,9 +124,10 @@ function FadeSurface({ surface, fades, register }: {
     layer.current = element;
     register(surface, element);
   }, [surface, register]);
-  useLayoutEffect(() => { if (layer.current) alignFadeViewport(layer.current); });
-  return createPortal(<div ref={attach} className="captured-scrollbar-layer scroll-edge-layer" aria-hidden="true">
+  useLayoutEffect(() => { if (layer.current) alignOverlayViewport(layer.current); });
+  return createPortal(<div ref={attach} className={`captured-scrollbar-layer ${layerClass}`} style={{maxWidth: "none", margin: 0}} aria-hidden={layerClass === "scroll-edge-layer" ? true : undefined}>
     <div className="scroll-edge-viewport">
+      {children}
       {fades.map(fade => fade.clips.reduceRight<ReactNode>((child, clipPath, index) =>
         <div key={`${fade.id}-clip-${index}`} className="scroll-edge-clip" style={{clipPath}}>{child}</div>,
         <div key={fade.id} className="scroll-edge-fade"
@@ -131,6 +135,50 @@ function FadeSurface({ surface, fades, register }: {
             background:`linear-gradient(to ${fade.direction}, ${fade.color}, transparent)`}} />))}
     </div>
   </div>, surface);
+}
+
+/** Overlay scrollbars follow input activity, independently of geometry updates. */
+function AutoScrollbar({ dragging, className, children, ...props }: HTMLAttributes<HTMLDivElement> & {
+  track: ScrollTrack; dragging: boolean;
+}) {
+  const {track, ...attributes} = props;
+  const [visible, setVisible] = useState(false);
+  const timer = useRef(0);
+  const held = useRef({hover: false, focus: false, dragging});
+  held.current.dragging = dragging;
+  const clear = useCallback(() => window.clearTimeout(timer.current), []);
+  const hideLater = useCallback(() => {
+    clear();
+    if (held.current.hover || held.current.focus || held.current.dragging) return;
+    timer.current = window.setTimeout(() => setVisible(false), 1000);
+  }, [clear]);
+  const reveal = useCallback(() => { setVisible(true); hideLater(); }, [hideLater]);
+  useEffect(() => {
+    track.host.addEventListener("scroll", reveal, {passive: true});
+    const leaveWindow = () => { held.current.hover = false; hideLater(); };
+    window.addEventListener("blur", leaveWindow);
+    return () => {
+      track.host.removeEventListener("scroll", reveal);
+      window.removeEventListener("blur", leaveWindow); clear();
+    };
+  }, [track.host, reveal, clear]);
+  useEffect(() => {
+    if (dragging) { clear(); setVisible(true); }
+    else hideLater();
+  }, [dragging, clear, hideLater]);
+  return <div {...attributes} className={`${className}${visible || dragging ? " is-visible" : ""}`}
+    onPointerEnter={event => {
+      if (event.pointerType === "touch") return;
+      held.current.hover = true; clear(); setVisible(true);
+    }}
+    onPointerLeave={event => {
+      if (event.pointerType === "touch") return;
+      held.current.hover = false; hideLater();
+    }}
+    onFocus={() => { held.current.focus = true; clear(); setVisible(true); }}
+    onBlur={() => { held.current.focus = false; hideLater(); }}>
+    {children}
+  </div>;
 }
 
 interface DragState {
@@ -163,6 +211,7 @@ function sameTracks(before: ScrollTrack[], after: ScrollTrack[]) {
       const next = after[index];
       return (
         track.id === next.id &&
+        track.surface === next.surface &&
         track.top === next.top &&
         track.left === next.left &&
         track.offset === next.offset &&
@@ -234,11 +283,16 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
   const [fades, setFades] = useState<ScrollFade[]>([]);
   const [tracks, setTracks] = useState<ScrollTrack[]>([]);
   const fadeLayers = useRef(new Map<HTMLElement, HTMLDivElement>());
+  const trackLayers = useRef(new Map<HTMLElement, HTMLDivElement>());
   const surfaceIds = useRef(new WeakMap<HTMLElement, number>());
   const surfaceSequence = useRef(0);
   const registerFadeLayer = useCallback((surface: HTMLElement, layer: HTMLDivElement | null) => {
-    if (layer) { fadeLayers.current.set(surface, layer); alignFadeViewport(layer); }
+    if (layer) { fadeLayers.current.set(surface, layer); alignOverlayViewport(layer); }
     else fadeLayers.current.delete(surface);
+  }, []);
+  const registerTrackLayer = useCallback((surface: HTMLElement, layer: HTMLDivElement | null) => {
+    if (layer) { trackLayers.current.set(surface, layer); alignOverlayViewport(layer); }
+    else trackLayers.current.delete(surface);
   }, []);
   const drag = useRef<DragState | null>(null);
   const stopNative = useRef<(() => void) | null>(null);
@@ -331,7 +385,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       );
       const floating = [
         ...document.querySelectorAll<HTMLElement>(
-          ".select-menu, .chat-model-menu, .floating-tooltip, .toast-stack, .settings-save-bar, .remote-chat-session-status, .remote-chat-floating-controls > .button, .agent-scroll-bottom.is-visible"
+          "[role=dialog], [role=menu], [role=listbox], .select-menu, .chat-model-menu, .floating-tooltip, .toast-stack, .settings-save-bar, .remote-chat-session-status, .remote-chat-floating-controls > .button, .agent-scroll-bottom.is-visible"
         ),
       ]
         .filter(
@@ -379,7 +433,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
           if (host.getAttribute("data-scroll-edges") !== value) host.setAttribute("data-scroll-edges", value);
         } else host.removeAttribute("data-scroll-edges");
         if (edges.length) {
-          const surface = fadeSurface(host);
+          const surface = scrollSurface(host);
           // Mobile focus/overscroll can move the chat's real top above the
           // screen. Its fade must leave with it, not relocate to viewport y=0.
           const fadeBounds = visibleBounds(host, true, !surface.closest(".remote-chat-app"));
@@ -406,6 +460,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
           next.push({
             id: `${id}-y`,
             host,
+            surface: scrollSurface(host),
             axis: "vertical",
             top: bounds.top + 3,
             left: bounds.right - 11,
@@ -422,6 +477,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
           next.push({
             id: `${id}-x`,
             host,
+            surface: scrollSurface(host),
             axis: "horizontal",
             top: bounds.bottom - 11,
             left: bounds.left + 3,
@@ -435,10 +491,10 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
           });
         }
       }
-      // The tracks live above content so they can escape clipped panels. Suppress
-      // a background track while a floating control covers it; a menu's own
-      // track remains available. This also prevents clicks through a popup.
+      // Local layers already sit behind popups: keep the uncovered portion
+      // visible and interactive. Only the body fallback needs suppression.
       const unobscured = next.filter((track) => {
+        if (track.surface !== document.body) return true;
         const right =
           track.left +
           (track.axis === "vertical" ? 9 : track.metrics.trackLength);
@@ -456,7 +512,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       });
       // Floating controls are painted above this surface-local layer; their
       // presence must not remove any part of a scroll edge.
-      for (const layer of fadeLayers.current.values()) alignFadeViewport(layer);
+      for (const layer of [...fadeLayers.current.values(), ...trackLayers.current.values()]) alignOverlayViewport(layer);
       setFades(before => before.length === nextFades.length && before.every((fade, i) => {
         const next = nextFades[i];
         return fade.id === next.id && fade.surface === next.surface && fade.top === next.top && fade.left === next.left &&
@@ -701,13 +757,20 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
     group.push(fade);
     groups.set(fade.surface, group);
   }
+  const trackGroups = new Map<HTMLElement, ScrollTrack[]>();
+  for (const track of tracks) {
+    if (!surfaceIds.current.has(track.surface)) surfaceIds.current.set(track.surface, ++surfaceSequence.current);
+    const group = trackGroups.get(track.surface) || [];
+    group.push(track); trackGroups.set(track.surface, group);
+  }
   return <>
-    {[...groups].map(([surface, group]) => <FadeSurface key={surfaceIds.current.get(surface)}
+    {[...groups].map(([surface, group]) => <OverlaySurface key={surfaceIds.current.get(surface)}
       surface={surface} fades={group} register={registerFadeLayer} />)}
-    {createPortal(
-    <div className="captured-scrollbar-layer">
-      {tracks.map((track) => (
-        <div
+    {[...trackGroups].map(([surface, group]) => <OverlaySurface key={`tracks-${surfaceIds.current.get(surface)}`}
+      surface={surface} register={registerTrackLayer}
+      layerClass={`scroll-track-layer${surface === document.body ? " is-global" : ""}`}>
+      {group.map((track) => (
+        <AutoScrollbar track={track} dragging={draggedId === track.id}
           key={track.id}
           className={`captured-scrollbar ${track.axis}${
             draggedId === track.id ? " is-dragging" : ""
@@ -766,9 +829,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
               }(${track.metrics.thumbOffset}px)`,
             }}
           />
-        </div>
+        </AutoScrollbar>
       ))}
-    </div>,
-    document.body
-  )}</>;
+    </OverlaySurface>)}</>;
 }

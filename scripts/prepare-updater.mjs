@@ -28,5 +28,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const config = prepareUpdaterConfiguration(process.env);
   await fs.mkdir('.runtime-build', {recursive: true});
   await fs.writeFile('.runtime-build/updater-config.json', JSON.stringify(config, null, 2) + '\n');
-  process.stdout.write('Release updater configuration prepared. Only the public verification key is embedded.\n');
+  process.stdout.write('Updater signing configuration prepared.\n');
 }

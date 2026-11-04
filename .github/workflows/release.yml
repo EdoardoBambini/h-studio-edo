@@ -67,6 +67,13 @@ jobs:
           if (packages.length !== 3 || packages.some(job => job.conclusion !== 'success') || jobs.some(job => job.name !== 'Assemble draft release' && job.conclusion !== 'success')) throw Error('All source checks, native tests, inference tests and installer builds must have passed.');
           console.log('Reusing installers from the fully validated source and native build stages.');
           JS
+      - name: Verify private update access before native builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          H_STUDIO_UPDATE_REPOSITORY: ${{ vars.H_STUDIO_UPDATE_REPOSITORY || github.repository }}
+          H_STUDIO_UPDATE_MANIFEST_URL: ${{ vars.H_STUDIO_UPDATE_MANIFEST_URL }}
+          H_STUDIO_UPDATE_TOKEN: ${{ secrets.H_STUDIO_UPDATE_TOKEN }}
+        run: node scripts/check-update-access.mjs
       - run: npm ci
       - name: Verify signing configuration before starting native jobs
         env:

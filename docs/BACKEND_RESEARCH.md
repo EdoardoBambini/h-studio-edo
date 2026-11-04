@@ -29,6 +29,27 @@ of the actual model, quantization, context and workload. Preserve an explicit
 selection if unavailable and report the limitation instead of substituting an
 unrelated device silently.
 
+## Distribution and explicit setup
+
+The baseline is CPU/Vulkan on Windows/Linux and Metal on Apple Silicon. Both
+source startup and release preparation use that baseline. Dynamic loading is a
+module mechanism, not a reason to ship every vendor library in the installer.
+Optional components use the engine revision and asset hashes already fixed by
+the app; arbitrary unrelated backend DLLs are not treated as compatible.
+
+Offers are based on proven available hardware and driver/runtime combinations.
+They appear at launch and under Provider defaults, with explicit setup, progress,
+Ignore and Don't ask again. Suppressing launch offers does not hide manual setup.
+An offer alone neither starts a download nor loads a model. Prepared components
+are retained privately; active inference is not restarted automatically.
+
+CUDA uses the driver and whole-GPU compute-capability checks below. Windows SYCL
+requires a usable Level Zero GPU. HIP is considered only as a fallback when
+Vulkan is unavailable, with installed ROCm and compiled-target/dependency proof.
+A working AMD Vulkan path already matches the conservative selection policy and
+therefore is not advertised as needing another module.
+
+
 ## Vendor and runtime constraints
 
 NVIDIA's [compatibility table](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
@@ -146,26 +167,17 @@ or desktop bundle. The pinned model is 105,454,144 bytes; CUDA/HIP/SYCL packages
 are deliberately excluded from these CPU-hosted jobs. This checks the upstream
 runtime packaging contract, not hStudio's complete native integration.
 
-Its separate `universal_package_check` input is off by default. Enable it only
-when testing the larger complete vendor payload: it downloads the optional
-packages and checks packaging without compiling the desktop app. Windows uses
-the same production installer hook to select per-file zlib level 6, measures compressed NSIS size and verifies
-every extracted runtime hash. The report describes a runtime-only payload; the
-final application installer still needs its own size and installation check.
-The expanded universal payload reproduced NSIS's solid-data mapping failure
-before compression. Per-file LZMA avoided that initial failure but exceeded the
-eight-minute compression budget. Per-file zlib level 6 retains the ordinary
-final-installer size limit while trading compression ratio for build time.
-NSIS's [maintainer confirms the approximately 2 GiB limit concerns compressed data](https://sourceforge.net/p/nsis/bugs/1284/),
-so upstream archive sizes or total installed bytes cannot establish that the
-final installer fits.
+Large all-vendor installer probes and their NSIS compression override were
+removed when distribution returned to the baseline. Developer-only
+`--all-backends` acquisition remains an explicit diagnostic tool; it is never
+selected implicitly by CI, source launch or release preparation.
 
 For AppImage packaging, Tauri's linuxdeploy revision `07333c6` accepts the
 semicolon-separated `LINUXDEPLOY_EXCLUDED_LIBRARIES` environment variable. Its
 [dependency tracer](https://github.com/linuxdeploy/linuxdeploy/blob/07333c6/src/core/elf_file.cpp#L215-L225)
 can tolerate an unavailable optional driver/runtime SONAME if it matches that
 list. Excluding a module's own filename does not bypass dependency tracing for
-an already staged module. Keep optional modules in the payload and allow only
-known external GPU dependency names; a missing core dependency remains an
+an already staged module. The baseline payload contains Vulkan and CPU modules; allow only known
+external GPU dependency names. A missing required core dependency remains an
 error. This packaging exception does not make that backend usable on a host
 without its required runtime and driver.

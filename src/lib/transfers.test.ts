@@ -20,3 +20,15 @@ it("records a marketplace installation before publishing, without a mounted down
   expect(getAppTransfers().find(transfer => transfer.id === id)?.state).toBe("completed");
   expect(published).toBe(2);
 });
+
+it("removes only stopped transfers without changing another installation", async () => {
+  const {recordAppTransfer, removeAppTransfer} = await import("./transfers");
+  recordAppTransfer({id: "running-removal", label: "Running", kind: "skill", state: "installing"});
+  recordAppTransfer({id: "failed-removal", label: "Failed", kind: "plugin", state: "failed"});
+  expect(removeAppTransfer("running-removal")).toBe(false);
+  expect(removeAppTransfer("failed-removal")).toBe(true);
+  expect(getAppTransfers().some(item => item.id === "failed-removal")).toBe(false);
+  expect(getAppTransfers().some(item => item.id === "running-removal")).toBe(true);
+  recordAppTransfer({id: "running-removal", label: "Running", kind: "skill", state: "completed"});
+  expect(removeAppTransfer("running-removal")).toBe(true);
+});

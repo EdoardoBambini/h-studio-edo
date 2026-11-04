@@ -148,6 +148,12 @@ html[data-window-expanded="true"] .desktop-surface-border {
   z-index: 1900;
   pointer-events: none;
 }
+.captured-scrollbar-layer.scroll-track-layer {
+  z-index: 3;
+  contain: strict;
+}
+.captured-scrollbar-layer.scroll-track-layer.is-global { z-index: 1900; }
+.remote-chat-app > .captured-scrollbar-layer.scroll-track-layer { position: absolute; }
 .captured-scrollbar {
   position: absolute;
   padding: 0;
@@ -156,8 +162,15 @@ html[data-window-expanded="true"] .desktop-surface-border {
   cursor: default;
   user-select: none;
   border-radius: 10px;
-  transition: background-color 140ms ease;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 180ms ease, visibility 0s 180ms, background-color 140ms ease;
   outline-offset: -1px;
+}
+.captured-scrollbar.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transition: background-color 140ms ease;
 }
 .captured-scrollbar.vertical {
   width: 9px;
@@ -171,7 +184,8 @@ html[data-window-expanded="true"] .desktop-surface-border {
   border-radius: 10px;
   transition:
     background-color 140ms ease,
-    box-shadow 140ms ease;
+    box-shadow 140ms ease,
+    width 140ms ease, height 140ms ease, left 140ms ease, top 140ms ease;
   pointer-events: auto;
   cursor: default;
 }
@@ -184,6 +198,14 @@ html[data-window-expanded="true"] .desktop-surface-border {
   top: 2px;
   left: 0;
   height: 5px;
+}
+.captured-scrollbar.vertical:hover .captured-scrollbar-thumb {
+  left: .75px;
+  width: 7.5px;
+}
+.captured-scrollbar.horizontal:hover .captured-scrollbar-thumb {
+  top: .75px;
+  height: 7.5px;
 }
 .captured-scrollbar:hover,
 .captured-scrollbar:focus-visible,

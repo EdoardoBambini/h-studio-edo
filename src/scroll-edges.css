@@ -1,5 +1,5 @@
 /* Surface-local paint keeps fades above scrolled content and below floating
-   controls. Scrollbar hit targets retain their separate global interaction layer. */
+   controls. Scrollbar hit targets use a separate layer in the same local stacking context. */
 .captured-scrollbar-layer.scroll-edge-layer {
   position: fixed;
   inset: 0;
