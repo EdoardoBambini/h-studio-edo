@@ -7,7 +7,7 @@ import path from 'node:path';
 import {deflateRawSync,gzipSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
 import {archivePath,extractTarGz,extractZip} from '../runtime-archive.mjs';
-import {acquireRuntime,collectWindowsRuntime,compatibleCuda,cudaVariantsFor,downloadAsset,fileHash,mergePackage,packagePlan,validateAssetLock,verifyRuntimeDirectory,windowsRuntimeDiagnostic} from '../runtime-packages.mjs';
+import {acquireRuntime,collectWindowsRuntime,compatibleCuda,cudaVariantsFor,downloadAsset,fileHash,mergePackage,packagePlan,validateAssetLock,verifyRuntimeDirectory,windowsPowerShellEnvironment,windowsRuntimeDiagnostic} from '../runtime-packages.mjs';
 import {runtimeArguments} from '../acquire-runtime.mjs';
 import {hostGraphicsLibraries,missingDependencies,runtimePackagingEnvironment} from '../runtime-packaging.mjs';
 
@@ -76,6 +76,8 @@ test('Windows runtime errors retain bounded native PowerShell diagnostics',async
   const text=windowsRuntimeDiagnostic({status:1,stderr});assert.ok(text.includes('Test-Path: failed'));assert.ok(!text.includes('<Objs>'));assert.ok(!text.includes('_x000D_'));
   assert.ok(windowsRuntimeDiagnostic({status:1,stderr:'x'.repeat(100000)}).length<=3000);
   await assert.rejects(collectWindowsRuntime('/unused',{run:()=>({status:1,stderr})}),/Test-Path: failed/);
+  await assert.rejects(collectWindowsRuntime('/unused',{run:(_binary,args,options)=>{const code=Buffer.from(args.at(-1),'base64').toString('utf16le');assert.ok(code.includes("Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1'"));assert.ok(!Object.keys(options.env).some(key=>key.toLowerCase()==='psmodulepath'));return{status:1,stderr:'failure'};}}),/failure/);
+  const original={PATH:'native',PSModulePath:'pwsh7',psmodulepath:'wrong-case',HIP_PATH:'rocm'};assert.deepEqual(windowsPowerShellEnvironment(original),{PATH:'native',HIP_PATH:'rocm'});assert.equal(original.PSModulePath,'pwsh7');
 });
 
 test('download pins size and SHA before caching and never sends repository credentials',()=>scratch(async directory=>{

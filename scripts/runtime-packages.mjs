@@ -60,8 +60,15 @@ export function packagePlan({platform, arch, mode = 'auto', hardware = {}, backe
   return {backends, cudaVariants: variants, assets};
 }
 
+export function windowsPowerShellEnvironment(source=process.env) {
+  const env={...source};
+  // PowerShell 7 exports its own PSModulePath. Windows PowerShell 5 cannot load
+  // those .NET modules; let the child rebuild its own builtin module path.
+  for(const key of Object.keys(env))if(key.toLowerCase()==='psmodulepath')delete env[key];
+  return env;
+}
 function capture(binary, args) {
-  const result = spawnSync(binary, args, {encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024});
+  const result = spawnSync(binary, args, {env:/powershell\.exe$/i.test(binary)?windowsPowerShellEnvironment():process.env,encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024});
   return result.status === 0 ? result.stdout : '';
 }
 export async function detectHardware({platform = process.platform, env = process.env} = {}) {
@@ -179,6 +186,8 @@ export function windowsRuntimeDiagnostic(result) {
 export async function collectWindowsRuntime(directory,{run=spawnSync}={}) {
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Import-Module -Name (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
 $names = @('msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','msvcp140_atomic_wait.dll','msvcp140_codecvt_ids.dll','vcruntime140.dll','vcruntime140_1.dll','vcruntime140_threads.dll','concrt140.dll')
 $directories = @()
 $installer = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -206,7 +215,7 @@ foreach ($name in $names) {
 }
 ConvertTo-Json -InputObject @($result) -Compress
 `;
-  const result = run('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{encoding:'utf8',windowsHide:true,timeout:60000,maxBuffer:128*1024});
+  const result = run('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{env:windowsPowerShellEnvironment(),encoding:'utf8',windowsHide:true,timeout:60000,maxBuffer:128*1024});
   if (result.status !== 0 || result.error) throw Error(`Cannot verify the Microsoft VC runtime: ${windowsRuntimeDiagnostic(result)}. Install Visual Studio C++ Build Tools, then retry preparing the provider.`);
   let files; try {files=JSON.parse(result.stdout.trim());}catch {throw Error('Invalid Microsoft VC runtime report.');}
   if (!Array.isArray(files) || !['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll'].every(name=>files.some(file=>file.name===name))) throw Error('Microsoft VC runtime files are missing. Install the current Visual C++ x64 Redistributable or Visual Studio C++ Build Tools, then retry.');
