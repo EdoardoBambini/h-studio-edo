@@ -1,0 +1,2 @@
+# These upstream license bytes have pinned SHA-256 digests in runtime.assets.lock.json.
+/scripts/licenses/* -text
