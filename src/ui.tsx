@@ -1,4 +1,5 @@
 import { Spinner } from "./Spinner";
+import { ResourceBar } from "./ResourceBar";
 import { isValidElement, useEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
 import { Tooltip } from "./Tooltip";
@@ -36,7 +37,7 @@ export function Button({
   const button = (
     <button
       type={type}
-      className={`button ${icon && children == null ? "icon-only" : ""} ${icon === "copy" ? "copy-control" : ""} ${variant} ${small ? "small" : ""}`}
+      className={`button ${(icon || busy) && children == null ? "icon-only" : ""} ${icon === "copy" ? "copy-control" : ""} ${variant} ${small ? "small" : ""}`}
       onClick={(event) => {
         if (validate) {
           const scope = event.currentTarget.closest('[role="dialog"]') || event.currentTarget.closest("main");
@@ -46,7 +47,7 @@ export function Button({
         onClick?.();
       }}
       disabled={inactive}
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? (children == null ? title : undefined)}
       aria-busy={busy || undefined}
     >
       {busy ? <Spinner /> : icon ? <Icon name={icon} /> : null}
@@ -198,6 +199,7 @@ export function StatCard({
   icon,
   foot,
   progress,
+  appProgress,
 }: {
   label: string;
   value: ReactNode;
@@ -205,6 +207,7 @@ export function StatCard({
   icon: IconName;
   foot: string;
   progress?: number | null;
+  appProgress?: number | null;
 }) {
   return (
     <section className="stat-card">
@@ -221,9 +224,7 @@ export function StatCard({
       <div className={`stat-foot${progress != null ? " with-progress" : ""}`}>
         <span className="stat-description">{foot}</span>
         {progress !== undefined && progress !== null && (
-          <div className="mini-bar">
-            <i style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
-          </div>
+          <ResourceBar label={label} value={progress} appValue={appProgress} compact />
         )}
       </div>
     </section>

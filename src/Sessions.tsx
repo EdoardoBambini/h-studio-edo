@@ -1,8 +1,7 @@
-import type { AppSnapshot, Settings } from "./lib/types";
+import type { AppSnapshot } from "./lib/types";
 import { Icon } from "./icons";
 import {
   Badge,
-  Button,
   Empty,
   Notice,
   PageHeading,
@@ -11,17 +10,7 @@ import {
   number,
   relativeTime,
 } from "./ui";
-export function Sessions({
-  snapshot,
-  native,
-  onRefresh,
-}: {
-  snapshot: AppSnapshot | null;
-  settings: Settings;
-  native: boolean;
-  notify: (text: string, error?: boolean) => void;
-  onRefresh: () => Promise<void>;
-}) {
+export function Sessions({snapshot}: {snapshot: AppSnapshot | null}) {
   const processing =
     snapshot?.slots.filter((s) =>
       ["processing", "generating", "busy"].includes(s.state),
@@ -29,18 +18,7 @@ export function Sessions({
   const slots = snapshot?.slots || [];
   return (
     <>
-      <PageHeading
-        title="Activity"
-        description="Monitor inference activity and token usage"
-      >
-        <Button
-          icon="refresh"
-          disabled={!native}
-          onClick={() => void onRefresh()}
-        >
-          Refresh
-        </Button>
-      </PageHeading>
+      <PageHeading title="Activity" description="Monitor inference activity and token usage"/>
       <div className="grid stats">
         <StatCard
           label="Processing requests"

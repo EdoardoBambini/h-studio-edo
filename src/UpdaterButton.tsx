@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Icon } from "./icons";
 import { Button, Modal, Panel, Tooltip, bytes } from "./ui";
 import { isNative } from "./lib/bridge";
-import { appUpdates, publishUpdateStatus, updateProgress, type AppUpdateStatus } from "./lib/updates";
+import { appUpdates, checkAppUpdateAutomatically, publishUpdateStatus, updateProgress, type AppUpdateStatus } from "./lib/updates";
 import "./UpdaterButton.css";
 
 /** Mounted once in the rail. The native backend also enforces packaged-only checks. */
@@ -16,7 +16,7 @@ export function UpdaterButton() {
   useEffect(() => {
     if (!isNative() || import.meta.env.DEV) return;
     let alive = true;
-    const check = () => appUpdates.check().then(value => { if (alive) setStatus(value); }).catch(() => {});
+    const check = () => checkAppUpdateAutomatically().then(value => { if (alive) {setStatus(value);publishUpdateStatus(value);} }).catch(() => {});
     const timeout = window.setTimeout(check, 3000);
     const interval = window.setInterval(check, 60 * 60 * 1000);
     const changed = (event: Event) => setStatus((event as CustomEvent<AppUpdateStatus>).detail);
@@ -80,22 +80,31 @@ export function UpdateSettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    if (isNative() && !import.meta.env.DEV) void appUpdates.status().then(setStatus).catch(() => {});
+    if (!isNative() || import.meta.env.DEV) return;
+    let active = true, checking = false;
+    const check = async () => {
+      if (checking || document.hidden) return;
+      checking = true; if (active) {setBusy(true);setError(null);}
+      try { const value = await checkAppUpdateAutomatically(); if (active) {setStatus(value);publishUpdateStatus(value);} }
+      catch (failure) {if (active) setError(String(failure));}
+      finally {checking = false;if (active) setBusy(false);}
+    };
+    const changed = (event: Event) => {if (active) setStatus((event as CustomEvent<AppUpdateStatus>).detail);};
+    const focus = () => {void check();};
+    void appUpdates.status().then(value => {if (active) setStatus(value);}).catch(() => {});
+    void check();
+    const timer = setInterval(focus, 60 * 60 * 1000);
+    window.addEventListener("app-updates-changed", changed); window.addEventListener("focus", focus); document.addEventListener("visibilitychange", focus);
+    return () => {active = false;clearInterval(timer);window.removeEventListener("app-updates-changed", changed);window.removeEventListener("focus", focus);document.removeEventListener("visibilitychange", focus);};
   }, []);
   if (!status?.packaged) return null;
-  const check = async () => {
-    setBusy(true); setError(null);
-    try { const value = await appUpdates.check(); setStatus(value); publishUpdateStatus(value); }
-    catch (failure) { setError(String(failure)); }
-    finally { setBusy(false); }
-  };
   return <Panel title="App updates" icon="download" className="app-update-settings">
     <div className="panel-body">
       {!status.enabled ? <p>Automatic updates are not configured in this build.</p> : <>
         <div className="app-update-settings-row"><div>
-          <strong>{status.version ? `Version ${status.version} is available` : "Check for a newer version"}</strong>
+          <strong>{busy ? "Checking for updates…" : error || status.error ? "Unable to check for updates" : status.version ? `Version ${status.version} is available` : "Up to date"}</strong>
           <small>Updates are downloaded and verified before installation.</small>
-        </div><Button small busy={busy} icon="refresh" onClick={() => void check()}>Check for updates</Button></div>
+        </div>{busy && <Spinner/>}</div>
         {(error || status.error) && <p className="app-update-error" role="alert">{error || status.error}</p>}
       </>}
     </div>

@@ -87,7 +87,7 @@ To use files you already have, add their containing folder in **Models → Add �
 Discovery runs automatically at startup, when opening Models or returning to the
 app, and periodically while browsing Models. It does not load a model or copy or
 move its files. The settings button beside search manages **Model folders** and
-**Marketplaces** in one view. Complete split GGUF models need all their
+**Marketplaces** in separate tabs. Complete split GGUF models need all their
 shards together; individual shard downloads are not offered.
 
 Click a model card for its GGUF metadata. Its three-dot menu offers **Create API
@@ -99,6 +99,15 @@ before deletion; wait for any affected generation, loading or unloading to finis
 Unrelated models can keep working.
 Removing a folder from scanning is the way to hide its models without deleting
 their files.
+
+In catalog settings, drag marketplace cards to change their order. From the
+keyboard, focus a card, press Space, move with the arrow keys and press Enter;
+Escape cancels. Results appear as each source responds and keep that source order while browsing and searching;
+items within each source keep that source's relevance order. Disabled sources
+are excluded from discovery without removing installed files. Catalog metadata
+is checked automatically. Temporary failures retry in the background; a failed
+check retains the previous results. These checks do not install or update items.
+
 
 ## API profiles and inference settings
 
@@ -197,16 +206,17 @@ does not give an external harness web or file tools; that harness supplies them.
 
 ## Extensions: plugins and skills
 
-Open **Extensions → Plugins** to connect tools to hChat. Choose a suggested service,
-search the official MCP Registry, or add a local process/HTTPS MCP endpoint.
+Open **Extensions → Plugins** to connect tools to hChat. Browse the enabled
+marketplaces, search the official MCP Registry, or use Add for a custom local
+process/HTTPS MCP endpoint.
 Review local commands before saving them. **Save and check** performs the actual
 connection and discovers its tools. Services requiring an account can use browser
 sign-in when supported, or a bearer token/custom headers. Credential values stay
 in private host storage and are omitted from connection summaries and discovery.
 
-The REA suggestion offers an explicit private installation of its package and
-Node.js runtime. Additional analysis engines remain separate. Reviewed `npx`
-recipes use the same private runtime; package install scripts are disabled.
+Reviewed `npx` recipes use a private Node.js runtime; package install scripts
+are disabled. There are no built-in service suggestions outside your enabled
+marketplaces.
 
 The agent searches compact integration metadata and retrieves only the tool
 schemas it needs. In **Ask for approval**, integration calls ask for approval;
@@ -263,8 +273,8 @@ mode. Remote browser chats can use existing integrations; setup, credentials and
 skill imports are managed in the desktop app. External harnesses connected to
 hStudio's model API configure their own integrations.
 
-Use **Add → Marketplace** to add another source. The marketplace manager can
-refresh, disable or remove a source while retaining installed content. Only
+Use **Add → Marketplace** to add another source. The marketplace manager checks sources automatically and lets you
+reorder, disable or remove them while retaining installed content. Only
 supported marketplace formats are accepted; see [marketplace formats](MARKETPLACES.md).
 Public catalog entries are not a guarantee of compatibility: inspect package
 requirements before installing. OpenAI public skill/plugin sources are supported
@@ -417,11 +427,23 @@ pool. Sensor availability depends on the OS and graphics driver; a dash means
 there is no usable reading. Where supported, the power-reading eye button
 offers one-time OS authorization.
 
+Where process-level readings are available, CPU and RAM/unified-memory bars
+separate hStudio from the remaining System usage. Hover the legend for the
+measurement scope. GPU activity and dedicated VRAM show total usage when the
+driver provides no reliable per-process reading.
+
+
 Memory requirements include model weights, context cache and working buffers.
 Larger context and additional draft/vision models can increase requirements.
 A model's disk size is not its runtime allocation.
 
-**Settings → Memory protection** provides reserves and limits. A reserve leaves
+**Settings → Memory protection** provides reserves and limits. Its header switch
+turns all RAM and VRAM protection off or on. Apply it with Save changes. Disabled
+protection retains the saved thresholds but does not block provider startup or
+stop it based on RAM/VRAM usage. Resource monitoring continues; OS and GPU-driver
+limits still apply.
+
+While protection is enabled, a reserve leaves
 a free-memory margin; a limit stops the provider if measured usage crosses its
 budget. **Auto** calculates them from detected capacity. Protection samples
 usage; it is not a hard OS allocation cap. If it stops the provider, use a

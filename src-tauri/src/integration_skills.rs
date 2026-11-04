@@ -621,34 +621,6 @@ pub fn delete(manager: &AgentManager, id: &str) -> Result<(), String> {
     fs::remove_dir_all(path).map_err(|_| "Cannot remove this skill package")?;
     set_ids_enabled(manager.data_dir(), &[id.to_owned()], true)
 }
-pub fn install_bundled_rea(data_dir: &Path, package: &Path) -> Result<(), String> {
-    let target = data_dir.join("agent/skills/reverse-engineer-anything");
-    if target.exists() {
-        return Ok(());
-    }
-    let source = WalkDir::new(package.join("node_modules/rea-agents"))
-        .follow_links(false)
-        .max_depth(8)
-        .into_iter()
-        .filter_map(Result::ok)
-        .take(15000)
-        .find(|entry| {
-            entry.file_name() == "SKILL.md"
-                && entry
-                    .path()
-                    .parent()
-                    .and_then(Path::file_name)
-                    .is_some_and(|name| name == "reverse-engineer-anything")
-        });
-    if let Some(source) = source {
-        import(
-            data_dir,
-            source.path().parent().ok_or("Invalid REA skill package")?,
-        )?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

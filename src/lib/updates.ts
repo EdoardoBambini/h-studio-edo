@@ -19,6 +19,22 @@ export const appUpdates = {
   install: () => invoke<AppUpdateStatus>("install_app_update"),
 };
 
+let automaticCheck: Promise<AppUpdateStatus> | undefined;
+let nextAutomaticCheck = 0;
+/** Share background checks across Settings and the rail; never auto-download. */
+export function checkAppUpdateAutomatically(): Promise<AppUpdateStatus> {
+  if (automaticCheck) return automaticCheck;
+  if (Date.now() < nextAutomaticCheck) return appUpdates.status();
+  automaticCheck = appUpdates.check().then(status => {
+    nextAutomaticCheck = Date.now() + (status.error ? 5 * 60_000 : 60 * 60_000);
+    return status;
+  }, error => {
+    nextAutomaticCheck = Date.now() + 5 * 60_000;
+    throw error;
+  }).finally(() => {automaticCheck = undefined;});
+  return automaticCheck;
+}
+
 export function publishUpdateStatus(status: AppUpdateStatus) {
   window.dispatchEvent(new CustomEvent<AppUpdateStatus>("app-updates-changed", {detail: status}));
 }

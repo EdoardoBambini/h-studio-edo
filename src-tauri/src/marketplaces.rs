@@ -12,7 +12,7 @@ use std::{
     io::{Read, Write},
     net::{IpAddr, SocketAddr},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 use tokio::sync::watch;
@@ -25,6 +25,8 @@ const MAX_ENTRIES: usize = 512;
 const PRESENTATION_SCHEMA: u32 = 3;
 static STORE_GATE: Mutex<()> = Mutex::new(());
 static INSTALL_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+type RefreshGate = tokio::sync::Mutex<()>;
+static REFRESH_GATES: Mutex<BTreeMap<(PathBuf, String), Weak<RefreshGate>>> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +83,10 @@ struct SavedSource {
     public: MarketplaceSource,
     #[serde(default)]
     presentation_schema: u32,
+    #[serde(default)]
+    last_checked: Option<String>,
+    #[serde(default)]
+    refresh_failures: u8,
     #[serde(default)]
     entries: Vec<CachedEntry>,
 }
@@ -171,6 +177,8 @@ fn defaults() -> Vec<SavedSource> {
     .into_iter()
     .map(|(id, name, kind, location, format)| SavedSource {
         presentation_schema: 0,
+        last_checked: None,
+        refresh_failures: 0,
         public: MarketplaceSource {
             id: id.into(),
             name: name.into(),
@@ -309,6 +317,12 @@ pub fn save(data_dir: &Path, input: MarketplaceInput) -> Result<MarketplaceSourc
             saved.public.last_refreshed = None;
             saved.public.entry_count = 0;
             saved.public.status = "notRefreshed".into();
+            saved.last_checked = None;
+            saved.refresh_failures = 0;
+        }
+        if input.enabled && !saved.public.enabled {
+            saved.last_checked = None;
+            saved.refresh_failures = 0;
         }
         saved.public.name = input.name.trim().into();
         saved.public.kind = input.kind;
@@ -346,6 +360,8 @@ pub fn save(data_dir: &Path, input: MarketplaceInput) -> Result<MarketplaceSourc
         };
         store.sources.push(SavedSource {
             presentation_schema: 0,
+            last_checked: None,
+            refresh_failures: 0,
             public: public.clone(),
             entries: vec![],
         });
@@ -368,6 +384,58 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<(), String> {
     }
     store.sources.retain(|s| s.public.id != id);
     write(data_dir, &store)
+}
+
+/// Reorder only the requested kind, using current records under the same write
+/// gate as edits/refresh commits. A stale UI cannot remove a newly added source
+/// or write an old copy of another source's credentials/cache metadata.
+pub fn reorder(
+    data_dir: &Path,
+    entry_kind: &str,
+    ids: &[String],
+) -> Result<Vec<MarketplaceSource>, String> {
+    if !kind(entry_kind) || ids.len() > 32 {
+        return Err("Choose a marketplace type and its current source order".into());
+    }
+    let _gate = STORE_GATE
+        .lock()
+        .map_err(|_| "Marketplace storage unavailable")?;
+    let mut store = read(data_dir)?;
+    let current = store
+        .sources
+        .iter()
+        .filter(|source| source.public.kind == entry_kind)
+        .map(|source| source.public.id.as_str())
+        .collect::<HashSet<_>>();
+    let requested = ids.iter().map(String::as_str).collect::<HashSet<_>>();
+    if requested.len() != ids.len() || current != requested {
+        return Err(
+            "The marketplace list changed. Move the source again using the current list.".into(),
+        );
+    }
+    let mut ordered = ids
+        .iter()
+        .map(|id| {
+            store
+                .sources
+                .iter()
+                .find(|source| &source.public.id == id)
+                .cloned()
+                .ok_or("Marketplace no longer exists")
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter();
+    for source in &mut store.sources {
+        if source.public.kind == entry_kind {
+            *source = ordered.next().ok_or("Incomplete marketplace order")?;
+        }
+    }
+    write(data_dir, &store)?;
+    Ok(store
+        .sources
+        .into_iter()
+        .map(|source| source.public)
+        .collect())
 }
 
 fn public_address(address: IpAddr) -> bool {
@@ -1643,6 +1711,101 @@ pub async fn refresh(
     id: &str,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<MarketplaceSource, String> {
+    refresh_with_policy(data_dir, id, cancel, true).await
+}
+
+fn refresh_due(source: &SavedSource, now: chrono::DateTime<chrono::Utc>) -> bool {
+    if !source.public.enabled {
+        return false;
+    }
+    let checked = source
+        .last_checked
+        .as_deref()
+        .and_then(|date| chrono::DateTime::parse_from_rfc3339(date).ok())
+        .map(|date| date.with_timezone(&chrono::Utc));
+    if source.public.status == "error" {
+        return checked.is_none_or(|checked| {
+            let elapsed = now.signed_duration_since(checked).num_seconds();
+            let delay =
+                (15_i64 * (1_i64 << source.refresh_failures.saturating_sub(1).min(5))).min(300);
+            elapsed < 0 || elapsed >= delay
+        });
+    }
+    if source.presentation_schema != PRESENTATION_SCHEMA || source.public.last_refreshed.is_none() {
+        return true;
+    }
+    let refreshed = source
+        .public
+        .last_refreshed
+        .as_deref()
+        .and_then(|date| chrono::DateTime::parse_from_rfc3339(date).ok())
+        .map(|date| date.with_timezone(&chrono::Utc));
+    refreshed.is_none_or(|date| {
+        let elapsed = now.signed_duration_since(date).num_seconds();
+        !(0..15 * 60).contains(&elapsed)
+    })
+}
+
+fn refresh_gate(data_dir: &Path, id: &str) -> Result<Arc<RefreshGate>, String> {
+    let mut gates = REFRESH_GATES
+        .lock()
+        .map_err(|_| "Marketplace refresh state unavailable")?;
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let key = (data_dir.to_path_buf(), id.to_owned());
+    if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+        return Ok(gate);
+    }
+    let gate = Arc::new(RefreshGate::new(()));
+    gates.insert(key, Arc::downgrade(&gate));
+    Ok(gate)
+}
+
+pub async fn sync_sources(
+    data_dir: &Path,
+    entry_kind: &str,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<Vec<MarketplaceSource>, String> {
+    if !kind(entry_kind) {
+        return Err("Choose a marketplace type".into());
+    }
+    let ids = read(data_dir)?
+        .sources
+        .into_iter()
+        .filter(|source| {
+            source.public.kind == entry_kind && refresh_due(source, chrono::Utc::now())
+        })
+        .map(|source| source.public.id)
+        .collect::<Vec<_>>();
+    let refresh_cancel = cancel.clone();
+    let jobs = stream::iter(ids.into_iter().map(|id| {
+        let mut cancel = refresh_cancel.clone();
+        async move {
+            let _ = refresh_with_policy(data_dir, &id, &mut cancel, false).await;
+        }
+    }))
+    .buffer_unordered(3)
+    .collect::<Vec<_>>();
+    tokio::select! {
+        _ = cancel.changed() => return Err("Cancelled".into()),
+        _ = jobs => {},
+    }
+    list(data_dir)
+}
+
+async fn refresh_with_policy(
+    data_dir: &Path,
+    id: &str,
+    cancel: &mut watch::Receiver<bool>,
+    force: bool,
+) -> Result<MarketplaceSource, String> {
+    if *cancel.borrow() {
+        return Err("Cancelled".into());
+    }
+    let gate = refresh_gate(data_dir, id)?;
+    let _refresh = tokio::select! {
+        _ = cancel.changed() => return Err("Cancelled".into()),
+        guard = gate.lock() => guard,
+    };
     let source = read(data_dir)?
         .sources
         .into_iter()
@@ -1650,6 +1813,9 @@ pub async fn refresh(
         .ok_or("Marketplace no longer exists")?;
     if !source.public.enabled {
         return Err("Enable this marketplace before refreshing it".into());
+    }
+    if !force && !refresh_due(&source, chrono::Utc::now()) {
+        return Ok(source.public);
     }
     let result = tokio::time::timeout(
         Duration::from_secs(90),
@@ -1674,8 +1840,10 @@ pub async fn refresh(
     {
         return Err("Marketplace settings changed during refresh; try again".into());
     }
+    saved.last_checked = Some(chrono::Utc::now().to_rfc3339());
     match result {
         Ok(entries) => {
+            saved.refresh_failures = 0;
             if !matches!(saved.public.format.as_str(), "huggingface" | "mcp-registry") {
                 saved.entries = entries;
             }
@@ -1689,6 +1857,7 @@ pub async fn refresh(
             Ok(public)
         }
         Err(error) => {
+            saved.refresh_failures = saved.refresh_failures.saturating_add(1);
             saved.public.status = "error".into();
             saved.public.error = Some(bounded(&error, 400));
             write(data_dir, &store)?;
@@ -1696,6 +1865,7 @@ pub async fn refresh(
         }
     }
 }
+
 fn valid_skill_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -2162,26 +2332,15 @@ pub async fn entries(
             return live_entries(data_dir, &source.public, query, cursor, cancel).await;
         }
     }
+    let source_priority = sources.iter().enumerate().map(|(index, source)| (source.public.id.clone(), index)).collect::<BTreeMap<_, _>>();
     let terms = query.to_lowercase();
     let mut values = vec![];
     for source in sources {
-        let source = if (source.public.last_refreshed.is_none()
-            || source.presentation_schema != PRESENTATION_SCHEMA)
-            && !matches!(
-                source.public.format.as_str(),
-                "huggingface" | "mcp-registry"
-            ) {
-            match refresh(data_dir, &source.public.id, cancel).await {
-                Ok(_) => read(data_dir)?
-                    .sources
-                    .into_iter()
-                    .find(|s| s.public.id == source.public.id)
-                    .unwrap_or(source),
-                Err(_) => source,
-            }
-        } else {
-            source
-        };
+        let source = if refresh_due(&source, chrono::Utc::now()) && !matches!(source.public.format.as_str(), "huggingface" | "mcp-registry") {
+            let _ = refresh_with_policy(data_dir, &source.public.id, cancel, false).await;
+            read(data_dir)?.sources.into_iter().find(|current| current.public.id == source.public.id).unwrap_or(source)
+        } else { source };
+        if source.public.kind != entry_kind || !source.public.enabled { continue; }
         values.extend(
             source
                 .entries
@@ -2199,10 +2358,9 @@ pub async fn entries(
         );
     }
     values.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then(a.source_id.cmp(&b.source_id))
+        source_priority.get(&a.source_id).copied().unwrap_or(usize::MAX).cmp(&source_priority.get(&b.source_id).copied().unwrap_or(usize::MAX))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then(a.id.cmp(&b.id))
     });
     let offset = page_offset(cursor)?;
     let next = (offset + 40 < values.len()).then(|| (offset + 40).to_string());
@@ -2285,6 +2443,9 @@ async fn live_entries(
         saved.entries.drain(..saved.entries.len() - MAX_ENTRIES);
     }
     saved.public.entry_count = saved.entries.len();
+    saved.presentation_schema = PRESENTATION_SCHEMA;
+    saved.last_checked = Some(chrono::Utc::now().to_rfc3339());
+    saved.refresh_failures = 0;
     saved.public.last_refreshed = Some(chrono::Utc::now().to_rfc3339());
     saved.public.status = "ready".into();
     saved.public.error = None;
@@ -3047,6 +3208,306 @@ pub async fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_order_is_per_kind_validated_and_preserves_the_latest_records() {
+        let root = fixture();
+        let (data, first) = own_source(&root, "plugins", json!([]));
+        let second_root = root.join("second");
+        fs::create_dir_all(&second_root).unwrap();
+        fs::write(
+            second_root.join("marketplace.json"),
+            json!({"schemaVersion":1,"entries":[]}).to_string(),
+        )
+        .unwrap();
+        let second = save(
+            &data,
+            MarketplaceInput {
+                id: None,
+                name: "Second".into(),
+                kind: "plugins".into(),
+                location: second_root.to_string_lossy().into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let other_kind = list(&data)
+            .unwrap()
+            .into_iter()
+            .filter(|source| source.kind != "plugins")
+            .map(|source| source.id)
+            .collect::<Vec<_>>();
+        let mut ids = list(&data)
+            .unwrap()
+            .into_iter()
+            .filter(|source| source.kind == "plugins")
+            .map(|source| source.id)
+            .collect::<Vec<_>>();
+        ids.reverse();
+        // A UI may have loaded the list before another operation updated a record.
+        save(
+            &data,
+            MarketplaceInput {
+                id: Some(first.id.clone()),
+                name: "Edited since the list opened".into(),
+                kind: first.kind,
+                location: first.location,
+                enabled: false,
+            },
+        )
+        .unwrap();
+        let ordered = reorder(&data, "plugins", &ids).unwrap();
+        assert_eq!(
+            ordered
+                .iter()
+                .filter(|source| source.kind == "plugins")
+                .map(|source| source.id.clone())
+                .collect::<Vec<_>>(),
+            ids
+        );
+        assert_eq!(
+            ordered
+                .iter()
+                .filter(|source| source.kind != "plugins")
+                .map(|source| source.id.clone())
+                .collect::<Vec<_>>(),
+            other_kind
+        );
+        let updated = ordered.iter().find(|source| source.id == first.id).unwrap();
+        assert_eq!(updated.name, "Edited since the list opened");
+        assert!(!updated.enabled);
+        assert_eq!(
+            list(&data)
+                .unwrap()
+                .iter()
+                .map(|source| source.id.clone())
+                .collect::<Vec<_>>(),
+            ordered
+                .iter()
+                .map(|source| source.id.clone())
+                .collect::<Vec<_>>()
+        );
+        let unchanged = fs::read(data.join("marketplaces/sources.json")).unwrap();
+        let mut duplicate = ids.clone();
+        duplicate[0] = duplicate[1].clone();
+        for invalid in [
+            duplicate,
+            ids[..ids.len() - 1].to_vec(),
+            vec![second.id.clone(), "foreign-id".into()],
+        ] {
+            assert!(reorder(&data, "plugins", &invalid).is_err());
+            assert_eq!(
+                fs::read(data.join("marketplaces/sources.json")).unwrap(),
+                unchanged
+            );
+        }
+        // An old reorder request must not drop a source added in the meantime.
+        let third_root = root.join("third");
+        fs::create_dir_all(&third_root).unwrap();
+        fs::write(
+            third_root.join("marketplace.json"),
+            "{\"schemaVersion\":1,\"entries\":[]}",
+        )
+        .unwrap();
+        let third = save(
+            &data,
+            MarketplaceInput {
+                id: None,
+                name: "Third".into(),
+                kind: "plugins".into(),
+                location: third_root.to_string_lossy().into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        assert!(reorder(&data, "plugins", &ids)
+            .err()
+            .unwrap()
+            .contains("list changed"));
+        assert!(list(&data)
+            .unwrap()
+            .iter()
+            .any(|source| source.id == third.id));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn concurrent_reordering_and_source_edits_do_not_overwrite_each_other() {
+        let root = fixture();
+        let (data, source) = own_source(&root, "skills", json!([]));
+        let mut ids = list(&data)
+            .unwrap()
+            .into_iter()
+            .filter(|source| source.kind == "skills")
+            .map(|source| source.id)
+            .collect::<Vec<_>>();
+        ids.reverse();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let reorder_data = data.clone();
+        let reorder_barrier = barrier.clone();
+        let reorder_thread = std::thread::spawn(move || {
+            reorder_barrier.wait();
+            for _ in 0..20 {
+                reorder(&reorder_data, "skills", &ids).unwrap();
+            }
+            ids
+        });
+        barrier.wait();
+        for index in 0..20 {
+            save(
+                &data,
+                MarketplaceInput {
+                    id: Some(source.id.clone()),
+                    name: format!("Latest {index}"),
+                    kind: source.kind.clone(),
+                    location: source.location.clone(),
+                    enabled: index % 2 == 0,
+                },
+            )
+            .unwrap();
+        }
+        let ids = reorder_thread.join().unwrap();
+        let current = list(&data).unwrap();
+        assert_eq!(
+            current
+                .iter()
+                .filter(|source| source.kind == "skills")
+                .map(|source| source.id.clone())
+                .collect::<Vec<_>>(),
+            ids
+        );
+        let edited = current.iter().find(|value| value.id == source.id).unwrap();
+        assert_eq!(edited.name, "Latest 19");
+        assert!(!edited.enabled);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn passive_refresh_uses_expiry_and_persisted_error_backoff() {
+        let now = chrono::Utc::now();
+        let mut source = defaults().remove(0);
+        source.public.enabled = true;
+        source.public.status = "ready".into();
+        source.presentation_schema = PRESENTATION_SCHEMA;
+        source.public.last_refreshed = Some(now.to_rfc3339());
+        assert!(!refresh_due(&source, now));
+        assert!(refresh_due(&source, now + chrono::Duration::minutes(15)));
+        source.presentation_schema = 0;
+        assert!(refresh_due(&source, now));
+        source.public.status = "error".into();
+        source.last_checked = Some(now.to_rfc3339());
+        source.refresh_failures = 1;
+        assert!(!refresh_due(&source, now + chrono::Duration::seconds(14)));
+        assert!(refresh_due(&source, now + chrono::Duration::seconds(15)));
+        source.refresh_failures = 6;
+        assert!(!refresh_due(&source, now + chrono::Duration::seconds(299)));
+        assert!(refresh_due(&source, now + chrono::Duration::seconds(300)));
+        assert!(
+            refresh_due(&source, now - chrono::Duration::seconds(1)),
+            "clock corrections must not postpone checks indefinitely"
+        );
+        source.public.enabled = false;
+        assert!(!refresh_due(&source, now + chrono::Duration::days(1)));
+    }
+    #[tokio::test]
+    async fn discovery_search_obeys_source_order_and_failed_auto_checks_keep_the_cache() {
+        let root = fixture();
+        let (data, first) = own_source(
+            &root,
+            "plugins",
+            json!([{"id":"first","name":"Shared Z","mcpServers":{"one":{"type":"http","url":"https://example.com/mcp"}}}]),
+        );
+        for builtin in list(&data)
+            .unwrap()
+            .into_iter()
+            .filter(|source| source.builtin)
+        {
+            save(
+                &data,
+                MarketplaceInput {
+                    id: Some(builtin.id),
+                    name: builtin.name,
+                    kind: builtin.kind,
+                    location: builtin.location,
+                    enabled: false,
+                },
+            )
+            .unwrap();
+        }
+        let second_root = root.join("second");
+        fs::create_dir_all(&second_root).unwrap();
+        fs::write(second_root.join("marketplace.json"),json!({"schemaVersion":1,"entries":[{"id":"second","name":"Shared A","mcpServers":{"two":{"type":"http","url":"https://example.com/mcp"}}}]}).to_string()).unwrap();
+        let second = save(
+            &data,
+            MarketplaceInput {
+                id: None,
+                name: "Second".into(),
+                kind: "plugins".into(),
+                location: second_root.to_string_lossy().into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let (_tx, mut cancel) = watch::channel(false);
+        sync_sources(&data, "plugins", &mut cancel).await.unwrap();
+        let page = entries(&data, "plugins", "Shared", None, None, &mut cancel)
+            .await
+            .unwrap();
+        assert_eq!(page["entries"][0]["sourceId"], first.id);
+        assert_eq!(page["entries"][1]["sourceId"], second.id);
+        let mut ids = list(&data)
+            .unwrap()
+            .into_iter()
+            .filter(|source| source.kind == "plugins")
+            .map(|source| source.id)
+            .collect::<Vec<_>>();
+        ids.reverse();
+        reorder(&data, "plugins", &ids).unwrap();
+        let page = entries(&data, "plugins", "Shared", None, None, &mut cancel)
+            .await
+            .unwrap();
+        assert_eq!(page["entries"][0]["sourceId"], second.id);
+        assert_eq!(page["entries"][1]["sourceId"], first.id);
+        let mut store = read(&data).unwrap();
+        store
+            .sources
+            .iter_mut()
+            .find(|source| source.public.id == first.id)
+            .unwrap()
+            .public
+            .last_refreshed =
+            Some((chrono::Utc::now() - chrono::Duration::minutes(16)).to_rfc3339());
+        write(&data, &store).unwrap();
+        fs::write(root.join("source/marketplace.json"), "broken manifest").unwrap();
+        sync_sources(&data, "plugins", &mut cancel).await.unwrap();
+        let failed = read(&data)
+            .unwrap()
+            .sources
+            .into_iter()
+            .find(|source| source.public.id == first.id)
+            .unwrap();
+        assert_eq!(failed.public.status, "error");
+        assert_eq!(failed.entries.len(), 1);
+        let checked = failed.last_checked.clone();
+        sync_sources(&data, "plugins", &mut cancel).await.unwrap();
+        assert_eq!(
+            read(&data)
+                .unwrap()
+                .sources
+                .into_iter()
+                .find(|source| source.public.id == first.id)
+                .unwrap()
+                .last_checked,
+            checked,
+            "background polls must respect retry backoff"
+        );
+        let page = entries(&data, "plugins", "Shared", None, None, &mut cancel)
+            .await
+            .unwrap();
+        assert_eq!(
+            page["entries"].as_array().unwrap().len(),
+            2,
+            "one unavailable source must not empty discovery"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
     #[tokio::test]
     async fn create_plugin_system_skill_recipe_is_installable_without_running_commands() {
         let guide = include_str!("../system-skills/create-plugin/references/package-format.md");

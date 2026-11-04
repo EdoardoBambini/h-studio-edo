@@ -54,7 +54,6 @@ export interface IntegrationCatalogEntry {
   cwd?: string | null;
   url?: string;
   requiresAuth?: boolean;
-  installable?: boolean;
   manualSetup?: boolean;
   supported?: boolean;
   requiresConfiguration?: boolean;

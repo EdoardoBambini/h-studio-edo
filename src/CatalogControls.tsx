@@ -22,11 +22,12 @@ export function CatalogHeader({title, subtitle, query, onQueryChange, searchLabe
 
 export interface CatalogMenuItem {
   id: string; label: string; icon?: IconName; disabled?: boolean; reason?: string;
-  danger?: boolean; onSelect: () => void;
+  danger?: boolean; keepOpen?: boolean; pending?: boolean; onSelect: () => void | Promise<void>;
 }
-export function CatalogItemMenu({label, items}: {label: string; items: CatalogMenuItem[]}) {
+function CatalogMenu({label, items, add = false}: {label: string; items: CatalogMenuItem[]; add?: boolean}) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
+  const initialFocus = useRef<"first" | "last">("first");
   const [position, setPosition] = useState({left: 0, top: 0});
   useLayoutEffect(() => {
     if (!open) return;
@@ -39,7 +40,8 @@ export function CatalogItemMenu({label, items}: {label: string; items: CatalogMe
         top: Math.max(8, below + box.height <= innerHeight - 8 ? below : Math.min(bounds.top - box.height - 6, innerHeight - box.height - 8))});
     };
     update();
-    (node.querySelector<HTMLButtonElement>('button:not(:disabled)') || node).focus();
+    const choices = [...node.querySelectorAll<HTMLElement>('button:not(:disabled),.control-hint[tabindex="0"]')];
+    (choices[initialFocus.current === "last" ? choices.length - 1 : 0] || node).focus();
     const outside = (event: PointerEvent) => {
       if (!node.contains(event.target as Node) && !anchor.contains(event.target as Node)) setOpen(false);
     };
@@ -54,9 +56,9 @@ export function CatalogItemMenu({label, items}: {label: string; items: CatalogMe
       if (node.contains(document.activeElement)) anchor.focus({preventScroll: true});
     };
   }, [open]);
-  return <span className="catalog-item-menu" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-    <button ref={trigger} type="button" className="button small icon-only" aria-label={label} aria-haspopup="menu" aria-expanded={open}
-      onClick={() => setOpen(value => !value)}><Icon name="dots"/></button>
+  return <span className={add ? "catalog-add-control" : "catalog-item-menu"} onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+    <button ref={trigger} type="button" className={add ? "button catalog-add-trigger" : "button small icon-only"} aria-label={label} aria-haspopup="menu" aria-expanded={open}
+      onClick={() => {initialFocus.current = "first";setOpen(value => !value);}} onKeyDown={event => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault();initialFocus.current = event.key === "ArrowUp" ? "last" : "first";setOpen(true); } }}>{add ? <><Icon name="plus"/><span>Add</span><span className="catalog-add-chevron" data-open={open}><Icon name="chevronDown"/></span></> : <Icon name="dots"/>}</button>
     {open && createPortal(<div ref={menu} className="catalog-action-menu" role="menu" tabIndex={-1} aria-label={label} style={position}
       onClick={event => event.stopPropagation()} onKeyDown={event => {
         event.stopPropagation();
@@ -71,8 +73,16 @@ export function CatalogItemMenu({label, items}: {label: string; items: CatalogMe
           choices[next]?.focus();
         }
       }}>{items.map(item => <ControlHint key={item.id} reason={item.disabled ? item.reason || "" : ""}>
-        <button type="button" role="menuitem" disabled={item.disabled} className={item.danger ? "danger" : undefined}
-          onClick={() => { setOpen(false); item.onSelect(); }}>{item.icon && <Icon name={item.icon}/>}<span>{item.label}</span></button>
+        <button type="button" role="menuitem" disabled={item.disabled} className={item.danger ? "danger" : undefined} aria-busy={item.pending || undefined}
+          onClick={async () => { if (!item.keepOpen) setOpen(false); try {await item.onSelect();} finally {if (item.keepOpen) setOpen(false);} }}>{item.icon && <Icon name={item.icon}/>}<span>{item.label}</span></button>
       </ControlHint>)}</div>, document.body)}
   </span>;
+}
+
+export function CatalogItemMenu(props: {label: string; items: CatalogMenuItem[]}) {
+  return <CatalogMenu {...props}/>;
+}
+
+export function CatalogAddMenu(props: {label: string; items: CatalogMenuItem[]}) {
+  return <CatalogMenu {...props} add/>;
 }

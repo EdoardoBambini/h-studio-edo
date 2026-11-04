@@ -27,4 +27,13 @@ describe("memory protection settings", () => {
     expect(html).toContain("System RAM reserve");
     expect(html).not.toContain("VRAM reserve");
   });
+  it("places the enabled switch in the panel header and disables both pools together", () => {
+    const html = renderToStaticMarkup(createElement(MemoryProtectionSettings, {settings:{...DEFAULT_SETTINGS, memoryProtectionEnabled:false}, system, onChange:()=>{}}));
+    const header = html.slice(html.indexOf('class="panel-header"'), html.indexOf('class="panel-body"'));
+    expect(header).toContain('role="switch"');expect(header).toContain('aria-checked="false"');
+    expect(html).toContain("Memory protection disabled");expect(html).toContain('class="locked-content" inert="" aria-hidden="true"');
+    expect(html).toContain("hStudio will not stop the provider based on RAM or VRAM usage");
+    expect(html).not.toContain("RAM protection remains active");
+  });
+
 });

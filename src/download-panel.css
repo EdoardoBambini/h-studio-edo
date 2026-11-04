@@ -1,6 +1,6 @@
 .downloads-control { position:relative; display:flex; align-items:center; }
 .downloads-toggle { position:relative; }
-.downloads-count { position:absolute; right:-2px; top:0; font-size:9px; line-height:14px; min-width:14px; padding:0 3px; border-radius:8px; color:var(--text); background:var(--surface-solid); border:1px solid var(--line); }
+.downloads-count { position:absolute; right:-2px; top:0; font-size:var(--font-micro); line-height:14px; min-width:14px; padding:0 3px; border-radius:8px; color:var(--text); background:var(--surface-solid); border:1px solid var(--line); }
 .downloads-ring { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; transform:rotate(-90deg); }
 .downloads-ring circle { fill:none; stroke:var(--text-secondary); stroke-width:1; opacity:.6; transition:stroke-dasharray 180ms ease; }
 .downloads-popover { position:absolute; z-index:500; top:calc(100% + 10px); left:0; width:min(380px,calc(100vw - 140px)); border:1px solid var(--line-strong,var(--line)); border-radius:18px; background:var(--popover-bg,var(--surface-solid)); box-shadow:0 18px 50px #0003; overflow:hidden; color:var(--text); animation:content-item-in 160ms var(--ease-out); user-select:text; }

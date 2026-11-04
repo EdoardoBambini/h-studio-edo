@@ -15,7 +15,8 @@ pub(crate) fn runtime_process_settings_changed(previous: &Settings, next: &Setti
 
 /// Memory protection can be updated in the existing owner's guard.
 pub(crate) fn memory_settings_changed(previous: &Settings, next: &Settings) -> bool {
-    previous.memory_reserve_mib != next.memory_reserve_mib
+    previous.memory_protection_enabled != next.memory_protection_enabled
+        || previous.memory_reserve_mib != next.memory_reserve_mib
         || previous.runner_memory_limit_mib != next.runner_memory_limit_mib
         || previous.vram_reserve_mib != next.vram_reserve_mib
         || previous.runner_vram_limit_mib != next.runner_vram_limit_mib
@@ -28,7 +29,11 @@ pub(crate) fn catalog_settings_changed(previous: &Settings, next: &Settings) -> 
         || previous.gpu_layers != next.gpu_layers
         || previous.device != next.device
         || previous.model_idle_timeout_seconds != next.model_idle_timeout_seconds
-        || previous.vram_reserve_mib != next.vram_reserve_mib
+        || fit_headroom(previous) != fit_headroom(next)
+}
+
+fn fit_headroom(settings: &Settings) -> u32 {
+    if settings.memory_protection_enabled && settings.vram_reserve_mib != 0 {settings.vram_reserve_mib} else {1024}
 }
 
 /// Disabled profiles and table ordering do not change the exposed catalogue.
@@ -184,7 +189,7 @@ mod tests {
         let changes: [SettingsChange; 4] = [
             ("ram reserve", |s| s.memory_reserve_mib = 2048),
             ("ram budget", |s| s.runner_memory_limit_mib = 8192),
-            ("vram reserve", |s| s.vram_reserve_mib = 1024),
+            ("vram reserve", |s| s.vram_reserve_mib = 2048),
             ("vram budget", |s| s.runner_vram_limit_mib = 4096),
         ];
         for (name, change) in changes {
@@ -205,6 +210,19 @@ mod tests {
     }
 
     #[test]
+    fn disabling_protection_is_hot_and_resets_only_a_custom_native_fit_margin() {
+        let previous = Settings::default();
+        let mut disabled = previous.clone();disabled.memory_protection_enabled = false;
+        assert!(memory_settings_changed(&previous, &disabled));
+        assert!(!runtime_process_settings_changed(&previous, &disabled));
+        assert!(!catalog_settings_changed(&previous, &disabled));
+        let custom = Settings {vram_reserve_mib: 2048, ..previous};
+        let off = Settings {memory_protection_enabled: false, ..custom.clone()};
+        assert!(catalog_settings_changed(&custom, &off));
+        assert!(!catalog_settings_changed(&off, &Settings {vram_reserve_mib: 4096, ..off.clone()}));
+    }
+
+    #[test]
     fn catalogue_defaults_can_change_without_restarting_the_process() {
         let previous = Settings::default();
         let changes: [SettingsChange; 5] = [
@@ -212,7 +230,7 @@ mod tests {
             ("layers", |s| s.gpu_layers = "0".into()),
             ("device", |s| s.device = "Vulkan0".into()),
             ("idle", |s| s.model_idle_timeout_seconds += 1),
-            ("fit margin", |s| s.vram_reserve_mib = 1024),
+            ("fit margin", |s| s.vram_reserve_mib = 2048),
         ];
         for (name, change) in changes {
             let mut next = previous.clone();

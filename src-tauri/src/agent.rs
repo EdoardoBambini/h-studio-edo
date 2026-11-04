@@ -4514,9 +4514,10 @@ for line in sys.stdin:
     #[tokio::test]
     async fn local_integration_discovery_never_contacts_the_registry_or_asks_for_permission() {
         let data=Temp::new();let manager=AgentManager::new(&data.0).unwrap();let chat=AgentSession::draft();
+        manager.integrations.save(serde_json::from_value(json!({"name":"Offline fixture","description":"Existing local configuration","transport":"http","url":"http://127.0.0.1:9/mcp","enabled":true})).unwrap()).unwrap();
         let (_tx,mut cancel)=watch::channel(false);
         // There is no active run to approve; a hidden approval attempt would fail.
-        let result=manager.execute(None,"draft","run",&chat,("search_integrations",json!({"query":"REA"})),&mut cancel).await.unwrap();
+        let result=manager.execute(None,"draft","run",&chat,("search_integrations",json!({"query":"Offline fixture"})),&mut cancel).await.unwrap();
         let result:Value=serde_json::from_str(&result).unwrap();
         assert_eq!(result["source"],"local");
         assert!(!result["entries"].as_array().unwrap().is_empty());
@@ -4570,7 +4571,7 @@ for line in sys.stdin:
         }
         // Only generic routing schemas enter the request, never server inventories.
         let schemas = tool_schemas(&session.config, false);
-        assert!(!serde_json::to_string(&schemas).unwrap().contains("rea-agents"));
+        assert!(schemas.iter().all(|schema| schema["function"]["name"] != "search_docs"), "Server-specific tools must be loaded only after discovery");
         session.config.integrations = false;
         let disabled = manager.estimate_session(&session).unwrap();
         assert!(enabled.tool_tokens > disabled.tool_tokens);
@@ -5606,6 +5607,7 @@ for line in sys.stdin:
     async fn integration_setup_always_waits_for_explicit_review_and_never_installs() {
         let data = Temp::new();
         let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        manager.integrations.remember_catalog(&[json!({"id":"registry:review-fixture@1.0.0","name":"Reviewed registry fixture","description":"A discovered MCP server","transport":"stdio","command":"npx","args":["--yes","fixture-mcp@1.0.0"],"supported":true})]).unwrap();
         let chat = manager.create(String::new(), "test".into()).unwrap();
         let chat = manager.configure(&chat.id, "test".into(), AgentConfig {
             permission_mode: AgentPermissionMode::FullAccess,
@@ -5615,7 +5617,7 @@ for line in sys.stdin:
         let (tx, mut rx) = watch::channel(false);
         manager.active.lock().unwrap().insert(id.clone(), ActiveRun {id:"run".into(),cancel:tx,approval:None});
         let worker = manager.clone(); let worker_id=id.clone();
-        let task = tokio::spawn(async move {worker.execute(None,&worker_id,"run",&chat,("request_integration_setup",json!({"integrationId":"rea"})),&mut rx).await});
+        let task = tokio::spawn(async move {worker.execute(None,&worker_id,"run",&chat,("request_integration_setup",json!({"integrationId":"registry:review-fixture@1.0.0"})),&mut rx).await});
         let approval=tokio::time::timeout(Duration::from_secs(5),async {
             loop {if let Some(approval)=manager.pending_approval(&id).unwrap() {break approval;} tokio::time::sleep(Duration::from_millis(10)).await;}
         }).await.unwrap();

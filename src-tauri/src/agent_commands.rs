@@ -16,7 +16,7 @@ use tauri::{Manager, State};
 /// Passive chat inspection remains available while the optional boot provider
 /// is stopped. Mutations still belong to that provider until it is restarted.
 fn read_only_agent_command(command: &str) -> bool {
-    matches!(command, "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval" | "integrations_list" | "integrations_catalog" | "integration_skills" | "integration_catalog_entry" | "marketplaces_list" | "integration_skill_detail" | "marketplace_detail" | "marketplace_installed" | "image_provider_get" | "agent_read_artifact")
+    matches!(command, "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval" | "integrations_list" | "integration_skills" | "integration_catalog_entry" | "marketplaces_list" | "integration_skill_detail" | "marketplace_detail" | "marketplace_installed" | "image_provider_get" | "agent_read_artifact")
 }
 pub(crate) async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command: &str, args: Value) -> Option<Result<T, String>> {
     if let Some(result) = crate::service::forward(manager.data_dir(), "agent_command", json!({"command":command,"args":args})).await {
@@ -428,17 +428,17 @@ async fn send_request(
 #[tauri::command]
 pub async fn choose_agent_directory(app: tauri::AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    tauri::async_runtime::spawn_blocking(move || {
-        Ok(app
-            .dialog()
-            .file()
-            .set_title("Choose a project or skills folder")
-            .blocking_pick_folder()
-            .and_then(|path| path.into_path().ok())
-            .map(|path| path.to_string_lossy().into_owned()))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a project or skills folder")
+        .pick_folder(move |path| {
+            let selected = path
+                .and_then(|path| path.into_path().ok())
+                .map(|path| path.to_string_lossy().into_owned());
+            let _ = send.send(selected);
+        });
+    receive.await.map_err(|error| error.to_string())
 }
 
 #[derive(serde::Serialize)]
@@ -591,11 +591,6 @@ pub async fn integrations_list(manager: State<'_, Arc<AgentManager>>) -> Result<
     read_task(&manager,|manager|manager.integrations.list()).await
 }
 #[tauri::command]
-pub async fn integrations_catalog(manager: State<'_, Arc<AgentManager>>) -> Result<Value,String> {
-    if let Some(result)=forward_agent(&manager,"integrations_catalog",json!({})).await{return result;}
-    Ok(json!(crate::integrations::catalog_entries()))
-}
-#[tauri::command]
 pub async fn integrations_save(manager: State<'_, Arc<AgentManager>>,integration:crate::integrations::IntegrationInput) -> Result<crate::integrations::Integration,String> {
     if let Some(result)=forward_agent(&manager,"integrations_save",json!({"integration":integration})).await{return result;}
     task(&manager,move |manager|manager.integrations.save(integration)).await
@@ -613,13 +608,6 @@ pub async fn integrations_check(manager: State<'_, Arc<AgentManager>>,id:String,
     if reconnect == Some(false) { manager.interruptible_read(manager.integrations.probe(&id,&mut receiver), "Integration check cancelled").await }
     else { manager.integrations.check(&id,&mut receiver).await }
 }
-#[tauri::command]
-pub async fn integrations_install(manager: State<'_, Arc<AgentManager>>,catalog_id:String) -> Result<crate::integrations::Integration,String> {
-    if let Some(result)=forward_agent(&manager,"integrations_install",json!({"catalogId":catalog_id})).await{return result;}
-    let _operation=manager.begin_local_operation()?;
-    manager.integrations.install(&catalog_id).await
-}
-
 #[tauri::command]
 pub async fn integrations_authenticate(manager: State<'_, Arc<AgentManager>>,id:String,client_id:Option<String>) -> Result<Value,String> {
     if let Some(result)=forward_agent(&manager,"integrations_authenticate",json!({"id":id,"clientId":client_id})).await{return result;}

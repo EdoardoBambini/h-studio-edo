@@ -16,6 +16,7 @@ pub struct Settings {
     pub start_minimized: bool,
     pub context_size: u32,
     pub model_idle_timeout_seconds: u32,
+    pub memory_protection_enabled: bool,
     /// Zero selects the automatic OS headroom policy, not disabled protection.
     pub memory_reserve_mib: u32,
     /// Zero selects total physical RAM minus the OS reserve.
@@ -219,6 +220,7 @@ impl Default for Settings {
             // Profiles inherit this allocation unless explicitly overridden.
             context_size: 32768,
             model_idle_timeout_seconds: 60,
+            memory_protection_enabled: true,
             memory_reserve_mib: 0,
             runner_memory_limit_mib: 0,
             vram_reserve_mib: 0,
@@ -563,6 +565,7 @@ mod tests {
         let old: Settings =
             serde_json::from_value(serde_json::json!({"contextSize": 8192})).unwrap();
         assert_eq!(old.context_size, 8192);
+        assert!(old.memory_protection_enabled);
         assert_eq!(old.memory_reserve_mib, 0);
         assert_eq!(old.runner_memory_limit_mib, 0);
         assert_eq!(old.vram_reserve_mib, 0);
@@ -595,6 +598,12 @@ mod tests {
         let saved = serde_json::to_value(&settings).unwrap();
         assert_eq!(saved["vramReserveMib"], 1024);
         assert_eq!(saved["runnerVramLimitMib"], 6 * 1024);
+        settings.memory_protection_enabled = false;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["memoryProtectionEnabled"], false);
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert!(!restored.memory_protection_enabled);
+        assert_eq!(restored.vram_reserve_mib, 1024);
     }
 
     #[test]

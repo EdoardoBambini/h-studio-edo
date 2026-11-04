@@ -27,6 +27,9 @@ async fn empty_provider_transitions_to_first_profile_without_loading_until_reque
     state.persist_settings(configuration.clone()).unwrap();
     state.start_runner().unwrap();
     let base = state.endpoint().unwrap();
+    configuration.memory_protection_enabled = false;
+    configuration.memory_reserve_mib = 1048576;
+    configuration.vram_reserve_mib = 1048576;
     configuration.model_profiles.push(settings::ModelProfile {
         id: "first".into(),
         api_alias: "first".into(),
@@ -157,6 +160,19 @@ async fn online_core_updates_thresholds_and_deletes_an_idle_mapped_model_without
         .await
         .unwrap();
     assert_eq!(models["data"][0]["status"]["value"], "loaded");
+    // Disabling is a real hot policy update, not just a desktop UI flag.
+    let mut disabled = settings.clone();
+    disabled.memory_protection_enabled = false;
+    disabled.memory_reserve_mib = 1048576;
+    disabled.vram_reserve_mib = 1048576;
+    state.persist_settings(disabled.clone()).unwrap();
+    assert!(!state.settings_snapshot().unwrap().memory_protection_enabled);
+    assert_eq!(state.runner.lock().unwrap().child.as_ref().unwrap().id(), pid);
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(state.is_runner_running());
+    state.persist_settings(settings.clone()).unwrap();
+    assert!(state.settings_snapshot().unwrap().memory_protection_enabled);
+    assert_eq!(state.runner.lock().unwrap().child.as_ref().unwrap().id(), pid);
     let before = state.settings_snapshot().unwrap();
     let mut impossible = before.clone();
     impossible.memory_reserve_mib = 1048576;

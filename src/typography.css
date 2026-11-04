@@ -5,6 +5,7 @@
   --font-caption: 12px;
   --font-code: 12px;
   --font-control: 13px;
+  --font-support: 12px;
   --font-body: 14px;
   --font-section-title: 16px;
   --font-dialog-title: 18px;
@@ -15,5 +16,6 @@
   --font-metric-large: 34px;
   --font-mobile-input: 16px;
   --leading-compact: 1.4;
+  --leading-support: 1.5;
   --leading-body: 1.6;
 }

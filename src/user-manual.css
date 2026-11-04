@@ -64,7 +64,7 @@
 .user-manual pre {
   overflow-x: auto;
   padding: 16px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 12px;
   background: var(--neutral-tint-05);
   font-size: var(--font-code);

@@ -31,6 +31,8 @@ pub struct LocalModel {
     #[serde(default)]
     pub download_sha256: Option<String>,
     #[serde(default)]
+    pub marketplace_source_id: Option<String>,
+    #[serde(default)]
     pub model_defaults: gguf::ModelDefaults,
     #[serde(default)]
     pub capabilities: gguf::ModelCapabilities,
@@ -161,6 +163,7 @@ pub fn scan(settings: &Settings) -> ScanResult {
                 }
             }
             let exposed = exposed_paths.contains(&canonical);
+            let provenance = read_download_receipt(&canonical, size_bytes);
             models.push(LocalModel {
                 id: model_id(&canonical),
                 name: meta
@@ -180,7 +183,8 @@ pub fn scan(settings: &Settings) -> ScanResult {
                 exposed,
                 source_directory: root.clone(),
                 error,
-                download_sha256: download_receipt(&canonical, size_bytes),
+                download_sha256: provenance.as_ref().map(|receipt| receipt.sha256.clone()),
+                marketplace_source_id: provenance.and_then(|receipt| receipt.source_id),
                 modified_at: canonical
                     .metadata()
                     .ok()
@@ -195,6 +199,13 @@ pub fn scan(settings: &Settings) -> ScanResult {
 
 /// Receipts are provenance hints, not a substitute for rehashing modified files.
 fn download_receipt(path: &Path, size: u64) -> Option<String> {
+    read_download_receipt(path, size).map(|receipt| receipt.sha256)
+}
+struct DownloadReceipt {
+    sha256: String,
+    source_id: Option<String>,
+}
+fn read_download_receipt(path: &Path, size: u64) -> Option<DownloadReceipt> {
     let receipt = path.with_extension("gguf.source.json");
     let meta = std::fs::symlink_metadata(&receipt).ok()?;
     if !meta.is_file() || meta.len() > 16 * 1024 {
@@ -205,8 +216,11 @@ fn download_receipt(path: &Path, size: u64) -> Option<String> {
         return None;
     }
     let sha = value["sha256"].as_str()?;
-    (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| sha.to_ascii_lowercase())
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let source_id = value["marketplaceSourceId"].as_str()
+        .filter(|id| crate::downloads::valid_source_id(id))
+        .or_else(|| (value["source"] == "Hugging Face").then_some("huggingface"));
+    Some(DownloadReceipt {sha256: sha.to_ascii_lowercase(), source_id: source_id.map(str::to_owned)})
 }
 
 pub fn local_download_match(
@@ -509,8 +523,9 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     let profiles = enabled_profiles(settings)?;
     // Native fit leaves a GPU margin where allocation parameters are automatic;
     // explicit context/layer choices remain explicit. The runner's independent
-    // memory guard also applies when a profile disables fit.
-    let fit_headroom = if settings.vram_reserve_mib == 0 {
+    // memory guard also applies when enabled, even if a profile disables fit.
+    // Disabled protection restores the engine's ordinary fit margin.
+    let fit_headroom = if !settings.memory_protection_enabled || settings.vram_reserve_mib == 0 {
         1024
     } else {
         settings.vram_reserve_mib
@@ -719,6 +734,26 @@ mod tests {
         );
         assert!(!first.exists());
         assert!(!second.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn model_marketplace_provenance_comes_only_from_matching_download_receipts() {
+        let (root,model)=deletion_fixture();
+        let settings=Settings{model_directories:vec![root.to_string_lossy().into()],..Default::default()};
+        assert!(scan(&settings).models[0].marketplace_source_id.is_none());
+        let path=Path::new(&model.path).with_extension("gguf.source.json");
+        let sha="b".repeat(64);
+        std::fs::write(&path,serde_json::json!({"sizeBytes":model.size_bytes,"sha256":sha,"marketplaceSourceId":"team-models"}).to_string()).unwrap();
+        let scanned=scan(&settings).models.remove(0);
+        assert_eq!(scanned.marketplace_source_id.as_deref(),Some("team-models"));
+        assert_eq!(scanned.download_sha256.as_deref(),Some(sha.as_str()));
+        std::fs::write(&path,serde_json::json!({"sizeBytes":model.size_bytes+1,"sha256":sha,"marketplaceSourceId":"team-models"}).to_string()).unwrap();
+        let scanned=scan(&settings).models.remove(0);
+        assert!(scanned.marketplace_source_id.is_none());assert!(scanned.download_sha256.is_none());
+        std::fs::write(&path,serde_json::json!({"sizeBytes":model.size_bytes,"sha256":sha,"source":"Hugging Face"}).to_string()).unwrap();
+        assert_eq!(scan(&settings).models[0].marketplace_source_id.as_deref(),Some("huggingface"));
+        std::fs::write(&path,serde_json::json!({"sizeBytes":model.size_bytes,"sha256":sha,"source":"Marketplace"}).to_string()).unwrap();
+        assert!(scan(&settings).models[0].marketplace_source_id.is_none(),"unknown marketplace files must not be assigned an invented origin");
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1002,6 +1037,8 @@ mod tests {
         assert!(generate_preset(&more_gpu_headroom)
             .unwrap()
             .contains("fit-target = 2048\n"));
+        more_gpu_headroom.memory_protection_enabled = false;
+        assert!(generate_preset(&more_gpu_headroom).unwrap().contains("fit-target = 1024\n"));
         let mut never_sleep = settings.clone();
         never_sleep.model_idle_timeout_seconds = 0;
         assert!(generate_preset(&never_sleep)

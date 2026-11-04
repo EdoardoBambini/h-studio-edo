@@ -71,7 +71,13 @@ Inference defaults includes **Unload idle models**, set to one minute by default
 ## Memory protection
 
 Settings → Memory protection keeps separate safeguards for dedicated video memory
-and system RAM. A detected unified-memory device uses the physical RAM pool once;
+and system RAM. The header switch turns both safeguards off or on together;
+apply it with Save changes. Disabled protection keeps the saved thresholds but
+does not block startup or stop the provider based on RAM/VRAM. Resource monitoring
+continues, and OS/driver limits remain in effect. The native engine keeps its
+ordinary fitting behavior without applying a custom protection reserve.
+
+The following thresholds apply while protection is enabled. A detected unified-memory device uses the physical RAM pool once;
 the app does not display or count a second VRAM capacity for the same memory.
 The Home cards and resource bars follow the detected device topology.
 

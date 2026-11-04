@@ -23,6 +23,41 @@ normal app data. Optional public-web tests, native service installation tests
 and release signing checks require their documented explicit test environment.
 A passing CPU fixture does not certify GPU drivers or a particular large model.
 
+## Automatic checks and resource charts
+
+The Memory protection header switch is tested for persistence, both RAM/VRAM
+policies, ignored thresholds while disabled and live re-enabling validation.
+Real-runtime fixtures start an engine with disabled protection and otherwise
+impossible reserves, and switch protection off/on without replacing the running
+process. Chromium/WebKit checks cover disabled content, retained threshold
+values, Save/Cancel, and both appearance themes.
+
+
+Catalog metadata recovery is exercised in Chromium and WebKit, including a
+transient detail-read failure recovering without a Retry button or package
+installation. Native freshness/backoff and cancellation fixtures retain the
+previous cache, deduplicate concurrent checks and allow closing settings during
+read-only work. Update checks share one request across the rail and Settings,
+reuse their check interval and never begin a download automatically.
+
+Shared Add menus are checked for per-section actions, matching dimensions,
+viewport-edge placement, keyboard navigation and focus restoration. Cancelling
+a custom connection/import or failing its save preserves the selected filter;
+only a durable creation selects Custom. The asynchronous folder picker keeps its originating menu item or button
+visible, disabled, and labelled “Select folder(s)…”. Long skill/plugin content is bounded and scrollable in
+both details and installation review. Source drag and keyboard reordering
+persist per content type, apply to browsing/search including Hugging Face, and
+reject stale source membership. Model source identity survives queue resume and
+validated receipt scanning without network-based sorting.
+
+Resource fixtures cover overlapping process roots, Linux thread exclusion, PID
+reuse, CPU warm-up/normalization, unknown/overlapping chart values and unified
+memory. Native process accounting runs on macOS; real monitor and accounting
+code also pass isolated Windows/Linux target compilation with the unchanged GPU
+collector stubbed. These target checks do not claim native execution on those
+OSes. Resource legends and square controls are visually checked in Chromium and
+WebKit in Light/Dark, including mobile input size and retained sidebar borders.
+
 ## Catalog workspace and system skills
 
 The unified Models and Plugins/Skills workspaces are exercised in Chromium and
@@ -196,11 +231,10 @@ including rejected state/issuer values, persisted credentials, refresh after
 restart and callbacks invalidated by removal or configuration changes. This
 does not certify a third-party account's consent screen or registration policy.
 
-The optional `integration_install::live_tests` download a pinned private Node.js
-runtime and real packages into disposable fixtures. Both managed REA (including
-its skill and a real MCP call) and a reviewed `npx` memory server were exercised
-on macOS. The corresponding installer recipes for Windows and Linux have not
-been exercised natively in this change.
+The optional `integration_install::npx_live_tests` download a pinned private
+Node.js runtime and a reviewed memory-server package into a disposable fixture.
+The generic `npx` path was exercised on macOS. Its Windows and Linux behavior has
+not been exercised natively in this change.
 
 The Extensions workspace was checked in Chromium and WebKit, in both themes and at
 narrow desktop widths. The checks include secret-safe edit forms, explicit
@@ -210,3 +244,11 @@ the other browser fixtures, these UI checks mock native commands. Rejected
 authentication checks immediately expose sign-in without duplicating a saved
 connection on retry. A separate App fixture checks setup requests outside Chat,
 the unsaved-Settings navigation guard and listener cleanup under React StrictMode.
+
+Marketplace reorder regression checks use actual pointer motion/capture in Chromium
+and WebKit instead of synthetic HTML drag/drop events. They cover keyboard drop,
+Escape cancellation, background metadata completing after a reorder, and persisted
+source order. Model-folder rows keep one-line ellipsized paths with the remove
+control aligned to the right. Native multi-folder picking uses the callback API.
+Progressive catalog tests hold one source pending while another completes, verify
+immediate results, then reject the slow source without removing ready cards.

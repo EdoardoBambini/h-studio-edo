@@ -23,6 +23,8 @@ pub struct DownloadJob {
     pub revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marketplace_source_id: Option<String>,
     #[serde(rename = "path")]
     pub destination: String,
     #[serde(rename = "state")]
@@ -407,6 +409,7 @@ fn validate_job(job: &DownloadJob) -> Result<(), String> {
     validate_repo(&job.repo)?;
     validate_file(&job.file)?;
     if uuid::Uuid::parse_str(&job.id).is_err()
+        || job.marketplace_source_id.as_deref().is_some_and(|id| !valid_source_id(id))
         || job.revision.len() != 40
         || !job.revision.bytes().all(|c| c.is_ascii_hexdigit())
         || job.sha256.len() != 64
@@ -427,6 +430,9 @@ fn validate_job(job: &DownloadJob) -> Result<(), String> {
         return Err("Download history contains an invalid entry".into());
     }
     Ok(())
+}
+pub(crate) fn valid_source_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 160 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 fn lock_err<T>(_: std::sync::PoisonError<T>) -> String {
     "Download state is unavailable".into()
@@ -811,6 +817,7 @@ struct CustomDownload {
     url: String,
     total: u64,
     sha256: String,
+    source_id: Option<String>,
 }
 /// Reviewed marketplace GGUF files share the persistent queue and verification path.
 pub async fn start_custom(
@@ -838,6 +845,10 @@ pub async fn start_custom(
         .as_u64()
         .filter(|value| *value > 0)
         .ok_or("A published model size is required")?;
+    let source_id = descriptor["sourceId"].as_str().map(str::to_owned);
+    if source_id.as_deref().is_some_and(|id| !valid_source_id(id)) {
+        return Err("Invalid model marketplace identity".into());
+    }
     let repo = format!(
         "marketplace/{}",
         &format!("{:x}", Sha256::digest(url.as_bytes()))[..24]
@@ -853,7 +864,7 @@ pub async fn start_custom(
         revision,
         local_models,
         None,
-        Some(CustomDownload { url, total, sha256 }),
+        Some(CustomDownload { url, total, sha256, source_id }),
     )
     .await
 }
@@ -916,6 +927,7 @@ pub async fn resume(
             url,
             total: job.total_bytes,
             sha256: job.sha256.clone(),
+            source_id: job.marketplace_source_id.clone(),
         };
         return start_inner(
             downloads,
@@ -1114,6 +1126,7 @@ async fn start_inner(
         file: file.clone(),
         revision: revision.clone(),
         source_url: custom.as_ref().map(|source| source.url.clone()),
+        marketplace_source_id: custom.as_ref().map_or_else(|| Some("huggingface".into()), |source| source.source_id.clone()),
         destination: destination.to_string_lossy().to_string(),
         status: "queued".into(),
         downloaded_bytes: partial_bytes,
@@ -1296,6 +1309,7 @@ async fn verify_existing(
         &job.sha256,
         job.total_bytes,
         job.source_url.as_deref(),
+        job.marketplace_source_id.as_deref(),
     )
     .await;
     update(downloads, &job.id, |job| {
@@ -1648,6 +1662,7 @@ async fn transfer(
         .await
         .map_err(|e| format!("Model verified and saved; cannot remove partial link: {e}"))?;
     drop(partial_lock);
+    let marketplace_source_id = downloads.jobs.lock().map_err(lock_err)?.get(id).and_then(|job| job.marketplace_source_id.clone());
     write_receipt(
         destination,
         repo,
@@ -1656,6 +1671,7 @@ async fn transfer(
         expected,
         total,
         source_url,
+        marketplace_source_id.as_deref(),
     )
     .await;
     update(downloads, id, |j| {
@@ -1667,6 +1683,7 @@ async fn transfer(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write_receipt(
     destination: &Path,
     repo: &str,
@@ -1675,8 +1692,10 @@ async fn write_receipt(
     expected: &str,
     total: u64,
     source_url: Option<&str>,
+    marketplace_source_id: Option<&str>,
 ) {
-    let receipt = json!({"repo":repo,"file":file,"revision":revision,"sha256":expected,"sizeBytes":total,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":if source_url.is_some(){"Marketplace"}else{"Hugging Face"}});
+    let source_id = marketplace_source_id.or_else(|| source_url.is_none().then_some("huggingface"));
+    let receipt = json!({"repo":repo,"file":file,"revision":revision,"sha256":expected,"sizeBytes":total,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":if source_url.is_some(){"Marketplace"}else{"Hugging Face"},"marketplaceSourceId":source_id});
     if let Ok(mut receipt_file) = tokio::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -1782,6 +1801,7 @@ mod tests {
             file: "weights.gguf".into(),
             revision: "a".repeat(40),
             source_url: None,
+            marketplace_source_id: Some("huggingface".into()),
             destination: root
                 .join("owner--model/weights.gguf")
                 .to_string_lossy()
@@ -1805,6 +1825,7 @@ mod tests {
         let bytes = b"GGUF fixture for queue verification";
         job.repo = "marketplace/custom-source".into();
         job.source_url = Some("https://models.example/model.gguf".into());
+        job.marketplace_source_id = Some("team-models".into());
         job.total_bytes = bytes.len() as u64;
         job.sha256 = format!("{:x}", Sha256::digest(bytes));
         job.destination = root
@@ -1825,6 +1846,7 @@ mod tests {
             restored.jobs.lock().unwrap()[&job.id].source_url,
             job.source_url
         );
+        assert_eq!(restored.jobs.lock().unwrap()[&job.id].marketplace_source_id,job.marketplace_source_id);
         resume(restored.clone(), Client::new(), job.id.clone(), vec![])
             .await
             .unwrap();
@@ -1847,7 +1869,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(receipt["source"], "Marketplace");
+        assert_eq!(receipt["marketplaceSourceId"],"team-models");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn marketplace_provenance_is_optional_in_existing_download_journals_and_validated_when_present() {
+        let root=std::env::temp_dir().join("hstudio-provenance-serde-fixture");
+        let mut value=serde_json::to_value(queue_fixture(&root,"paused")).unwrap();
+        value.as_object_mut().unwrap().remove("marketplaceSourceId");
+        let legacy:DownloadJob=serde_json::from_value(value).unwrap();
+        assert!(legacy.marketplace_source_id.is_none());assert!(validate_job(&legacy).is_ok());
+        let mut tagged=legacy.clone();tagged.marketplace_source_id=Some("team-models".into());
+        assert!(validate_job(&tagged).is_ok());
+        let decoded:DownloadJob=serde_json::from_value(serde_json::to_value(&tagged).unwrap()).unwrap();
+        assert_eq!(decoded.marketplace_source_id.as_deref(),Some("team-models"));
+        for id in ["", "../source", "source\nname"] { tagged.marketplace_source_id=Some(id.into());assert!(validate_job(&tagged).is_err()); }
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MemoryPolicy {
+    enabled: bool,
     reserve: u64,
     limit: u64,
     vram_reserve: u64,
@@ -33,6 +34,9 @@ pub(super) struct MemoryPolicy {
 
 impl MemoryPolicy {
     fn resolve(settings: &Settings, total: u64) -> Result<Self, String> {
+        if !settings.memory_protection_enabled {
+            return Ok(Self {enabled: false, reserve: 0, limit: u64::MAX, vram_reserve: 0, vram_limit: 0});
+        }
         if total < 512 * MIB {
             return Err("Cannot determine a usable physical memory budget for the provider".into());
         }
@@ -51,6 +55,7 @@ impl MemoryPolicy {
             maximum.min(u64::from(settings.runner_memory_limit_mib) * MIB)
         };
         Ok(Self {
+            enabled: true,
             reserve,
             limit,
             vram_reserve: u64::from(settings.vram_reserve_mib) * MIB,
@@ -59,6 +64,7 @@ impl MemoryPolicy {
     }
 
     pub(super) fn for_current_system(settings: &Settings) -> Result<Self, String> {
+        if !settings.memory_protection_enabled {return Self::resolve(settings, 0);}
         let mut system = System::new();
         system.refresh_memory();
         let policy = Self::resolve(settings, system.total_memory())?;
@@ -73,6 +79,7 @@ impl MemoryPolicy {
     }
 
     fn violation(&self, sample: &MemorySample) -> Option<String> {
+        if !self.enabled {return None;}
         if sample.resident > self.limit {
             return Some(format!(
                 "Provider stopped by memory protection: the provider and its model processes use {} MiB, above the {} MiB RAM budget. Use a smaller model, reduce context, or adjust memory protection in Settings.",
@@ -241,6 +248,44 @@ fn physical_footprint(pid: u32) -> Option<u64> {
     (result == 0).then_some(usage.ri_phys_footprint)
 }
 
+/// Attribution for resource charts. Unlike the safety guard, charts cannot use
+/// a summed RSS fallback: shared pages would be displayed more than once.
+pub(crate) fn attributed_process_memory(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    { proportional_resident_memory(pid) }
+    #[cfg(target_os = "macos")]
+    { physical_footprint(pid) }
+    #[cfg(target_os = "windows")]
+    { private_working_set(pid) }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    { let _ = pid; None }
+}
+
+#[cfg(target_os = "windows")]
+fn private_working_set(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
+            Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+    };
+    // EX2 exposes private resident bytes, unlike PrivateUsage (committed virtual
+    // memory). Older Windows versions can reject this counter: unknown remains
+    // unknown and the chart then shows the overall total only.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() { return None; }
+        let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        counters.PrivateWorkingSetSize = usize::MAX;
+        let read = K32GetProcessMemoryInfo(process, (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX2).cast(), counters.cb);
+        CloseHandle(process);
+        (read != 0 && counters.PrivateWorkingSetSize <= counters.WorkingSetSize)
+            .then_some(counters.PrivateWorkingSetSize as u64)
+    }
+}
+
 fn process_tree_memory(processes: &HashMap<u32, ProcessMemory>, tree: &HashSet<u32>) -> u64 {
     tree.iter()
         .filter_map(|pid| processes.get(pid).map(|p| (*pid, p)))
@@ -302,12 +347,12 @@ impl MemoryGuard {
         let lifecycle = guard.lifecycle.clone();
         let owned_tree = guard.tree.clone();
         let configuration = guard.configuration.clone();
-        push_log(&logs, "info", format!(
+        if policy.enabled {push_log(&logs, "info", format!(
             "Memory protection: {} MiB system reserve, {} MiB provider RAM budget; dedicated GPU reserve/limit {}, {}; sampled every 250 ms, not an OS allocation cap",
             policy.reserve / MIB, policy.limit / MIB,
             if policy.vram_reserve == 0 { "Automatic".into() } else { format!("{} MiB", policy.vram_reserve / MIB) },
             if policy.vram_limit == 0 { "Automatic".into() } else { format!("{} MiB", policy.vram_limit / MIB) }
-        ));
+        ));} else {push_log(&logs, "info", "Memory protection disabled; hStudio will not stop the provider based on RAM or VRAM usage".into());}
         std::thread::Builder::new().name("runner-memory-guard".into()).spawn(move || {
             while active.load(Ordering::Acquire) {
                 system.refresh_memory();
@@ -407,6 +452,7 @@ impl MemoryGuard {
                 "Wait for the protective stop to finish before changing memory protection".into(),
             );
         }
+        if !next.enabled {return Ok(());}
         let configuration = self
             .configuration
             .lock()
@@ -659,6 +705,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabled_protection_bypasses_budgets_and_ram_vram_stops() {
+        let settings = Settings {memory_protection_enabled: false, memory_reserve_mib: 1_048_576, vram_reserve_mib: 1_048_576, ..Default::default()};
+        let policy = MemoryPolicy::resolve(&settings, 0).unwrap();
+        assert!(!policy.enabled);
+        assert!(MemoryPolicy::for_current_system(&settings).is_ok());
+        let mut sample = MemorySample {available: 0, resident: u64::MAX, has_model: true, ..Default::default()};
+        assert!(policy.violation(&sample).is_none());
+        sample.gpus.push(GpuMemorySnapshot {id: "fixture".into(), name: "GPU".into(), memory_kind: MemoryKind::Dedicated, total_bytes: Some(8 * 1024 * MIB), used_bytes: Some(8 * 1024 * MIB), available_bytes: Some(0), utilization_percent: None, temperature_celsius: None, power_watts: None});
+        assert!(policy.violation(&sample).is_none());
+        let enabled = MemoryPolicy::resolve(&Settings::default(), 16 * 1024 * MIB).unwrap();
+        assert!(enabled.violation(&sample).is_some());
+    }
+
+    #[test]
     fn automatic_and_manual_budgets_preserve_physical_headroom() {
         let settings = Settings::default();
         let small = MemoryPolicy::resolve(&settings, 4 * 1024 * MIB).unwrap();
@@ -681,6 +741,7 @@ mod tests {
     #[test]
     fn pressure_stops_active_model_trees_but_not_an_idle_router() {
         let policy = MemoryPolicy {
+            enabled: true,
             reserve: 2048 * MIB,
             limit: 12 * 1024 * MIB,
             vram_reserve: 0,
@@ -866,6 +927,7 @@ mod tests {
         let guard = MemoryGuard::start(
             &child,
             MemoryPolicy {
+                enabled: true,
                 reserve: 0,
                 limit: u64::MAX,
                 vram_reserve: 0,
@@ -902,6 +964,7 @@ mod tests {
                 .unwrap()
                 .resident = 10 * 1024 * MIB;
             let next = MemoryPolicy {
+                enabled: true,
                 reserve: 0,
                 limit: 1024 * MIB,
                 vram_reserve: 0,
@@ -920,9 +983,15 @@ mod tests {
         }
         let impossible = Settings {
             memory_reserve_mib: u32::MAX,
-            ..settings
+            ..settings.clone()
         };
         assert!(guard.reconfigure(&impossible).is_err());
+        let disabled = Settings {memory_protection_enabled: false, ..impossible};
+        guard.reconfigure(&disabled).unwrap();
+        assert!(!guard.configuration.lock().unwrap().policy.enabled);
+        assert!(guard.failure().is_none());
+        guard.reconfigure(&settings).unwrap();
+        assert!(guard.configuration.lock().unwrap().policy.enabled);
         assert!(child.try_wait().unwrap().is_none());
         assert_eq!(child.id(), pid);
         guard.cancel();
@@ -947,6 +1016,7 @@ mod tests {
         let guard = MemoryGuard::start(
             &child,
             MemoryPolicy {
+                enabled: true,
                 reserve: 0,
                 limit: 0,
                 vram_reserve: 0,
@@ -1008,6 +1078,7 @@ mod tests {
         let guard = MemoryGuard::start(
             &child,
             MemoryPolicy {
+                enabled: true,
                 reserve: 0,
                 limit: u64::MAX,
                 vram_reserve: 0,

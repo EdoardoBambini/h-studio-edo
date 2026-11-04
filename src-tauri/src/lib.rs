@@ -62,7 +62,7 @@ pub struct CoreState {
     provider_health: Arc<Mutex<provider_health::HealthProbe>>,
     downloads: Arc<Downloads>,
     download_restore_error: Arc<Mutex<Option<String>>>,
-    system: Arc<Mutex<sysinfo::System>>,
+    system: Arc<Mutex<monitor::Monitor>>,
     library: Arc<Mutex<Vec<LocalModel>>>,
     tray_available: Arc<std::sync::atomic::AtomicBool>,
     library_download_count: Arc<std::sync::atomic::AtomicUsize>,
@@ -139,7 +139,7 @@ impl CoreState {
             provider_health: Arc::new(Mutex::new(provider_health::HealthProbe::default())),
             downloads: Arc::new(Downloads::default()),
             download_restore_error: Arc::new(Mutex::new(None)),
-            system: Arc::new(Mutex::new(sysinfo::System::new())),
+            system: Arc::new(Mutex::new(monitor::Monitor::new())),
             library: Arc::new(Mutex::new(vec![])),
             tray_available: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             library_download_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -852,7 +852,7 @@ impl CoreState {
             let mut sys = system_state
                 .lock()
                 .map_err(|_| "System telemetry unavailable")?;
-            let system = monitor::sample(&mut sys);
+            let system = monitor::sample(&mut sys, pid);
             let path = active_runtime
                 .or_else(|| runner::resolve_binary(&runtime_settings, &resources).ok())
                 .map(|p| p.to_string_lossy().to_string());
@@ -904,7 +904,7 @@ impl CoreState {
             mutation["unknownActivity"] = json!(true);
         }
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"hstudioCpuPercent":system["hstudioCpuPercent"],"hstudioMemoryBytes":system["hstudioMemoryBytes"],"hstudioMemoryAccounting":system["hstudioMemoryAccounting"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
@@ -1271,20 +1271,14 @@ async fn delete_model_request(
 }
 #[tauri::command]
 async fn choose_directories(app: tauri::AppHandle) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        Ok(app
-            .dialog()
-            .file()
-            .set_title("Choose model folders")
-            .blocking_pick_folders()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| p.into_path().ok())
-            .map(|p| p.to_string_lossy().to_string())
-            .collect())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_title("Choose model folders").pick_folders(move |paths| {
+        let paths = paths.unwrap_or_default().into_iter()
+            .filter_map(|path| path.into_path().ok())
+            .map(|path| path.to_string_lossy().into_owned()).collect();
+        let _ = send.send(paths);
+    });
+    receive.await.map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn choose_gguf_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
@@ -2040,6 +2034,8 @@ pub fn run() {
             marketplace_commands::marketplaces_list,
             marketplace_commands::marketplaces_save,
             marketplace_commands::marketplaces_remove,
+            marketplace_commands::marketplaces_reorder,
+            marketplace_commands::marketplaces_sync,
             marketplace_commands::marketplaces_refresh,
             marketplace_commands::marketplace_entries,
             marketplace_commands::marketplace_install,
@@ -2058,11 +2054,9 @@ pub fn run() {
             agent_commands::integrations_authenticate,
             agent_commands::integrations_search_catalog,
             agent_commands::integrations_list,
-            agent_commands::integrations_catalog,
             agent_commands::integrations_save,
             agent_commands::integrations_delete,
             agent_commands::integrations_check,
-            agent_commands::integrations_install,
             agent_commands::agent_sessions,
             agent_commands::agent_session,
             agent_commands::agent_draft,
@@ -2354,6 +2348,7 @@ mod core_tests {
             file: "model.gguf".into(),
             revision: "1".repeat(40),
             source_url: None,
+            marketplace_source_id: Some("huggingface".into()),
             destination: model.path.clone(),
             status: "verifying".into(),
             downloaded_bytes: model.size_bytes,
@@ -2628,6 +2623,7 @@ mod core_tests {
             file: "model.gguf".into(),
             revision: "1".repeat(40),
             source_url: None,
+            marketplace_source_id: Some("huggingface".into()),
             destination: root.join("model.gguf").to_string_lossy().into(),
             status: "downloading".into(),
             downloaded_bytes: 4096,

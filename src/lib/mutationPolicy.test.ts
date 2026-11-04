@@ -109,3 +109,17 @@ describe("router process configuration", () => {
     expect(runtimeDraftReason(saved, {...saved, apiPort: 19000}, {...runner, pid: null}, true)).toBeUndefined();
   });
 });
+
+
+describe("memory protection switch", () => {
+  it("can change during inference when the native fit margin stays unchanged", () => {
+    const saved = {...DEFAULT_SETTINGS, modelProfiles:[profile("a")]};
+    expect(runtimeDraftReason(saved, {...saved,memoryProtectionEnabled:false}, engine({busyAliases:["a"],activeRequests:1}),true)).toBeUndefined();
+  });
+  it("protects affected work when disabling resets a custom fit margin", () => {
+    const saved = {...DEFAULT_SETTINGS,vramReserveMib:2048,modelProfiles:[profile("a")]};
+    expect(runtimeDraftReason(saved,{...saved,memoryProtectionEnabled:false},engine({busyAliases:["a"],activeRequests:1}),true)).toMatch(/processing/);
+    const off = {...saved,memoryProtectionEnabled:false};
+    expect(runtimeDraftReason(off,{...off,vramReserveMib:4096},engine({busyAliases:["a"],activeRequests:1}),true)).toBeUndefined();
+  });
+});

@@ -36,6 +36,16 @@ pub(crate) async fn dispatch(
         "marketplaces_remove" => {
             marketplaces::remove(&data, args["id"].as_str().unwrap_or("")).map(|_| Value::Null)
         }
+        "marketplaces_reorder" => match serde_json::from_value::<Vec<String>>(args["sourceIds"].clone()) {
+            Ok(ids) => marketplaces::reorder(&data, args["kind"].as_str().unwrap_or(""), &ids)
+                .and_then(|value| serde_json::to_value(value).map_err(|e| e.to_string())),
+            Err(_) => Err("Choose the current marketplace order".into()),
+        },
+        "marketplaces_sync" => {
+            manager.catalog_read(marketplaces::sync_sources(&data, args["kind"].as_str().unwrap_or(""), &mut cancel))
+                .await
+                .and_then(|value| serde_json::to_value(value).map_err(|e| e.to_string()))
+        }
         "marketplaces_refresh" => {
             manager.catalog_read(marketplaces::refresh(&data, args["id"].as_str().unwrap_or(""), &mut cancel))
                 .await
@@ -237,6 +247,21 @@ pub async fn marketplaces_remove(
     id: String,
 ) -> Result<Value, String> {
     execute(&manager, "marketplaces_remove", json!({"id":id})).await
+}
+#[tauri::command]
+pub async fn marketplaces_reorder(
+    manager: State<'_, Arc<AgentManager>>,
+    kind: String,
+    source_ids: Vec<String>,
+) -> Result<Value, String> {
+    execute(&manager, "marketplaces_reorder", json!({"kind":kind,"sourceIds":source_ids})).await
+}
+#[tauri::command]
+pub async fn marketplaces_sync(
+    manager: State<'_, Arc<AgentManager>>,
+    kind: String,
+) -> Result<Value, String> {
+    execute(&manager, "marketplaces_sync", json!({"kind":kind})).await
 }
 #[tauri::command]
 pub async fn marketplaces_refresh(

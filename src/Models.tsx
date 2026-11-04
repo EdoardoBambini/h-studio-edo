@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { modelCatalogAvailability } from "./lib/modelCatalog";
 import { Discover } from "./Discover";
-import { CatalogHeader, CatalogItemMenu } from "./CatalogControls";
+import { CatalogAddMenu, CatalogHeader, CatalogItemMenu } from "./CatalogControls";
 import { CatalogSettings } from "./CatalogSettings";
 import {
   marketplaceApi,
+  loadMarketplacePages,
   marketplaceIcon,
+  orderMarketplaceEntries,
   type MarketplaceEntry,
   type MarketplaceSource,
 } from "./lib/marketplaces";
@@ -36,6 +39,7 @@ export function Models({
   onDelete,
   deleteReason,
   foldersBusy = false,
+  choosingFolder = false,
   blockedReason,
   onAddFolders,
   onRemoveFolder,
@@ -59,8 +63,9 @@ export function Models({
   onDelete: (model: ScannedModel) => void;
   deleteReason: (model: ScannedModel) => string | undefined;
   foldersBusy?: boolean;
+  choosingFolder?: boolean;
   blockedReason?: string;
-  onAddFolders: () => void;
+  onAddFolders: () => void | Promise<void>;
   onRemoveFolder: (path: string) => void;
   onCreateProfile: (model: ScannedModel) => void;
   profileReason: (model: ScannedModel) => string | undefined;
@@ -71,9 +76,9 @@ export function Models({
 }) {
   const [query, setQuery] = useState(remembered.query),
     [filter, setFilter] = useState<ModelFilter>(remembered.filter);
-  const [addOpen, setAddOpen] = useState(false),
-    [marketplaces, setMarketplaces] = useState(false),
+  const [marketplaces, setMarketplaces] = useState(false),
     [addingMarketplace, setAddingMarketplace] = useState(false);
+  const [sourceOrder, setSourceOrder] = useState<MarketplaceSource[]>([]);
   const [sources, setSources] = useState<MarketplaceSource[]>([]),
     [source, setSource] = useState("");
   const [hfEnabled, setHfEnabled] = useState(false),
@@ -86,8 +91,7 @@ export function Models({
   const [hubStatus, setHubStatus] = useState("");
   const [review, setReview] = useState<MarketplaceEntry | null>(null),
     [installing, setInstalling] = useState(false);
-  const request = useRef(0),
-    addHost = useRef<HTMLDivElement>(null);
+  const request = useRef(0);
   const searching = query.trim().length > 0;
   const effectiveFilter = searching ? "all" : filter;
   const effectiveSource = searching ? "" : source;
@@ -100,6 +104,7 @@ export function Models({
       .then((items) => {
         if (active) {
           const enabledSources = items.filter((item) => item.kind === "models" && item.enabled);
+          setSourceOrder(items.filter(item => item.kind === "models"));
           setSource((current) => current && !enabledSources.some((item) => item.id === current) ? "" : current);
           setSources(
             items.filter(
@@ -123,25 +128,6 @@ export function Models({
     };
   }, [native, epoch]);
   useEffect(() => {
-    if (!addOpen) return;
-    const close = (event: PointerEvent) => {
-      if (
-        event.target instanceof Node &&
-        !addHost.current?.contains(event.target)
-      )
-        setAddOpen(false);
-    };
-    const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setAddOpen(false);
-    };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", key);
-    };
-  }, [addOpen]);
-  useEffect(() => {
     const version = ++request.current;
     setEntries([]);
     setMore({});
@@ -155,41 +141,24 @@ export function Models({
       ? sources.filter((item) => item.id === effectiveSource)
       : sources;
     const timer = setTimeout(() => {
-      void Promise.allSettled(
-        selectedSources.map(
-          async (item) => ({
-            id: item.id,
-            page: await marketplaceApi.entries("models", query, item.id),
-          }),
-        ),
-      )
-        .then((results) => {
-          if (version === request.current) {
-            const pages = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-            const errors = results.flatMap((result, index) => result.status === "rejected" ? [`${selectedSources[index].name}: ${String(result.reason)}`] : []);
-            setEntries(pages.flatMap((result) => result.page.entries));
-            setError(errors.length ? errors.join(" · ") : null);
-            setMore(
-              Object.fromEntries(
-                pages
-                  .filter((result) => result.page.nextCursor)
-                  .map((result) => [result.id, result.page.nextCursor!]),
-              ),
-            );
-          }
-        })
-        .catch((error) => {
-          if (version === request.current) setError(String(error));
-        })
-        .finally(() => {
-          if (version === request.current) setLoading(false);
-        });
+      const failures = new Map<string, string>();
+      void loadMarketplacePages(selectedSources, item => marketplaceApi.entries("models", query, item.id), (item, page) => {
+        if (version !== request.current) return;
+        setEntries(current => [...current.filter(entry => entry.sourceId !== item.id), ...page.entries]);
+        setMore(current => {const next = {...current};if (page.nextCursor) next[item.id] = page.nextCursor;else delete next[item.id];return next;});
+      }, (item, error) => {
+        if (version !== request.current) return;
+        failures.set(item.id, `${item.name}: ${String(error)}`);
+        setError(selectedSources.flatMap(source => failures.has(source.id) ? [failures.get(source.id)!] : []).join(" · "));
+      }).finally(() => {if (version === request.current) setLoading(false);});
     }, 300);
     return () => {
       request.current++;
       clearTimeout(timer);
     };
   }, [query, sources, effectiveSource, effectiveFilter, native]);
+  useAutomaticReadRetry({enabled: native, identity: `${query.trim()}:${effectiveSource}:${effectiveFilter}`, error, pending: loading,
+    retry: () => {setEpoch(value => value + 1);}});
   const downloaded = new Set([
     ...downloads
       .filter((job) => job.state === "completed" && job.path)
@@ -198,7 +167,8 @@ export function Models({
       .filter((model) => !!model.downloadSha256)
       .map((model) => model.path),
   ]);
-  const local = models.filter(
+  const orderedModels = orderMarketplaceEntries(models, sourceOrder);
+  const local = orderedModels.filter(
     (model) =>
       (effectiveFilter === "all" ||
         (effectiveFilter === "downloaded"
@@ -241,7 +211,7 @@ export function Models({
         </button>
         <h3>On this computer</h3>
         {models.length ? (
-          models.map((model) => (
+          orderedModels.map((model) => (
             <button
               key={model.id}
               aria-current={selectedId === model.id ? "page" : undefined}
@@ -260,43 +230,11 @@ export function Models({
       </aside>
       <div className="workspace-scroll" data-workspace-scroll="models">
         <CatalogHeader title="Models" subtitle="Find GGUF models and manage the files on this computer" query={query} onQueryChange={setQuery} searchLabel="Search models" settingsLabel="Model folders and marketplaces" onSettings={()=>{setAddingMarketplace(false);setMarketplaces(true);}}>
-            <div className="catalog-add" ref={addHost}>
-              <button
-                className="button"
-                aria-haspopup="menu"
-                aria-expanded={addOpen}
-                onClick={() => setAddOpen((value) => !value)}
-              >
-                <Icon name="plus" />Add
-                <Icon name="chevronDown" />
-              </button>
-              {addOpen && (
-                <div className="catalog-add-menu" role="menu">
-                  <button
-                    role="menuitem"
-                    disabled={!native || !!blockedReason}
-                    onClick={() => {
-                      setAddOpen(false);
-                      onAddFolders();
-                    }}
-                  >
-                    <Icon name="folder" />
-                    Model folder
-                  </button>
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      setAddOpen(false);
-                      setAddingMarketplace(true);
-                      setMarketplaces(true);
-                    }}
-                  >
-                    <Icon name="globe" />
-                    Marketplace
-                  </button>
-                </div>
-              )}
-            </div>
+          <CatalogAddMenu label="Add model or marketplace" items={[
+            {id: "folder", label: choosingFolder ? "Select folders…" : "Model folder", icon: "folder", disabled: !native || foldersBusy || !!blockedReason, keepOpen: true, pending: choosingFolder,
+              reason: !native ? "Open the desktop app to add model folders." : choosingFolder ? "Select folders in the system dialog." : blockedReason, onSelect: onAddFolders},
+            {id: "marketplace", label: "Marketplace", icon: "globe", onSelect: () => {setAddingMarketplace(true);setMarketplaces(true);}},
+          ]}/>
         </CatalogHeader>
         {!searching && <nav
           className="workspace-tabs"
@@ -409,9 +347,30 @@ export function Models({
                 {error}
               </p>
             )}
-            {entries.length > 0 && (
-              <div className="unified-model-grid marketplace-models">
-                {entries.map((entry) => {
+            {sourcesReady && sourceOrder.filter(item => item.enabled && (!effectiveSource || item.id === effectiveSource)).map(item => item.id === "huggingface" ? (
+              <Discover key={item.id}
+                  localModels={models}
+                  embedded
+                  onStatusChange={setHubStatus}
+                  native={native}
+                  settings={settings}
+                  system={system}
+                  downloads={downloads}
+                  downloadsReady={downloadsReady}
+                  downloadError={downloadError}
+                  query={query}
+                  repositoryId={
+                    selectedId?.startsWith("repo:") ? selectedId.slice(5) : null
+                  }
+                  onNavigateRepository={(id) =>
+                    onNavigate(id ? `repo:${id}` : undefined)
+                  }
+                  onNotify={onNotify}
+                  onRefresh={onRefresh}
+                />
+            ) : entries.some(entry => entry.sourceId === item.id) ? (
+              <div className="unified-model-grid marketplace-models" key={item.id}>
+                {entries.filter(entry => entry.sourceId === item.id).map((entry) => {
                   const availability = modelCatalogAvailability(
                     entry.review.sha256,
                     models,
@@ -440,14 +399,16 @@ export function Models({
                   );
                 })}
               </div>
-            )}
+            ) : null)}
             {Object.keys(more).length > 0 && (
               <div className="catalog-pagination">
                 <Button
                   small
                   busy={loading}
                   onClick={() => {
-                    const [sourceId, cursor] = Object.entries(more)[0];
+                    const sourceId = sources.find(item => more[item.id])?.id;
+                    if (!sourceId) return;
+                    const cursor = more[sourceId];
                     const version = ++request.current;
                     setLoading(true);
                     void marketplaceApi
@@ -501,30 +462,7 @@ export function Models({
                 Enable a source or add a custom marketplace.
               </Empty>
             )}
-            {sourcesReady &&
-              hfEnabled &&
-              (!effectiveSource || effectiveSource === "huggingface") && (
-                <Discover
-                  localModels={models}
-                  embedded
-                  onStatusChange={setHubStatus}
-                  native={native}
-                  settings={settings}
-                  system={system}
-                  downloads={downloads}
-                  downloadsReady={downloadsReady}
-                  downloadError={downloadError}
-                  query={query}
-                  repositoryId={
-                    selectedId?.startsWith("repo:") ? selectedId.slice(5) : null
-                  }
-                  onNavigateRepository={(id) =>
-                    onNavigate(id ? `repo:${id}` : undefined)
-                  }
-                  onNotify={onNotify}
-                  onRefresh={onRefresh}
-                />
-              )}
+
           </>
         )}
         <footer className="page-version" aria-label="App version">
@@ -533,7 +471,7 @@ export function Models({
       </div>
       {marketplaces && <CatalogSettings initialAdd={addingMarketplace} kind="models" native={native} onNotify={onNotify}
         onClose={()=>setMarketplaces(false)} onSourcesChanged={()=>setEpoch(value=>value+1)}
-        folders={{paths:settings.modelDirectories,busy:foldersBusy,blockedReason:!native?"Manage model folders in the desktop app":blockedReason,onAdd:onAddFolders,onRemove:onRemoveFolder}}/>}
+        folders={{paths:settings.modelDirectories,busy:foldersBusy,choosing:choosingFolder,blockedReason:!native?"Manage model folders in the desktop app":blockedReason,onAdd:onAddFolders,onRemove:onRemoveFolder}}/>}
       {review && (
         <Modal
           title={review.name}

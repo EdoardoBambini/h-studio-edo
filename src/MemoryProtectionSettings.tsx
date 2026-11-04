@@ -1,4 +1,4 @@
-import { ControlHint, Field, Panel, Select } from "./ui";
+import { Button, ControlHint, Field, LockedSection, Panel, Select, Switch } from "./ui";
 import type { AppSnapshot, Settings } from "./lib/types";
 import { memoryPresentation } from "./lib/memory";
 
@@ -18,17 +18,25 @@ function MemorySelect({ id, value, choices, onChange, disabledReason }: {
   </Select></ControlHint>;
 }
 
-export function MemoryProtectionSettings({ settings, system, onChange, disabledReason, vramReserveBlockedReason }: {
+export function MemoryProtectionSettings({ settings, system, onChange, disabledReason, vramReserveBlockedReason, protectionBlockedReason }: {
   settings: Settings;
   system: AppSnapshot["system"] | null | undefined;
   onChange: (settings: Settings) => void;
   disabledReason?: string;
   vramReserveBlockedReason?: string;
+  protectionBlockedReason?: string;
 }) {
   const memory = memoryPresentation(system);
+  const enabled = settings.memoryProtectionEnabled !== false;
+  const toggleReason = disabledReason || protectionBlockedReason;
+  const toggle = () => onChange({...settings, memoryProtectionEnabled: !enabled});
   const set = (field: "memoryReserveMib" | "runnerMemoryLimitMib" | "vramReserveMib" | "runnerVramLimitMib", value: number) => onChange({...settings, [field]: value});
-  return <Panel title="Memory protection" icon="shield" className="memory-protection-panel">
+  return <Panel title="Memory protection" icon="shield" className="memory-protection-panel"
+    action={<Switch label="Memory protection" checked={enabled} disabled={!!toggleReason} disabledReason={toggleReason} onChange={toggle}/>}>
     <div className="panel-body">
+      <LockedSection locked={!enabled} title="Memory protection disabled"
+        reason="hStudio will not stop the provider based on RAM or VRAM usage. System and GPU driver limits still apply."
+        action={<Button disabled={!!toggleReason} disabledReason={toggleReason} onClick={toggle}>Enable</Button>}>
       {memory.dedicated && <section className="memory-protection-group" aria-label="GPU memory protection">
         <h3>GPU memory</h3>
         <div className="two-col-fields">
@@ -53,7 +61,8 @@ export function MemoryProtectionSettings({ settings, system, onChange, disabledR
           </Field>
         </div>
       </section>
-      {(!system || system.memoryTopology === "unknown" || !system.memoryTopology) && <p className="form-help">GPU memory type is unavailable. RAM protection remains active.</p>}
+      {enabled && (!system || system.memoryTopology === "unknown" || !system.memoryTopology) && <p className="form-help">GPU memory type is unavailable. RAM protection remains active.</p>}
+      </LockedSection>
     </div>
   </Panel>;
 }

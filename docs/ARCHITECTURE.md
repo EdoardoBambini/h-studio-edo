@@ -270,7 +270,7 @@ protocol negotiation with bounded stdio/HTTP transports.
 `integration_auth.rs` owns interactive OAuth callbacks and private refresh
 credentials; configuration changes invalidate pending grants.
 `integration_catalog.rs` imports metadata from the official registry,
-`integration_install.rs` manages pinned private Node.js/REA setup, and
+`integration_install.rs` manages the pinned private Node.js runtime for reviewed commands, and
 `integration_skills.rs` copies reviewed instruction packages.
 
 The agent receives fixed discovery/call tools and bounded schema pages rather
@@ -278,3 +278,23 @@ than all server schemas. Its existing approval, cancellation, token accounting
 and service-ownership guards apply. Desktop setup commands use the same active
 owner as the chat; the remote browser and public inference API cannot administer
 MCP connections, credentials or skill imports.
+
+Catalog read recovery is separate from mutations: metadata requests use visible-
+window retries and bounded backoff, while source mutation, install and OAuth
+flows remain explicit. Source order is persisted under the marketplace store
+lock and validated against current membership. Native folder selection uses the
+platform callback API and returns through an async channel.
+
+Resource charts sample the host and provider descendant trees without duplicate
+PIDs or Linux threads. CPU is normalized by logical cores and needs a warm-up
+sample. Memory uses Linux PSS, macOS physical footprint (including Metal), or
+Windows private resident bytes; charts do not sum shared RSS mappings. Unknown
+attribution falls back to a total-only bar. An attached desktop app outside the
+headless owner's process tree is not included in that owner's attribution.
+Process sampling reuses the existing snapshot cycle with a two-second cache.
+
+Memory protection can be disabled with `memoryProtectionEnabled`. The disabled
+policy skips budget resolution/startup checks and never reports a RAM/VRAM
+violation. The process-tree guardian and Stop cleanup remain owned and active;
+monitoring continues so live re-enabling can validate a current sample. The
+lifecycle lock serializes policy updates against the final safety-stop check.

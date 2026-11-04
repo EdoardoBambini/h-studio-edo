@@ -350,7 +350,8 @@ request estimate (instructions, enabled tools and retained conversation), also
 for an unsaved chat or stopped/unloaded runner. The tooltip marks it Estimated;
 known current usage takes precedence. No model/tokenizer endpoint is contacted.
 
-The runner has independent sampled RAM/VRAM protection; see [memory protection](PROFILES.md#memory-protection).
+The runner has independent sampled RAM/VRAM protection, which can be disabled
+from the Memory protection header switch in Settings; see [memory protection](PROFILES.md#memory-protection).
 App context defaults to 32k and new profiles inherit it. The explicit Model limit
 policy remains available, and is not a guarantee that a model fits the host.
 

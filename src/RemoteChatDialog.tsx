@@ -68,7 +68,7 @@ export function RemoteChatDialog({
         .then((value) => {
           if (valid()) {
             current.current = { ...current.current, status: value };
-            setStatus(value);
+            setStatus(value); setError(null);
           }
         })
         .catch((e) => {
@@ -253,9 +253,6 @@ export function RemoteChatDialog({
         error ? (
           <Notice tone="error">
             {error}
-            <Button small onClick={() => void refresh()}>
-              Retry
-            </Button>
           </Notice>
         ) : (
           <p className="form-help">Checking chat sharing…</p>

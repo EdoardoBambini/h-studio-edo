@@ -60,7 +60,7 @@
 }
 .chat-markdown :not(pre) > code {
   padding: 2px 5px;
-  border: 1px solid var(--line, var(--neutral-tint-0e));
+  border: 0;
   border-radius: 5px;
   background: var(--neutral-tint-09);
   font-size: 0.88em;

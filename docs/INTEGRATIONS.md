@@ -6,8 +6,8 @@ harness. An external harness manages its own MCP connections and permissions.
 
 ## Connect a tool server
 
-Choose a suggested integration, search the official MCP Registry, or add a
-connection yourself. Registry records prefill setup; they do not authorize a
+Search an enabled marketplace, including the official MCP Registry, or choose
+**Plugins → Add → Custom MCP server** to add a connection yourself. Registry records prefill setup; they do not authorize a
 server or certify its behavior.
 
 - **Local process (stdio):** review the executable, arguments and working folder,
@@ -32,12 +32,6 @@ remains available for those services. Tokens and refresh data stay in private
 host storage; sign-in status updates automatically after the callback.
 
 ## Local installation
-
-The REA catalog entry installs a pinned package and a checksum-verified private
-Node.js runtime below hStudio's data directory after explicit confirmation. It
-also imports REA's matching skill when included in the package. It does not
-install analysis engines such as Ghidra or Hopper. Those prerequisites depend
-on the analysis requested.
 
 Reviewed `npx` recipes and portable `node` server commands use the private
 Node.js/npm runtime. Package
@@ -75,7 +69,7 @@ performed in the desktop app on that host.
 ## Skills
 
 A skill is a folder containing `SKILL.md` with `name` and `description`
-frontmatter, plus optional supporting files. **Add skill** copies a reviewed
+frontmatter, plus optional supporting files. **Skills → Add → Import skill** copies a reviewed
 package into hStudio's private skills folder. Importing does not execute its
 scripts or add OS permissions. Built-in skills cannot be removed here.
 
@@ -117,3 +111,27 @@ Completing a package download does not mean an account has been authorized.
 Installed plugin and skill details provide an enable switch. Disabling preserves
 files, configuration and existing account credentials; it cancels pending sign-in
 and withdraws the connection or skill from future agent discovery and calls.
+
+## Catalog controls and metadata
+
+Models, Skills and Plugins use the same search, settings and Add controls.
+Import skill is offered only in Skills; Custom MCP server only in Plugins.
+Opening or cancelling a custom connection does not change the selected filter.
+A newly saved custom connection switches to Custom after it exists, even if its
+server still requires sign-in or cannot complete the handshake.
+
+Installed connections and catalog metadata recover automatically after transient
+read failures, with bounded backoff and a check when returning to the window.
+No automatic check installs packages, imports files, authorizes an account or
+loads a model. Authentication and unsupported/configuration errors wait for
+user action rather than retrying continuously.
+
+Long plugin descriptions and skill instructions use the same bounded scrollable
+reader in details and installation review. Import uses the asynchronous native
+folder picker; the selected menu item stays visible and disabled with “Select
+folder…” until selection finishes. Cancelling does not import a skill or change
+the filter. Model folder actions use the same inline pending convention.
+
+Catalog searches publish each marketplace's results independently, while retaining
+configured source order. Errors are reported per source and do not hide results
+from others; stale responses from an earlier query or page are discarded.

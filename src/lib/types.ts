@@ -90,6 +90,7 @@ export interface Settings {
   closeToTray: boolean;
   contextSize: number;
   modelIdleTimeoutSeconds: number;
+  memoryProtectionEnabled: boolean;
   memoryReserveMib: number;
   runnerMemoryLimitMib: number;
   vramReserveMib: number;
@@ -184,6 +185,7 @@ export interface ScannedModel {
   error?: string | null;
   split?: boolean;
   downloadSha256?: string | null;
+  marketplaceSourceId?: string | null;
   modelDefaults?: ModelDefaults;
   capabilities?: ModelCapabilities;
   memoryMetadata?: ModelMemoryMetadata;
@@ -214,6 +216,7 @@ export interface DownloadJob {
   repo: string;
   file: string;
   revision: string;
+  marketplaceSourceId?: string | null;
   state: string;
   downloadedBytes: number;
   totalBytes: number | null;
@@ -279,6 +282,9 @@ export interface AppSnapshot {
     os: string;
     cpuName: string;
     cpuPercent: number;
+    hstudioCpuPercent?: number | null;
+    hstudioMemoryBytes?: number | null;
+    hstudioMemoryAccounting?: "proportional" | "footprint" | "private" | null;
     memoryUsedBytes: number;
     memoryTotalBytes: number;
     memoryTopology?: MemoryKind;

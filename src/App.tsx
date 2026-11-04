@@ -53,7 +53,9 @@ import {
   runnerControlState,
 } from "./lib/runnerControls";
 import { memoryPresentation } from "./lib/memory";
-import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, type HotRuntimeField } from "./lib/mutationPolicy";
+import { memoryAttributionDescription, memoryPercent } from "./lib/resourceUsage";
+import { ResourceBar } from "./ResourceBar";
+import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, memoryFitHeadroom, type HotRuntimeField } from "./lib/mutationPolicy";
 import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 import { RemoteChatDialog } from "./RemoteChatDialog";
@@ -417,7 +419,7 @@ export default function App() {
   const bootServiceDetails = serviceStatusError || serviceStatus?.warning ||
     (serviceStatus && (!serviceStatus.supported || (serviceStatus.installed && !serviceStatus.controlReady)) ? serviceStatus.reason : null);
   const bootServiceIssue = bootServiceDetails
-    ? `To check whether "Provider before login" is ready, select "Check service status". This refreshes the service status and reports any setup or permission issue. Details: ${bootServiceDetails}`
+    ? `Provider before login needs attention. ${bootServiceDetails}`
     : (settings.runnerBeforeLogin && serviceStatus && !serviceStatus.installed ? "To restore \"Provider before login\", turn this switch off and on again. Its system service is missing, so hStudio cannot start automatically before you sign in." : null);
   const bootStartupReason = bootStartupBlockedReason({
     native,
@@ -646,9 +648,15 @@ export default function App() {
       () => (running ? api.stopRunner() : api.startRunner()),
       running ? "Provider stopped." : "Provider started.",
     );
+  const [choosingModelFolders, setChoosingModelFolders] = useState(false);
   const addFolders = () =>
-    void action("settings", async () => {
-      const paths = await api.chooseDirectories();
+    action("settings", async () => {
+      setChoosingModelFolders(true);
+      let paths: string[];
+      try {
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        paths = await api.chooseDirectories();
+      } finally {setChoosingModelFolders(false);}
       if (!paths.length) return;
       await persist({
         ...settingsRef.current,
@@ -1000,6 +1008,7 @@ export default function App() {
                     snapshot?.system.cpuName || "Host telemetry unavailable"
                   }
                   progress={snapshot?.system.cpuPercent}
+                  appProgress={snapshot?.system.hstudioCpuPercent}
                 />
                 <StatCard
                   label="Active slots"
@@ -1147,6 +1156,8 @@ export default function App() {
                         />}
                         <Meter
                           label={memory.unified ? "Unified memory" : "RAM"}
+                          appValue={memoryPercent(snapshot?.system.hstudioMemoryBytes, snapshot?.system.memoryTotalBytes)}
+                          attribution={memoryAttributionDescription(snapshot?.system.hstudioMemoryAccounting)}
                           value={
                             snapshot?.system.memoryTotalBytes
                               ? (100 * snapshot.system.memoryUsedBytes) /
@@ -1239,7 +1250,7 @@ export default function App() {
           {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} settings={settings} system={snapshot?.system||null}
             downloads={snapshot?.downloads||[]} downloadsReady={snapshot?snapshot.downloadQueueReady??true:!native} downloadError={snapshot?.downloadQueueError}
             onNotify={notify} onRefresh={refresh}
-            foldersBusy={!!busy.settings} blockedReason={!native?nativeReason:configReason} onAddFolders={addFolders} onRemoveFolder={removeFolder}
+            foldersBusy={!!busy.settings} choosingFolder={choosingModelFolders} blockedReason={!native?nativeReason:configReason} onAddFolders={addFolders} onRemoveFolder={removeFolder}
             onCreateProfile={createProfile} profileReason={model=>model.error||profileReason()} onDetails={model=>{setConfirmModelDelete(false);setDetail(model);}} onDelete={model=>{setModelSelection(model.id);setDetail(model);setConfirmModelDelete(true);}} deleteReason={model=>!native?nativeReason:configReason||downloadHistoryReason||modelDeletionReason(model,settings.modelProfiles,runner)}
             selectedId={modelSelection} onNavigate={itemId=>setModelSelection(itemId)} appVersion={appVersion}/>}
           {page === "agent" && (
@@ -1255,10 +1266,6 @@ export default function App() {
           {page === "sessions" && (
             <Sessions
               snapshot={snapshot}
-              settings={settings}
-              native={native}
-              notify={notify}
-              onRefresh={refresh}
             />
           )}
           {page === "connections" && <>
@@ -1366,14 +1373,6 @@ export default function App() {
                     <div className="startup-status-note">
                       <Notice tone="warning">
                         {bootServiceIssue}
-                        <Button
-                          small
-                          icon="refresh"
-                          busy={serviceStatusChecking}
-                          onClick={() => void refreshServices()}
-                        >
-                          Check service status
-                        </Button>
                       </Notice>
                     </div>
                   )}
@@ -1647,7 +1646,8 @@ export default function App() {
                   </Setting>
                 </Panel>
                 <MemoryProtectionSettings settings={settingsDraft} system={snapshot?.system} onChange={setSettingsDraft}
-                  disabledReason={!native ? nativeReason : configReason} vramReserveBlockedReason={inferenceReason("vramReserveMib")} />
+                  disabledReason={!native ? nativeReason : configReason} vramReserveBlockedReason={inferenceReason("vramReserveMib")}
+                  protectionBlockedReason={memoryFitHeadroom(settings) !== memoryFitHeadroom({...settingsDraft, memoryProtectionEnabled: settingsDraft.memoryProtectionEnabled === false}) ? inferenceReason("memoryProtectionEnabled") : undefined} />
                 <Panel title="Model downloads" icon="download">
                   <div className="panel-body">
                     <Field
@@ -1945,10 +1945,14 @@ function Meter({
   label,
   value,
   right,
+  appValue,
+  attribution,
 }: {
   label: string;
   value: number | null | undefined;
   right: string;
+  appValue?: number | null;
+  attribution?: string;
 }) {
   return (
     <div>
@@ -1956,14 +1960,7 @@ function Meter({
         <span>{label}</span>
         <strong>{right}</strong>
       </div>
-      <div className="meter">
-        <i
-          style={{
-            width: `${Math.min(100, Math.max(0, value || 0))}%`,
-            opacity: value == null ? 0 : 1,
-          }}
-        />
-      </div>
+      <ResourceBar label={label} value={value} appValue={appValue} attribution={attribution} />
     </div>
   );
 }

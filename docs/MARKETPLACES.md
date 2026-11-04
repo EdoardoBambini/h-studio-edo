@@ -1,6 +1,6 @@
 # Marketplaces
 
-hStudio subscribes to catalogs separately from installed models, plugins and skills. Adding or refreshing a catalog downloads metadata; it does not run a server, install a package, execute a script or authorize an account. Install the individual item after reviewing its source and configuration. Disabling or removing a source retains installed items.
+hStudio subscribes to catalogs separately from installed models, plugins and skills. Adding a catalog or its automatic background checks download metadata; it does not run a server, install a package, execute a script or authorize an account. Install the individual item after reviewing its source and configuration. Disabling or removing a source retains installed items.
 
 The built-in sources are:
 
@@ -14,7 +14,7 @@ A plugin may contain several MCP connections and skills. Installation saves the 
 
 ## Add a source
 
-Choose **Marketplaces → Add marketplace**, its content type, a name and a location. Supported locations:
+Choose **Add → Marketplace** in Models, Skills or Plugins, then enter a name and a location. Existing sources are managed by the settings button beside search; Models separates Folders and Marketplaces into tabs. Supported locations:
 
 - A GitHub repository URL or `owner/repository` slug, optionally a `tree/<branch>/<path>` or `blob/<branch>/<manifest>` URL. GitHub packages are pinned to the resolved commit during refresh; installation downloads only the selected package's files and source license notices. The repository's default examples use `main`; specify another branch or tag in the URL when needed. Branch names containing `/` are currently unsupported. A skill source discovers `skills/.curated`, then `skills`, then skill folders at the selected root.
 - A public HTTPS URL containing an hStudio JSON manifest.
@@ -27,6 +27,24 @@ GitHub files within one refresh share a DNS-validated HTTP client and connection
 Refreshing a catalog does not prevent dismissing its settings. The refresh can finish in the background; quitting the process that owns it cancels the network read before shutdown drains pending operations. A refresh has a 90-second deadline and retains the previous catalog on failure. For GitHub catalogs, an unchanged commit reuses the complete cache when its metadata schema is current, without downloading each entry's instructions and icons again.
 
 Refresh updates the catalog snapshot. It does not upgrade installed packages. A changed package must be reviewed again before installation. Installation rejects a stale review, disabled source, changed local package, missing checksum or unsafe package path.
+
+## Order and automatic checks
+
+Drag a source card to set the discovery order for that catalog type. Keyboard
+users can focus a card, press Space, use the arrow keys, and press Enter to save
+or Escape to cancel. The order is saved and applies to search results too, including
+the built-in Hugging Face source. Results appear as each source replies; a slow
+or failed marketplace does not hold back ready entries. Entries retain their
+relevance order within each source. Installed extension packages keep their source identity when the
+source is disabled or removed; unknown sources follow the current sources.
+
+Opening catalog settings and returning to the window check source metadata
+automatically. Browsing also checks whether a source cache is stale. A successful
+cache is reused for 15 minutes; transient failures use increasing retry delays.
+Concurrent requests for one source share a refresh, and a failed refresh retains
+the previous cache. Settings can be closed during these reads. Actual changes to
+a source or installation still wait for their operation to complete. A stale
+reorder request reloads the source list instead of overwriting a concurrent edit.
 
 ## Standard plugin marketplace
 

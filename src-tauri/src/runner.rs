@@ -6,6 +6,7 @@ mod memory_guard;
 #[path = "runtime_selection.rs"]
 mod runtime_selection;
 pub(crate) use memory_guard::available_memory as system_available_memory;
+pub(crate) use memory_guard::attributed_process_memory;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,

@@ -47,12 +47,34 @@ export const marketplaceApi = {
   list: () => call<MarketplaceSource[]>("marketplaces_list"),
   save: (marketplace: MarketplaceInput) => call<MarketplaceSource>("marketplaces_save", {marketplace}),
   remove: (id: string) => call<void>("marketplaces_remove", {id}),
+  reorder: (kind: MarketplaceKind, sourceIds: string[]) => call<MarketplaceSource[]>("marketplaces_reorder", {kind, sourceIds}),
+  sync: (kind: MarketplaceKind) => call<MarketplaceSource[]>("marketplaces_sync", {kind}),
   refresh: (id: string) => call<MarketplaceSource>("marketplaces_refresh", {id}),
   entries: (kind: MarketplaceKind, query = "", sourceId: string | null = null, cursor: string | null = null) => call<MarketplacePage>("marketplace_entries", {kind, query, sourceId, cursor}),
   detail: (entry: Pick<MarketplaceEntry, "sourceId" | "id">) => call<MarketplaceEntry>("marketplace_detail", {sourceId: entry.sourceId, entryId: entry.id}),
   setEnabled: (entry: MarketplaceEntry, enabled: boolean) => call<void>("marketplace_set_enabled", {sourceId: entry.sourceId, entryId: entry.id, enabled}),
   install: (entry: MarketplaceEntry) => call<MarketplaceInstallResult>("marketplace_install", {sourceId: entry.sourceId, entryId: entry.id, revision: entry.revision}),
 };
+/** Publish each source independently; a slow or failed catalog never hides ready results. */
+export async function loadMarketplacePages<S, P>(sources: readonly S[], read: (source: S) => Promise<P>, onPage: (source: S, page: P) => void, onError: (source: S, error: unknown) => void): Promise<void> {
+  await Promise.allSettled(sources.map(async source => {
+    try {onPage(source, await read(source));}
+    catch (error) {onError(source, error);}
+  }));
+}
+/** Preserve each catalog's relevance order while grouping results by source priority. */
+export function orderMarketplaceEntries<T extends {sourceId?: string | null; marketplaceSourceId?: string | null}>(entries: readonly T[], sources: readonly Pick<MarketplaceSource, "id">[]): T[] {
+  const priority = new Map(sources.map((source, index) => [source.id, index]));
+  return [...entries].sort((a, b) => (priority.get(a.sourceId ?? a.marketplaceSourceId ?? "") ?? Infinity) - (priority.get(b.sourceId ?? b.marketplaceSourceId ?? "") ?? Infinity));
+}
+export function moveMarketplaceSource<T extends {id: string}>(sources: readonly T[], id: string, targetIndex: number): T[] {
+  const from = sources.findIndex(source => source.id === id);
+  if (from < 0 || !Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= sources.length) return [...sources];
+  const moved = [...sources];
+  const [source] = moved.splice(from, 1);
+  moved.splice(targetIndex, 0, source);
+  return moved;
+}
 export function marketplaceIcon(value?: string | null) {
   return value && /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(value) ? value : undefined;
 }

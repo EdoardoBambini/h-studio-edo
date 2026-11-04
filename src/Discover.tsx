@@ -1,5 +1,6 @@
 import { Spinner } from "./Spinner";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { api } from "./lib/bridge";
 import type {
   AppSnapshot,
@@ -97,6 +98,7 @@ export function Discover({
   const searchSignal = useRef<AbortSignal | null>(null);
   const loadingMore = useRef(false);
   const [repository, setRepository] = useState<HubModel | null>(null);
+  const [repoLoading, setRepoLoading] = useState(false);
   const [files, setFiles] = useState<HubFile[] | null>(null);
   const [repoError, setRepoError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState("");
@@ -272,6 +274,7 @@ export function Discover({
     const signal = repoRequest.current.begin();
     repoSignal.current = signal;
     setRepository(model);
+    setRepoLoading(true);
     setFiles(null);
     setRepoError(null);
     selectFile("");
@@ -292,8 +295,15 @@ export function Discover({
       })
       .catch((error) => {
         if (!signal.aborted) setRepoError(errorMessage(error));
-      });
+      }).finally(() => { if (!signal.aborted) setRepoLoading(false); });
   };
+
+  useAutomaticReadRetry({enabled: native, identity: query.trim(), error: searchError, pending: searchLoading || moreLoading,
+    retry: () => { if (models.length && nextCursor) return loadMore(); setSearchAttempt(value => value + 1); }});
+  useAutomaticReadRetry({enabled: native && !!repository, identity: repository?.id || "", error: repoError, pending: repoLoading,
+    retry: () => {if (repository) openRepository(repository, true);}});
+  useAutomaticReadRetry({enabled: native && !!selectedKey, identity: selectedKey || "", error: inspectionError, pending: !!selectedKey && inspecting.has(selectedKey),
+    retry: () => {setInspectionAttempt(value => value + 1);}});
   const closeRepository = (fromNavigation = false) => {
     if (!fromNavigation) onNavigateRepository?.(null);
     repoRequest.current.cancel();
@@ -418,15 +428,7 @@ export function Discover({
             {searchError && (
               <Notice tone="warning" icon="alert">
                 {searchError}
-                {models.length === 0 && (
-                  <Button
-                    small
-                    icon="refresh"
-                    onClick={() => setSearchAttempt((attempt) => attempt + 1)}
-                  >
-                    Retry search
-                  </Button>
-                )}
+
               </Notice>
             )}
             {models.length > 0 ? (
@@ -518,13 +520,7 @@ export function Discover({
           {repoError ? (
             <Notice tone="warning" icon="alert">
               {repoError}
-              <Button
-                small
-                icon="refresh"
-                onClick={() => openRepository(repository)}
-              >
-                Retry
-              </Button>
+
             </Notice>
           ) : files === null ? (
             <Empty icon="download" title="Reading the repository…">
@@ -656,16 +652,7 @@ export function Discover({
                       ) : (
                         <>
                           {inspectionError ? (
-                            <Button
-                              small
-                              icon="refresh"
-                              disabled={!native}
-                              onClick={() =>
-                                setInspectionAttempt((value) => value + 1)
-                              }
-                            >
-                              Retry estimate
-                            </Button>
+                            <span className="form-help" role="status">Header unavailable</span>
                           ) : (
                             <span
                               className="header-inspection-status"

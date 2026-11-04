@@ -16,10 +16,11 @@ import {
   type IntegrationCatalogEntry, type IntegrationDraft, type IntegrationSecretRow, type McpIntegration, type IntegrationCheckResult,
 } from "./lib/integrations";
 import { MarketplaceManager } from "./MarketplaceManager";
-import { CatalogHeader, CatalogItemMenu } from "./CatalogControls";
+import { CatalogAddMenu, CatalogHeader, CatalogItemMenu } from "./CatalogControls";
 import { CatalogSettings } from "./CatalogSettings";
+import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { useIntegrationProbes } from "./lib/useIntegrationProbes";
-import { marketplaceApi, marketplaceIcon, reportTransfer, type MarketplaceEntry, type MarketplaceSource } from "./lib/marketplaces";
+import { marketplaceApi, loadMarketplacePages, marketplaceIcon, orderMarketplaceEntries, reportTransfer, type MarketplaceEntry, type MarketplaceSource } from "./lib/marketplaces";
 import "./integrations.css";
 
 type InstalledSkill = AgentSkill & {removable?: boolean; builtin?: boolean; availability?: string; requirement?: string; enabled?: boolean; displayName?: string; shortDescription?: string; icon?: string | null; content?: string; files?: string[]};
@@ -254,7 +255,6 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const [imageProvider, setImageProvider] = useState<{baseUrl: string; modelId: string; hasApiKey: boolean; apiKey: string; removeKey: boolean} | null>(null);
   const openedSelection = useRef<string | undefined>(undefined);
   const [items, setItems] = useState<McpIntegration[]>([]);
-  const [catalog, setCatalog] = useState<IntegrationCatalogEntry[]>([]);
   const [skills, setSkills] = useState<InstalledSkill[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(true);
   const [skillsError, setSkillsError] = useState<string | null>(null);
@@ -271,8 +271,6 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const searchEpoch = useRef(0);
   const catalogContext = useRef("");
   const [draft, setDraft] = useState<IntegrationDraft | null>(null);
-  const [installing, setInstalling] = useState<IntegrationCatalogEntry | null>(null);
-  const [trustedInstall, setTrustedInstall] = useState(false);
   const [deleting, setDeleting] = useState<McpIntegration | null>(null);
   const [authentication, setAuthentication] = useState<{item: McpIntegration; clientId: string; authorizationUrl?: string; waiting: boolean} | null>(null);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -294,8 +292,8 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
     if (!native) { setLoading(false); return; }
     const request = ++epoch.current;
     try {
-      const [connections, available, packages] = await Promise.all([api.integrationsList(), api.integrationsCatalog(), extensionsApi.installedPackages()]);
-      if (mounted.current && request === epoch.current) { setItems(connections); setCatalog(available); setInstalledPackages(packages.filter(entry => (entry.kind === "plugins" || entry.kind === "skills") && entry.installed)); setLoadError(null); }
+      const [connections, packages] = await Promise.all([api.integrationsList(), extensionsApi.installedPackages()]);
+      if (mounted.current && request === epoch.current) { setItems(connections); setInstalledPackages(packages.filter(entry => (entry.kind === "plugins" || entry.kind === "skills") && entry.installed)); setLoadError(null); }
     } catch (error) { if (mounted.current && request === epoch.current) setLoadError(errorText(error)); }
     finally { if (mounted.current && request === epoch.current) setLoading(false); }
   }, [native]);
@@ -311,8 +309,10 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   useEffect(() => {
     mounted.current = true;
     void refresh(); void refreshSkills();
-    const timer = window.setInterval(() => { if (!pending.current.size) { void refresh(); void refreshSkills(); } }, 15000);
-    return () => { mounted.current = false; epoch.current++; skillEpoch.current++; window.clearInterval(timer); };
+    const check = () => { if (!document.hidden && !pending.current.size) { void refresh(); void refreshSkills(); } };
+    const timer = window.setInterval(check, 15000);
+    window.addEventListener("focus", check); document.addEventListener("visibilitychange", check);
+    return () => { mounted.current = false; epoch.current++; skillEpoch.current++; window.clearInterval(timer); window.removeEventListener("focus", check); document.removeEventListener("visibilitychange", check); };
   }, [refresh, refreshSkills]);
   useEffect(() => {
     if (!requestedCatalogId) { openingSetup.current = null; return; }
@@ -323,23 +323,17 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
     const openEntry = (entry: IntegrationCatalogEntry) => {
       if (!current()) return;
       if (entry.supported === false || entry.manualSetup) {
-        setCatalog(entries => entries.some(item => item.id === entry.id) ? entries : [entry, ...entries]);
-        setQuery("");
-        onNotify("Open this plugin's setup guide to configure it.");
+        setCatalogDetails(entry);
       } else {
-        entry.installable ? setInstalling(entry) : setDraft(integrationDraft(entry));
-        setTrustedInstall(false);
+        setDraft(integrationDraft(entry));
       }
     };
     const existing = items.find(item => item.id === requested);
-    const entry = catalog.find(item => item.id === requested);
     if (existing) {
       if (existing.status === "needsAuth" && existing.transport === "http") setAuthentication({item: existing, clientId: "", waiting: false});
       else if (!connectionCanEdit(existing, installedPackages, sources)) setConnectionDetailsId(existing.id);
       else setDraft(integrationDraft(existing));
       setupHandled.current?.();
-    } else if (entry) {
-      openEntry(entry); setupHandled.current?.();
     } else {
       // Resolve only metadata the user/agent already discovered. The backend
       // performs a cache lookup here; this does not search or install anything.
@@ -347,7 +341,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
         if (current()) onNotify(errorText(error), true);
       }).finally(() => { if (current()) setupHandled.current?.(); });
     }
-  }, [requestedCatalogId, loading, catalog, items, onNotify]);
+  }, [requestedCatalogId, loading, items, installedPackages, sources, onNotify]);
   const refreshSources = useCallback(async () => {
     if (!native) return;
     try { const values = await marketplaceApi.list(); if (mounted.current) setSources(values); }
@@ -375,16 +369,16 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
     if (term && !canSearchIntegrationRegistry(term)) { setSearchLoading(false); return; }
     setSearchLoading(true);
     const timer = window.setTimeout(() => {
-      void Promise.allSettled(ids.map(async id => ({id, page: await marketplaceApi.entries(activeSection, term, id)}))).then(results => {
+      const failures = new Map<string, string>();
+      void loadMarketplacePages(ids, id => marketplaceApi.entries(activeSection, term, id), (id, page) => {
         if (!mounted.current || request !== searchEpoch.current) return;
-        const loaded = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-        setMarketEntries(loaded.flatMap(result => result.page.entries));
-        setMarketCursors(Object.fromEntries(loaded.filter(result => result.page.nextCursor).map(result => [result.id, result.page.nextCursor!])));
-        const failures = results.flatMap((result, index) => result.status === "rejected" ? [`${sources.find(source => source.id === ids[index])?.name || "Marketplace"}: ${errorText(result.reason)}`] : []);
-        if (failures.length) setSearchError(failures.join(" "));
-      }).finally(() => {
-        if (mounted.current && request === searchEpoch.current) setSearchLoading(false);
-      });
+        setMarketEntries(current => [...current.filter(entry => entry.sourceId !== id), ...page.entries]);
+        setMarketCursors(current => {const next = {...current};if (page.nextCursor) next[id] = page.nextCursor;else delete next[id];return next;});
+      }, (id, error) => {
+        if (!mounted.current || request !== searchEpoch.current) return;
+        failures.set(id, `${sources.find(source => source.id === id)?.name || "Marketplace"}: ${errorText(error)}`);
+        setSearchError(ids.flatMap(sourceId => failures.has(sourceId) ? [failures.get(sourceId)!] : []).join(" "));
+      }).finally(() => {if (mounted.current && request === searchEpoch.current) setSearchLoading(false);});
     }, term ? 400 : 0);
     return () => { searchEpoch.current++; window.clearTimeout(timer); };
   }, [query, searchRetry, native, sourceKey, activeSection, marketRefresh]);
@@ -431,6 +425,12 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       .finally(() => { if (!cancelled && mounted.current) setSkillDetailLoading(false); });
     return () => { cancelled = true; };
   }, [skillDetails?.id, native, skillDetailRetry]);
+  useAutomaticReadRetry({enabled: native, identity: `${activeSection}:${sourceKey}:${query.trim()}`, error: searchError, pending: searchLoading,
+    retry: async () => {await refreshSources();setSearchRetry(value => value + 1);}});
+  useAutomaticReadRetry({enabled: native && !!inspectingEntry, identity: `${inspectingEntry?.sourceId}:${inspectingEntry?.id}:${inspectingEntry?.revision}`,
+    error: packageDetailError, pending: packageDetailLoading, retry: () => {setPackageDetailRetry(value => value + 1);}});
+  useAutomaticReadRetry({enabled: native && !!skillDetails, identity: skillDetails?.id || "", error: skillDetailError, pending: skillDetailLoading,
+    retry: () => {setSkillDetailRetry(value => value + 1);}});
   useEffect(() => {
     if (!authentication?.waiting) return;
     let cancelled = false, request = false;
@@ -474,6 +474,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   };
   const save = () => {
     if (!draft) return;
+    const creating = !draft.id;
     let input;
     try { input = integrationInput(draft); } catch (error) {
       if (error instanceof IntegrationFieldError) reportFieldError(error.field, error.message);
@@ -481,6 +482,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
     }
     void operation("editor", async () => {
       const saved = await api.integrationsSave(input); replace(saved);
+      if (creating && mounted.current) { setFilters(current => ({...current, plugins: "custom"})); navigate({section: "plugins"}); }
       // The connection exists now, regardless of its handshake result. Bind the
       // editor immediately so retrying can never create another connection.
       if (mounted.current) setDraft(current => current ? {...current, id: saved.id, catalogId: saved.catalogId || current.catalogId} : null);
@@ -490,23 +492,6 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       if (needsSignIn(result)) onNotify("Plugin saved. Sign in to finish connecting.");
       else if (saved.enabled && (result.failure || item.status !== "ready")) onNotify(result.failure || item.error || "Plugin saved; connection could not be verified.", true);
       else onNotify("Plugin saved.");
-    });
-  };
-  const install = () => {
-    if (!installing || !trustedInstall || transferPending(`install:${installing.id}`)) return;
-    const entry = installing, key = `install:${entry.id}`;
-    setInstalling(null);
-    void operation(key, async () => {
-      reportTransfer({id: key, label: entry.name, kind: "plugin", state: "downloading"});
-      try {
-        const saved = await api.integrationsInstall(entry.id); replace(saved);
-        reportTransfer({id: key, label: entry.name, kind: "plugin", state: "checking"});
-        const result = await checkSavedIntegration(saved, api.integrationsCheck, api.integrationsList);
-        const item = result.integration; replace(item);
-        reportTransfer({id: key, label: entry.name, kind: "plugin", state: result.failure && !needsSignIn(result) ? "failed" : "completed", message: needsSignIn(result) ? "Installed. Sign-in required." : result.failure || "Installed"});
-        if (needsSignIn(result)) onNotify(`${item.name} installed. Sign in to finish connecting.`);
-        else onNotify(result.failure || (item.status === "ready" ? `${item.name} installed and connected.` : item.error || `${item.name} installed; connection could not be verified.`), !!result.failure || item.status !== "ready");
-      } catch (error) { reportTransfer({id: key, label: entry.name, kind: "plugin", state: "failed", message: errorText(error)}); throw error; }
     });
   };
   const authenticate = () => {
@@ -523,17 +508,17 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const importSkill = () => {
     if (!importingSkill || !trustedSkill || transferPending(`skill-import:${importingSkill}`)) return;
     const path = importingSkill, id = `skill-import:${path}`, label = path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || "Skill";
-    setImportingSkill(null); setFilters(current => ({...current, skills: "custom"})); navigate({section: "skills"});
+    setImportingSkill(null);
     void operation(id, async () => {
       reportTransfer({id, label, kind: "skill", state: "installing"});
-      try { await api.integrationImportSkill(path); await refreshSkills(); window.dispatchEvent(new Event("hstudio-integrations-changed")); reportTransfer({id, label, kind: "skill", state: "completed"}); onNotify("Skill added."); }
+      try { await api.integrationImportSkill(path); if (mounted.current) { setFilters(current => ({...current, skills: "custom"})); navigate({section: "skills"}); } await refreshSkills(); window.dispatchEvent(new Event("hstudio-integrations-changed")); reportTransfer({id, label, kind: "skill", state: "completed"}); onNotify("Skill added."); }
       catch (error) { reportTransfer({id, label, kind: "skill", state: "failed", message: errorText(error)}); throw error; }
     });
   };
   const searchMore = () => {
-    const next = Object.entries(marketCursors)[0];
-    if (!next || searchLoading) return;
-    const [sourceId, cursor] = next;
+    const sourceId = sources.find(source => source.kind === activeSection && marketCursors[source.id])?.id;
+    if (!sourceId || searchLoading) return;
+    const cursor = marketCursors[sourceId];
     const request = ++searchEpoch.current;
     setSearchLoading(true); setSearchError(null);
     void marketplaceApi.entries(activeSection, query.trim(), sourceId, cursor).then(result => {
@@ -626,7 +611,6 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
     if (mounted.current) { setPackageDetails(current => current?.id === entry.id && current.sourceId === entry.sourceId ? {...current, enabled} : current); setMarketEntries(current => current.map(item => item.id === entry.id && item.sourceId === entry.sourceId ? {...item, enabled} : item)); }
     window.dispatchEvent(new Event("hstudio-integrations-changed"));
   });
-  const startCatalogSetup = (entry: IntegrationCatalogEntry) => { setCatalogDetails(null); if (entry.installable) { setInstalling(entry); setTrustedInstall(false); } else setDraft(integrationDraft(entry)); };
   const startPackageReview = (entry: MarketplaceEntry) => { setPackageDetails(null); setReviewEntry(entry); setTrustedEntry(false); };
   const copy = (text: string) => { void copyText(text).then(() => onNotify("Copied")).catch(error => onNotify(errorText(error), true)); };
   const uninstallPackage = () => {
@@ -644,7 +628,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const originForPackage = (entry: MarketplaceEntry): ExtensionOrigin => sources.find(source => source.id === entry.sourceId)?.builtin ? "public" : "custom";
   const originForConnection = (item: McpIntegration): ExtensionOrigin => {
     const linked = packageForInstalledId(installedPackages, item.id);
-    return linked ? originForPackage(linked) : catalog.some(entry => entry.id === item.catalogId) ? "public" : "custom";
+    return linked ? originForPackage(linked) : item.catalogId ? "public" : "custom";
   };
   const originForSkill = (skill: InstalledSkill): ExtensionOrigin => {
     if (skill.builtin || skill.id.startsWith("builtin:")) return "system";
@@ -656,7 +640,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const shownConnections = items.filter(item => `${item.name} ${item.description}`.toLowerCase().includes(filter));
   const shownSkills = skills.filter(item => `${skillName(item)} ${item.shortDescription || ""} ${item.name} ${item.description}`.toLowerCase().includes(filter));
   const currentSourceIds = new Set(sources.filter(sourceMatches).map(source => source.id));
-  const combinedEntries = [...new Map([...marketEntries.filter(entry => currentSourceIds.has(entry.sourceId)), ...installedPackages.filter(entry => entry.kind === activeSection)].map(entry => [`${entry.sourceId}:${entry.id}`, entry])).values()];
+  const combinedEntries = orderMarketplaceEntries([...new Map([...marketEntries.filter(entry => currentSourceIds.has(entry.sourceId)), ...installedPackages.filter(entry => entry.kind === activeSection)].map(entry => [`${entry.sourceId}:${entry.id}`, entry])).values()], sources);
   const visibleEntries = combinedEntries.filter(entry => packageMatches(entry) && allowed(originForPackage(entry))).map(entry => {
     const linked = items.filter(item => item.catalogId?.startsWith(`marketplace:${entry.sourceId}:${entry.id}:`));
     const integrationIds = [...new Set([...(entry.installedIntegrationIds || []), ...linked.map(item => item.id)])];
@@ -671,11 +655,10 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const sidebarSkillIds = new Set(installedPackages.flatMap(entry => entry.installedSkillIds));
   const quickConnections = items.filter(item => !sidebarConnectionIds.has(item.id));
   const quickSkills = skills.filter(skill => !skill.builtin && !skill.id.startsWith("builtin:") && !sidebarSkillIds.has(skill.id));
-  const curatedEntries = activeSection === "plugins" && allowed("public") ? catalog.filter(entry => !items.some(item => item.catalogId === entry.id || item.name === entry.name) && !visibleEntries.some(item => item.name.toLowerCase() === entry.name.toLowerCase()) && `${entry.name} ${entry.description}`.toLowerCase().includes(filter)) : [];
   const installedEntries = visibleEntries.filter(entry => entry.installed);
   const availableEntries = visibleEntries.filter(entry => !entry.installed);
   const installedCount = installedEntries.length + (activeSection === "plugins" ? looseConnections.length : looseSkills.length);
-  const availableCount = availableEntries.length + curatedEntries.length;
+  const availableCount = availableEntries.length;
   const hasResults = installedCount + availableCount;
   const connectionDetails = items.find(item => item.id === connectionDetailsId);
   const connectionProbes = useIntegrationProbes({
@@ -688,9 +671,9 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const connectionCard = (item: McpIntegration) => <ExtensionCard key={item.id} name={item.name} description={item.description || "MCP server connection"} icon={marketplaceIcon(item.icon) ? <img src={marketplaceIcon(item.icon)} alt=""/> : <Icon name={item.transport === "stdio" ? "terminal" : "globe"}/>} installed enabled={item.enabled} busy={menuBusy(item.id)} onOpen={() => navigate({section: "plugins", selectedId: item.id})} onToggle={() => toggleConnection(item)} onUninstall={() => setDeleting(item)}/>;
   const skillCard = (skill: InstalledSkill) => <ExtensionCard key={skill.id} name={skillName(skill)} description={skill.shortDescription || skill.description} icon={marketplaceIcon(skill.icon) ? <img src={marketplaceIcon(skill.icon)} alt=""/> : <Icon name={skillIcon(skill)}/>} installed enabled={skill.enabled !== false} busy={menuBusy(skill.id)} onOpen={() => navigate({section: "skills", selectedId: skill.id})} onToggle={() => toggleSkill(skill)} onUninstall={skill.removable ? () => setRemovingSkill(skill) : undefined} uninstallReason={!skill.removable ? "Included with hStudio; disable it to stop using it" : undefined}/>;
   const packageCard = (entry: MarketplaceEntry) => <ExtensionCard key={`${entry.sourceId}:${entry.id}`} name={packageName(entry)} description={entry.shortDescription || entry.description} icon={marketplaceIcon(entry.icon) ? <img src={marketplaceIcon(entry.icon)} alt=""/> : <Icon name={activeSection === "skills" ? "file" : "plug"}/>} installed={entry.installed} enabled={entry.enabled !== false} supported={entry.compatible} busy={entryBusy(entry)} pending={!!busy[`package-install:${entry.sourceId}:${entry.id}`] || transferPending(`marketplace:${entry.sourceId}:${entry.id}`)} onOpen={() => setPackageDetails(entry)} onInstall={native && entry.compatible ? () => startPackageReview(entry) : undefined} onToggle={() => togglePackage(entry)} onUninstall={() => setUninstallingPackage(entry)}/>;
-  const curatedCard = (entry: IntegrationCatalogEntry) => <ExtensionCard key={entry.id} name={entry.name} description={entry.description} icon={marketplaceIcon(entry.icon) ? <img src={marketplaceIcon(entry.icon)} alt=""/> : <Icon name="plug"/>} supported={entry.supported !== false && !entry.manualSetup} pending={!!busy[`install:${entry.id}`] || transferPending(`install:${entry.id}`)} onOpen={() => setCatalogDetails(entry)} onInstall={native && entry.supported !== false && !entry.manualSetup ? () => startCatalogSetup(entry) : undefined}/>;
+  const sidebarPackages = orderMarketplaceEntries(installedPackages, sources);
   const installedCards = <>{activeSection === "plugins" ? looseConnections.map(connectionCard) : looseSkills.map(skillCard)}{installedEntries.map(packageCard)}</>;
-  const availableCards = <>{availableEntries.map(packageCard)}{curatedEntries.map(curatedCard)}</>;
+  const availableCards = <>{availableEntries.map(packageCard)}</>;
   return <>
     <div className={`plugins-workspace workspace${sidebarOpen ? "" : " sidebar-collapsed"}`}>
       <aside className={`plugins-sidebar workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`} aria-hidden={!sidebarOpen} inert={!sidebarOpen} aria-label="Extensions"><h2 className="plugins-workspace-title">Extensions</h2>
@@ -700,7 +683,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
         </nav>
         <div className="plugins-sidebar-heading">Installed</div>
         <nav className="plugins-installed-navigation" aria-label="Installed plugins and skills">
-          {installedPackages.map(entry => <button key={installedPackageKey(entry)} className={activeSelectedId === installedPackageKey(entry) ? "selected" : ""} onClick={() => navigate({section: entry.kind === "skills" ? "skills" : "plugins", selectedId: installedPackageKey(entry)})}>{marketplaceIcon(entry.icon) ? <img className="workspace-item-icon" src={marketplaceIcon(entry.icon)} alt=""/> : <Icon name={entry.kind === "skills" ? "file" : "plug"}/>}<span>{packageName(entry)}</span></button>)}
+          {sidebarPackages.map(entry => <button key={installedPackageKey(entry)} className={activeSelectedId === installedPackageKey(entry) ? "selected" : ""} onClick={() => navigate({section: entry.kind === "skills" ? "skills" : "plugins", selectedId: installedPackageKey(entry)})}>{marketplaceIcon(entry.icon) ? <img className="workspace-item-icon" src={marketplaceIcon(entry.icon)} alt=""/> : <Icon name={entry.kind === "skills" ? "file" : "plug"}/>}<span>{packageName(entry)}</span></button>)}
           {quickConnections.map(item => <button key={item.id} className={activeSelectedId === item.id ? "selected" : ""} onClick={() => navigate({section: "plugins", selectedId: item.id})}>{marketplaceIcon(item.icon) ? <img className="workspace-item-icon" src={marketplaceIcon(item.icon)} alt=""/> : <Icon name="plug"/>}<span>{item.name}</span>{item.status === "connecting" && <Spinner/>}</button>)}
           {quickSkills.map(skill => <button key={skill.id} className={activeSelectedId === skill.id ? "selected" : ""} onClick={() => navigate({section: "skills", selectedId: skill.id})}>{marketplaceIcon(skill.icon) ? <img className="workspace-item-icon" src={marketplaceIcon(skill.icon)} alt=""/> : <Icon name={skillIcon(skill)}/>}<span>{skillName(skill)}</span></button>)}
           {!installedPackages.length && !quickConnections.length && !quickSkills.length && !loading && !skillsLoading && <p>No plugins or skills installed.</p>}
@@ -708,16 +691,27 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       </aside>
       <div className="plugins-main plugins-browser workspace-scroll" data-workspace-scroll="plugins">
         <CatalogHeader title={activeSection === "plugins" ? "Plugins" : "Skills"} subtitle={activeSection === "plugins" ? "Seamlessly connect hChat to tools using plugins" : "Specialise hChat with skills"} query={query} onQueryChange={setQuery} searchLabel={`Search ${activeSection}`} onSettings={() => setCatalogSettingsOpen(true)} settingsLabel={`${activeSection === "plugins" ? "Plugin" : "Skill"} settings`}>
-          <Select id="plugin-add" aria-label="Add plugin, skill or marketplace" value="" fitContent className="plugins-add-select" optionIcons={{"": "plus", create: activeSection === "skills" ? "compose" : "blocks", mcp: "plug", skill: "file", marketplace: "globe"}} disabled={!native}
-            onChange={event => { if (event.target.value === "create") onCreate?.(activeSection === "skills" ? "skill" : "plugin"); else if (event.target.value === "mcp") { setConnectionParent(null); setDraft(integrationDraft()); setFilters(current => ({...current, plugins: "custom"})); navigate({section: "plugins"}); } else if (event.target.value === "skill") void operation("choose-skill", async () => { const path = await api.chooseAgentDirectory(); if (path && mounted.current) { setImportingSkill(path); setTrustedSkill(false); } }); else if (event.target.value === "marketplace") { setMarketplaceOpen(true); setMarketplaceAdding(true); } }}>
-            <option value="" disabled hidden>Add</option>{onCreate && <option value="create">{activeSection === "skills" ? "Create Skill" : "Create Plugin"}</option>}<option value="mcp">Custom MCP server</option><option value="skill">Import skill</option><option value="marketplace">Add marketplace</option>
-          </Select>
+          <CatalogAddMenu label={`Add ${activeSection === "skills" ? "skill" : "plugin"} or marketplace`} items={[
+            ...(onCreate ? [{id: "create", label: activeSection === "skills" ? "Create Skill" : "Create Plugin", icon: activeSection === "skills" ? "compose" as const : "blocks" as const,
+              disabled: !native, reason: "Open the desktop app to create extensions.", onSelect: () => onCreate(activeSection === "skills" ? "skill" : "plugin")}] : []),
+            ...(activeSection === "plugins" ? [{id: "mcp", label: "Custom MCP server", icon: "plug" as const, disabled: !native, reason: "Open the desktop app to add a connection.",
+              onSelect: () => {setConnectionParent(null);setDraft(integrationDraft());}}] : [{id: "skill", label: busy["choose-skill"] ? "Select folder…" : "Import skill", icon: "file" as const,
+              keepOpen: true, pending: !!busy["choose-skill"], disabled: !native || !!busy["choose-skill"], reason: !native ? "Open the desktop app to import a skill." : "Select a folder in the system dialog.",
+              onSelect: () => operation("choose-skill", async () => {
+                // Paint the pending menu item before opening the OS dialog.
+                await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+                if (!mounted.current) return;
+                const path = await api.chooseAgentDirectory();
+                if (path && mounted.current) {setImportingSkill(path);setTrustedSkill(false);}
+              }), }]),
+            {id: "marketplace", label: "Marketplace", icon: "globe", disabled: !native, reason: "Open the desktop app to add a marketplace.", onSelect: () => {setMarketplaceOpen(true);setMarketplaceAdding(true);}},
+          ]}/>
         </CatalogHeader>
         {!isSearching && <div className="plugins-source-row"><div className="workspace-tabs" role="tablist" aria-label="Catalog filters">{extensionFilters(activeSection).map(value => <button key={value} role="tab" aria-selected={activeFilter === value} onClick={() => setFilter(value)}>{{all: "All", public: "Public", system: "System", custom: "Custom"}[value]}</button>)}</div></div>}
         {(loading || (activeSection === "skills" && skillsLoading)) && <div className="integration-loading"><Spinner/>Loading {activeSection}…</div>}
-        {searchLoading && !visibleEntries.length && <div className="plugins-catalog-status" role="status"><Spinner/>Searching marketplaces…</div>}
+        {searchLoading && <div className="plugins-catalog-status" role="status"><Spinner/>Searching marketplaces…</div>}
         {activeSection === "plugins" && sources.some(source => source.id === "mcp-registry" && source.enabled) && !!query.trim() && !canSearchIntegrationRegistry(query) && <div className="plugins-catalog-status" role="status">Type at least 3 characters to search the MCP Registry.</div>}
-        {(loadError || searchError || (activeSection === "skills" && skillsError)) && <div className="integration-search-error" role="status"><span>{loadError || searchError || skillsError}</span><Button small icon="refresh" onClick={() => { void refresh(); void refreshSkills(); void refreshSources(); setSearchRetry(value => value + 1); }}>Try again</Button></div>}
+        {(loadError || searchError || (activeSection === "skills" && skillsError)) && <div className="integration-search-error" role="status"><span>{loadError || searchError || skillsError}</span></div>}
         <>
           {!!installedCount && <section className="extension-catalog-section"><h2>Installed</h2><div className="plugins-catalog-grid">{installedCards}</div></section>}
           {!!availableCount && <section className="extension-catalog-section"><h2>Available {activeSection}</h2><div className="plugins-catalog-grid">{availableCards}</div></section>}
@@ -733,15 +727,15 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       footer={<><Button disabled={!!busy[`package-install:${reviewEntry.sourceId}:${reviewEntry.id}`]} onClick={() => setReviewEntry(null)}>Cancel</Button>{reviewEntry.compatible && <Button variant="primary" icon="download" busy={!!busy[`package-install:${reviewEntry.sourceId}:${reviewEntry.id}`]} disabled={!trustedEntry || packageDetailLoading || !!packageDetailError || inspectedEntries.current.get(`${reviewEntry.sourceId}:${reviewEntry.id}`)?.revision !== reviewEntry.revision} disabledReason="Review and approve this package before installing it." onClick={installPackage}>Install {reviewEntry.kind === "skills" ? "skill" : "plugin"}</Button>}</>}>
       <p className="guard-description">{reviewEntry.shortDescription || reviewEntry.description}</p>
       {packageDetailLoading && <p className="plugins-catalog-status" role="status"><Spinner/>Reading package…</p>}
-      {packageDetailError && <div className="integration-search-error"><span>{packageDetailError}</span><Button small icon="refresh" onClick={() => { inspectedEntries.current.delete(`${reviewEntry.sourceId}:${reviewEntry.id}`); setPackageDetailRetry(value => value + 1); }}>Try again</Button></div>}
-      {!!packageContent(reviewEntry) && <div className="extension-content"><ChatMarkdown text={packageContent(reviewEntry)} onCopy={copy}/></div>}
+      {packageDetailError && <div className="integration-search-error"><span>{packageDetailError}</span></div>}
+      {!!packageContent(reviewEntry) && <div className="extension-content extension-skill-source" tabIndex={0} role="region" aria-label={reviewEntry.kind === "skills" ? "Skill instructions" : "Plugin description"}><ChatMarkdown text={packageContent(reviewEntry)} onCopy={copy}/></div>}
       <dl className="plugin-review-metadata"><div><dt>Marketplace</dt><dd>{sources.find(source => source.id === reviewEntry.sourceId)?.name || reviewEntry.sourceId}</dd></div>{reviewEntry.version && <div><dt>Version</dt><dd>{reviewEntry.version}</dd></div>}<div><dt>Revision</dt><dd><code>{reviewEntry.revision.slice(0, 12)}</code></dd></div></dl>
       {reviewEntry.setupNotes && <p className="form-help">{reviewEntry.setupNotes}</p>}
       {openLink(reviewEntry.website) && <a className="plugin-documentation-link" href={openLink(reviewEntry.website)} target="_blank" rel="noopener noreferrer">Documentation<Icon name="external"/></a>}
       {!!Object.keys(packageRecipe(reviewEntry)).length && <Disclosure summary="Package contents" className="plugin-package-review"><pre>{JSON.stringify(packageRecipe(reviewEntry), null, 2)}</pre></Disclosure>}
       {reviewEntry.compatible && <label className="integration-trust"><input type="checkbox" checked={trustedEntry} disabled={packageDetailLoading || !!packageDetailError || !!busy[`package-install:${reviewEntry.sourceId}:${reviewEntry.id}`]} onChange={event => setTrustedEntry(event.target.checked)}/><span>I reviewed this package and trust its tools and instructions.</span></label>}
     </Modal>}
-    {catalogDetails && <Modal title={catalogDetails.name} className="plugin-details-dialog" onClose={() => setCatalogDetails(null)} footer={<><Button onClick={() => setCatalogDetails(null)}>Done</Button>{catalogDetails.supported !== false && !catalogDetails.manualSetup && <Button variant="primary" icon="plus" disabled={!native || transferPending(`install:${catalogDetails.id}`)} onClick={() => startCatalogSetup(catalogDetails)}>{catalogDetails.installable ? "Install plugin" : "Set up connection"}</Button>}</>}>
+    {catalogDetails && <Modal title={catalogDetails.name} className="plugin-details-dialog" onClose={() => setCatalogDetails(null)} footer={<Button onClick={() => setCatalogDetails(null)}>Done</Button>}>
       <ExtensionIdentity icon={marketplaceIcon(catalogDetails.icon) ? <img src={marketplaceIcon(catalogDetails.icon)} alt=""/> : <Icon name="plug"/>} description={catalogDetails.description}/>
       {catalogDetails.setupNotes && <p className="form-help">{catalogDetails.setupNotes}</p>}
       {openLink(catalogDetails.website) && <a className="plugin-documentation-link" href={openLink(catalogDetails.website)} target="_blank" rel="noopener noreferrer">Documentation<Icon name="external"/></a>}
@@ -757,7 +751,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       footer={<>{packageDetails.installed && <Button variant="danger integration-remove-control" small icon="trash" onClick={() => { closePackage(); setUninstallingPackage(packageDetails); }}>Uninstall</Button>}<Button onClick={closePackage}>Done</Button>{!packageDetails.installed && packageDetails.compatible && <Button variant="primary" icon="plus" disabled={!native || transferPending(`marketplace:${packageDetails.sourceId}:${packageDetails.id}`)} onClick={() => { closePackage(); startPackageReview(packageDetails); }}>Install {packageDetails.kind === "skills" ? "skill" : "plugin"}</Button>}</>}>
       <ExtensionIdentity icon={marketplaceIcon(packageDetails.icon) ? <img src={marketplaceIcon(packageDetails.icon)} alt=""/> : <Icon name={packageDetails.kind === "skills" ? "file" : "plug"}/>} description={packageDetails.shortDescription || packageDetails.description}/>
       {packageDetailLoading && <p className="plugins-catalog-status" role="status"><Spinner/>Reading package…</p>}
-      {packageDetailError && <div className="integration-search-error"><span>{packageDetailError}</span><Button small icon="refresh" onClick={() => { inspectedEntries.current.delete(`${packageDetails.sourceId}:${packageDetails.id}`); setPackageDetailRetry(value => value + 1); }}>Try again</Button></div>}
+      {packageDetailError && <div className="integration-search-error"><span>{packageDetailError}</span></div>}
       {(!!packageDetails.installedIntegrationIds?.length || !!reviewRecords(packageDetails.review.bundledConnections).length) && <section className="extension-detail-section"><h3>Connections</h3>
         {(packageDetails.installedIntegrationIds || []).map(id => items.find(item => item.id === id)).filter((item): item is McpIntegration => !!item).map(item => <PluginConnectionCard key={item.id} item={item} checking={connectionProbes[item.id]} busy={!!busy[`enable:${item.id}`] || !!busy[`enable-package:${packageDetails.sourceId}:${packageDetails.id}`]} onOpen={() => openPackageConnection(item)}/>) }
         {!packageDetails.installed && reviewRecords(packageDetails.review.bundledConnections).map((connection, index) => <div className="plugin-connection-card" key={index}><header><h4>{recordText(connection, "name")}</h4></header><div className="plugin-connection-state"><Icon name="plug"/><span>{recordText(connection, "transport") === "stdio" ? "Local MCP tools" : recordText(connection, "transport") === "http" ? "Remote MCP tools" : "MCP tools"}</span></div></div>)}
@@ -770,7 +764,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       {packageDetails.setupNotes && !(packageDetails.installed && packageDetails.kind === "skills") && <p className="form-help">{packageDetails.setupNotes}</p>}
       <dl className="plugin-review-metadata"><div><dt>Marketplace</dt><dd>{sources.find(source => source.id === packageDetails.sourceId)?.name || packageDetails.sourceId}</dd></div>{packageDetails.version && <div><dt>Version</dt><dd>{packageDetails.version}</dd></div>}{packageDetails.kind === "skills" && packageDetails.installedSkillIds?.length === 1 && skills.some(skill => skill.id === packageDetails.installedSkillIds[0]) && <div><dt>When loaded</dt><dd>≈{number(skills.find(skill => skill.id === packageDetails.installedSkillIds[0])?.estimatedLoadTokens || 0)} tokens</dd></div>}</dl>
       {openLink(packageDetails.website) && <a className="plugin-documentation-link" href={openLink(packageDetails.website)} target="_blank" rel="noopener noreferrer">Documentation<Icon name="external"/></a>}
-      {!!packageContent(packageDetails) && <div className={packageDetails.kind === "skills" ? "extension-content extension-skill-source" : "extension-content"} tabIndex={packageDetails.kind === "skills" ? 0 : undefined} role={packageDetails.kind === "skills" ? "region" : undefined} aria-label={packageDetails.kind === "skills" ? "Skill instructions" : undefined}><ChatMarkdown text={packageContent(packageDetails)} onCopy={copy}/></div>}
+      {!!packageContent(packageDetails) && <div className="extension-content extension-skill-source" tabIndex={0} role="region" aria-label={packageDetails.kind === "skills" ? "Skill instructions" : "Plugin description"}><ChatMarkdown text={packageContent(packageDetails)} onCopy={copy}/></div>}
     </Modal>}
     {skillDetails && <Modal title={skillName(skillDetails)} className="plugin-details-dialog" onClose={closeSkill}
       onBack={skillParent ? backToPlugin : undefined} backLabel={skillParent ? `Back to ${packageName(skillParent)}` : undefined}
@@ -780,7 +774,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       <dl className="plugin-review-metadata"><div><dt>Source</dt><dd>{skillDetails.id.startsWith("builtin:") ? "Included with hStudio" : skillDetails.source}</dd></div><div><dt>When loaded</dt><dd>≈{number(skillDetails.estimatedLoadTokens)} tokens</dd></div></dl>
       {skillDetails.requirement && <p className="form-help">{skillDetails.requirement}</p>}
       {(skillDetails.id.endsWith(":image-generation") || skillDetails.name === "image-generation") && <Button icon="settings" busy={!!busy["image-provider"]} onClick={() => { closeSkill(); configureImage(); }}>Configure image provider</Button>}
-      {skillDetailLoading ? <p className="plugins-catalog-status" role="status"><Spinner/>Reading skill…</p> : skillDetailError ? <div className="integration-search-error"><span>{skillDetailError}</span><Button small icon="refresh" onClick={() => setSkillDetailRetry(value => value + 1)}>Try again</Button></div> : skillDetails.content && <div className="extension-content extension-skill-source" tabIndex={0} role="region" aria-label="Skill instructions"><ChatMarkdown text={skillDetails.content} onCopy={copy}/></div>}
+      {skillDetailLoading ? <p className="plugins-catalog-status" role="status"><Spinner/>Reading skill…</p> : skillDetailError ? <div className="integration-search-error"><span>{skillDetailError}</span></div> : skillDetails.content && <div className="extension-content extension-skill-source" tabIndex={0} role="region" aria-label="Skill instructions"><ChatMarkdown text={skillDetails.content} onCopy={copy}/></div>}
     </Modal>}
     {imageProvider && <Modal title="Image generation" className="integration-editor" onClose={() => { if (!busy["image-save"]) setImageProvider(null); }} footer={<><Button disabled={!!busy["image-save"]} onClick={() => setImageProvider(null)}>Cancel</Button><Button variant="primary" busy={!!busy["image-save"]} validate
       onClick={() => void operation("image-save", async () => { await api.imageProviderSave({baseUrl: imageProvider.baseUrl.trim(), modelId: imageProvider.modelId.trim(), ...(imageProvider.apiKey ? {apiKey: imageProvider.apiKey} : imageProvider.removeKey ? {apiKey: ""} : {})}); await refreshSkills(); setImageProvider(null); window.dispatchEvent(new Event("hstudio-integrations-changed")); onNotify("Image provider saved."); })}>Save provider</Button></>}>
@@ -796,16 +790,6 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       onAuthenticate={() => { const item = items.find(item => item.id === draft.id); if (item) authenticateConnection(item); }}
       onChooseIcon={() => void operation("choose-icon", async () => { const icon = await api.integrationChooseIcon(); if (icon && mounted.current) setDraft(current => current ? {...current, icon} : null); })}
       onDelete={draft.id ? () => { const item = items.find(item => item.id === draft.id); if (item) { closeEditor(); setDeleting(item); } } : undefined}/>}
-    {installing && <Modal title={`Install ${installing.name}`} className="integration-install-dialog" onClose={() => { if (!busy[`install:${installing.id}`]) setInstalling(null); }}
-      footer={<><Button disabled={!!busy[`install:${installing.id}`]} onClick={() => setInstalling(null)}>Cancel</Button><Button variant="primary" icon="download"
-        busy={!!busy[`install:${installing.id}`]} disabled={!trustedInstall} disabledReason="Approve installation before continuing." onClick={install}>Install and connect</Button></>}>
-      <p className="guard-description">{installing.description}</p>
-      <p className="form-help">hStudio downloads this integration and its runtime into its own data folder, then checks the connection.</p>
-      {installing.setupNotes && <p className="form-help integration-setup-notes">{installing.setupNotes}</p>}
-      <label id="integration-install-trust" className="integration-trust"><input type="checkbox" checked={trustedInstall} disabled={!!busy[`install:${installing.id}`]}
-        onChange={event => setTrustedInstall(event.target.checked)}/><span>I trust {installing.name} and allow it to run on this computer.</span></label>
-      {busy[`install:${installing.id}`] && <p className="form-help integration-install-progress" role="status"><Spinner/>Installing and connecting…</p>}
-    </Modal>}
     {importingSkill && <Modal title="Import skill" className="integration-import-dialog" onClose={() => { if (!busy[`skill-import:${importingSkill}`]) setImportingSkill(null); }}
       footer={<><Button disabled={!!busy[`skill-import:${importingSkill}`]} onClick={() => setImportingSkill(null)}>Cancel</Button><Button variant="primary" icon="plus"
         busy={!!busy[`skill-import:${importingSkill}`]} disabled={!trustedSkill} disabledReason="Review and approve the skill before importing."

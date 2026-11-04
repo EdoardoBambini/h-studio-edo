@@ -1,31 +1,14 @@
-//! Reviewed, app-private installation recipes. No shell commands or system installs.
-use crate::integrations::IntegrationInput;
+//! Private, pinned Node.js runtime for reviewed MCP commands.
 use futures_util::StreamExt;
-use process_wrap::tokio::{CommandWrap, KillOnDrop};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
 static NODE_INSTALL_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-#[cfg(unix)]
-struct InstallerGroup(i32);
-#[cfg(unix)]
-impl Drop for InstallerGroup {
-    fn drop(&mut self) {
-        if self.0 > 0 {
-            unsafe {
-                libc::kill(-self.0, libc::SIGKILL);
-            }
-        }
-    }
-}
 const NODE_VERSION: &str = "22.23.4";
-const REA_VERSION: &str = "6.5.0";
 
 fn recipe() -> Result<(&'static str, &'static str), String> {
     match (std::env::consts::OS,std::env::consts::ARCH) {
@@ -234,100 +217,6 @@ async fn node_runtime(base: &Path) -> Result<PathBuf, String> {
     result
 }
 
-pub(crate) async fn install_rea(data_dir: &Path) -> Result<IntegrationInput, String> {
-    let base = data_dir.join("integrations/managed");
-    crate::agent_providers::private_directory(&base)?;
-    let runtime = node_runtime(&base).await?;
-    let (node, npm) = paths(&runtime);
-    let package = base.join(format!("rea-{REA_VERSION}"));
-    let entry = package.join("node_modules/rea-agents/scripts/rea.mjs");
-    if !entry.is_file() {
-        let stage = base.join(format!("rea-stage-{}", uuid::Uuid::new_v4()));
-        crate::agent_providers::private_directory(&stage)?;
-        let result = async {
-            let mut command = tokio::process::Command::new(&node);
-            command
-                .arg(&npm)
-                .args([
-                    "install",
-                    "--ignore-scripts",
-                    "--no-audit",
-                    "--no-fund",
-                    "--omit=dev",
-                    "--registry=https://registry.npmjs.org",
-                    "--prefix",
-                ])
-                .arg(&stage)
-                .arg(format!("rea-agents@{REA_VERSION}"));
-            command
-                .current_dir(&stage)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            // Ignore project/user npm configuration and inherited credential vars.
-            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .map(PathBuf::from)
-                .unwrap_or_else(|| data_dir.to_path_buf());
-            let path = node.parent().ok_or("Invalid Node.js runtime")?;
-            command
-                .env_clear()
-                .env("PATH", path)
-                .env("HOME", &home)
-                .env("USERPROFILE", &home)
-                .env("npm_config_cache", base.join("npm-cache"))
-                .env("npm_config_userconfig", stage.join("empty.npmrc"))
-                .env("npm_config_globalconfig", stage.join("empty-global.npmrc"));
-            for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR"] {
-                if let Some(value) = std::env::var_os(key) {
-                    command.env(key, value);
-                }
-            }
-            fs::write(stage.join("empty.npmrc"), b"")
-                .map_err(|_| "Cannot isolate npm configuration")?;
-            fs::write(stage.join("empty-global.npmrc"), b"")
-                .map_err(|_| "Cannot isolate npm configuration")?;
-            let mut wrapped = CommandWrap::from(command);
-            wrapped.wrap(KillOnDrop);
-            #[cfg(unix)]
-            wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
-            #[cfg(windows)]
-            wrapped.wrap(process_wrap::tokio::JobObject);
-            let mut child = wrapped
-                .spawn()
-                .map_err(|_| "Cannot start the private integration installer")?;
-            #[cfg(unix)]
-            let _group = InstallerGroup(
-                child
-                    .id()
-                    .and_then(|id| i32::try_from(id).ok())
-                    .ok_or("Cannot identify the installer process group")?,
-            );
-            let status = tokio::time::timeout(Duration::from_secs(70), child.wait())
-                .await
-                .map_err(|_| "Integration installation timed out; retry setup")?
-                .map_err(|_| "Cannot wait for integration installation")?;
-            if !status.success() {
-                return Err("REA installation failed; check network access and retry setup".into());
-            }
-            if !stage
-                .join("node_modules/rea-agents/scripts/rea.mjs")
-                .is_file()
-            {
-                return Err("The installed REA package is incomplete".into());
-            }
-            fs::rename(&stage, &package).map_err(|_| "Cannot commit the REA installation")?;
-            Ok::<(), String>(())
-        }
-        .await;
-        if result.is_err() {
-            let _ = fs::remove_dir_all(stage);
-        }
-        result?;
-    }
-    crate::integration_skills::install_bundled_rea(data_dir, &package)?;
-    Ok(IntegrationInput{icon:None,id:None,catalog_id:Some("rea".into()),name:"REA".into(),description:"Inspect applications, packages and binaries. Additional engines may be required for native analysis.".into(),transport:"stdio".into(),command:node.to_string_lossy().into(),args:vec![entry.to_string_lossy().into(),"mcp".into()],cwd:Some(package.to_string_lossy().into()),url:String::new(),enabled:true,secret:None,env:Some(BTreeMap::new()),headers:None})
-}
-
 /// npx recipes from the catalog use hStudio's private runtime too. This is only
 /// reached after a local command has been reviewed and saved by the user.
 pub(crate) async fn prepare_command(
@@ -437,49 +326,10 @@ mod tests {
 }
 
 #[cfg(test)]
-mod live_tests {
-    use super::*;
-    #[tokio::test]
-    #[ignore = "Downloads pinned Node.js/REA into an isolated private fixture; requires npm registry access"]
-    async fn managed_rea_installs_and_serves_real_mcp_tools() {
-        let root = std::env::var_os("HSTUDIO_MANAGED_TEST_DIRECTORY")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::temp_dir().join(format!("hstudio-managed-rea-{}", uuid::Uuid::new_v4()))
-            });
-        println!("Managed install fixture: {}", root.display());
-        let manager = crate::integrations::Integrations::new(&root).unwrap();
-        let installed = manager.install("rea").await.unwrap();
-        let (_tx, mut cancel) = tokio::sync::watch::channel(false);
-        let tools = manager.tools(&installed.id, &mut cancel).await.unwrap();
-        assert!(tools.len() > 30);
-        let public = serde_json::to_string(&manager.get(&installed.id).unwrap()).unwrap();
-        assert!(public.contains("ready"));
-        if tools.iter().any(|tool| tool.name == "binary_session") {
-            let session = manager
-                .call(
-                    &installed.id,
-                    "binary_session",
-                    serde_json::json!({}),
-                    &mut cancel,
-                )
-                .await
-                .unwrap();
-            assert!(session.is_object());
-        }
-        manager.clear_connections();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(
-            root.join("agent/skills/reverse-engineer-anything/SKILL.md")
-                .is_file(),
-            "REA setup must install its matching skill"
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-}
-#[cfg(test)]
 mod npx_live_tests {
     use super::*;
+    use crate::integrations::IntegrationInput;
+    use std::collections::BTreeMap;
     #[tokio::test]
     #[ignore = "Downloads a pinned MCP server and private Node runtime; requires npm registry access"]
     async fn registry_npx_recipe_works_without_system_node_or_npm() {

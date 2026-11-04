@@ -1,7 +1,7 @@
 .boot-startup-setting { border-bottom: 1px solid var(--line); }
 .boot-startup-setting > .setting-row { border-bottom: 0; }
 .boot-limitations { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; padding: 0 22px 20px; }
-.boot-limitation { display: flex; min-width: 0; align-items: flex-start; gap: 10px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-hover, var(--neutral-tint-04)); }
+.boot-limitation { display: flex; min-width: 0; align-items: flex-start; gap: 10px; padding: 13px 15px; border: 0; border-radius: 12px; background: var(--surface-hover, var(--neutral-tint-04)); }
 .boot-limitation > svg { flex: 0 0 15px; width: 15px; height: 15px; margin-top: 3px; color: var(--muted); }
 .boot-limitation > div { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; gap: 8px; min-width: 0; }
 .boot-limitation h4 { margin: 0; font-size: var(--font-control); font-weight: 550; }

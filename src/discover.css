@@ -40,7 +40,6 @@
   border: 1px solid var(--neutral-tint-38);
   border-radius: 50%;
   background: var(--neutral-tint-05);
-  box-shadow: inset 0 1px 3px #00000024;
   display: grid;
   place-items: center;
   cursor: default;
@@ -96,7 +95,7 @@
 .memory-estimate {
   margin-top: 18px;
   padding: 16px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 13px;
   background: var(--surface-inset);
 }
@@ -130,7 +129,7 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--control-radius);
   padding: 8px 10px;
-  color-scheme: dark;
+  color-scheme: inherit;
 }
 .memory-inspection {
   display: grid;

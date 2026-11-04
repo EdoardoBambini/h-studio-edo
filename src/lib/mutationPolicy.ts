@@ -6,7 +6,7 @@ type Runner = AppSnapshot["runner"] | null | undefined;
 export const PROCESS_RUNTIME_FIELDS = [
   "apiPort", "runnerPath", "amdVulkanWorkaround",
 ] as const;
-export const HOT_RUNTIME_FIELDS = ["contextSize", "modelIdleTimeoutSeconds", "gpuLayers", "device", "vramReserveMib"] as const;
+export const HOT_RUNTIME_FIELDS = ["contextSize", "modelIdleTimeoutSeconds", "gpuLayers", "device", "vramReserveMib", "memoryProtectionEnabled"] as const;
 export type HotRuntimeField = (typeof HOT_RUNTIME_FIELDS)[number];
 
 /** The empty API does not own a model router and can be replaced in place. */
@@ -49,7 +49,7 @@ export function inferenceDefaultReason(field: HotRuntimeField, profiles: ModelPr
   if (runner?.mutation?.catalogUpdating) return "The model catalog is updating.";
   for (const profile of profiles) {
     if (!profile.enabled) continue;
-    const inherited = field === "modelIdleTimeoutSeconds" || field === "vramReserveMib" ||
+    const inherited = field === "modelIdleTimeoutSeconds" || field === "vramReserveMib" || field === "memoryProtectionEnabled" ||
       (field === "contextSize" ? profile.contextSize == null : profile[field] == null);
     if (!inherited) continue;
     const reason = profileMutationReason(profile, runner);
@@ -58,12 +58,16 @@ export function inferenceDefaultReason(field: HotRuntimeField, profiles: ModelPr
   return undefined;
 }
 
+export const memoryFitHeadroom = (settings: Pick<Settings, "memoryProtectionEnabled" | "vramReserveMib">) =>
+  settings.memoryProtectionEnabled !== false && settings.vramReserveMib ? settings.vramReserveMib : 1024;
+
 /** Recheck at Save too: the provider can start or accept work while a settings draft is open. */
 export function runtimeDraftReason(saved: Settings, draft: Settings, runner: Runner, running: boolean): string | undefined {
   if (runtimeConfigurationLocked(runner, running) && PROCESS_RUNTIME_FIELDS.some(field => saved[field] !== draft[field]))
     return "Stop the provider before applying runtime changes.";
   for (const field of HOT_RUNTIME_FIELDS) {
     if (saved[field] === draft[field]) continue;
+    if ((field === "vramReserveMib" || field === "memoryProtectionEnabled") && memoryFitHeadroom(saved) === memoryFitHeadroom(draft)) continue;
     const reason = inferenceDefaultReason(field, saved.modelProfiles, runner);
     if (reason) return reason;
   }

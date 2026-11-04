@@ -1,4 +1,4 @@
-.tailscale-setup { display:grid; gap:12px; padding:15px; border:1px solid var(--line); border-radius:13px; background:var(--surface-inset); }
+.tailscale-setup { display:grid; gap:12px; padding:15px; border:0; border-radius:13px; background:var(--surface-inset); }
 .tailscale-setup > strong { font-size: var(--font-control); font-weight:550; color:var(--text); }
 .tailscale-setup p, :is(.connections-layout, .remote-chat-dialog) section.tailscale-setup p { margin:0; font-size: var(--font-control); line-height:1.8; color:var(--muted); }
 .tailscale-setup p strong { color:var(--text); font-weight:650; }

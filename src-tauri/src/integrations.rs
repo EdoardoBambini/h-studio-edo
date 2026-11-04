@@ -113,7 +113,6 @@ type Connection = Arc<AsyncMutex<Active>>;
 pub struct Integrations {
     directory: PathBuf,
     store_gate: Mutex<()>,
-    install_gate: AsyncMutex<()>,
     catalog_cache: Mutex<BTreeMap<String, Value>>,
     connections: Mutex<HashMap<String, (String, Connection)>>,
 }
@@ -126,7 +125,6 @@ impl Integrations {
         let this = Self {
             directory,
             store_gate: Mutex::new(()),
-            install_gate: AsyncMutex::new(()),
             catalog_cache: Mutex::new(BTreeMap::new()),
             connections: Mutex::new(HashMap::new()),
         };
@@ -669,40 +667,9 @@ impl Integrations {
         active.error = error;
         Ok(())
     }
-    pub async fn install(&self, id: &str) -> Result<Integration, String> {
-        if id != "rea" {
-            return Err("This catalog entry requires manual connection setup".into());
-        }
-        let _install = self.install_gate.lock().await;
-        if let Some(existing) = self
-            .read()?
-            .iter()
-            .find(|entry| entry.catalog_id.as_deref() == Some(id))
-        {
-            return self.public(existing);
-        }
-        let data_dir = self
-            .directory
-            .parent()
-            .ok_or("Invalid integrations data directory")?;
-        let input = crate::integration_install::install_rea(data_dir).await?;
-        let created = self.save(input)?;
-        let _gate = self
-            .store_gate
-            .lock()
-            .map_err(|_| "Integrations storage unavailable")?;
-        let mut entries = self.read()?;
-        let saved = entries
-            .iter_mut()
-            .find(|entry| entry.id == created.id)
-            .ok_or("Integration no longer exists")?;
-        saved.catalog_id = Some(id.into());
-        self.write(&entries)?;
-        self.get(&created.id)
-    }
     pub fn catalog(&self, query: &str) -> Result<Value, String> {
         let terms = query.to_lowercase();
-        let mut entries = catalog_entries();
+        let mut entries = Vec::new();
         for entry in self.list()? {
             entries.push(json!({"id":entry.id,"name":entry.name,"description":entry.description,"installed":true,"enabled":entry.enabled,"status":entry.status}));
         }
@@ -751,12 +718,6 @@ impl Integrations {
         Ok(())
     }
     pub fn catalog_entry(&self, id: &str) -> Result<Value, String> {
-        if let Some(entry) = catalog_entries()
-            .into_iter()
-            .find(|entry| entry["id"] == id)
-        {
-            return Ok(entry);
-        }
         self.catalog_cache
             .lock()
             .map_err(|_| "Integration catalog unavailable")?
@@ -1016,20 +977,27 @@ fn same_http_origin(a: &str, b: &str) -> bool {
         _ => false,
     }
 }
-pub fn catalog_entries() -> Vec<Value> {
-    vec![
-        json!({"id":"rea","name":"REA","description":"Inspect applications, packages and binaries. Native analysis may require an additional engine.","website":"https://github.com/morluto/rea","transport":"stdio","command":"npx","args":["--yes","rea-agents@6.5.0","mcp"],"installable":true,"setupNotes":"Installs a pinned REA package and its private Node.js runtime for hStudio. Additional analysis engines remain separate."}),
-        json!({"id":"github","name":"GitHub","description":"Find repositories and issues, review code and manage pull requests using GitHub's official MCP server.","website":"https://github.com/github/github-mcp-server","transport":"http","url":"https://api.githubcopilot.com/mcp/","requiresAuth":true,"installable":false,"setupNotes":"Connect a GitHub account through the service's supported sign-in flow, or supply a personal access token limited to the repositories and actions you need."}),
-        json!({"id":"notion","name":"Notion","description":"Search and update pages and databases using Notion's official MCP service.","website":"https://developers.notion.com/docs/mcp","transport":"http","url":"https://mcp.notion.com/mcp","requiresAuth":true,"installable":false,"setupNotes":"Save the connection, then sign in through Notion in your browser and choose the workspace to authorize."}),
-        json!({"id":"linear","name":"Linear","description":"Find and manage issues, projects and documents through Linear's official MCP service.","website":"https://linear.app/docs/mcp","transport":"http","url":"https://mcp.linear.app/mcp","requiresAuth":true,"installable":false,"setupNotes":"Save the connection, then sign in through Linear in your browser to authorize the workspace."}),
-        json!({"id":"custom-http","name":"Remote MCP server","description":"Connect an HTTPS MCP endpoint supplied by a service or your organization.","transport":"http","url":"","installable":false,"requiresAuth":true}),
-        json!({"id":"custom-stdio","name":"Local MCP server","description":"Run a local MCP executable with explicitly approved arguments and environment variables.","transport":"stdio","command":"","args":[],"installable":false}),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_has_no_fixed_suggestions_and_preserves_saved_connections() {
+        let (root, manager) = temp();
+        assert_eq!(manager.catalog("").unwrap(), json!([]));
+        assert!(manager.catalog_entry("unconfigured-service").is_err());
+        let mut config = input("https://example.com/mcp");
+        config.catalog_id = Some("previous-catalog-id".into());
+        let saved = manager.save(config).unwrap();
+        let before = fs::read(root.join("integrations/connections.json")).unwrap();
+        let catalog = manager.catalog("").unwrap();
+        assert_eq!(catalog.as_array().unwrap().len(), 1);
+        assert_eq!(catalog[0]["id"], saved.id);
+        assert_eq!(manager.setup_request(&saved.id).unwrap()["id"], saved.id);
+        assert_eq!(fs::read(root.join("integrations/connections.json")).unwrap(), before);
+        let reopened = Integrations::new(&root).unwrap();
+        assert_eq!(reopened.get(&saved.id).unwrap().catalog_id, Some("previous-catalog-id".into()));
+        fs::remove_dir_all(root).unwrap();
+    }
     fn temp() -> (PathBuf, Integrations) {
         let root = std::env::temp_dir().join(format!("hstudio-integrations-{}", Uuid::new_v4()));
         let manager = Integrations::new(&root).unwrap();
@@ -1150,7 +1118,7 @@ mod tests {
             .await
             .unwrap_err()
             .contains("Enable"));
-        let catalog = manager.catalog("REA").unwrap();
+        let catalog = manager.catalog("Fixture").unwrap();
         let entry = &catalog[0];
         assert!(entry.get("command").is_none());
         assert!(entry.get("args").is_none());

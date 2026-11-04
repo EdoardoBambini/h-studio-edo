@@ -1274,7 +1274,6 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             Ok(page)
         }
         "integrations_list" if desktop => blocking(move || json_value(manager.integrations.list()?)).await,
-        "integrations_catalog" if desktop => json_value(crate::integrations::catalog_entries()),
         "integrations_save" if desktop => {
             let input=field(&args,"integration")?;
             blocking(move || json_value(manager.integrations.save(input)?)).await
@@ -1288,10 +1287,6 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             let (_tx,mut cancel)=tokio::sync::watch::channel(false);
             if args["reconnect"] == false { json_value(manager.interruptible_read(manager.integrations.probe(&id,&mut cancel), "Integration check cancelled").await?) }
             else { json_value(manager.integrations.check(&id,&mut cancel).await?) }
-        }
-        "integrations_install" if desktop => {
-            let id:String=field(&args,"catalogId")?;
-            json_value(manager.integrations.install(&id).await?)
         }
         "agent_draft" => json_value(AgentSession::draft()),
         "agent_sessions" => blocking(move || json_value(manager.list_summaries()?)).await,
@@ -1528,10 +1523,8 @@ mod tests {
             ("integrations_delete",json!({"id":connection["id"]})),
             ("integrations_check",json!({"id":"not-configured-no-network"})),
             ("integrations_authenticate",json!({"id":"not-configured-no-network"})),
-            ("integrations_install",json!({"catalogId":"unsupported-fixture-no-download"})),
             ("integrations_search_catalog",json!({"query":"x".repeat(513)})),
             ("integrations_list",json!({})),
-            ("integrations_catalog",json!({})),
             ("integration_skills",json!({})),
             ("integration_import_skill",json!({"path":source.to_string_lossy()})),
             ("integration_delete_skill",json!({"id":skill.id})),
@@ -1541,6 +1534,8 @@ mod tests {
             ("marketplaces_list",json!({})),
             ("marketplaces_save",json!({"marketplace":{"name":"Blocked","kind":"plugins","location":"https://example.com/catalog.json","enabled":true}})),
             ("marketplaces_remove",json!({"id":"blocked"})),
+            ("marketplaces_reorder",json!({"kind":"plugins","sourceIds":[]})),
+            ("marketplaces_sync",json!({"kind":"plugins"})),
             ("marketplaces_refresh",json!({"id":"blocked"})),
             ("marketplace_entries",json!({"kind":"plugins","query":"test"})),
             ("marketplace_install",json!({"sourceId":"blocked","entryId":"blocked","revision":"blocked"})),
