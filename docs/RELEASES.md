@@ -120,15 +120,22 @@ actual outer ad-hoc signing check preserves the upstream runtime file hashes.
 Moving runtime code into Frameworks or introducing new signing steps must include
 an updated inventory/signing validation.
 
-The universal NSIS/AppImage checks are explicit, more expensive workflow options;
+The universal NSIS/AppImage/Debian checks are explicit, more expensive workflow options;
 a baseline hosted CPU pass does not validate their package sizes or any GPU's
-throughput. Release packaging remains gated by native/inference checks and must
+throughput. The Linux payload check also builds a minimal Debian package with
+gzip level 6, matching Tauri's data-archive compression, then extracts it and
+verifies every runtime inventory hash. Its staging tree hardlinks the original
+resources; linuxdeploy modifies only the separate AppImage copy. This checks
+actual compressed size without relying on archive-size estimates or deduplication.
+Release packaging remains gated by native/inference checks and must
 also fit GitHub's asset and the installer's format limits.
 
 Windows uses `src-tauri/nsis/installer-hooks.nsh` to override Tauri's solid
-compression with per-file LZMA. The universal runtime's expanded tree exceeds
+compression with per-file zlib at level 6. The universal runtime's expanded tree exceeds
 2 GiB and triggers NSIS's temporary solid-data mapping limit before compression.
-Per-file compression avoids that combined mapping; every individual file and the
+Per-file compression avoids that combined mapping. zlib keeps compression time
+practical for the full runtime payload; the resulting download can be larger
+than LZMA. Every individual file and the
 final compressed installer must still remain below NSIS's 2 GiB boundary. The
 payload probe includes the same production hook, measures the compressed size
 and verifies all extracted runtime hashes. See the [upstream NSIS issue](https://sourceforge.net/p/nsis/bugs/1284/).

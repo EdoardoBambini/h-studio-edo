@@ -2,14 +2,17 @@
 /** Opt-in Linux dependency-scan and full payload AppImage packaging check. */
 import {spawn} from 'node:child_process';
 import {chmod,copyFile,cp,mkdir,mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {downloadAsset} from './runtime-packages.mjs';
 import {runtimePackagingEnvironment} from './runtime-packaging.mjs';
+import {checkDebianPayload} from './runtime-debian-check.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 if(process.platform!=='linux'||process.arch!=='x64')throw Error('The AppImage payload check requires Linux x64.');
-const directory=await mkdtemp(path.join(tmpdir(),'hstudio-runtime-appimage-'));
+// Keep temporary files on the checkout's volume so the Debian staging tree can
+// hardlink verified originals without another multi-GiB copy.
+await mkdir(path.join(root,'.runtime-build'),{recursive:true});
+const directory=await mkdtemp(path.join(root,'.runtime-build/linux-package-check-'));
 const report={passed:false,platform:'linux-x64'};
 try {
   const env=await runtimePackagingEnvironment(root),appdir=path.join(directory,'hstudio.AppDir');
@@ -28,8 +31,11 @@ try {
   const timer=setTimeout(()=>child.kill('SIGKILL'),600000);
   try{const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});if(code!==0)throw Error(`linuxdeploy payload packaging failed (${code}):\n${output}`);}finally{clearTimeout(timer);}
   const size=(await stat(env.OUTPUT)).size;if(size>=2*1024**3)throw Error('The AppImage exceeds GitHub’s 2 GiB asset limit.');
+  report.packageBytes=size;
+  console.log(`Universal runtime payload AppImage passed: ${(size/1024**2).toFixed(1)} MiB. Checking Debian gzip payload…`);
+  const debian=await checkDebianPayload(path.join(root,'src-tauri/resources/runtimes'),directory,JSON.parse(await readFile(path.join(root,'runtime.lock.json'),'utf8')));
   const manifest=JSON.parse(await readFile(path.join(root,'src-tauri/resources/runtimes/runtime-manifest.json'),'utf8'));
-  Object.assign(report,{passed:true,packageBytes:size,backends:manifest.backends,packages:manifest.packages,excludedHostLibraries:env.LINUXDEPLOY_EXCLUDED_LIBRARIES,diagnostics:output});
-  console.log(`Universal runtime payload AppImage passed: ${(size/1024**2).toFixed(1)} MiB.`);
+  Object.assign(report,{passed:true,packageBytes:size,debian,backends:manifest.backends,packages:manifest.packages,excludedHostLibraries:env.LINUXDEPLOY_EXCLUDED_LIBRARIES,diagnostics:output});
+  console.log(`Debian runtime payload passed: ${(debian.bytes/1024**2).toFixed(1)} MiB; extracted manifest hashes verified.`);
 }catch(error){report.error=error.message;throw error;}
 finally{await mkdir(path.join(root,'artifacts'),{recursive:true});await writeFile(path.join(root,'artifacts/runtime-linux-packaging.json'),JSON.stringify(report,null,2)+'\n');await rm(directory,{recursive:true,force:true});}

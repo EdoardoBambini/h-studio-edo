@@ -2,7 +2,7 @@
 /** Opt-in packaging probe: compress and extract the universal Windows runtime,
  * without compiling Rust, registering an app or publishing an installer. */
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createWriteStream} from 'node:fs';
 import {lstat, mkdir, mkdtemp, readFile, rm, stat, statfs, writeFile} from 'node:fs/promises';
@@ -31,11 +31,28 @@ export function payloadScript(directory, hooks = path.join(root, 'src-tauri/nsis
   return `Unicode true\nSetCompressor /SOLID lzma\n!include "${nsisLiteral(hooks)}"\nName "hStudio runtime packaging check"\nOutFile "runtime-payload-check.exe"\nRequestExecutionLevel user\nSilentInstall silent\nAutoCloseWindow true\nSection\n  SetOutPath "$EXEDIR\\extracted\\runtimes"\n  File /r "${nsisLiteral(directory)}\\*"\nSectionEnd\n`;
 }
 
-function run(binary, args, options = {}) {
-  const result = spawnSync(binary, args, {encoding:'utf8', windowsHide:true, maxBuffer:1024 * 1024, ...options});
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, `${path.basename(binary)} failed:\n${result.stdout}\n${result.stderr}`);
-  return `${result.stdout ?? ''}${result.stderr ?? ''}`;
+export function run(binary, args, {timeout = 60000, ...options} = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, {windowsHide:true, detached:process.platform !== 'win32', ...options, stdio:['ignore','pipe','pipe']});
+    let output = '', timedOut = false;
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-32000); });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (!child.pid) return;
+      // makensis.exe launches Bin/makensis.exe. Kill its tree while the parent
+      // still exists, before it can leave a compiler holding temporary files.
+      if (process.platform === 'win32') {
+        spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'), ['/PID',String(child.pid),'/T','/F'], {windowsHide:true,stdio:'ignore',timeout:15000});
+      } else { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
+    }, timeout);
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('close', code => {
+      clearTimeout(timer);
+      if (timedOut) { const error = Error(`${path.basename(binary)} timed out after ${timeout / 1000}s; its process tree was stopped.\n${output}`); error.code = 'ETIMEDOUT'; error.pid = child.pid; reject(error); }
+      else if (code !== 0) reject(Error(`${path.basename(binary)} failed (${code}):\n${output}`));
+      else resolve(output);
+    });
+  });
 }
 
 async function nsis(directory) {
@@ -72,8 +89,9 @@ export async function main() {
   const manifest = await verifyRuntimeDirectory(runtime, lock);
   assert.deepEqual([...manifest.backends].sort(), ['cpu','cuda','hip','sycl','vulkan'], 'Prepare --all-backends before checking the universal package.');
   assert.equal(manifest.cudaVariants?.length, 2, 'The universal package must include both isolated CUDA variants.');
-  const report = {passed:false, runtimePayloadOnly:true, platform:process.platform, tag:manifest.tag, commit:manifest.commit, toolVersion:tool.version, compressor:'per-file-lzma', packages:manifest.packages};
+  const report = {passed:false, runtimePayloadOnly:true, platform:process.platform, tag:manifest.tag, commit:manifest.commit, toolVersion:tool.version, compressor:'per-file-zlib-6', packages:manifest.packages};
   const scratch = await mkdtemp(path.join(os.tmpdir(), 'hstudio-nsis-packaging-')), reportPath = path.join(root, 'artifacts/runtime-nsis-packaging.json');
+  let failure;
   try {
     let sourceBytes = 0;
     for (const relative of Object.keys(manifest.files)) {
@@ -85,21 +103,25 @@ export async function main() {
     assert.ok(report.freeBytes > sourceBytes + MAX_INSTALLER + 128 * 1024 ** 2, 'Insufficient free space for compression plus extraction verification.');
     const compiler = await nsis(path.join(root, '.runtime-build/nsis-package-check'));
     const script = path.join(scratch, 'runtime-payload-check.nsi'); await writeFile(script, payloadScript(runtime), 'utf8');
-    console.log(`Compressing ${report.fileCount} runtime files (${(sourceBytes / 1024 ** 3).toFixed(2)} GiB) with the production non-solid LZMA hook…`);
+    console.log(`Compressing ${report.fileCount} runtime files (${(sourceBytes / 1024 ** 3).toFixed(2)} GiB) with the production non-solid zlib level 6 hook…`);
     const started = Date.now();
-    report.compiler = run(compiler, ['-INPUTCHARSET','UTF8','-V3',script], {cwd:scratch,timeout:8 * 60000});
+    report.compiler = await run(compiler, ['-INPUTCHARSET','UTF8','-V3',script], {cwd:scratch,timeout:8 * 60000});
     report.compressionSeconds = Math.round((Date.now() - started) / 1000);
     const installer = path.join(scratch, 'runtime-payload-check.exe'); report.installerBytes = (await stat(installer)).size;
     report.compressedHeadroomBytes = MAX_INSTALLER - report.installerBytes;
     assert.ok(report.installerBytes > 0 && report.installerBytes < MAX_INSTALLER, 'Compressed NSIS payload approaches or exceeds the 2 GiB format boundary.');
-    run(installer, ['/S'], {cwd:scratch,timeout:3 * 60000});
+    await run(installer, ['/S'], {cwd:scratch,timeout:3 * 60000});
     await verifyRuntimeDirectory(path.join(scratch, 'extracted/runtimes'), lock);
     report.passed = true; console.log(`Universal NSIS runtime payload: ${(report.installerBytes / 1024 ** 3).toFixed(2)} GiB; extracted manifest hashes verified.`);
-  } catch (error) { report.error = error.message; throw error; }
+  } catch (error) { report.error = error.message; failure = error; }
   finally {
+    // Antivirus/file-handle release can lag process exit. A cleanup failure must
+    // never replace the actual compiler/installation failure in the report.
+    try { await rm(scratch, {recursive:true,force:true,maxRetries:6,retryDelay:200}); }
+    catch (error) { report.cleanupError = error.message; report.passed = false; failure ??= error; }
     await mkdir(path.dirname(reportPath), {recursive:true}); await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n');
-    await rm(scratch, {recursive:true,force:true});
   }
+  if (failure) throw failure;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

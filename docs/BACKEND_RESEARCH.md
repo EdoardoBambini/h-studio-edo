@@ -149,12 +149,13 @@ runtime packaging contract, not hStudio's complete native integration.
 Its separate `universal_package_check` input is off by default. Enable it only
 when testing the larger complete vendor payload: it downloads the optional
 packages and checks packaging without compiling the desktop app. Windows uses
-the same production installer hook to select per-file LZMA, measures compressed NSIS size and verifies
+the same production installer hook to select per-file zlib level 6, measures compressed NSIS size and verifies
 every extracted runtime hash. The report describes a runtime-only payload; the
 final application installer still needs its own size and installation check.
 The expanded universal payload reproduced NSIS's solid-data mapping failure
-before compression. Per-file LZMA avoids the combined temporary mapping while
-retaining the ordinary final-installer size limit.
+before compression. Per-file LZMA avoided that initial failure but exceeded the
+eight-minute compression budget. Per-file zlib level 6 retains the ordinary
+final-installer size limit while trading compression ratio for build time.
 NSIS's [maintainer confirms the approximately 2 GiB limit concerns compressed data](https://sourceforge.net/p/nsis/bugs/1284/),
 so upstream archive sizes or total installed bytes cannot establish that the
 final installer fits.
