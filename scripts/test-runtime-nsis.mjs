@@ -25,8 +25,10 @@ export function nsisLiteral(value) {
   return value.replaceAll('$', () => '$$').replaceAll('"', () => '$\\"');
 }
 
-export function payloadScript(directory) {
-  return `Unicode true\nSetCompressor /SOLID lzma\nName "hStudio runtime packaging check"\nOutFile "runtime-payload-check.exe"\nRequestExecutionLevel user\nSilentInstall silent\nAutoCloseWindow true\nSection\n  SetOutPath "$EXEDIR\\extracted\\runtimes"\n  File /r "${nsisLiteral(directory)}\\*"\nSectionEnd\n`;
+export function payloadScript(directory, hooks = path.join(root, 'src-tauri/nsis/installer-hooks.nsh')) {
+  // Match Tauri's initial default and its configured include, so this check also
+  // proves the production hook overrides solid mode before any data is added.
+  return `Unicode true\nSetCompressor /SOLID lzma\n!include "${nsisLiteral(hooks)}"\nName "hStudio runtime packaging check"\nOutFile "runtime-payload-check.exe"\nRequestExecutionLevel user\nSilentInstall silent\nAutoCloseWindow true\nSection\n  SetOutPath "$EXEDIR\\extracted\\runtimes"\n  File /r "${nsisLiteral(directory)}\\*"\nSectionEnd\n`;
 }
 
 function run(binary, args, options = {}) {
@@ -70,7 +72,7 @@ export async function main() {
   const manifest = await verifyRuntimeDirectory(runtime, lock);
   assert.deepEqual([...manifest.backends].sort(), ['cpu','cuda','hip','sycl','vulkan'], 'Prepare --all-backends before checking the universal package.');
   assert.equal(manifest.cudaVariants?.length, 2, 'The universal package must include both isolated CUDA variants.');
-  const report = {passed:false, runtimePayloadOnly:true, platform:process.platform, tag:manifest.tag, commit:manifest.commit, toolVersion:tool.version, compressor:'solid-lzma', packages:manifest.packages};
+  const report = {passed:false, runtimePayloadOnly:true, platform:process.platform, tag:manifest.tag, commit:manifest.commit, toolVersion:tool.version, compressor:'per-file-lzma', packages:manifest.packages};
   const scratch = await mkdtemp(path.join(os.tmpdir(), 'hstudio-nsis-packaging-')), reportPath = path.join(root, 'artifacts/runtime-nsis-packaging.json');
   try {
     let sourceBytes = 0;
@@ -83,7 +85,7 @@ export async function main() {
     assert.ok(report.freeBytes > sourceBytes + MAX_INSTALLER + 128 * 1024 ** 2, 'Insufficient free space for compression plus extraction verification.');
     const compiler = await nsis(path.join(root, '.runtime-build/nsis-package-check'));
     const script = path.join(scratch, 'runtime-payload-check.nsi'); await writeFile(script, payloadScript(runtime), 'utf8');
-    console.log(`Compressing ${report.fileCount} runtime files (${(sourceBytes / 1024 ** 3).toFixed(2)} GiB) with Tauri's solid LZMA settings…`);
+    console.log(`Compressing ${report.fileCount} runtime files (${(sourceBytes / 1024 ** 3).toFixed(2)} GiB) with the production non-solid LZMA hook…`);
     const started = Date.now();
     report.compiler = run(compiler, ['-INPUTCHARSET','UTF8','-V3',script], {cwd:scratch,timeout:8 * 60000});
     report.compressionSeconds = Math.round((Date.now() - started) / 1000);

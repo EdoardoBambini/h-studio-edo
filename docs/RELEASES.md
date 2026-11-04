@@ -125,6 +125,14 @@ a baseline hosted CPU pass does not validate their package sizes or any GPU's
 throughput. Release packaging remains gated by native/inference checks and must
 also fit GitHub's asset and the installer's format limits.
 
+Windows uses `src-tauri/nsis/installer-hooks.nsh` to override Tauri's solid
+compression with per-file LZMA. The universal runtime's expanded tree exceeds
+2 GiB and triggers NSIS's temporary solid-data mapping limit before compression.
+Per-file compression avoids that combined mapping; every individual file and the
+final compressed installer must still remain below NSIS's 2 GiB boundary. The
+payload probe includes the same production hook, measures the compressed size
+and verifies all extracted runtime hashes. See the [upstream NSIS issue](https://sourceforge.net/p/nsis/bugs/1284/).
+
 The build jobs have read-only repository access; only the final draft assembly job has `contents: write`. Signed app updates require the protected updater signing key and public verification key described in [UPDATES.md](UPDATES.md). No model host keys are required. The workflow must exist in GitHub before it can run; writing YAML files locally does not execute remote CI or publish a repository.
 
 Native jobs avoid cross-architecture confusion between the GUI and its bundled inference executable. Runner labels were checked against [GitHub's supported images](https://github.com/actions/runner-images); availability can change. Intel Macs, Linux ARM64 and Windows ARM64 are not included in this release matrix.

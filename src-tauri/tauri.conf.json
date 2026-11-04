@@ -59,6 +59,11 @@
         ]
       }
     },
+    "windows": {
+      "nsis": {
+        "installerHooks": "nsis/installer-hooks.nsh"
+      }
+    },
     "macOS": {
       "minimumSystemVersion": "13.3",
       "signingIdentity": "-"
