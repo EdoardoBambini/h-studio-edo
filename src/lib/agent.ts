@@ -1,3 +1,4 @@
+import { workflowToolLabel } from "./toolPresentation";
 export interface AgentConfig {
   systemPrompt: string;
   permissionMode: "ask" | "fullAccess";
@@ -6,15 +7,22 @@ export interface AgentConfig {
   shell: boolean;
   internet: boolean;
   skills: boolean;
+  integrations: boolean;
   searxngUrl: string;
   maxSteps: number;
   reasoningEffort: string | null;
   skillDirectories: string[];
 }
+export interface AgentToolPresentation {
+  displayName: string;
+  iconName?: string;
+  iconKey?: string;
+}
 export interface AgentToolCall {
   id: string;
   name: string;
   arguments: string;
+  presentation?: AgentToolPresentation;
 }
 export type ActiveWork = { kind: "reasoning" | "response" | "tool" | "idle"; callId?: string };
 export interface AgentMessage {
@@ -65,12 +73,15 @@ export interface AgentSession {
   sendError?: string | null;
   contextStart: number;
   contextSummary: string;
+  toolIcons?: Record<string, string>;
 }
 export interface AgentApproval {
   id: string;
   toolName: string;
   arguments: unknown;
   explanation: string;
+  desktopOnly?: boolean;
+  presentation?: AgentToolPresentation;
 }
 export interface AgentEvent {
   sessionId: string;
@@ -95,7 +106,7 @@ export interface AgentEstimate {
   tools: string[];
   featureTokens?: Partial<
     Record<
-      "projectFiles" | "editFiles" | "shell" | "internet" | "skills",
+      "projectFiles" | "editFiles" | "shell" | "internet" | "skills" | "integrations",
       number
     >
   >;
@@ -164,8 +175,13 @@ export function toolEventLabel(text?: string): string {
       typeof value === "object" &&
       "name" in value &&
       typeof value.name === "string"
-    )
+    ) {
+      if (["load_skill","list_integration_tools","call_integration_tool","request_integration_setup","install_skill","import_skill","generate_image","search_skill_marketplace"].includes(value.name)) {
+        const event = value as {id?: string; name: string; arguments?: unknown; presentation?: AgentToolPresentation};
+        return workflowToolLabel({id:event.id || "",name:event.name,arguments:typeof event.arguments === "string" ? event.arguments : JSON.stringify(event.arguments || {}),presentation:event.presentation}, "working");
+      }
       return humanTool(value.name);
+    }
     return "Using a tool";
   } catch {
     return /^[a-zA-Z0-9_ -]{1,80}$/.test(text)

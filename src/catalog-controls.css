@@ -1,0 +1,37 @@
+.catalog-header { align-items:flex-start; margin-bottom:24px; }
+.catalog-heading-copy { min-width:0; }
+.catalog-header .catalog-heading-copy > p { margin-top:8px; line-height:1.6; font-size:var(--font-body); color:var(--muted); }
+.catalog-header-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.catalog-search { width:230px; height:36px; padding:0 11px; display:flex; align-items:center; gap:8px; border-radius:var(--control-radius); }
+.catalog-search > svg { width:15px; height:15px; flex:none; color:var(--muted); }
+.catalog-search > input { width:100%; min-width:0; padding:0; font-size:var(--font-control); background:transparent; border:0; color:var(--text); appearance:none; -webkit-appearance:none; }
+.catalog-search:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+.catalog-search > input:focus-visible { outline:none; }
+.catalog-search > input::-webkit-search-cancel-button { -webkit-appearance:none; }
+.catalog-header-actions > .button.icon-only { width:36px; min-width:36px; height:36px; padding:0; }
+.catalog-header-actions .select-trigger, .catalog-header-actions .catalog-add > .button { height:36px; padding:0 12px; font-size:var(--font-control); font-weight:550; }
+.catalog-header-actions .select-trigger > svg, .catalog-header-actions .catalog-add > .button > svg { width:14px; height:14px; }
+.catalog-item-menu { display:inline-flex; flex:none; align-self:center; }
+.catalog-item-menu > .button { width:29px; min-width:29px; height:29px; padding:0; }
+.catalog-action-menu { position:fixed; z-index:110; min-width:185px; max-width:calc(100vw - 16px); max-height:calc(100dvh - 16px); overflow:auto; padding:5px; border:1px solid var(--border-strong); border-radius:14px; background:var(--surface-raised); box-shadow:var(--shadow-popover); backdrop-filter:var(--glass-blur); -webkit-backdrop-filter:var(--glass-blur); animation:content-item-in 130ms var(--ease-out); }
+.catalog-action-menu button { display:flex; align-items:center; width:100%; min-height:35px; padding:9px 10px; gap:9px; text-align:left; font-size:var(--font-control); line-height:1.5; border-radius:9px; color:var(--text); transition:background-color 130ms ease; }
+.catalog-action-menu button:not(:disabled):is(:hover,:focus-visible) { background:var(--neutral-tint-0b); outline:none; }
+.catalog-action-menu button svg { width:14px; height:14px; flex:0 0 14px; }
+.catalog-action-menu button.danger { color:var(--danger); }
+.catalog-action-menu .control-hint { display:block; }
+@media(prefers-reduced-motion:reduce) { .catalog-action-menu { animation:none; } .catalog-action-menu button { transition:none; } }
+.catalog-settings { width:min(760px,100%); }
+.catalog-settings .button.icon-only { width:36px; min-width:36px; height:36px; padding:0; }
+.catalog-settings .button.small.icon-only { width:29px; min-width:29px; height:29px; padding:0; }
+.catalog-settings .modal-body { display:grid; gap:25px; }
+.catalog-settings-section + .catalog-settings-section { padding-top:22px; border-top:1px solid var(--line); }
+.catalog-settings-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:14px; }
+.catalog-settings-heading h2 { font-size:var(--font-section-title); font-weight:550; }
+.catalog-settings-section > p { margin:0 0 14px; color:var(--muted); font-size:var(--font-control); line-height:1.6; }
+.marketplace-settings-actions { display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:18px; }
+.marketplace-settings-body .marketplace-source-list { padding:0; }
+.catalog-folder-list { display:grid; gap:9px; }
+.catalog-folder-row { display:flex; align-items:center; gap:10px; min-width:0; padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:var(--surface-inset); }
+.catalog-folder-row > svg { flex:none; color:var(--muted); }
+.catalog-folder-row > span { flex:1; min-width:0; font-size:var(--font-control); overflow-wrap:anywhere; }
+@media(max-width:1150px) { .catalog-header-actions { width:100%; } .catalog-search { flex:1; width:auto; min-width:150px; } }

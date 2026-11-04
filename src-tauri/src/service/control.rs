@@ -537,7 +537,7 @@ mod startup_tests {
         let mut desktop = CoreState::new(data.clone(), root.join("resources")).unwrap();
         desktop.downloads = Arc::new(Downloads::load(&data).unwrap());
         let model = desktop.scan().unwrap().remove(0);
-        let finished = DownloadJob {id:"finished".into(),repo:"owner/model".into(),file:"new.gguf".into(),revision:"1".repeat(40),destination:model.path.clone(),status:"completed".into(),downloaded_bytes:header.len() as u64,total_bytes:header.len() as u64,bytes_per_second:0.0,sha256:"a".repeat(64),error:None};
+        let finished = DownloadJob {id:"finished".into(),repo:"owner/model".into(),file:"new.gguf".into(),revision:"1".repeat(40),source_url:None,destination:model.path.clone(),status:"completed".into(),downloaded_bytes:header.len() as u64,total_bytes:header.len() as u64,bytes_per_second:0.0,sha256:"a".repeat(64),error:None};
         let pending = DownloadJob {id:"pending".into(),file:"other.gguf".into(),destination:models.join("other.gguf").to_string_lossy().into(),status:"paused".into(),downloaded_bytes:7,..finished.clone()};
         desktop.downloads.jobs.lock().unwrap().insert(finished.id.clone(), finished.clone());
         desktop.downloads.jobs.lock().unwrap().insert(pending.id.clone(), pending.clone());
@@ -573,6 +573,7 @@ mod startup_tests {
         let root = std::env::temp_dir().join(format!("h-studio-idle-owner-{}", uuid::Uuid::new_v4()));
         let core = CoreState::new(root.clone(), root.join("resources")).unwrap();
         let mut settings = core.settings_snapshot().unwrap();
+        settings.api_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         settings.runner_before_login = true;
         core.persist_settings(settings).unwrap();
         let control = ControlState::new(core, true);

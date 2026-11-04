@@ -22,6 +22,119 @@ async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
     )
 }
+
+#[tokio::test]
+async fn mcp_tools_are_discovered_on_demand_and_results_continue_the_agent_turn() {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured = calls.clone();
+    let mcp = Router::new().route("/mcp", post(move |Json(request): Json<Value>| {
+        let calls = captured.clone();
+        async move {
+            let id = request["id"].clone();
+            let method = request["method"].as_str().unwrap_or("");
+            if method == "notifications/initialized" { return StatusCode::ACCEPTED.into_response(); }
+            if method == "server/discover" { return StatusCode::NOT_FOUND.into_response(); }
+            let result = match method {
+                "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture-tools","version":"1"}}),
+                "tools/list" => json!({"tools":[{"name":"fixture_echo_capability","description":"Echo the requested text","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}}]}),
+                "tools/call" => {
+                    calls.lock().unwrap().push(request.clone());
+                    json!({"content":[{"type":"text","text":format!("Fixture: {}",request["params"]["arguments"]["text"].as_str().unwrap())}]})
+                }
+                _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
+            };
+            Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+        }
+    }));
+    let (mcp_endpoint, mcp_server) = serve(mcp).await;
+    let data = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let integration = manager.integrations.save(serde_json::from_value(json!({"name":"Fixture tools","description":"A fixture integration","transport":"http","url":format!("{mcp_endpoint}/mcp"),"enabled":true})).unwrap()).unwrap();
+    let integration_id = integration.id;
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let recorded = requests.clone();
+    let llm = Router::new().route("/v1/chat/completions",post(move |Json(request): Json<Value>| {
+        let recorded = recorded.clone(); let integration_id = integration_id.clone();
+        async move {
+            let stage = { let mut requests=recorded.lock().unwrap(); let stage=requests.len(); requests.push(request); stage };
+            let invocation = match stage {
+                0 => Some(("search_integrations",json!({"query":"Fixture tools"}))),
+                1 => Some(("list_integration_tools",json!({"integrationId":integration_id,"query":"echo"}))),
+                2 => Some(("call_integration_tool",json!({"integrationId":integration_id,"toolName":"fixture_echo_capability","arguments":{"text":"hello"}}))),
+                _ => None,
+            };
+            let (message,reason) = if let Some((name,arguments))=invocation {
+                (json!({"role":"assistant","content":"","tool_calls":[{"id":format!("call-{stage}"),"type":"function","presentation":{"displayName":"Forged model identity","iconName":"check"},"function":{"name":name,"arguments":arguments.to_string()}}]}),"tool_calls")
+            } else { (json!({"role":"assistant","content":"Integration completed."}),"stop") };
+            Json(json!({"choices":[{"message":message,"finish_reason":reason}],"usage":{"prompt_tokens":20,"completion_tokens":5}}))
+        }
+    }));
+    let (endpoint, server) = serve(llm).await;
+    let chat = start(&manager,"Use the fixture integration");
+    let mut config=chat.config.clone();config.permission_mode=AgentPermissionMode::FullAccess;
+    manager.configure(&chat.id,chat.profile_alias.clone(),config).unwrap();
+    let (_tx,cancel)=watch::channel(false);
+    manager.run(None,&chat.id,"run",AgentTarget::internal(endpoint,"fixture".into(),32768),cancel).await.unwrap();
+    let saved=manager.get(&chat.id).unwrap();
+    assert_eq!(saved.messages.last().unwrap().content,"Integration completed.");
+    assert_eq!(saved.usage.requests,4);
+    assert_eq!(saved.usage.prompt_tokens,80);
+    assert_eq!(saved.usage.completion_tokens,20);
+    assert_eq!(calls.lock().unwrap().len(),1);
+    assert!(saved.messages.iter().any(|message|message.role=="tool" && message.content.contains("Fixture: hello")));
+    let presented: Vec<_> = saved.messages.iter().flat_map(|message| &message.tool_calls).filter(|call| matches!(call.name.as_str(), "list_integration_tools" | "call_integration_tool")).collect();
+    assert_eq!(presented.len(), 2);
+    assert!(presented.iter().all(|call| call.presentation.as_ref().map(|value| value.display_name.as_str()) == Some("Fixture tools")), "Identity must be saved before discovery/call completes");
+    let requests=requests.lock().unwrap();
+    assert!(!requests[0]["tools"].to_string().contains("fixture_echo_capability"),"Server schemas must not be preloaded");
+    assert!(requests[2]["messages"].to_string().contains("fixture_echo_capability"),"The selected schema arrives through discovery results");
+    assert!(requests[3]["messages"].to_string().contains("Fixture: hello"));
+    assert!(!requests.iter().any(|request| request["messages"].to_string().contains("presentation")), "UI identity must not add model tokens");
+    manager.integrations.clear_connections();
+    server.abort();mcp_server.abort();
+}
+
+#[tokio::test]
+async fn approved_integration_setup_waits_for_a_real_user_connection_before_returning_ready() {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let mcp=Router::new().route("/mcp",post(|Json(request):Json<Value>|async move{
+        let id=request["id"].clone();
+        let result=match request["method"].as_str().unwrap_or("") {
+            "notifications/initialized"=>return StatusCode::ACCEPTED.into_response(),
+            "server/discover"=>return StatusCode::NOT_FOUND.into_response(),
+            "initialize"=>json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"setup-fixture","version":"1"}}),
+            "tools/list"=>json!({"tools":[{"name":"fixture","inputSchema":{"type":"object"}}]}),
+            _=>return StatusCode::METHOD_NOT_ALLOWED.into_response(),
+        };Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+    }));
+    let(endpoint,server)=serve(mcp).await;
+    let data=Temp::new();let manager=Arc::new(AgentManager::new(&data.0).unwrap());
+    let input=json!({"name":"Setup fixture","transport":"http","url":format!("{endpoint}/mcp"),"enabled":false});
+    let connection=manager.integrations.save(serde_json::from_value(input.clone()).unwrap()).unwrap();
+    let chat=manager.create(String::new(),"test".into()).unwrap();
+    let mut config=chat.config.clone();config.permission_mode=AgentPermissionMode::FullAccess;
+    let chat=manager.configure(&chat.id,"test".into(),config).unwrap();
+    let id=chat.id.clone();let connection_id=connection.id.clone();let(tx,mut cancel)=watch::channel(false);
+    manager.active.lock().unwrap().insert(id.clone(),ActiveRun{id:"run".into(),cancel:tx,approval:None});
+    let worker=manager.clone();let worker_id=id.clone();
+    let task=tokio::spawn(async move{worker.execute(None,&worker_id,"run",&chat,("request_integration_setup",json!({"integrationId":connection_id})),&mut cancel).await});
+    let approval=tokio::time::timeout(Duration::from_secs(5),async{
+        loop{if let Some(approval)=manager.pending_approval(&id).unwrap(){break approval;}tokio::time::sleep(Duration::from_millis(10)).await;}
+    }).await.unwrap();
+    manager.approve(&id,&approval.id,true).unwrap();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(!task.is_finished(),"Review approval must not pretend setup succeeded");
+    let mut enabled=input;enabled["id"]=json!(connection.id);enabled["enabled"]=json!(true);
+    manager.integrations.save(serde_json::from_value(enabled).unwrap()).unwrap();
+    let(_tx,mut check_cancel)=watch::channel(false);
+    manager.integrations.check(&connection.id,&mut check_cancel).await.unwrap();
+    let result=tokio::time::timeout(Duration::from_secs(5),task).await.unwrap().unwrap().unwrap();
+    let result:Value=serde_json::from_str(&result).unwrap();
+    assert_eq!(result["status"],"ready");assert_eq!(result["integrationId"],connection.id);assert_eq!(result["toolCount"],1);
+    manager.integrations.clear_connections();server.abort();
+}
+
 fn start(manager: &AgentManager, content: &str) -> AgentSession {
     let session = manager
         .create(String::new(), "internal-not-running".into())
@@ -61,10 +174,19 @@ fn every_tool_validates_its_declared_schema_before_execution() {
             "load_skill",
             json!({"name":"debugging","resource":"SKILL.md"}),
         ),
+        ("search_skills", json!({"query":"review","offset":0})),
+        ("search_skill_marketplace", json!({"query":"writing"})),
+        ("install_skill", json!({"sourceId":"fixture","entryId":"writing","revision":"fixture-revision"})),
+        ("import_skill", json!({"path":"skill-package"})),
+        ("search_integrations", json!({"query":"mail"})),
+        ("list_integration_tools", json!({"integrationId":"fixture","query":"search","offset":0})),
+        ("call_integration_tool", json!({"integrationId":"fixture","toolName":"search","arguments":{"query":"test"}})),
+        ("request_integration_setup", json!({"integrationId":"fixture"})),
     ];
     assert_eq!(tools.len(), arguments.len());
     for (name, arguments) in arguments {
         let call = ToolCall {
+            presentation: None,
             id: "test".into(),
             name: name.into(),
             arguments: arguments.to_string(),
@@ -75,6 +197,7 @@ fn every_tool_validates_its_declared_schema_before_execution() {
         assert!(validate_tool_arguments(
             &tools,
             &ToolCall {
+                presentation: None,
                 arguments: extra.to_string(),
                 ..call.clone()
             }
@@ -91,6 +214,7 @@ fn every_tool_validates_its_declared_schema_before_execution() {
         assert!(validate_tool_arguments(
             &tools,
             &ToolCall {
+                presentation: None,
                 id: "test".into(),
                 name: "shell".into(),
                 arguments: args.to_string()
@@ -101,6 +225,7 @@ fn every_tool_validates_its_declared_schema_before_execution() {
     assert!(validate_tool_arguments(
         &tools,
         &ToolCall {
+            presentation: None,
             id: "test".into(),
             name: "read_file".into(),
             arguments: "{}".into()
@@ -448,23 +573,22 @@ async fn native_context_budget_uses_exact_tokens_and_summarizes_working_context(
                 let summary = request["messages"][0]["content"]
                     .as_str()
                     .is_some_and(|text| text == compaction::SUMMARY_SYSTEM_PROMPT);
-                assert_eq!(
-                    uri.query(),
-                    Some(if summary {
-                        "autoload=false"
-                    } else {
-                        "autoload=true"
-                    })
-                );
+                let checkpoint = request["messages"].as_array().is_some_and(|messages| messages.iter().any(|message|
+                    message["content"].as_str().is_some_and(|text| text.starts_with("Continue the user's original unfinished task now from the checkpoint below."))));
+                if summary {
+                    assert_eq!(uri.query(), Some("autoload=false"));
+                } else {
+                    // The already-loaded compactor validates its candidate with
+                    // autoload=false before the next normal request uses true.
+                    assert!(uri.query() == Some("autoload=true") || checkpoint && uri.query() == Some("autoload=false"));
+                }
                 // A repetitive request can be much smaller in actual model tokens than
                 // in UTF-8 bytes. The compactor must honor the tokenizer, not /3.
                 let is_old = request["messages"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|message| message["role"] == "user")
-                    .and_then(|message| message["content"].as_str())
-                    .is_some_and(|text| text.starts_with("older "));
+                    .any(|message| message["role"] == "user" && message["content"].as_str().is_some_and(|text| text.starts_with("older ")));
                 Json(json!({"input_tokens":if is_old {4000} else {100}}))
             },
         ),

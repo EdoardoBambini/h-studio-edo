@@ -1,6 +1,6 @@
 # Integrated agent
 
-The Agent page can use the app's enabled API profiles or a saved external
+The Chat page can use the app's enabled API profiles or a saved external
 OpenAI-compatible model connection. It does not require Node or a separate
 agent installation. Open a chat, select a model and optionally add a project.
 For an internal model, start the runner; the first request loads the selected
@@ -9,8 +9,8 @@ while the app's runner is stopped.
 
 ## Model connections
 
-The model selector groups enabled app profiles under **internal** and saved
-connections under **external**. **Add model** connects another hStudio
+The model selector groups enabled app profiles under the device’s name and saved
+connections under **remote**. **Add model** connects another hStudio
 instance, a local OpenAI-compatible server, or a hosted compatible API. Enter its
 API base URL and exact model ID; an API key is optional for endpoints that do
 not require authentication or use a custom authentication header. Display name,
@@ -26,7 +26,7 @@ endpoint. The client loads public roots and the OS's trusted certificate
 authorities. The endpoint's certificate must cover the hostname or IP used in
 the URL. There is no skip-verification option. A new chat turn creates a client
 with current trust settings; an in-progress turn is not reconnected. Another
-hStudio provider can be reached using its Connect instructions and a loopback
+hStudio provider can be reached using its API access instructions and a loopback
 HTTP URL through SSH over Tailscale.
 
 These connections use the OpenAI-compatible Chat Completions protocol. Native
@@ -184,13 +184,31 @@ available; otherwise it uses the profile/model default.
 
 ## Skills
 
-Built-in skills cover code review, debugging and research. Additional skills use
-the [Agent Skills format](https://agentskills.io/specification): a named directory
-with `SKILL.md` frontmatter (`name`, `description`) and optional supporting files.
-The app discovers the project's `.agents/skills`, its own `agent/skills` folder,
-and explicitly selected folders. Add or remove folders in the session's Tools
-panel. Skill bodies do not enter the prompt until requested. Loading a skill does
-not bypass the session's file, network or command approval rules.
+Five system skills ship with the app: **Create skill**, **Install skill**,
+**Review agent**, **hStudio Docs** and **Image generation**. They use the
+[Agent Skills format](https://agentskills.io/specification), with `SKILL.md`
+frontmatter and optional supporting resources. Full bodies load only when needed.
+Review agent is a review pass by the current model; it does not spawn another agent.
+hStudio Docs reads offline documentation bundled with the same app version.
+
+Manage packages from **Skills**. Chat **Tools** contains a Skills switch and
+**Manage skills** link. The app discovers project `.agents/skills` folders,
+its private `agent/skills` folder and previously configured session folders.
+Creating or downloading a folder is separate from installing it: local imports
+and exact reviewed marketplace installations always ask for confirmation, including
+in Full access. Packages are copied without executing scripts or install hooks;
+changed packages must be reviewed again. Loading a skill grants no additional
+filesystem, network or command permissions.
+
+**Image generation** requires a configured OpenAI-compatible image API base URL
+and model ID in Skills; a text model does not acquire image generation from a
+skill. HTTP is allowed only on localhost, otherwise HTTPS is required. API keys
+are stored privately and never returned to the model or edit form. The generation
+tool appears only when configured and Skills is enabled; an external backend also
+requires Internet. Ask mode confirms each generation; a configured service can
+charge for it. Real PNG, JPEG or WebP results are stored privately, displayed in
+the chat through authenticated artifact reads and removed when that chat is
+permanently deleted. Backend errors never produce placeholder images.
 
 ## Prompt weight and context
 
@@ -397,3 +415,22 @@ Turn failures remain visible after the work flow, outside its disclosure.
 `sendError`, without adding an unsent message to model history or changing an
 active turn. An accepted send clears that error. These UI metadata fields stay
 out of inference requests; cancellation is not shown as an error. Toasts remain.
+
+## MCP integrations
+
+The Plugins page manages explicitly authorized local stdio and remote
+Streamable HTTP servers. The chat exposes compact catalog search, paginated
+tool discovery, reviewed setup requests and a generic tool call. Server schemas
+are loaded on demand; large annotation-only schema text is compacted for model
+discovery while full schema validation remains on the host/server.
+
+Ask mode requires approval for MCP calls; Full access uses already authorized
+connections. Setup, skill imports and account authorization stay explicit in
+both modes. Remote browser chats can use configured tools but cannot install
+servers or write integration credentials. A setup request can wait for a ready
+connection before continuing the same agent task.
+
+Skill discovery is enabled for new chats, preserves existing saved choices, and
+uses a short upfront index plus paginated search for larger libraries. Skill
+bodies are loaded separately. See [chat integrations](INTEGRATIONS.md) for setup,
+private runtime installation, OAuth, ownership and lifecycle behavior.

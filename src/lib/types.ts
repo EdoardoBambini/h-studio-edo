@@ -76,7 +76,7 @@ export interface RemoteChatBootstrap {
   externalModels: import("./agent").AgentExternalModel[];
   hostName: string;
 }
-export type StartPage = "overview" | "agent" | "library" | "discover" | "sessions" | "connections";
+export type StartPage = "overview" | "agent" | "library" | "discover" | "sessions" | "connections" | "integrations";
 export interface Settings {
   theme: import("./theme").ThemePreference;
   startPage: StartPage;
@@ -183,6 +183,7 @@ export interface ScannedModel {
   modifiedAt: string | null;
   error?: string | null;
   split?: boolean;
+  downloadSha256?: string | null;
   modelDefaults?: ModelDefaults;
   capabilities?: ModelCapabilities;
   memoryMetadata?: ModelMemoryMetadata;

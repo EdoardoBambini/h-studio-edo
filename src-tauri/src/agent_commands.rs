@@ -16,9 +16,9 @@ use tauri::{Manager, State};
 /// Passive chat inspection remains available while the optional boot provider
 /// is stopped. Mutations still belong to that provider until it is restarted.
 fn read_only_agent_command(command: &str) -> bool {
-    matches!(command, "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval")
+    matches!(command, "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval" | "integrations_list" | "integrations_catalog" | "integration_skills" | "integration_catalog_entry" | "marketplaces_list" | "integration_skill_detail" | "marketplace_detail" | "marketplace_installed" | "image_provider_get" | "agent_read_artifact")
 }
-async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command: &str, args: Value) -> Option<Result<T, String>> {
+pub(crate) async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command: &str, args: Value) -> Option<Result<T, String>> {
     if let Some(result) = crate::service::forward(manager.data_dir(), "agent_command", json!({"command":command,"args":args})).await {
         manager.mark_service_owned();
         return Some(result);
@@ -583,4 +583,91 @@ mod identity_tests {
         assert!(!valid_username("alice\ncommand"));
         assert!(!valid_username(&"a".repeat(257)));
     }
+}
+
+#[tauri::command]
+pub async fn integrations_list(manager: State<'_, Arc<AgentManager>>) -> Result<Vec<crate::integrations::Integration>,String> {
+    if let Some(result)=forward_agent(&manager,"integrations_list",json!({})).await{return result;}
+    read_task(&manager,|manager|manager.integrations.list()).await
+}
+#[tauri::command]
+pub async fn integrations_catalog(manager: State<'_, Arc<AgentManager>>) -> Result<Value,String> {
+    if let Some(result)=forward_agent(&manager,"integrations_catalog",json!({})).await{return result;}
+    Ok(json!(crate::integrations::catalog_entries()))
+}
+#[tauri::command]
+pub async fn integrations_save(manager: State<'_, Arc<AgentManager>>,integration:crate::integrations::IntegrationInput) -> Result<crate::integrations::Integration,String> {
+    if let Some(result)=forward_agent(&manager,"integrations_save",json!({"integration":integration})).await{return result;}
+    task(&manager,move |manager|manager.integrations.save(integration)).await
+}
+#[tauri::command]
+pub async fn integrations_delete(manager: State<'_, Arc<AgentManager>>,id:String) -> Result<(),String> {
+    if let Some(result)=forward_agent(&manager,"integrations_delete",json!({"id":id})).await{return result;}
+    task(&manager,move |manager|manager.integrations.delete(&id)).await
+}
+#[tauri::command]
+pub async fn integrations_check(manager: State<'_, Arc<AgentManager>>,id:String,reconnect:Option<bool>) -> Result<crate::integrations::Integration,String> {
+    if let Some(result)=forward_agent(&manager,"integrations_check",json!({"id":id,"reconnect":reconnect})).await{return result;}
+    let _operation=manager.begin_local_operation()?;
+    let (_cancel,mut receiver)=tokio::sync::watch::channel(false);
+    if reconnect == Some(false) { manager.interruptible_read(manager.integrations.probe(&id,&mut receiver), "Integration check cancelled").await }
+    else { manager.integrations.check(&id,&mut receiver).await }
+}
+#[tauri::command]
+pub async fn integrations_install(manager: State<'_, Arc<AgentManager>>,catalog_id:String) -> Result<crate::integrations::Integration,String> {
+    if let Some(result)=forward_agent(&manager,"integrations_install",json!({"catalogId":catalog_id})).await{return result;}
+    let _operation=manager.begin_local_operation()?;
+    manager.integrations.install(&catalog_id).await
+}
+
+#[tauri::command]
+pub async fn integrations_authenticate(manager: State<'_, Arc<AgentManager>>,id:String,client_id:Option<String>) -> Result<Value,String> {
+    if let Some(result)=forward_agent(&manager,"integrations_authenticate",json!({"id":id,"clientId":client_id})).await{return result;}
+    let _operation=manager.begin_local_operation()?;
+    crate::integration_auth::start(manager.inner().clone(),id,client_id).await
+}
+#[tauri::command]
+pub async fn integrations_search_catalog(manager: State<'_, Arc<AgentManager>>,query:String,cursor:Option<String>) -> Result<Value,String> {
+    if let Some(result)=forward_agent(&manager,"integrations_search_catalog",json!({"query":query,"cursor":cursor})).await{return result;}
+    let _operation=manager.begin_local_operation()?;
+    let (_tx,mut cancel)=tokio::sync::watch::channel(false);
+    let page=crate::integration_catalog::search(&query,cursor.as_deref(),&mut cancel).await?;
+    if let Some(entries)=page["entries"].as_array(){manager.integrations.remember_catalog(entries)?;}
+    Ok(page)
+}
+#[tauri::command]
+pub async fn integration_skills(manager: State<'_,Arc<AgentManager>>)->Result<Value,String>{
+    if let Some(result)=forward_agent(&manager,"integration_skills",json!({})).await{return result;}
+    read_task(&manager,|manager|crate::integration_skills::list(&manager)).await
+}
+#[tauri::command]
+pub async fn integration_import_skill(manager: State<'_,Arc<AgentManager>>,path:String)->Result<Value,String>{
+    if let Some(result)=forward_agent(&manager,"integration_import_skill",json!({"path":path})).await{return result;}
+    task(&manager,move|manager|{crate::integration_skills::import(manager.data_dir(),std::path::Path::new(&path))?;crate::integration_skills::list(&manager)}).await
+}
+#[tauri::command]
+pub async fn integration_delete_skill(manager: State<'_,Arc<AgentManager>>,id:String)->Result<(),String>{
+    if let Some(result)=forward_agent(&manager,"integration_delete_skill",json!({"id":id})).await{return result;}
+    task(&manager,move|manager|crate::integration_skills::delete(&manager,&id)).await
+}
+#[tauri::command]
+pub async fn integration_catalog_entry(manager: State<'_,Arc<AgentManager>>,id:String)->Result<Value,String>{
+    if let Some(result)=forward_agent(&manager,"integration_catalog_entry",json!({"id":id})).await{return result;}
+    read_task(&manager,move |manager|manager.integrations.catalog_entry(&id)).await
+}
+
+#[tauri::command]
+pub async fn image_provider_get(manager: State<'_, Arc<AgentManager>>) -> Result<crate::agent_images::ImageProvider,String> {
+    if let Some(result)=forward_agent(&manager,"image_provider_get",json!({})).await{return result;}
+    read_task(&manager,|manager|crate::agent_images::get(manager.data_dir())).await
+}
+#[tauri::command]
+pub async fn image_provider_save(manager: State<'_, Arc<AgentManager>>,config:crate::agent_images::ImageProviderInput)->Result<crate::agent_images::ImageProvider,String> {
+    if let Some(result)=forward_agent(&manager,"image_provider_save",json!({"config":config})).await{return result;}
+    task(&manager,move|manager|crate::agent_images::save(manager.data_dir(),config)).await
+}
+#[tauri::command]
+pub async fn agent_read_artifact(manager: State<'_, Arc<AgentManager>>,id:String)->Result<crate::agent_images::ArtifactData,String> {
+    if let Some(result)=forward_agent(&manager,"agent_read_artifact",json!({"id":id})).await{return result;}
+    read_task(&manager,move|manager|crate::agent_images::read_artifact(manager.data_dir(),&id)).await
 }

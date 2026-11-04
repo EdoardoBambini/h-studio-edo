@@ -96,6 +96,8 @@ export function Connections({
   onOpenLibrary,
   onError,
   profilesPanel,
+  connectionMode,
+  onConnectionModeChange,
 }: {
   settings: Settings;
   library?: ScannedModel[];
@@ -115,8 +117,12 @@ export function Connections({
   onOpenLibrary: () => void;
   onError?: (message: string) => void;
   profilesPanel?: ReactNode;
+  connectionMode?: "local" | "lan" | "ssh";
+  onConnectionModeChange?: (mode:"local"|"lan"|"ssh")=>void;
 }) {
-  const [mode, setMode] = useState<"local" | "lan" | "ssh">("local");
+  const [localMode, setLocalMode] = useState<"local" | "lan" | "ssh">("local");
+  const mode=connectionMode??localMode;
+  const setMode=(value:"local"|"lan"|"ssh")=>{setLocalMode(value);onConnectionModeChange?.(value);};
   const [harness, setHarness] = useState<Harness>("opencode");
   const [exampleAlias, setExampleAlias] = useState("");
   const [clientOs, setClientOs] = useState<ClientOs>("mac");
@@ -340,7 +346,7 @@ export function Connections({
     <>
       <PageHeading
         title="API access"
-        description="Manage API profiles and connect a harness."
+        description="Manage API profiles and connect a harness"
       />
       {profilesPanel}
       <div className="connections-layout api-connection-guide">

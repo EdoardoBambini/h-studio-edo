@@ -23,6 +23,87 @@ normal app data. Optional public-web tests, native service installation tests
 and release signing checks require their documented explicit test environment.
 A passing CPU fixture does not certify GPU drivers or a particular large model.
 
+## Catalog workspace and system skills
+
+The unified Models and Plugins/Skills workspaces are exercised in Chromium and
+WebKit, including light/dark themes, fixed sidebar widths at different window
+sizes, global sidebar controls, page/chat/sidebar navigation, delayed catalog scroll
+restoration and a first-message callback arriving after leaving Chat. Navigation
+does not invoke inference, model configuration or provider startup. The Downloads
+popover opens for new work and stays closed after dismissal during progress updates.
+
+API profile creation keeps Models visible on cancel, save failure and a pending
+save; only a successful creation navigates to API access. Opening and closing
+GGUF/plugin/skill dialogs never adds a Back/Forward destination. A plugin's
+included skill opens directly over the same catalog, with a local modal back
+button restoring its parent plugin. These flows are exercised in Chromium and
+WebKit against the application, including creation failures and deferred saves.
+
+Extension creation shortcuts open a fresh, focused chat draft without creating
+an inference request or starting the provider. Browser checks cover both Create
+actions, preserved drafts under React StrictMode, hidden Add placeholders and
+keyboard selection. Connection cards open informational public details or custom
+configuration, with modal-local back navigation and preserved sign-in context.
+The Create plugin system skill's documented local recipe is refreshed and
+installed in a native fixture without executing commands or adding MCP processes.
+
+The Extensions and hChat sidebar checks cover matching row dimensions, project
+groups, desktop/mobile layouts, compact two-column cards, disabled markers,
+all-source search and filter restoration. A transfer recorded before the panel
+mounts remains visible, including an indeterminate meter until it completes.
+
+Shared catalog controls are checked in Chromium/WebKit for square triggers,
+menu placement at window edges, keyboard access to disabled-item explanations,
+focus restoration and row/action event isolation. Settings stay open during folder
+and marketplace mutations. Automatic model discovery tests cover overlapping
+requests, changed directories, and off/on transitions rejecting stale results.
+API profiles and connection guides share one page without a sidebar or duplicate
+version footer.
+
+Marketplace fixtures cover persistent source settings, source removal retaining
+installed items, commit/revision-bound installation review, changed local packages,
+archive/path limits and model download prerequisites. Optional live fixtures fetched
+the actual OpenAI skills/plugins and community catalogs and installed isolated
+skill packages and portable MCP configuration, preserving license notices. They
+did not connect user accounts or execute package scripts.
+
+A selected-package live fixture installed the actual Cloudflare plugin, including
+its 316-file reference skill, nine skills in total and its MCP configuration. It
+checked display metadata, a real PNG icon, Markdown details and group off/on state
+against agent discovery while retaining files. Figma presentation was checked
+against its actual `agents/openai.yaml`. Catalog listings omit instruction bodies;
+details are read separately. Isolated OAuth fixtures verify that off/on and editor
+saves preserve completed grants while invalidating old callbacks; changing a
+destination or credentials still revokes the previous grant.
+
+Portable root `plugin.json`/`mcp.json` fixtures exercise inline OpenAI overlay
+precedence and declared skill/connection/app summaries. Receipt-backed uninstall
+tests retain independently replaced skills, remove owned components and private
+references, and remain usable after removing a catalog source. New commands are
+denied to paired remote-chat clients, including Full access clients.
+
+Workflow identity fixtures run a model-to-MCP loop and record host-resolved names
+and icons before work/approval. They reject model-supplied presentation fields,
+cap deduplicated icon storage, preserve completed history and verify that neither
+model requests nor token estimates include UI presentation metadata.
+
+Provider health fixtures distinguish initial gateway/connection failures from
+persistent startup failures, failures after readiness and late probes belonging
+to a replaced process. Startup does not create a misleading 502/503 notice.
+
+Image-generation tests use an actual isolated HTTP image endpoint, validate the
+saved artifact and remove it through permanent chat deletion. Paired HTTP tests
+verify image authentication, safe content headers and denial of desktop-only
+marketplace/provider configuration. Browser checks render app-owned image artifacts
+and keep arbitrary external image URLs as links. Skill imports/installations bind
+approval to reviewed content and remain desktop-only administrative operations.
+
+Custom GGUF files use the persistent download queue, resume path and SHA checks.
+Native tests and a real pinned download exercised checked partial handles,
+no-overwrite behavior and redownload. Symlink/hardlink tests preserve unrelated
+sentinel files; Windows handle helpers were cross-compiled separately. Full Windows
+and Linux native app behavior was not exercised for this change. Shared Rust/browser tests do not substitute for those native runs.
+
 ## Startup and access checks
 
 `boot_diagnostics.rs` tests actual resource access, storage write probes,
@@ -101,3 +182,31 @@ API key nor old custom headers. Metadata and inference clients reject redirects.
 Chat rendering escapes raw HTML; structured tool calls are validated before
 execution. Text that resembles a tool call never becomes a command. Full access
 changes app approvals and does not bypass operating-system permissions.
+
+## Chat integrations
+
+The MCP fixtures cover stdio and Streamable HTTP initialization, pagination,
+bounded JSON/SSE messages, cancellation, child-process cleanup, OAuth discovery
+and refresh, credential redaction and connection revision checks. A pending
+approval cannot authorize a replacement destination. Remote chat clients cannot
+change connections, install integrations or import/remove skill packages.
+
+An isolated OAuth server exercises the actual browser callback protocol,
+including rejected state/issuer values, persisted credentials, refresh after
+restart and callbacks invalidated by removal or configuration changes. This
+does not certify a third-party account's consent screen or registration policy.
+
+The optional `integration_install::live_tests` download a pinned private Node.js
+runtime and real packages into disposable fixtures. Both managed REA (including
+its skill and a real MCP call) and a reviewed `npx` memory server were exercised
+on macOS. The corresponding installer recipes for Windows and Linux have not
+been exercised natively in this change.
+
+The Extensions workspace was checked in Chromium and WebKit, in both themes and at
+narrow desktop widths. The checks include secret-safe edit forms, explicit
+command/install approval, skill import/removal, browser sign-in status updates,
+registry pagination and setup requests resolved from cached metadata. As with
+the other browser fixtures, these UI checks mock native commands. Rejected
+authentication checks immediately expose sign-in without duplicating a saved
+connection on retry. A separate App fixture checks setup requests outside Chat,
+the unsaved-Settings navigation guard and listener cleanup under React StrictMode.

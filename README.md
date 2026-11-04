@@ -60,13 +60,13 @@ CPU fallback. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
 
 ## Getting started
 
-1. Open **Models** and add a folder containing GGUF files, or download a model
-   from **Store**.
+1. Open **Models** to find and download a GGUF model, or use **Add → Model folder**
+   to scan files you already have.
 2. In **API access**, create and enable an **API profile** for that model. A profile holds its API
    alias and inference options; several profiles can share the same file.
 3. Start the provider. Model weights load only when a message or inference
    request uses a profile. Selecting a model or opening a chat does not load it.
-4. Open **Chat** to chat, or **API access** to connect an external harness.
+4. Open **hChat** to chat, or **API access** to connect an external harness.
 
 The [user manual](docs/USER_MANUAL.md) is also available from the **?** button in
 the desktop app. It covers models, chat, remote access, startup and troubleshooting.
@@ -81,6 +81,7 @@ the desktop app. It covers models, chat, remote access, startup and troubleshoot
 - RAM/VRAM monitoring, memory protection, inference activity and runtime logs.
 - Chat with internal or external OpenAI-compatible models, project tools,
   approval modes, skills and automatic conversation compaction.
+- MCP integrations with progressive tool discovery, private local-server setup, OAuth and skill imports.
 - Paired browser chat over a trusted LAN or Tailscale, including mobile devices.
 - Harness setup for the same computer, trusted LAN HTTP or SSH over Tailscale.
 - Desktop startup and optional native provider startup before login.
@@ -143,6 +144,7 @@ behavior and remaining platform limits.
 ## Documentation
 
 - [User manual](docs/USER_MANUAL.md)
+- [Custom marketplaces and package formats](docs/MARKETPLACES.md)
 - [Models and API profiles](docs/PROFILES.md)
 - [Chat, tools, skills and token usage](docs/AGENT.md)
 - [Harness connections](docs/CONNECTIONS.md)

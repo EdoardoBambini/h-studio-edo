@@ -1,8 +1,10 @@
 import { ActivityIndicator } from "./ActivityIndicator";
+import { ToolIcon } from "./ToolIcon";
+import { groupChatSessions } from "./lib/chatSidebar";
 import { markChatRead, updateChatIndicators, useChatIndicators } from "./lib/chatIndicators";
 import { BrandMark } from "./BrandMark";
 import { supportedReasoningEffort } from "./lib/modelReasoning";
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { api, listenAgentEvents } from "./lib/bridge";
 import { copyText } from "./lib/remoteChatTransport";
 import { Tooltip } from "./Tooltip";
@@ -14,12 +16,10 @@ import type {
   AgentEvent,
   ActiveWork,
   AgentSession,
-  AgentSkill,
 } from "./lib/agent";
 import {
   agentIsWorking,
   approvalPreview,
-  humanTool,
   toolEventLabel,
   sessionLabel,
   verifyPermissionChange,
@@ -47,12 +47,15 @@ import { RunnerControls } from "./RunnerControls";
 import { ChatSessionMenu } from "./ChatSessionMenu";
 import type { AgentExternalModel, AgentExternalModelInput } from "./lib/agent";
 export { ChatMarkdown as Markdown } from "./ChatMarkdown";
+import "./workspaces.css";
 import "./harness.css";
 
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 // Keep unsent session drafts when moving to another page in the desktop app.
 const SESSION_DRAFTS = new Map<string, string>();
+const SESSION_SCROLL = new Map<string, {top: number; atBottom: boolean}>();
+const PROJECT_EXPANSION = new Map<string, boolean>();
 const NEW_CHAT_KEY = "__new_chat__";
 let pendingChatDraft: AgentSession | null = null;
 let preferDraft = false;
@@ -61,6 +64,7 @@ const FEATURES = [
   { key: "editFiles", label: "Edit files", detail: "Create and edit files using the selected permissions.", icon: "edit" },
   { key: "shell", label: "Terminal", detail: "Run commands using the selected permissions.", icon: "terminal" },
   { key: "internet", label: "Internet", detail: "Search the web and read pages.", icon: "globe" },
+  { key: "integrations", label: "Plugins", detail: "Use tools from enabled plugins on this computer.", icon: "plug" },
   {
     key: "skills",
     label: "Skills",
@@ -92,7 +96,17 @@ export function Harness({
   remoteControlsRef,
   onRemoteViewChange,
   runnerModels,
+  onManageIntegrations,
+  navigationSessionId,
+  onNavigateSession,
+  newChatRequest,
+  onNewChatRequestHandled,
 }: {
+  onManageIntegrations?: (section: "skills" | "plugins") => void;
+  navigationSessionId?: string | null;
+  onNavigateSession?: (id: string | null) => void;
+  newChatRequest?: {id: number; text: string} | null;
+  onNewChatRequestHandled?: (id: number) => void;
   remoteDeviceName?: string;
   deviceName?: string;
   remoteControlsRef?: import("react").Ref<{newChat: () => void}>;
@@ -126,6 +140,7 @@ export function Harness({
     return duplicate ? `${label} · ${item.apiAlias}` : label;
   };
   const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>(() => Object.fromEntries(PROJECT_EXPANSION));
   const chatIndicators = useChatIndicators(native && remote);
   const deletedChats = useRef(new Set<string>());
   const listEpoch = useRef(0);
@@ -147,29 +162,43 @@ export function Harness({
   const [renameChat, setRenameChat] = useState<AgentSession | null>(null);
   const [renameTitle, setRenameTitle] = useState("");
   const [deleteChat, setDeleteChat] = useState<AgentSession | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const routeControlled = !remote && navigationSessionId !== undefined;
+  const initialSessionPublished = useRef(false);
+  const routeControlledRef = useRef(routeControlled);
+  routeControlledRef.current = routeControlled;
+  const [selected, setSelected] = useState<string | null>(() => routeControlled ? navigationSessionId ?? null : null);
+  useEffect(() => {
+    if (remote || routeControlled || !selected || initialSessionPublished.current) return;
+    initialSessionPublished.current = true;
+    onNavigateSession?.(selected);
+  }, [remote, routeControlled, selected, onNavigateSession]);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const [savedSession, setSession] = useState<AgentSession | null>(null);
   const [pendingChat, setPendingChat] = useState<AgentSession | null>(pendingChatDraft);
   useEffect(() => { pendingChatDraft = pendingChat; }, [pendingChat]);
   const draftTemplate = useRef<AgentSession | null>(null);
-  const draftMode = useRef(preferDraft);
+  const draftMode = useRef(routeControlled ? !navigationSessionId : preferDraft);
   const session = selected ? savedSession : pendingChat && {
     ...pendingChat,
     profileAlias: pendingChat.profileAlias || profiles[0]?.apiAlias || "",
     externalModelId: pendingChat.externalModelId || (!profiles.length ? externalModels[0]?.id || null : null),
   };
+  const selectedProject = selected ? session?.projectDirectory ?? sessions.find(item => item.id === selected)?.projectDirectory : undefined;
+  useEffect(() => {
+    if (!selectedProject) return;
+    PROJECT_EXPANSION.set(selectedProject, true);
+    setExpandedProjects(current => current[selectedProject] ? current : {...current, [selectedProject]: true});
+  }, [selectedProject]);
   const [sendError, setSendError] = useState<string | null>(null);
   const [estimate, setEstimate] = useState<AgentEstimate | null>(null);
-  const [skills, setSkills] = useState<AgentSkill[]>([]);
   const [approval, setApproval] = useState<AgentApproval | null>(null);
   const [busy, setBusy] = useState(false);
   const gate = useRef(false);
   const [loaded, setLoaded] = useState(!native);
   const [error, setError] = useState<string | null>(null);
   const [storageIssue, setStorageIssue] = useState<BootIssue | null>(null);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => SESSION_DRAFTS.get(selected || NEW_CHAT_KEY) || "");
   const drafts = useRef(SESSION_DRAFTS);
   const draftSession = useRef<string | null>(null);
   const textRef = useRef(text);
@@ -179,7 +208,6 @@ export function Harness({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
   const [project, setProject] = useState("");
-  const [remoteSkillDirectory, setRemoteSkillDirectory] = useState("");
   const [systemPromptDraft, setSystemPromptDraft] = useState("");
   useEffect(() => {
     setSystemPromptDraft(session?.config.systemPrompt || "");
@@ -246,7 +274,7 @@ export function Harness({
     setSessions(list);
     setLoaded(true);
     setSelected((current) =>
-      draftMode.current ? null : current && list.some((item) => item.id === current)
+      routeControlledRef.current ? current : draftMode.current ? null : current && list.some((item) => item.id === current)
         ? current
         : list[0]?.id || null
     );
@@ -269,13 +297,9 @@ export function Harness({
         current.map((item) => (item.id === id ? values[0] : item))
       );
       if (includeEstimates) {
-        const [cost, catalog] = await Promise.all([
-          api.agentEstimate(id),
-          api.agentSkills(id),
-        ]);
+        const cost = await api.agentEstimate(id);
         if (selectedRef.current === id && epoch === refreshEpoch.current) {
           setEstimate(cost);
-          setSkills(catalog);
         }
       }
     },
@@ -327,6 +351,11 @@ export function Harness({
     }
   }, [native, refreshList, refreshModels, report]);
   useEffect(() => {
+    if (!routeControlled) return;
+    draftMode.current = preferDraft = !navigationSessionId;
+    setSelected(navigationSessionId ?? null);
+  }, [routeControlled, navigationSessionId]);
+  useEffect(() => {
     if (draftSession.current)
       drafts.current.set(draftSession.current, textRef.current);
     draftSession.current = selected || NEW_CHAT_KEY;
@@ -338,7 +367,6 @@ export function Harness({
     setWorkingLabel("Working");
     setApproval(null);
     setEstimate(null);
-    setSkills([]);
     setError(null);
     autoScroll.current = true;
     setShowScrollToBottom(false);
@@ -351,8 +379,8 @@ export function Harness({
     if (!native || selected || !pendingChat) return;
     let cancelled = false;
     const draft = {...pendingChat, profileAlias: session?.profileAlias || "", externalModelId: session?.externalModelId || null};
-    void Promise.all([api.agentEstimate(null, draft), api.agentSkills(null, draft)])
-      .then(([cost, catalog]) => { if (!cancelled) { setEstimate(cost); setSkills(catalog); } })
+    void api.agentEstimate(null, draft)
+      .then((cost) => { if (!cancelled) setEstimate(cost); })
       .catch(error => { if (!cancelled) report(error); });
     return () => { cancelled = true; };
   }, [native, selected, pendingChat, session?.profileAlias, session?.externalModelId, report]);
@@ -431,6 +459,7 @@ export function Harness({
         if (
           [
             "tool_start",
+            "integration_setup_waiting",
             "tool_result",
             "usage",
             "compaction",
@@ -448,6 +477,7 @@ export function Harness({
             try { const value = JSON.parse(event.text || "{}"); if (typeof value.id === "string") callId = value.id; } catch { /* Older event payload. */ }
             setActiveWork({kind: "tool", callId});
           }
+          if (event.kind === "integration_setup_waiting") setWorkingLabel("Waiting for integration setup");
           if (event.kind === "tool_result" || event.kind === "usage") setActiveWork({kind: "idle"});
           if (event.kind === "compaction_start") {
             setWorkingLabel("Compacting conversation");
@@ -494,6 +524,16 @@ export function Harness({
     window.addEventListener("h-studio-chat-resync", sync);
     return () => window.removeEventListener("h-studio-chat-resync", sync);
   }, [remote, refreshList, refreshModels, refreshSession, report]);
+  const restoredScroll = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const scroller = transcript.current;
+    if (!scroller || !session?.id || restoredScroll.current === session.id) return;
+    restoredScroll.current = session.id;
+    const position = SESSION_SCROLL.get(session.id);
+    autoScroll.current = position?.atBottom ?? true;
+    scroller.scrollTop = autoScroll.current ? scroller.scrollHeight : position?.top || 0;
+    setShowScrollToBottom(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 160);
+  }, [session?.id]);
   useEffect(() => {
     const scroller = transcript.current;
     if (!scroller) return;
@@ -560,6 +600,8 @@ export function Harness({
       externalModelId: session?.externalModelId || (!profiles.length ? externalModels[0]?.id || null : null),
     });
     setSelected(null);
+    initialSessionPublished.current = true;
+    onNavigateSession?.(null);
     setSession(null);
     setText("");
     textRef.current = "";
@@ -568,6 +610,20 @@ export function Harness({
     if (!remote) requestAnimationFrame(() => messageInput.current?.focus({preventScroll: true}));
   };
   useImperativeHandle(remoteControlsRef, () => ({newChat: create}));
+  const handledChatRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!newChatRequest || handledChatRequest.current === newChatRequest.id || remote || !native || !loaded || busy || !draftTemplate.current) return;
+    handledChatRequest.current = newChatRequest.id;
+    create();
+    drafts.current.set(NEW_CHAT_KEY, newChatRequest.text);
+    textRef.current = newChatRequest.text;
+    setText(newChatRequest.text);
+    onNewChatRequestHandled?.(newChatRequest.id);
+    requestAnimationFrame(() => {
+      messageInput.current?.focus({preventScroll: true});
+      messageInput.current?.setSelectionRange(newChatRequest.text.length, newChatRequest.text.length);
+    });
+  }, [newChatRequest, remote, native, loaded, busy, pendingChat, onNewChatRequestHandled]);
   const remoteTitle = selected ? session?.title || "Opening chat…" : "New chat";
   const remoteProject = session?.projectDirectory ? sessionLabel(session) : "";
   const canCreateRemote = native && !busy && loaded && !!draftTemplate.current;
@@ -646,6 +702,8 @@ export function Harness({
           draftMode.current = preferDraft = false;
           selectedRef.current = target.id;
           setSelected(target.id);
+          initialSessionPublished.current = true;
+          onNavigateSession?.(target.id);
           setSession(target);
           setSessions(current => [target, ...current.filter(item => item.id !== target.id)]);
           target = await api.agentConfigure(target.id, session.profileAlias, session.config,
@@ -692,6 +750,46 @@ export function Harness({
     );
   };
 
+  const groupedSessions = groupChatSessions(sessions);
+  const chatButton = (item: AgentSession) => (
+    <button
+      key={item.id}
+      className={`agent-session-item ${
+        selected === item.id ? "selected" : ""
+      }`}
+      onClick={() => { draftMode.current = preferDraft = false; setSelected(item.id); initialSessionPublished.current = true; onNavigateSession?.(item.id); }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setChatMenu({
+          id: item.id,
+          x: event.clientX,
+          y: event.clientY,
+        });
+      }}
+      onKeyDown={(event) => {
+        if (
+          event.key === "ContextMenu" ||
+          (event.shiftKey && event.key === "F10")
+        ) {
+          event.preventDefault();
+          const bounds =
+            event.currentTarget.getBoundingClientRect();
+          setChatMenu({
+            id: item.id,
+            x: bounds.left + 12,
+            y: bounds.bottom,
+          });
+        }
+      }}
+      aria-current={selected === item.id ? "page" : undefined}
+    >
+      <Icon name="message" />
+      <span className="agent-session-title"><span>{item.title}</span>
+        <ActivityIndicator state={agentIsWorking(item.status) ? "working" : chatIndicators[item.id]} />
+      </span>
+    </button>
+  );
+
   if (storageIssue) return <div className="agent-unavailable" role="status">
     <div><BrandMark/><h2>{storageIssue.title}</h2><p>{storageIssue.message}</p>
       {storageIssue.guideUrl && <a href={storageIssue.guideUrl} target="_blank" rel="noopener noreferrer">Read the access guide</a>}
@@ -702,12 +800,13 @@ export function Harness({
       {
         <div className={`agent-workspace ${sidebarOpen ? "with-sidebar" : ""}`}>
             <aside
-              className={`agent-sessions${sidebarOpen ? "" : " is-collapsed"}`}
+              className={`agent-sessions workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`}
               aria-hidden={!sidebarOpen}
               inert={!sidebarOpen}
               id="agent-session-sidebar"
-              aria-label="Chats"
+              aria-label="hChat"
             >
+              <h2>hChat</h2>
               <Button
                 icon="compose"
                 disabled={!native || busy || !loaded || !draftTemplate.current}
@@ -720,54 +819,29 @@ export function Harness({
               >
                 New chat
               </Button>
-              <div className="agent-sessions-heading">Recent chats</div>
               {!loaded ? (
-                <p className="agent-small">Loading sessions…</p>
-              ) : sessions.length ? (
-                sessions.map((item) => (
-                  <button
-                    key={item.id}
-                    className={`agent-session-item ${
-                      selected === item.id ? "selected" : ""
-                    }`}
-                    onClick={() => { draftMode.current = preferDraft = false; setSelected(item.id); }}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      setChatMenu({
-                        id: item.id,
-                        x: event.clientX,
-                        y: event.clientY,
-                      });
-                    }}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === "ContextMenu" ||
-                        (event.shiftKey && event.key === "F10")
-                      ) {
-                        event.preventDefault();
-                        const bounds =
-                          event.currentTarget.getBoundingClientRect();
-                        setChatMenu({
-                          id: item.id,
-                          x: bounds.left + 12,
-                          y: bounds.bottom,
-                        });
-                      }
-                    }}
-                  >
-                    <span className="agent-session-title"><span>{item.title}</span>
-                      <ActivityIndicator state={agentIsWorking(item.status) ? "working" : chatIndicators[item.id]} />
-                    </span>
-                    <small>{sessionLabel(item)}</small>
-                  </button>
-                ))
-              ) : (
-                <p className="agent-small">
-                  Your conversations will appear here.
-                </p>
-              )}
+                <p className="workspace-empty">Loading chats…</p>
+              ) : <nav aria-label="hChat conversations">
+                {groupedSessions.projects.length > 0 && <>
+                  <h3>Projects</h3>
+                  {groupedSessions.projects.map(project => <Disclosure key={project.path} className="agent-project-group"
+                    summary={<><Icon name="folder"/><span title={project.path}>{project.name}</span></>}
+                    open={expandedProjects[project.path] ?? project.path === selectedProject}
+                    onOpenChange={expanded => {
+                      PROJECT_EXPANSION.set(project.path, expanded);
+                      setExpandedProjects(current => ({...current, [project.path]: expanded}));
+                    }}>
+                    <div className="agent-project-chats">{project.chats.map(chatButton)}</div>
+                  </Disclosure>)}
+                </>}
+                {(groupedSessions.recent.length > 0 || !groupedSessions.projects.length) && <>
+                  <h3>Recent chats</h3>
+                  {groupedSessions.recent.map(chatButton)}
+                  {!groupedSessions.recent.length && <p className="workspace-empty">Your conversations will appear here.</p>}
+                </>}
+              </nav>}
             </aside>
-          <section className="agent-main" aria-label="Agent conversation">
+          <section className="agent-main" aria-label="hChat conversation">
             {!session ? (
               selected ? (
                 <Empty icon="message" title="Opening chat…" />
@@ -785,6 +859,7 @@ export function Harness({
                         const node = event.currentTarget;
                         const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
                         autoScroll.current = distance < 100;
+                        if (session?.id) SESSION_SCROLL.set(session.id, {top: node.scrollTop, atBottom: autoScroll.current});
                         setShowScrollToBottom(distance > 160);
                       }}
                       aria-label="Conversation history"
@@ -811,8 +886,8 @@ export function Harness({
                               aria-label="Tool approval required"
                             >
                               <div className="agent-approval-heading">
-                                <Icon name="shield" />
-                                <strong>{humanTool(approval.toolName)}</strong>
+                                <ToolIcon call={{id: approval.id, name: approval.toolName, arguments: JSON.stringify(approval.arguments), presentation: approval.presentation}} snapshots={session.toolIcons}/>
+                                <strong>{toolEventLabel(JSON.stringify({name: approval.toolName, arguments: approval.arguments, presentation: approval.presentation}))}</strong>
                                 <Badge tone="warning">Approval required</Badge>
                               </div>
                               {approval.explanation && (
@@ -839,7 +914,8 @@ export function Harness({
                                 </Button>
                                 <Button
                                   variant="primary"
-                                  disabled={busy}
+                                  disabled={busy || remote && !!approval.desktopOnly}
+                                  disabledReason={remote && approval.desktopOnly ? `Approve this installation in hStudio on ${remoteDeviceName || deviceName || "the host computer"}.` : undefined}
                                   onClick={() =>
                                     void operation(async () => {
                                       await api.agentApprove(
@@ -1163,8 +1239,8 @@ export function Harness({
                           Tool results and skills loaded later add their own
                           tokens.{" "}
                           {session.config.permissionMode === "fullAccess"
-                            ? "Full access: files, commands and internet requests run without approval."
-                            : "Reads, project edits and sandboxed commands run directly. Other changes, unrestricted commands and internet requests ask for approval."}
+                            ? "Full access: enabled tools run without approval. New integration setup still requires confirmation."
+                            : "Reads, project edits and sandboxed commands run directly. Other changes, unrestricted commands, internet requests and integration calls ask for approval."}
                         </p>
                         <Field
                           label="System prompt"
@@ -1242,6 +1318,12 @@ export function Harness({
                                 </span>
                               </div>
                               <p>{feature.detail}</p>
+                              {(feature.key === "skills" || feature.key === "integrations") && <Tooltip content={remote ? `Manage ${feature.key === "skills" ? "skills" : "plugins"} on ${remoteDeviceName || deviceName || "the host computer"}.` : ""}>
+                                <button className="agent-feature-manage" disabled={remote || !onManageIntegrations} onClick={() => {
+                                  setToolsOpen(false);
+                                  onManageIntegrations?.(feature.key === "skills" ? "skills" : "plugins");
+                                }}>Manage {feature.key === "skills" ? "skills" : "plugins"}</button>
+                              </Tooltip>}
                             </div>
                             <Switch
                               label={feature.label}
@@ -1341,81 +1423,6 @@ export function Harness({
                             Apply search provider
                           </Button>
                         </Disclosure>
-                        {session.config.skills && (
-                          <div className="agent-skills">
-                            <div className="agent-tools-title">
-                              <h3>Available skills</h3>
-                              {!remote && <Button
-                                small
-                                icon="plus"
-                                ariaLabel="Add skills folder"
-                                disabled={busy || isWorking}
-                                onClick={() =>
-                                  void operation(async () => {
-                                    const path =
-                                      await api.chooseAgentDirectory();
-                                    if (path) {
-                                      const config = {
-                                        ...session.config,
-                                        skillDirectories: [
-                                          ...new Set([
-                                            ...session.config.skillDirectories,
-                                            path,
-                                          ]),
-                                        ],
-                                      };
-                                      if (!selected) setPendingChat({...session, config});
-                                      else {
-                                        await api.agentConfigure(session.id, session.profileAlias, config,
-                                          undefined, session.externalModelId || null);
-                                        await refreshSession(session.id);
-                                      }
-                                    }
-                                  })
-                                }
-                              />}
-                            </div>
-                            {remote && <div className="form-row remote-chat-host-folder"><input className="text-input" aria-label="Skills folder on the host computer" placeholder="Skills folder on the host computer" value={remoteSkillDirectory} onChange={(event) => setRemoteSkillDirectory(event.target.value)} disabled={busy || isWorking}/><Button small disabled={busy || isWorking || !remoteSkillDirectory.trim()} onClick={() => void configure({skillDirectories: [...new Set([...session.config.skillDirectories, remoteSkillDirectory.trim()])]}).then((saved) => { if (saved) setRemoteSkillDirectory(""); })}>Add folder</Button></div>}
-                            {skills.map((skill) => (
-                              <div className="agent-skill" key={skill.id}>
-                                <strong>
-                                  {skill.name}
-                                  <span>
-                                    ≈{number(skill.estimatedLoadTokens)} when
-                                    loaded
-                                  </span>
-                                </strong>
-                                <p>{skill.description}</p>
-                                <small>{skill.source}</small>
-                              </div>
-                            ))}
-                            <p className="agent-small">
-                              Agent Skills format: a folder containing SKILL.md.
-                              Project .agents/skills folders are discovered
-                              automatically. Review external skills before
-                              enabling them.
-                            </p>
-                            {session.config.skillDirectories.map((path) => (
-                              <div className="agent-skill-path" key={path}>
-                                <span>{path}</span>
-                                <Button
-                                  small
-                                  icon="close"
-                                  ariaLabel={`Remove skills folder ${path}`}
-                                  disabled={busy || isWorking}
-                                  onClick={() =>
-                                    configure({
-                                      skillDirectories:
-                                        session.config.skillDirectories.filter(
-                                          (item) => item !== path
-                                        ),
-                                    })
-                                  }
-                                />
-                              </div>
-                            ))}
-                          </div>
-                        )}
                         <Field
                           label="Tool steps per turn"
                           help="Prevents a turn from continuing indefinitely. You can send a follow-up when the limit is reached."
@@ -1681,6 +1688,7 @@ export function Harness({
                     if (selectedRef.current === id) {
                       draftMode.current = preferDraft = true;
                       selectedRef.current = null;
+                      onNavigateSession?.(null);
                       ++refreshEpoch.current;
                       setSelected(null);
                       setSession(null);
@@ -1712,6 +1720,15 @@ export function ApprovalContent({ approval }: { approval: AgentApproval }) {
     approval.arguments && typeof approval.arguments === "object"
       ? (approval.arguments as Record<string, unknown>)
       : {};
+  if (typeof args.integrationId === "string") {
+    const integration=args.integration && typeof args.integration === "object" ? args.integration as Record<string,unknown> : {};
+    return <div className="agent-change-preview">
+      <strong>{typeof args.toolName === "string" ? args.toolName : "Integration setup"}</strong>
+      <span>{typeof integration.name === "string" ? integration.name : args.integrationId}</span>
+      {typeof integration.endpoint === "string" ? <span>{integration.endpoint}</span> : null}
+      {args.arguments && typeof args.arguments === "object" ? <pre>{JSON.stringify(args.arguments, null, 2)}</pre> : null}
+    </div>;
+  }
   if (typeof args.command === "string")
     return (
       <div className="agent-change-preview">

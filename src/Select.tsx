@@ -18,6 +18,7 @@ type Option = {
   value: string;
   label: string;
   disabled: boolean;
+  hidden?: boolean;
   description?: string;
 };
 function optionLabel(children: ReactNode): string {
@@ -83,6 +84,7 @@ export function Select({
           value?: string | number;
           children?: ReactNode;
           disabled?: boolean;
+          hidden?: boolean;
         }>
       ).props;
       const text = optionLabel(props.children);
@@ -90,6 +92,7 @@ export function Select({
         value: String(props.value ?? text),
         label: text,
         disabled: !!props.disabled,
+        hidden: !!props.hidden,
         description: optionDescriptions?.[String(props.value ?? text)],
       };
     });
@@ -101,7 +104,7 @@ export function Select({
     (option) => option.value === (editing ? customValue : String(value))
   );
   const last = options.reduce(
-    (found, option, index) => (option.disabled ? found : index),
+    (found, option, index) => (option.disabled || option.hidden ? found : index),
     -1
   );
   const position = useOverlayPosition(
@@ -115,18 +118,18 @@ export function Select({
     fitContent,
     320
   );
-  const first = options.findIndex((option) => !option.disabled);
+  const first = options.findIndex((option) => !option.disabled && !option.hidden);
   const show = () => {
     if (!disabled) {
       clearFieldError(anchor.current);
-      setActive(selected >= 0 ? selected : Math.max(0, first));
+      setActive(selected >= 0 && !options[selected].hidden && !options[selected].disabled ? selected : Math.max(0, first));
       setOpen(true);
     }
   };
   const choose = (index: number) => {
     if (disabled) return;
     const option = options[index];
-    if (!option || option.disabled) return;
+    if (!option || option.disabled || option.hidden) return;
     clearFieldError(anchor.current);
     if (option.value === customValue) {
       setCustomText(Number(value) >= (custom?.min ?? 0) ? String(value) : "");
@@ -175,7 +178,7 @@ export function Select({
     let next = active;
     for (let count = 0; count < options.length; count++) {
       next = (next + direction + options.length) % options.length;
-      if (!options[next].disabled) {
+      if (!options[next].disabled && !options[next].hidden) {
         setActive(next);
         return;
       }
@@ -224,7 +227,7 @@ export function Select({
       const query = search.current.text.toLocaleLowerCase();
       const match = options.findIndex(
         (option) =>
-          !option.disabled && option.label.toLocaleLowerCase().startsWith(query)
+          !option.disabled && !option.hidden && option.label.toLocaleLowerCase().startsWith(query)
       );
       if (match >= 0) {
         if (!open) setOpen(true);
@@ -303,7 +306,7 @@ export function Select({
               visibility: position?.visible ? "visible" : "hidden",
             }}
           >
-            {options.map((option, index) => (
+            {options.map((option, index) => option.hidden ? null : (
               <div
                 key={`${option.value}-${index}`}
                 id={`${listId}-${index}`}

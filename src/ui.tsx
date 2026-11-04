@@ -36,7 +36,7 @@ export function Button({
   const button = (
     <button
       type={type}
-      className={`button ${icon === "copy" ? "copy-control" : ""} ${variant} ${small ? "small" : ""}`}
+      className={`button ${icon && children == null ? "icon-only" : ""} ${icon === "copy" ? "copy-control" : ""} ${variant} ${small ? "small" : ""}`}
       onClick={(event) => {
         if (validate) {
           const scope = event.currentTarget.closest('[role="dialog"]') || event.currentTarget.closest("main");
@@ -234,6 +234,10 @@ export function Modal({
   description,
   children,
   footer,
+  headerActions,
+  onBack,
+  backLabel = "Back",
+  backDisabled = false,
   className = "",
   onClose,
 }: {
@@ -241,6 +245,10 @@ export function Modal({
   description?: string;
   children?: ReactNode;
   footer?: ReactNode;
+  headerActions?: ReactNode;
+  onBack?: () => void;
+  backLabel?: string;
+  backDisabled?: boolean;
   className?: string;
   onClose: () => void;
 }) {
@@ -257,7 +265,7 @@ export function Modal({
           'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]',
         ) || [],
       );
-    focusables()[0]?.focus();
+    (panel.current?.querySelector<HTMLButtonElement>('[aria-label="Close dialog"]') || focusables()[0])?.focus();
     const key = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -302,17 +310,20 @@ export function Modal({
         aria-label={title}
       >
         <div className="modal-header">
-          <div>
+          <div className={onBack ? "modal-heading-with-back" : undefined}>
+            {onBack && <Button small icon="arrowLeft" title={backLabel} ariaLabel={backLabel} disabled={backDisabled} disabledReason={backDisabled ? "Wait for the update to finish." : undefined} onClick={onBack}/>}
+            <div className="modal-heading-copy">
             <h2>{title}</h2>
             {description && <p>{description}</p>}
+            </div>
           </div>
-          <button
+          <div className="modal-header-actions">{headerActions}<button
             className="icon-button"
             onClick={onClose}
             aria-label="Close dialog"
           >
             <Icon name="close" />
-          </button>
+          </button></div>
         </div>
         {children !== undefined && children !== null && <div className="modal-body">{children}</div>}
         {footer && <div className="modal-footer">{footer}</div>}

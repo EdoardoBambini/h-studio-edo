@@ -55,6 +55,7 @@ pub enum StartPage {
     Discover,
     Sessions,
     Connections,
+    Integrations,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -356,16 +356,19 @@ mod tests {
         let mut assistant = AgentMessage::text("assistant", "Working".into());
         assistant.tool_calls = vec![
             ToolCall {
+                presentation: None,
                 id: "done".into(),
                 name: "write_file".into(),
                 arguments: r#"{"path":"fixed.txt","content":"full body"}"#.into(),
             },
             ToolCall {
+                presentation: None,
                 id: "error".into(),
                 name: "shell".into(),
                 arguments: r#"{"command":"npm test"}"#.into(),
             },
             ToolCall {
+                presentation: None,
                 id: "partial".into(),
                 name: "shell".into(),
                 arguments: "UNFINISHED_SECRET_ARGUMENT".into(),
@@ -531,6 +534,7 @@ mod tests {
         let mut session = session();
         let mut assistant = AgentMessage::text("assistant", String::new());
         assistant.tool_calls.push(ToolCall {
+            presentation: None,
             id: "cut".into(),
             name: "shell".into(),
             arguments: "FRAGMENT_THAT_MUST_NOT_BE_REPLAYED".into(),

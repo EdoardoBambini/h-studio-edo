@@ -8,6 +8,7 @@ import type {
   HubModel,
   ModelMemoryMetadata,
   Settings,
+  ScannedModel,
 } from "./lib/types";
 import {
   LatestRequest,
@@ -29,13 +30,19 @@ import {
   Select,
   Tooltip,
   bytes,
-  transferRate,
   number,
 } from "./ui";
 import "./discover.css";
 
 interface DiscoverProps {
   native: boolean;
+  embedded?: boolean;
+  onStatusChange?: (status: string) => void;
+  localModels?: ScannedModel[];
+  query?: string;
+  onQueryChange?: (query: string) => void;
+  repositoryId?: string | null;
+  onNavigateRepository?: (id: string | null) => void;
   settings: Settings;
   system: AppSnapshot["system"] | null;
   downloads: DownloadJob[];
@@ -59,6 +66,13 @@ function memoryBytes(value: number | null) {
 
 export function Discover({
   native,
+  embedded = false,
+  onStatusChange,
+  localModels,
+  query: controlledQuery,
+  onQueryChange,
+  repositoryId,
+  onNavigateRepository,
   settings,
   system,
   downloads,
@@ -67,7 +81,9 @@ export function Discover({
   onNotify,
   onRefresh,
 }: DiscoverProps) {
-  const [query, setQuery] = useState("");
+  const [localQuery, setLocalQuery] = useState("");
+  const query = controlledQuery ?? localQuery;
+  const setQuery = (value:string) => { setLocalQuery(value); onQueryChange?.(value); };
   const [models, setModels] = useState<HubModel[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -75,6 +91,8 @@ export function Discover({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchAttempt, setSearchAttempt] = useState(0);
   const [completedQuery, setCompletedQuery] = useState<string | null>(null);
+  const searchStatus = searchLoading ? "Searching Hugging Face…" : `${number(models.length)} ${models.length === 1 ? "repository" : "repositories"}${completedQuery ? ` for “${completedQuery}”` : " · Popular GGUF models"} · Sorted by downloads`;
+  useEffect(()=>{onStatusChange?.(searchStatus);},[onStatusChange,searchStatus]);
   const searchRequest = useRef(new LatestRequest());
   const searchSignal = useRef<AbortSignal | null>(null);
   const loadingMore = useRef(false);
@@ -102,9 +120,6 @@ export function Discover({
     : !downloadsReady
       ? "Wait for the saved download queue to finish loading."
       : undefined;
-  const activeDownloads = downloads.filter((job) =>
-    ["queued", "downloading", "verifying"].includes(job.state),
-  );
   const selected = files?.find((file) => file.name === selectedFile);
   const selectedKey =
     repository && selected ? inspectionKey(repository.id, selected) : null;
@@ -252,7 +267,8 @@ export function Discover({
       }
     }
   };
-  const openRepository = (model: HubModel) => {
+  const openRepository = (model: HubModel, fromNavigation = false) => {
+    if (!fromNavigation) onNavigateRepository?.(model.id);
     const signal = repoRequest.current.begin();
     repoSignal.current = signal;
     setRepository(model);
@@ -278,13 +294,19 @@ export function Discover({
         if (!signal.aborted) setRepoError(errorMessage(error));
       });
   };
-  const closeRepository = () => {
+  const closeRepository = (fromNavigation = false) => {
+    if (!fromNavigation) onNavigateRepository?.(null);
     repoRequest.current.cancel();
     inspectionRequest.current.cancel();
     setInspecting(new Set());
     setInspectionErrors({});
     setRepository(null);
   };
+  useEffect(() => {
+    if (repositoryId === undefined) return;
+    if (repositoryId && repositoryId !== repository?.id) openRepository(models.find(model => model.id === repositoryId) || {id:repositoryId,downloads:0,likes:0,lastModified:null,tags:[]}, true);
+    else if (!repositoryId && repository) closeRepository(true);
+  }, [repositoryId]);
   const runOperation = async (
     key: string,
     operation: () => Promise<unknown>,
@@ -349,9 +371,9 @@ export function Discover({
 
   return (
     <>
-      <PageHeading
-        title="Store"
-        description="Search public GGUF repositories on Hugging Face and download models and auxiliaries."
+      {!embedded && <><PageHeading
+        title="Models"
+        description="Search public GGUF repositories on Hugging Face and download models and auxiliaries"
       />
       <div className="discover-search live-search">
         <div className="search-field">
@@ -364,7 +386,7 @@ export function Discover({
             }}
             placeholder="Search model family, publisher or owner/repository…"
             aria-label="Search Hugging Face models"
-            maxLength={200}
+            maxLength={200} autoCorrect="off" autoCapitalize="none" spellCheck={false} autoComplete="off"
             disabled={!native}
           />
           {searchLoading && <Spinner label="Searching" />}
@@ -382,132 +404,7 @@ export function Discover({
           )}
         </div>
       </div>
-      {(!!downloads.length || !downloadsReady || !!downloadError) && (
-        <Panel
-          title="Downloads"
-          icon="download"
-          action={
-            <Badge tone={activeDownloads.length ? "success" : "neutral"}>
-              {activeDownloads.length} active
-            </Badge>
-          }
-        >
-          <div className="panel-body downloads-list">
-            {downloadError ? (
-              <Notice tone="warning">
-                Download history could not be loaded: {downloadError}
-              </Notice>
-            ) : !downloadsReady ? (
-              <Notice icon="clock">Restoring downloads…</Notice>
-            ) : null}
-            {downloads.map((job) => (
-              <div className="download-row" key={job.id}>
-                <div className="download-top">
-                  <strong>{job.file}</strong>
-                  <div className="inline-actions">
-                    <Badge
-                      tone={
-                        job.state === "failed"
-                          ? "error"
-                          : job.state === "completed"
-                            ? "success"
-                            : "neutral"
-                      }
-                    >
-                      {pending.has(`pause:${job.id}`)
-                        ? "Pausing…"
-                        : pending.has(`resume:${job.id}`)
-                          ? "Resuming…"
-                          : job.state}
-                    </Badge>
-                    {((
-                      ["queued", "downloading", "verifying"].includes(job.state) &&
-                      !pending.has(`resume:${job.id}`)
-                    ) || pending.has(`pause:${job.id}`)) && (
-                      <Button
-                        small
-                        icon="close"
-                        busy={pending.has(`pause:${job.id}`)}
-                        disabled={!native}
-                        disabledReason="Downloads are managed by the desktop app."
-                        title={`Pause ${job.file}`}
-                        onClick={() =>
-                          void runOperation(
-                            `pause:${job.id}`,
-                            () => api.cancelDownload(job.id),
-                            "Download paused. Resume to continue from the saved partial file.",
-                          )
-                        }
-                      >
-                        {pending.has(`pause:${job.id}`) ? "Pausing…" : "Pause"}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-                <div className="meter">
-                  <i
-                    style={{
-                      width: `${
-                        job.totalBytes
-                          ? Math.min(
-                              100,
-                              (job.downloadedBytes / job.totalBytes) * 100,
-                            )
-                          : 0
-                      }%`,
-                    }}
-                  />
-                </div>
-                <div className="download-meta">
-                  <span>
-                    {bytes(job.downloadedBytes)} / {bytes(job.totalBytes)}
-                  </span>
-                  <span>
-                    {job.bytesPerSecond
-                      ? transferRate(job.bytesPerSecond)
-                      : job.state === "verifying"
-                        ? "Verifying SHA-256"
-                        : ""}
-                  </span>
-                </div>
-                {job.error && <p className="form-help">{job.error}</p>}
-                {((
-                  ["failed", "paused"].includes(job.state) &&
-                  !pending.has(`pause:${job.id}`)
-                ) || pending.has(`resume:${job.id}`)) && (
-                  <div style={{ marginTop: 10 }}>
-                    <Button
-                      small
-                      icon="refresh"
-                      busy={pending.has(`resume:${job.id}`)}
-                      disabled={!native || !!queueBlockReason}
-                      disabledReason={
-                        !native
-                          ? "Downloads are managed by the desktop app."
-                          : queueBlockReason
-                      }
-                      onClick={() => {
-                        if (queueBlockReason) return;
-                        void runOperation(
-                          `resume:${job.id}`,
-                          () => api.resumeDownload(job.id),
-                          "Download resumed",
-                        );
-                      }}
-                    >
-                      {pending.has(`resume:${job.id}`)
-                        ? "Resuming…"
-                        : job.state === "failed"
-                          ? "Retry download"
-                          : "Resume download"}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </Panel>
-      )}
+      </>}
       <div className="catalog-results" aria-busy={searchLoading}>
         {!native ? (
           <Panel>
@@ -517,19 +414,7 @@ export function Discover({
           </Panel>
         ) : (
           <>
-            <div
-              className="catalog-result-status"
-              role="status"
-              aria-live="polite"
-            >
-              {searchLoading
-                ? "Searching Hugging Face…"
-                : `${number(models.length)} repositories${
-                    completedQuery
-                      ? ` for “${completedQuery}”`
-                      : " · Popular GGUF models"
-                  } · Sorted by downloads`}
-            </div>
+            {!embedded && <div className="catalog-result-status" role="status" aria-live="polite">{searchStatus}</div>}
             {searchError && (
               <Notice tone="warning" icon="alert">
                 {searchError}
@@ -547,41 +432,17 @@ export function Discover({
             {models.length > 0 ? (
               <>
                 <div className="discover-grid">
-                  {models.map((model) => (
-                    <article className="catalog-card" key={model.id}>
-                      <div className="catalog-card-top">
-                        <span className="catalog-author">
-                          <Icon name="globe" />
-                          {model.id.split("/")[0]}
-                        </span>
+                  {models.map((model) => {
+                    const present=downloads.some(job=>job.repo===model.id&&job.state==="completed"&&(!localModels||localModels.some(local=>local.path===job.path||!!local.downloadSha256&&local.downloadSha256===job.sha256)));
+                    return <article className="catalog-card model-repository-row" key={model.id} role="button" tabIndex={0} aria-label={`View files for ${model.id}`}
+                      onClick={()=>openRepository(model)} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();openRepository(model);}}}>
+                      <div className="unified-model-icon"><Icon name="model"/></div>
+                      <div className="unified-model-copy"><h3 className="unified-model-title">{model.id.split("/").slice(1).join("/")||model.id}</h3>
+                        <p>{model.id.split("/")[0]} · {number(model.downloads)} downloads{model.tags.find(tag=>tag.startsWith("license:")) ? ` · ${model.tags.find(tag=>tag.startsWith("license:"))!.replace("license:","")}` : ""}</p>
                       </div>
-                      <h3>
-                        {model.id.split("/").slice(1).join("/") || model.id}
-                      </h3>
-                      <div className="catalog-meta">
-                        <span>
-                          <Icon name="download" />
-                          {number(model.downloads)} downloads
-                        </span>
-                        <span>{number(model.likes)} likes</span>
-                      </div>
-                      <div className="catalog-card-footer">
-                        <span className="tiny">
-                          {model.tags
-                            .find((tag) => tag.startsWith("license:"))
-                            ?.replace("license:", "") ||
-                            "Check the model license"}
-                        </span>
-                        <Button
-                          small
-                          icon="arrowRight"
-                          onClick={() => openRepository(model)}
-                        >
-                          View files
-                        </Button>
-                      </div>
-                    </article>
-                  ))}
+                      {present&&<span className="unified-model-marker" title="Downloaded"><Icon name="check"/></span>}
+                    </article>;
+                  })}
                 </div>
                 <div className="catalog-pagination">
                   {nextCursor ? (
@@ -617,7 +478,7 @@ export function Discover({
         <Modal
           title={repository.id}
           description="Choose a GGUF file to download."
-          onClose={closeRepository}
+          onClose={() => closeRepository()}
           footer={
             <>
               <Button onClick={closeRepository}>Close</Button>

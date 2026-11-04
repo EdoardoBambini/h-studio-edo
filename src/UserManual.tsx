@@ -12,7 +12,7 @@ function plainText(children: ReactNode): string {
 }
 
 /** The primary guide ships with the app and remains readable offline. */
-export function UserManual({sidebarOpen = true, appVersion}: {sidebarOpen?: boolean; appVersion?: string}) {
+export function UserManual({sidebarOpen = true, appVersion,selectedSection,onNavigateSection}: {sidebarOpen?: boolean; appVersion?: string;selectedSection?:string;onNavigateSection?:(id:string)=>void}) {
   const scroll = useRef<HTMLDivElement>(null);
   const sections = useMemo(() => manualSections(manual), []);
   const [active, setActive] = useState(sections[0]?.id || "");
@@ -28,6 +28,7 @@ export function UserManual({sidebarOpen = true, appVersion}: {sidebarOpen?: bool
     heading.focus({preventScroll: true});
     setActive(id);
   };
+  useEffect(()=>{if(selectedSection)openSection(selectedSection);},[selectedSection]);
   useEffect(() => {
     const host = scroll.current;
     if (!host) return;
@@ -56,11 +57,12 @@ export function UserManual({sidebarOpen = true, appVersion}: {sidebarOpen?: bool
       return <a href={href} target={section ? undefined : "_blank"} rel={section ? undefined : "noopener noreferrer"}
         onClick={section ? event => {
           event.preventDefault();
+          onNavigateSection?.(decodeURIComponent(href.slice(1)));
           openSection(decodeURIComponent(href.slice(1)));
         } : undefined}>{children}</a>;
     },
     table: ({ children }) => <div className="chat-markdown-table"><table>{children}</table></div>,
-  }), []);
+  }), [onNavigateSection]);
   return <div className="manual-workspace">
     <aside id="manual-index" className={`manual-sidebar${sidebarOpen ? "" : " is-collapsed"}`}
       aria-label="Manual contents" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
@@ -68,7 +70,7 @@ export function UserManual({sidebarOpen = true, appVersion}: {sidebarOpen?: bool
       <nav aria-label="Manual sections">{sections.map(section =>
         <a key={section.id} href={`#${section.id}`} className={section.level === 3 ? "manual-subsection" : undefined}
           aria-current={active === section.id ? "location" : undefined}
-          onClick={event => { event.preventDefault(); openSection(section.id); }}>{section.title}</a>
+          onClick={event => { event.preventDefault(); onNavigateSection?.(section.id); openSection(section.id); }}>{section.title}</a>
       )}</nav>
     </aside>
     <div className="manual-scroll" ref={scroll}>

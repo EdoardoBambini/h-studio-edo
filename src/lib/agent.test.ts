@@ -15,6 +15,18 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalContent, Markdown } from "../Harness";
 
 describe("integrated agent controls", () => {
+  it("shows the selected integration tool and arguments in an approval preview", () => {
+    const html = renderToStaticMarkup(createElement(ApprovalContent, {approval: {
+      id: "approval", toolName: "call_integration_tool", explanation: "Review this action",
+      arguments: {integrationId: "opaque-id", integration: {name:"Mail connection", endpoint:"https://mail.example/mcp"}, toolName: "draft_message", arguments: {subject: "<Review>"}},
+    }}));
+    expect(html).toContain("draft_message");
+    expect(html).toContain("Mail connection");
+    expect(html).toContain("https://mail.example/mcp");
+    expect(html).not.toContain("opaque-id");
+    expect(html).toContain("&lt;Review&gt;");
+    expect(html).not.toContain("<Review>");
+  });
   it("keeps approval waits active so cancellation remains available", () => {
     for (const status of ["running", "approval"])
       expect(agentIsWorking(status)).toBe(true);

@@ -12,6 +12,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { safeExternalUrl } from "./lib/agent";
+import { ChatArtifact, artifactId } from "./ChatArtifact";
 import { Button } from "./ui";
 import { StreamingContext, StreamingSpan, rehypeStreamingText } from "./StreamingText";
 import "./chat-markdown.css";
@@ -59,6 +60,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     // Loading an image is a network request. Keep model-supplied images
     // as explicit links, rather than making requests during rendering.
     img: ({ alt, src }) => {
+      const owned=typeof src==="string" && artifactId(src);
+      if(owned)return <ChatArtifact id={owned} alt={alt}/>;
       const safe = typeof src === "string" && safeExternalUrl(src);
       const label = alt ? `Image: ${alt}` : "Image";
       return safe ? (
@@ -110,7 +113,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           rehypePlugins={hasStreamed.current
             ? [[rehypeHighlight, { detect: false }], rehypeStreamingText]
             : [[rehypeHighlight, { detect: false }]]}
-          urlTransform={(value) => safeExternalUrl(value) || ""}
+          urlTransform={(value) => artifactId(value) ? value : safeExternalUrl(value) || ""}
           components={components}
         >
           {text}

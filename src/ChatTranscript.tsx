@@ -9,7 +9,9 @@ import {
 } from "./lib/chatTurns";
 import { ChatMarkdown, containMessageSelection } from "./ChatMarkdown";
 import { Disclosure } from "./Disclosure";
-import { Icon, type IconName } from "./icons";
+import { Icon } from "./icons";
+import { ToolIcon } from "./ToolIcon";
+import { workflowToolLabel } from "./lib/toolPresentation";
 import { Button } from "./ui";
 
 export function ChatTranscript({
@@ -50,6 +52,7 @@ export function ChatTranscript({
             failure={(latest ? currentFailure : null) || turn.user?.turnError}
             onCopy={onCopy}
             baseline={baseline.current.messages}
+            toolIcons={session.toolIcons}
           >
             {latest ? children : null}
           </Turn>
@@ -69,6 +72,7 @@ function Turn({
   onCopy,
   children,
   baseline,
+  toolIcons,
 }: {
   turn: ChatTurn;
   status: string;
@@ -78,6 +82,7 @@ function Turn({
   onCopy: (text: string) => void;
   children?: ReactNode;
   baseline: ReadonlyMap<string, {content: boolean; reasoning: boolean}>;
+  toolIcons?: Record<string, string>;
 }) {
   const active = agentIsWorking(status);
   const liveMessage = active ? [...turn.messages].reverse().find(message => message.role === "assistant") : undefined;
@@ -130,7 +135,7 @@ function Turn({
     : undefined;
   const reasoningWorking = status === "running" && (activeWork?.kind === "reasoning" || (!activeWork && !pendingCalls.length && !!liveMessage?.reasoning && !liveMessage.content));
   const flow: ReactNode[] = [];
-  let steps: {id: string; node: ReactNode; title: string; category: string; categoryKey: string; unconfirmed?: boolean; working: boolean}[] = [];
+  let steps: {id: string; node: ReactNode; title: string; category: string; categoryKey: string; unconfirmed?: boolean; working: boolean; icon?: ReactNode}[] = [];
   const flushSteps = (closed: boolean) => {
     if (!steps.length) return;
     const batch = steps;
@@ -145,7 +150,7 @@ function Turn({
     const summary = closed ? [...categories.values()].map(category => `${category.label}${category.unconfirmed ? " · No confirmed result" : ""}`).join(", ") : current.title;
     flow.push(<Disclosure key={`group:${batch[0].id}`} className="agent-work-detail agent-work-group"
       shimmer={!closed && batch.some(step => step.working)}
-      summary={<><Icon name="layers" /><span className="agent-work-group-title">{summary}</span></>}>
+      summary={<>{!closed && current.icon ? current.icon : <Icon name="layers" />}<span className="agent-work-group-title">{summary}</span></>}>
       <div className="agent-work-group-items">{batch.map(step => step.node)}</div>
     </Disclosure>);
   };
@@ -190,8 +195,8 @@ function Turn({
     for (const call of message.toolCalls || []) {
       const result = results.get(call.id);
       const presentation = toolPresentation(call, result, active);
-      steps.push({id: call.id, title: presentation.label, category: toolCategory(call.name), categoryKey: call.name, unconfirmed: !result, working: !result && call.id === workingCallId,
-        node: <ToolStep key={call.id} call={call} result={result} presentation={presentation} working={call.id === workingCallId} />});
+      steps.push({id: call.id, title: presentation.label, category: toolCategory(call.name), categoryKey: call.name, unconfirmed: !result, working: !result && call.id === workingCallId, icon: <ToolIcon call={call} snapshots={toolIcons}/>,
+        node: <ToolStep key={call.id} call={call} result={result} presentation={presentation} working={call.id === workingCallId} toolIcons={toolIcons} />});
     }
   }
   flushSteps(!active);
@@ -262,20 +267,22 @@ function ToolStep({
   result,
   presentation,
   working,
+  toolIcons,
 }: {
   call: AgentToolCall;
   result?: AgentMessage;
   presentation: ReturnType<typeof toolPresentation>;
   working: boolean;
+  toolIcons?: Record<string, string>;
 }) {
-  const {icons, error, label} = presentation;
+  const {error, label} = presentation;
   return (
     <Disclosure
       className={`agent-work-detail agent-tool-step${error ? " is-error" : ""}`}
       shimmer={!result && working}
       summary={
         <>
-          <Icon name={icons[call.name] || "bolt"} />
+          <ToolIcon call={call} snapshots={toolIcons}/>
           <span className="agent-tool-summary">
             {label}
           </span>
@@ -297,19 +304,12 @@ function ToolStep({
   );
 }
 function toolPresentation(call: AgentToolCall, result: AgentMessage | undefined, active: boolean) {
-  let args: Record<string, unknown> = {};
-  try {
-    const value = JSON.parse(call.arguments);
-    if (value && typeof value === "object") args = value;
-  } catch {
-    /* Tool arguments can still be streaming. */
-  }
   let error = false;
   if (result) {
     try {
       const value = JSON.parse(result.content);
       error =
-        !!value?.error ||
+        !!value?.error || value?.isError === true ||
         (call.name === "shell" &&
           typeof value?.exitCode === "number" &&
           value.exitCode !== 0);
@@ -317,44 +317,11 @@ function toolPresentation(call: AgentToolCall, result: AgentMessage | undefined,
       /* Plain tool output. */
     }
   }
-  const icons: Record<string, IconName> = {
-    read_file: "file",
-    write_file: "file",
-    edit_file: "file",
-    list_files: "folder",
-    search_files: "search",
-    shell: "terminal",
-    search_web: "search",
-    fetch_url: "globe",
-    load_skill: "bolt",
-  };
-  const verbs: Record<string, [string, string]> = {
-    read_file: ["Read", "Reading"],
-    write_file: ["Wrote", "Writing"],
-    edit_file: ["Edited", "Editing"],
-    list_files: ["Listed files in", "Listing files in"],
-    search_files: ["Searched for", "Searching for"],
-    shell: ["Ran", "Running"],
-    search_web: ["Searched the web for", "Searching the web for"],
-    fetch_url: ["Opened", "Opening"],
-    load_skill: ["Loaded skill", "Loading skill"],
-  };
-  const detail = [
-    args.command,
-    args.path,
-    args.query,
-    args.pattern,
-    args.url,
-    args.id,
-  ].find((value) => typeof value === "string") as string | undefined;
-  const verb = error
-    ? `${humanTool(call.name)} failed`
-    : verbs[call.name]?.[result ? 0 : 1] || humanTool(call.name);
-  const label = `${!result && !active ? `${humanTool(call.name)} · No confirmed result` : verb}${detail ? ` ${detail.replace(/\s+/g, " ")}` : ""}`;
-  return {icons, error, label};
+  return {error, label: workflowToolLabel(call, error ? "failed" : result ? "completed" : active ? "working" : "unconfirmed")};
 }
+
 function toolCategory(name: string): string {
-  return ({shell: "Ran commands", read_file: "Read files", write_file: "Wrote files", edit_file: "Edited files", list_files: "Listed files", search_files: "Searched files", search_web: "Searched the web", fetch_url: "Opened pages", load_skill: "Loaded skills"} as Record<string, string>)[name] || humanTool(name);
+  return ({shell: "Ran commands", read_file: "Read files", write_file: "Wrote files", edit_file: "Edited files", list_files: "Listed files", search_files: "Searched files", search_web: "Searched the web", fetch_url: "Opened pages", load_skill: "Loaded skills", search_skills: "Found skills", import_skill: "Imported skills", install_skill: "Installed skills", search_skill_marketplace: "Searched skill marketplaces", generate_image: "Generated images", search_integrations: "Found plugins", list_integration_tools: "Found plugin tools", call_integration_tool: "Used plugins", request_integration_setup: "Requested plugin setup"} as Record<string, string>)[name] || humanTool(name);
 }
 function reasoningSummary(text: string): string {
   return (

@@ -5,7 +5,7 @@ import { aggregateChatIndicator, useChatIndicators } from "./lib/chatIndicators"
 import { BootLimitations } from "./BootLimitations";
 import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, DEFAULT_SETTINGS, isNative } from "./lib/bridge";
+import { api, DEFAULT_SETTINGS, isNative, listenAgentEvents } from "./lib/bridge";
 import type {
   AppSnapshot,
   Settings,
@@ -15,6 +15,7 @@ import type {
   StartPage,
 } from "./lib/types";
 import { useAppTheme } from "./lib/theme";
+import { useModelAutoScan } from "./lib/useModelAutoScan";
 import { Icon, type IconName } from "./icons";
 import {
   Badge,
@@ -37,7 +38,10 @@ import {
 } from "./ui";
 import { Connections } from "./Connections";
 import { Sessions } from "./Sessions";
-import { Discover } from "./Discover";
+import { Models } from "./Models";
+import { DownloadPanel } from "./DownloadPanel";
+import { pageLocation, locationKey, sameLocation, visitLocation, forgetChatLocation, rememberLocationScroll, restoreLocationScroll, type AppLocation, type AppPage } from "./lib/navigation";
+import "./workspaces.css";
 import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerControls } from "./RunnerControls";
 import { DesktopSurface, desktopPlatform, WindowControls } from "./DesktopChrome";
@@ -63,14 +67,15 @@ import "./runner-controls.css";
 import "./theme.css";
 
 const Harness = lazy(() => import("./Harness").then(module => ({default: module.Harness})));
+const Integrations = lazy(() => import("./Integrations").then(module => ({default: module.Integrations})));
 const UserManual = lazy(() => import("./UserManual").then(module => ({default: module.UserManual})));
-type Page = StartPage | "settings" | "help";
+type Page = AppPage;
 type Toast = { id: number; text: string; error: boolean };
-const NAV: { id: StartPage; label: string; icon: IconName }[] = [
+const NAV: { id: Page; label: string; icon: IconName }[] = [
   { id: "overview", label: "Home", icon: "home" },
-  { id: "agent", label: "Chat", icon: "message" },
+  { id: "agent", label: "hChat", icon: "message" },
   { id: "library", label: "Models", icon: "model" },
-  { id: "discover", label: "Store", icon: "store" },
+  { id: "integrations", label: "Extensions", icon: "blocks" },
   { id: "connections", label: "API access", icon: "network" },
   { id: "sessions", label: "Activity", icon: "activity" },
 ];
@@ -81,7 +86,7 @@ function normalizedSettings(value: Settings): Settings {
     ...DEFAULT_SETTINGS,
     ...value,
     theme: ["system", "light", "dark"].includes(value.theme) ? value.theme : "system",
-    startPage: NAV.some(item => item.id === value.startPage) ? value.startPage : "overview",
+    startPage: value.startPage==="discover" ? "library" : NAV.some(item => item.id === value.startPage) ? value.startPage : "overview",
     modelProfiles: value.modelProfiles || [],
     lanAccess: { ...DEFAULT_SETTINGS.lanAccess, ...value.lanAccess },
     sshAccess: { ...DEFAULT_SETTINGS.sshAccess, ...value.sshAccess },
@@ -102,8 +107,7 @@ export default function App() {
   const [powerBusy, setPowerBusy] = useState(false);
   const [powerError, setPowerError] = useState<string | null>(null);
   const [powerEnabled, setPowerEnabled] = useState<boolean | null>(null);
-  const [agentSidebarOpen, setAgentSidebarOpen] = useState(true);
-  const [manualSidebarOpen, setManualSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [chatRemoteOpen, setChatRemoteOpen] = useState(false);
   const [chatRemoteSection,setChatRemoteSection]=useState<"lan"|"tailscale">("lan");
   const [chatRemoteBusy, setChatRemoteBusy] = useState(false);
@@ -111,6 +115,12 @@ export default function App() {
   const [serverUsername, setServerUsername] = useState<string | undefined>();
   const [preferredAddress, setPreferredAddress] = useState<string | undefined>();
   const [page, setPage] = useState<Page>("overview");
+  const [location, setLocation] = useState<AppLocation>({page:"overview"});
+  const locationRef=useRef(location); locationRef.current=location;
+  const lastVisited=useRef(new Map<Page,AppLocation>());
+  const [requestedIntegration, setRequestedIntegration] = useState<string | null>(null);
+  const [chatCreationRequest, setChatCreationRequest] = useState<{id: number; text: string} | null>(null);
+  const chatCreationSequence = useRef(0);
   const startupPageApplied = useRef(false);
   const userNavigated = useRef(false);
   const [pageMotion, setPageMotion] = useState<"up" | "down" | "none">("none");
@@ -123,8 +133,8 @@ export default function App() {
   settingsDraftRef.current = settingsDraft;
   const settingsDirty =
     JSON.stringify(settingsDraft) !== JSON.stringify(settings);
-  const pendingNavigationRef = useRef<Page | null>(null);
-  const [pendingNavigation, setPendingNavigation] = useState<Page | null>(null);
+  const pendingNavigationRef = useRef<AppLocation | null>(null);
+  const [pendingNavigation, setPendingNavigation] = useState<AppLocation | null>(null);
   pendingNavigationRef.current = pendingNavigation;
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(
     null,
@@ -144,8 +154,9 @@ export default function App() {
   const safetyStopNotified = useRef(false);
   const [memorySettingsRequested, setMemorySettingsRequested] = useState(false);
   const [library, setLibrary] = useState<ScannedModel[]>([]);
-  const [filter, setFilter] = useState("");
   const [detail, setDetail] = useState<ScannedModel | null>(null);
+  const [modelSelection, setModelSelection] = useState<string | undefined>();
+  const [connectionMode, setConnectionMode] = useState<"local" | "lan" | "ssh">("local");
   const [confirmModelDelete, setConfirmModelDelete] = useState(false);
   const [editingProfile, setEditingProfile] = useState<ModelProfile | null>(
     null,
@@ -278,9 +289,10 @@ export default function App() {
         if (active) {
           adoptSettings(s, true);
           if (!startupPageApplied.current && !userNavigated.current) {
-            const initialPage = normalizedSettings(s).startPage;
+            const initialPage = normalizedSettings(s).startPage as Page;
             setPage(initialPage);
-            setPageHistory([initialPage]);
+            setLocation({page:initialPage});
+            setPageHistory([{page:initialPage}]);
             setHistoryIndex(0);
           }
           startupPageApplied.current = true;
@@ -442,36 +454,106 @@ export default function App() {
   const modelDeletionBlocked = !native
     ? "Model deletion requires the desktop app."
     : configReason || downloadHistoryReason || modelDeletionReason(detail, settings.modelProfiles, runner);
-  const [pageHistory, setPageHistory] = useState<Page[]>(["overview"]);
+  useModelAutoScan({enabled:native && settingsReady && !busy.settings && !busy.service && !busy["delete-model"] && runner?.ownerConnected !== false,
+    active:page === "library",directories:settings.modelDirectories,scan:api.scanModels,onScanned:setLibrary});
+  const [pageHistory, setPageHistory] = useState<AppLocation[]>([{page:"overview"}]);
   const [historyIndex, setHistoryIndex] = useState(0);
+  const navigationHistory=useRef({history:pageHistory,index:historyIndex});
+  navigationHistory.current={history:pageHistory,index:historyIndex};
   const historyTarget = useRef<number | null>(null);
-  const showPage = (next: Page) => {
-    if (next !== page)
-      setPageMotion(PAGE_ORDER.indexOf(next) > PAGE_ORDER.indexOf(page) ? "up" : "down");
-    if (historyTarget.current !== null) {
-      setHistoryIndex(historyTarget.current);
-      historyTarget.current = null;
-    } else if (next !== page) {
-      setPageHistory(current => [...current.slice(0, historyIndex + 1), next]);
-      setHistoryIndex(historyIndex + 1);
-    }
-    setPage(next);
-    pendingNavigationRef.current = null;
-    setPendingNavigation(null);
-    contentRef.current?.scrollTo(0, 0);
+  const showPage = (next: AppLocation) => {
+    next = pageLocation(next);
+    const current=locationRef.current;
+    rememberLocationScroll(current,contentRef.current);
+    lastVisited.current.set(current.page,current);
+    lastVisited.current.set(next.page,next);
+    if (next.page !== page) setPageMotion(PAGE_ORDER.indexOf(next.page)>PAGE_ORDER.indexOf(page)?"up":"down");
+    else setPageMotion("none");
+    if(historyTarget.current!==null) { navigationHistory.current.index=historyTarget.current;setHistoryIndex(historyTarget.current); historyTarget.current=null; }
+    else { const update=visitLocation(navigationHistory.current.history,navigationHistory.current.index,next);navigationHistory.current=update;setPageHistory(update.history);setHistoryIndex(update.index); }
+    setPage(next.page); locationRef.current=next;setLocation(next);
+    pendingNavigationRef.current=null; setPendingNavigation(null);
   };
-  const navigate = (next: Page, target: number | null = null) => {
-    userNavigated.current = true;
-    historyTarget.current = target;
-    if (next === page) return;
-    if (page === "settings" && settingsDirty) {
-      setSettingsSaveError(null);
-      pendingNavigationRef.current = next;
-      setPendingNavigation(next);
+  const navigate = (next: Page | AppLocation, target: number | null = null) => {
+    userNavigated.current=true;
+    const destination=typeof next==="string" ? lastVisited.current.get(next)||{page:next} : next;
+    historyTarget.current=target;
+    if(sameLocation(destination,locationRef.current)) { historyTarget.current=null; return; }
+    if(page==="settings" && settingsDirty) { setSettingsSaveError(null); pendingNavigationRef.current=destination;setPendingNavigation(destination);return; }
+    showPage(destination);
+  };
+  useLayoutEffect(()=>{
+    const current=locationRef.current,root=contentRef.current;
+    if(!root)return;
+    let frame=0,finished=false;
+    const stop=()=>{finished=true;observer.disconnect();cancelAnimationFrame(frame);clearTimeout(timeout);for(const name of ["wheel","touchstart","pointerdown","keydown"])root.removeEventListener(name,stop);};
+    const attempt=()=>{frame=0;if(!finished&&restoreLocationScroll(current,root))stop();};
+    const schedule=()=>{if(!frame&&!finished)frame=requestAnimationFrame(attempt);};
+    const observer=new MutationObserver(schedule);
+    const timeout=setTimeout(stop,20000);
+    observer.observe(root,{childList:true,subtree:true});
+    for(const name of ["wheel","touchstart","pointerdown","keydown"])root.addEventListener(name,stop,{passive:true});
+    schedule();return stop;
+  },[locationKey(location)]);
+  useEffect(()=>{
+    if(page!=="library"){setDetail(null);setModelSelection(undefined);}
+  },[page]);
+  useEffect(() => {
+    setDetail(current => current ? library.find(model => model.id === current.id) || null : null);
+    setModelSelection(current => current && !current.startsWith("repo:") && !library.some(model => model.id === current) ? undefined : current);
+  },[library]);
+  const visitChat = (chatId:string|null) => {
+    const current=locationRef.current;
+    if(current.page!=="agent") {
+      if(lastVisited.current.get("agent")?.chatId==null && chatId) {
+        const resolved:AppLocation={page:"agent",chatId};lastVisited.current.set("agent",resolved);
+        const history=navigationHistory.current.history.map(item=>item.page==="agent"&&item.chatId==null?resolved:item);navigationHistory.current.history=history;setPageHistory(history);
+      }
       return;
     }
-    showPage(next);
+    if(current.page==="agent" && current.chatId==null && chatId) {
+      const resolved:AppLocation={page:"agent",chatId};
+      locationRef.current=resolved;setLocation(resolved);lastVisited.current.set("agent",resolved);
+      const history=navigationHistory.current.history.map((item,index)=>index===navigationHistory.current.index?resolved:item);navigationHistory.current.history=history;setPageHistory(history);
+    } else navigate({page:"agent",chatId});
   };
+  const deletedChatRef=useRef<(id:string)=>void>(()=>{});
+  deletedChatRef.current=id=>{
+    const update=forgetChatLocation(navigationHistory.current.history,navigationHistory.current.index,id);navigationHistory.current=update;setPageHistory(update.history);setHistoryIndex(update.index);
+    if(lastVisited.current.get("agent")?.chatId===id)lastVisited.current.set("agent",{page:"agent",chatId:null});
+    if(locationRef.current.page==="agent"&&locationRef.current.chatId===id){locationRef.current={page:"agent",chatId:null};setLocation(locationRef.current);}
+  };
+  const openIntegrationRef = useRef<(catalogId: string) => void>(() => {});
+  openIntegrationRef.current = (catalogId) => {
+    setRequestedIntegration(catalogId);
+    navigate({page:"integrations",section:"plugins"});
+  };
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const open = (event: Event) => {
+      const id = (event as CustomEvent<{catalogId?: string}>).detail?.catalogId;
+      if (id) openIntegrationRef.current(id);
+    };
+    window.addEventListener("hstudio-open-integrations", open);
+    if (native) {
+      void listenAgentEvents((event) => {
+        if(disposed)return;
+        if(event.kind==="session_changed"&&event.text==="deleted")deletedChatRef.current(event.sessionId);
+        if(event.kind==="integration_setup_requested"&&event.text)openIntegrationRef.current(event.text);
+      }).then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      }).catch((error) => {
+        if (!disposed) notify(message(error), true);
+      });
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.removeEventListener("hstudio-open-integrations", open);
+    };
+  }, [native, notify]);
   useEffect(() => {
     if (!memorySettingsRequested || page !== "settings" || !settingsReady || settingsDirty)
       return;
@@ -487,7 +569,7 @@ export default function App() {
     });
     return () => window.cancelAnimationFrame(frame);
   }, [memorySettingsRequested, page, settingsReady, settingsDirty]);
-  const saveSettings = async (destination?: Page) => {
+  const saveSettings = async (destination?: AppLocation) => {
     if (settingsApplyReason) return;
     const invalid = document.querySelector<HTMLInputElement>(".settings-layout input:invalid");
     if (invalid) { setPendingNavigation(null); invalid.reportValidity(); return; }
@@ -551,7 +633,6 @@ export default function App() {
     let suffix = 2;
     while (profiles.some((existing) => existing.apiAlias === profile.apiAlias))
       profile.apiAlias = `${model.id}-${suffix++}`;
-    if (page === "library") navigate("connections");
     setCreatingProfile(false);
     setEditingProfile(profile);
   };
@@ -575,7 +656,6 @@ export default function App() {
           ...new Set([...settingsRef.current.modelDirectories, ...paths]),
         ],
       });
-      setLibrary(await api.scanModels());
     });
   const removeFolder = (path: string) =>
     void action("settings", async () => {
@@ -585,13 +665,13 @@ export default function App() {
           (p) => p !== path,
         ),
       });
-      setLibrary(await api.scanModels());
     });
   const saveProfile = (profile: ModelProfile) =>
     void action(
       "settings",
       async () => {
         const current = settingsRef.current;
+        const creating = !current.modelProfiles.some(p => p.id === profile.id);
         const next = current.modelProfiles.some((p) => p.id === profile.id)
           ? current.modelProfiles.map((p) =>
               p.id === profile.id ? profile : p,
@@ -599,6 +679,7 @@ export default function App() {
           : [...current.modelProfiles, profile];
         await persist({ ...current, modelProfiles: next });
         setEditingProfile(null);
+        if (creating) navigate({page:"connections",section:"profiles"});
       },
       "API profile saved.",
     );
@@ -681,9 +762,6 @@ export default function App() {
     (profileForActive ? resolveModelContext(profileForActive, settings.contextSize, library.find((model) => model.path === profileForActive.modelPath)) : null);
   const runnerState = !native ? "Browser preview" : runner?.state || "Checking";
   const providerHasModel = runnerReady && !!snapshot?.models.some(model => ["loaded", "running"].includes(model.state));
-  const filtered = library.filter((m) =>
-    (m.name + " " + m.path).toLowerCase().includes(filter.toLowerCase()),
-  );
   const profilesPanel = (
               <div className="api-profiles-section" id="api-profiles">
                 <Panel
@@ -810,26 +888,12 @@ export default function App() {
         <div className="section-controls" data-tauri-drag-region>
           <Tooltip content="Back"><button className="icon-button" aria-label="Back" disabled={historyIndex === 0} onClick={() => navigate(pageHistory[historyIndex - 1], historyIndex - 1)}><Icon name="arrowLeft" /></button></Tooltip>
           <Tooltip content="Forward"><button className="icon-button" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><Icon name="arrowRight" /></button></Tooltip>
-          {page === "agent" && (
-            <Tooltip content={agentSidebarOpen ? "Hide conversations" : "Show conversations"}>
-              <button className="icon-button section-sidebar-toggle"
-                aria-label={agentSidebarOpen ? "Hide conversations" : "Show conversations"}
-                aria-expanded={agentSidebarOpen} aria-controls="agent-session-sidebar"
-                onClick={() => setAgentSidebarOpen(value => !value)}>
-                <Icon name={agentSidebarOpen ? "panelLeftClose" : "panelLeftOpen"} />
-              </button>
-            </Tooltip>
-          )}
-          {page === "help" && (
-            <Tooltip content={manualSidebarOpen ? "Hide contents" : "Show contents"}>
-              <button className="icon-button section-sidebar-toggle"
-                aria-label={manualSidebarOpen ? "Hide contents" : "Show contents"}
-                aria-expanded={manualSidebarOpen} aria-controls="manual-index"
-                onClick={() => setManualSidebarOpen(value => !value)}>
-                <Icon name={manualSidebarOpen ? "panelLeftClose" : "panelLeftOpen"} />
-              </button>
-            </Tooltip>
-          )}
+          {["agent","help","library","integrations"].includes(page) && <Tooltip content={sidebarOpen?"Hide sidebar":"Show sidebar"}>
+            <button className="icon-button section-sidebar-toggle" aria-label={sidebarOpen?"Hide sidebar":"Show sidebar"} aria-expanded={sidebarOpen}
+              onClick={()=>setSidebarOpen(value=>!value)}><Icon name={sidebarOpen?"panelLeftClose":"panelLeftOpen"}/></button>
+          </Tooltip>}
+          <DownloadPanel downloads={snapshot?.downloads||[]} ready={snapshot?snapshot.downloadQueueReady??true:!native} error={snapshot?.downloadQueueError} native={native} onNotify={notify} onRefresh={refresh}/>
+
         </div>
         <RunnerControls
           runner={runner} service={serviceStatus} models={snapshot?.models} native={native}
@@ -896,9 +960,9 @@ export default function App() {
               })}><Icon name="close" /></button>
           </div></Presence>
         </div>
-        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : "content-with-version"}`}>
+        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["library","integrations"].includes(page)?"content-workspace":"content-with-version"}`}>
           {!settingsReady ? <div className="app-loading" role="status"><Spinner /><span>Opening hStudio…</span></div> : <>
-          {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual sidebarOpen={manualSidebarOpen} appVersion={appVersion} /></Suspense>}
+          {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual sidebarOpen={sidebarOpen} selectedSection={location.section} onNavigateSection={section=>navigate({page:"help",section})} appVersion={appVersion} /></Suspense>}
           {!native && (
             <Notice>
               Browser preview. Runtime controls, local files and telemetry
@@ -909,7 +973,7 @@ export default function App() {
             <>
               <PageHeading
                 title="Home"
-                description="Provider status, model activity and system utilization."
+                description="Provider status, model activity and system utilization"
               />
               <div className="grid stats">
                 <StatCard
@@ -1168,264 +1232,24 @@ export default function App() {
               </div>
             </>
           )}
-          {page === "library" && (
-            <>
-              <PageHeading
-                title="Models"
-                description="GGUF files on this computer."
-              >
-                <Button
-                  icon="refresh"
-                  busy={!!busy.scan}
-                  disabled={!native || !!configReason}
-                  disabledReason={!native ? nativeReason : configReason}
-                  onClick={() =>
-                    void action("scan", async () =>
-                      setLibrary(await api.scanModels()),
-                    )
-                  }
-                >
-                  Scan folders
-                </Button>
-              </PageHeading>
-              <Panel
-                title="Model folders"
-                icon="folder"
-                action={
-                  <Button
-                    small
-                    icon="plus"
-                    disabled={!native || !!configReason}
-                    disabledReason={!native ? nativeReason : configReason}
-                    busy={!!busy.settings}
-                    onClick={addFolders}
-                  >
-                    Add folder
-                  </Button>
-                }
-              >
-                <div className="panel-body">
-                  <div className="folders" style={{ marginBottom: 0 }}>
-                    {settings.modelDirectories.length ? (
-                      settings.modelDirectories.map((path) => (
-                        <div className="folder-chip" key={path}>
-                          <Icon name="folder" />
-                          <Tooltip
-                            content={path}
-                            focusable
-                            className="folder-path-hint"
-                          >
-                            <span>{path}</span>
-                          </Tooltip>
-                          <ControlHint
-                            reason={
-                              configReason ||
-                              "Remove this folder from scanning"
-                            }
-                          >
-                            <button
-                              disabled={!native || !!configReason}
-                              onClick={() => removeFolder(path)}
-                              aria-label={`Remove ${path} from scanning`}
-                            >
-                              <Icon name="close" />
-                            </button>
-                          </ControlHint>
-                        </div>
-                      ))
-                    ) : (
-                      <span className="form-help">
-                        Add a model folder, including an LM Studio download
-                        folder if needed. Files are read in place.
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </Panel>
-              <div className="toolbar" style={{ marginTop: 23 }}>
-                <div className="search-field">
-                  <Icon name="search" />
-                  <input
-                    aria-label="Filter local models"
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                    placeholder="Filter models or paths…"
-                  />
-                </div>
-                <span className="tiny muted">
-                  {library.length} GGUF files ·{" "}
-                  {bytes(library.reduce((sum, m) => sum + m.sizeBytes, 0))} on
-                  disk
-                </span>
-              </div>
-              <Panel
-                title="Models"
-                icon="model"
-                subtitle="GGUF files on disk. Create an API profile to make a model available to clients."
-              >
-                {library.length ? (
-                  <div className="table-wrap">
-                    <table className="model-table">
-                      <thead>
-                        <tr>
-                          <th>Model file</th>
-                          <th>Quantization</th>
-                          <th>Size</th>
-                          <th>Profiles</th>
-                          <th className="model-actions-heading">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filtered.map((model) => {
-                          const matching = profiles.filter(
-                            (profile) => profile.modelPath === model.path,
-                          );
-                          return (
-                            <tr key={model.id}>
-                              <td>
-                                <div className="table-name">
-                                  <div className="model-tile-icon">
-                                    <Icon
-                                      name={
-                                        model.isAuxiliary ? "plug" : "model"
-                                      }
-                                    />
-                                  </div>
-                                  <div>
-                                    <div className="model-title">
-                                      {model.name}
-                                    </div>
-                                    <Tooltip
-                                      content={model.path}
-                                      focusable
-                                      className="model-path-hint"
-                                    >
-                                      <span className="model-path">
-                                        {model.path}
-                                      </span>
-                                    </Tooltip>
-                                    {model.error && (
-                                      <p className="model-error">
-                                        {model.error}
-                                      </p>
-                                    )}
-                                    {!model.isAuxiliary && !matching.length && (
-                                      <p className="model-profile-hint"><Icon name="info" />
-                                        <span>No API profile. <button
-                                          type="button"
-                                          className="model-profile-create-link"
-                                          disabled={!!profileReason() || !!model.error}
-                                          onClick={() => createProfile(model)}
-                                        >Create one</button> to use this model locally or from another device.</span>
-                                      </p>
-                                    )}
-                                  </div>
-                                </div>
-                              </td>
-                              <td>
-                                <Badge tone="neutral">
-                                  {model.quantization || "GGUF"}
-                                </Badge>
-                              </td>
-                              <td>{bytes(model.sizeBytes)}</td>
-                              <td>
-                                {model.isAuxiliary ? (
-                                  <Badge tone="neutral">
-                                    Draft / auxiliary
-                                  </Badge>
-                                ) : (
-                                  <span className="muted">
-                                    {matching.length || "None"}
-                                  </span>
-                                )}
-                              </td>
-                              <td>
-                                <div className="model-row-actions raw-model-actions">
-                                  {!model.isAuxiliary && (
-                                    <Button
-                                      small
-                                      icon="plus"
-                                      variant="profile-create-control"
-                                      ariaLabel={`Create API profile for ${model.name}`}
-                                      title="Create API profile"
-                                      disabled={
-                                        !!profileReason() ||
-                                        !!model.error
-                                      }
-                                      disabledReason={
-                                        model.error || profileReason()
-                                      }
-                                      onClick={() => createProfile(model)}
-                                    />
-                                  )}
-                                  <button
-                                    className="icon-button model-details-button"
-                                    onClick={() => setDetail(model)}
-                                    aria-label={`Details for ${model.name}`}
-                                  >
-                                    <Icon name="chevron" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                        {!filtered.length && (
-                          <tr>
-                            <td colSpan={5}>
-                              <Empty
-                                icon="search"
-                                title="No matching files"
-                              />
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <Empty
-                    icon="folder"
-                    title="No GGUF files found"
-                    action={
-                      <Button
-                        icon="plus"
-                        disabled={!native || !!configReason}
-                        disabledReason={!native ? nativeReason : configReason}
-                        onClick={addFolders}
-                      >
-                        Add a folder
-                      </Button>
-                    }
-                  >
-                    Choose a folder containing model files, then scan it.
-                  </Empty>
-                )}
-              </Panel>
-
-            </>
-          )}
-          {page === "discover" && (
-            <Discover
-              native={native}
-              settings={settings}
-              system={snapshot?.system || null}
-              downloads={snapshot?.downloads || []}
-              downloadsReady={
-                snapshot ? snapshot.downloadQueueReady ?? true : !native
-              }
-              downloadError={snapshot?.downloadQueueError || null}
-              onNotify={notify}
-              onRefresh={refresh}
-            />
-          )}
+          {page === "integrations" && <Suspense fallback={<div className="app-loading" role="status"><Spinner /><span>Opening extensions…</span></div>}><Integrations appVersion={appVersion} native={native} onNotify={notify} sidebarOpen={sidebarOpen}
+            section={location.section==="skills"?"skills":"plugins"} onNavigate={({section})=>navigate({page:"integrations",section})}
+            onCreate={kind => { setChatCreationRequest({id: ++chatCreationSequence.current, text: `Help me create a ${kind}`}); navigate({page:"agent",chatId:null}); }}
+            requestedCatalogId={requestedIntegration} onSetupRequestHandled={() => setRequestedIntegration(null)} /></Suspense>}
+          {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} settings={settings} system={snapshot?.system||null}
+            downloads={snapshot?.downloads||[]} downloadsReady={snapshot?snapshot.downloadQueueReady??true:!native} downloadError={snapshot?.downloadQueueError}
+            onNotify={notify} onRefresh={refresh}
+            foldersBusy={!!busy.settings} blockedReason={!native?nativeReason:configReason} onAddFolders={addFolders} onRemoveFolder={removeFolder}
+            onCreateProfile={createProfile} profileReason={model=>model.error||profileReason()} onDetails={model=>{setConfirmModelDelete(false);setDetail(model);}} onDelete={model=>{setModelSelection(model.id);setDetail(model);setConfirmModelDelete(true);}} deleteReason={model=>!native?nativeReason:configReason||downloadHistoryReason||modelDeletionReason(model,settings.modelProfiles,runner)}
+            selectedId={modelSelection} onNavigate={itemId=>setModelSelection(itemId)} appVersion={appVersion}/>}
           {page === "agent" && (
             <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
             <Harness internalProfileEditBlockedReason={profileEditorBlockedReason}
+              newChatRequest={chatCreationRequest} onNewChatRequestHandled={id => setChatCreationRequest(current => current?.id === id ? null : current)}
               onEditInternalModel={alias => { const profile = profiles.find(item => item.apiAlias === alias); if (profile && !profileEditorBlockedReason) setEditingProfile(profile); }}
-              deviceName={snapshot?.system.hostname} sidebarOpen={agentSidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
+              deviceName={snapshot?.system.hostname} sidebarOpen={sidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
               onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Provider started.")}
-              runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("discover")} onChatRemotely={native ? () => setChatRemoteOpen(true) : undefined} />
+              runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("library")} onManageIntegrations={section=>navigate({page:"integrations",section})} navigationSessionId={location.chatId} onNavigateSession={visitChat} onChatRemotely={native ? () => setChatRemoteOpen(true) : undefined} />
             </Suspense>
           )}
           {page === "sessions" && (
@@ -1437,9 +1261,10 @@ export default function App() {
               onRefresh={refresh}
             />
           )}
-          {page === "connections" && (
-            <Connections
-              profilesPanel={profilesPanel}
+          {page === "connections" && <>
+            <Connections profilesPanel={profilesPanel}
+              connectionMode={connectionMode}
+              onConnectionModeChange={setConnectionMode}
               library={library}
               settings={settings}
               lanStatus={lanStatus}
@@ -1454,14 +1279,14 @@ export default function App() {
               onSaveLocalPort={apiPort => saveConnections({ apiPort })}
               onSaveConnection={saveConnections}
               onCopy={(text) => void copy(text)}
-              onOpenLibrary={() => navigate("library")}
+              onOpenLibrary={() => navigate({page:"connections",section:"profiles"})}
             />
-          )}
+          </>}
           {page === "settings" && (
             <>
               <PageHeading
                 title="Settings"
-                description="Appearance, startup, provider defaults and downloads."
+                description="Appearance, startup, provider defaults and downloads"
               />
               {settingsDirty && (
                 <div className="settings-save-bar" role="status">
@@ -1867,7 +1692,7 @@ export default function App() {
               </div>
             </>
           )}
-          {page !== "agent" && page !== "help" && <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>}
+          {!["agent","help","library","integrations"].includes(page) && <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>}
           </>}
         </div>
       </main>
@@ -2009,6 +1834,7 @@ export default function App() {
           onClose={() => {
             if (!busy["delete-model"]) {
               setDetail(null);
+              setModelSelection(undefined);
               setConfirmModelDelete(false);
             }
           }}
@@ -2047,6 +1873,7 @@ export default function App() {
                   <Button
                     onClick={() => {
                       setDetail(null);
+                      setModelSelection(undefined);
                       setConfirmModelDelete(false);
                     }}
                   >

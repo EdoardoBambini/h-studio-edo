@@ -992,6 +992,7 @@ mod unix {
                 let root = directory();
                 let core = CoreState::new(root.clone(), root.join("runtime")).unwrap();
                 let mut settings = core.settings_snapshot().unwrap();
+                settings.api_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
                 settings.runner_before_login = true;
                 core.persist_settings(settings).unwrap();
                 // Desktop and daemon share persisted data, not a Runner object.

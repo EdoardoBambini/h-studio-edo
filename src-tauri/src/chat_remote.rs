@@ -890,6 +890,7 @@ fn router(server: HttpState) -> Router {
         )
         .route("/chat/", get(index))
         .route("/chat/assets/{*path}", get(asset))
+        .route("/chat/artifacts/{id}", get(generated_artifact))
         .route("/chat/pair", post(pair))
         .route("/chat/api/bootstrap", get(bootstrap))
         .route("/chat/api/{command}", post(rpc))
@@ -944,6 +945,15 @@ fn authenticate(
         })?
         .authenticate(token, transport)
         .ok_or_else(unauthorized)
+}
+async fn generated_artifact(State(server):State<HttpState>,ConnectInfo(peer):ConnectInfo<SocketAddr>,RoutePath(id):RoutePath<String>,headers:HeaderMap)->Result<Response,ApiError>{
+    authenticate(&server,&headers,ChatTransport::from_peer(peer.ip()))?;
+    if uuid::Uuid::parse_str(&id).is_err(){return Err(ApiError(StatusCode::NOT_FOUND,"Image unavailable".into()));}
+    let value=dispatch(&server.controller,"agent_read_artifact",json!({"id":id})).await?;
+    let mime=value["mimeType"].as_str().ok_or("Image unavailable".to_string())?;
+    if !["image/png","image/jpeg","image/webp"].contains(&mime){return Err("Unsupported image format".to_string().into());}
+    let bytes=base64::engine::general_purpose::STANDARD.decode(value["dataBase64"].as_str().ok_or("Image unavailable".to_string())?).map_err(|_|"Image unavailable".to_string())?;
+    Ok(([(header::CONTENT_TYPE,mime),(header::CACHE_CONTROL,"private, no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],Body::from(bytes)).into_response())
 }
 fn check_listener(server: &HttpState) -> Result<(), ApiError> {
     if server.controller.server_epoch.load(Ordering::Acquire) != server.epoch {
@@ -1232,7 +1242,57 @@ async fn dispatch_command(owner: &Arc<ChatRemote>, command: &str, args: Value, d
 }
 async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, desktop: bool) -> Result<Value, String> {
     let manager = owner.manager.clone();
+    if command=="agent_read_artifact" {
+        let id:String=field(&args,"id")?;
+        return blocking(move||json_value(crate::agent_images::read_artifact(manager.data_dir(),&id)?)).await;
+    }
+    if desktop && command=="image_provider_get" {return json_value(crate::agent_images::get(manager.data_dir())?);}
+    if desktop && command=="image_provider_save" {return json_value(crate::agent_images::save(manager.data_dir(),field(&args,"config")?)?);}
+    if desktop { if let Some(result)=crate::marketplace_commands::dispatch(manager.clone(),command,args.clone()).await{return result;} }
     match command {
+        "integration_catalog_entry" if desktop => {
+            let id:String=field(&args,"id")?;manager.integrations.catalog_entry(&id)
+        }
+        "integration_skills" if desktop => blocking(move || crate::integration_skills::list(&manager)).await,
+        "integration_import_skill" if desktop => {
+            let path:String=field(&args,"path")?;
+            blocking(move || {crate::integration_skills::import(manager.data_dir(),Path::new(&path))?;crate::integration_skills::list(&manager)}).await
+        }
+        "integration_delete_skill" if desktop => {
+            let id:String=field(&args,"id")?;
+            blocking(move || {crate::integration_skills::delete(&manager,&id)?;Ok(Value::Null)}).await
+        }
+        "integrations_authenticate" if desktop => {
+            let id=field(&args,"id")?;let client_id=optional(&args,"clientId")?;
+            crate::integration_auth::start(manager,id,client_id).await
+        }
+        "integrations_search_catalog" if desktop => {
+            let query=field::<String>(&args,"query")?;let cursor=optional::<String>(&args,"cursor")?;
+            let (_tx,mut cancel)=tokio::sync::watch::channel(false);
+            let page=crate::integration_catalog::search(&query,cursor.as_deref(),&mut cancel).await?;
+            if let Some(entries)=page["entries"].as_array(){manager.integrations.remember_catalog(entries)?;}
+            Ok(page)
+        }
+        "integrations_list" if desktop => blocking(move || json_value(manager.integrations.list()?)).await,
+        "integrations_catalog" if desktop => json_value(crate::integrations::catalog_entries()),
+        "integrations_save" if desktop => {
+            let input=field(&args,"integration")?;
+            blocking(move || json_value(manager.integrations.save(input)?)).await
+        }
+        "integrations_delete" if desktop => {
+            let id:String=field(&args,"id")?;
+            blocking(move || {manager.integrations.delete(&id)?;Ok(Value::Null)}).await
+        }
+        "integrations_check" if desktop => {
+            let id:String=field(&args,"id")?;
+            let (_tx,mut cancel)=tokio::sync::watch::channel(false);
+            if args["reconnect"] == false { json_value(manager.interruptible_read(manager.integrations.probe(&id,&mut cancel), "Integration check cancelled").await?) }
+            else { json_value(manager.integrations.check(&id,&mut cancel).await?) }
+        }
+        "integrations_install" if desktop => {
+            let id:String=field(&args,"catalogId")?;
+            json_value(manager.integrations.install(&id).await?)
+        }
         "agent_draft" => json_value(AgentSession::draft()),
         "agent_sessions" => blocking(move || json_value(manager.list_summaries()?)).await,
         "agent_sessions_page" if desktop => {
@@ -1324,6 +1384,9 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             Ok(Value::Null)
         }
         "agent_approve" => {
+            if !desktop && args["allow"]==true && manager.pending_approval(&field::<String>(&args,"id")?)?.is_some_and(|approval|approval.desktop_only) {
+                return Err("Review this installation in hStudio on the host computer.".into());
+            }
             manager.approve(
                 &field::<String>(&args, "id")?,
                 &field::<String>(&args, "approvalId")?,
@@ -1431,6 +1494,73 @@ mod tests {
     use super::*;
     fn temporary() -> PathBuf {
         std::env::temp_dir().join(format!("h-studio-chat-test-{}", uuid::Uuid::new_v4()))
+    }
+    #[tokio::test]
+    async fn paired_full_access_chat_cannot_manage_integrations_credentials_or_skill_packages() {
+        let directory=temporary();
+        let core=CoreState::new(directory.join("data"),directory.join("resources")).unwrap();
+        let mut settings=core.settings_snapshot().unwrap();settings.runner_before_login=true;core.persist_settings(settings).unwrap();
+        let manager=Arc::new(AgentManager::new(&core.data_dir).unwrap());
+        let owner=ChatRemote::new_headless(core.clone(),manager.clone()).unwrap();
+        let chat=manager.create(String::new(),"fixture".into()).unwrap();
+        let mut config=chat.config.clone();config.permission_mode=agent::AgentPermissionMode::FullAccess;
+        manager.configure(&chat.id,"fixture".into(),config).unwrap();
+        {
+            let mut credentials=owner.credentials.lock().unwrap();let code=pairing_code().unwrap();
+            credentials.pairing=Some(Pairing{hash:hash(&code),expires:Instant::now()+PAIR_LIFETIME,failed:0});
+            let token=credentials.pair(&code,"Paired full-access browser",ChatTransport::Lan).unwrap();
+            assert!(credentials.authenticate(&token,ChatTransport::Lan).is_some());
+        }
+        // The protected desktop control surface can save a disabled connection,
+        // without connecting to a server or downloading any package.
+        let input=json!({"name":"Local review","description":"Fixture","transport":"http","url":"https://example.invalid/mcp","enabled":false,"secret":"private-fixture-credential"});
+        let connection=dispatch_control(&owner,"agent_command",json!({"command":"integrations_save","args":{"integration":input}})).await.unwrap();
+        assert!(!connection.to_string().contains("private-fixture-credential"));
+        let kept=core.data_dir.join("agent/skills/kept-skill");std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("SKILL.md"),"---\nname: kept-skill\ndescription: Keep this reviewed fixture\n---\nInstructions remain.").unwrap();
+        let skill=manager.skills_for_session(&agent::AgentSession::draft()).into_iter().find(|skill|skill.name=="kept-skill").unwrap();
+        let source=directory.join("not-imported");std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("SKILL.md"),"---\nname: not-imported\ndescription: Must not be imported remotely\n---\n").unwrap();
+        let store=core.data_dir.join("integrations/connections.json");let before=std::fs::read(&store).unwrap();
+        let kept_before=std::fs::read(kept.join("SKILL.md")).unwrap();
+        for (command,args) in [
+            ("integrations_save",json!({"integration":input})),
+            ("integrations_delete",json!({"id":connection["id"]})),
+            ("integrations_check",json!({"id":"not-configured-no-network"})),
+            ("integrations_authenticate",json!({"id":"not-configured-no-network"})),
+            ("integrations_install",json!({"catalogId":"unsupported-fixture-no-download"})),
+            ("integrations_search_catalog",json!({"query":"x".repeat(513)})),
+            ("integrations_list",json!({})),
+            ("integrations_catalog",json!({})),
+            ("integration_skills",json!({})),
+            ("integration_import_skill",json!({"path":source.to_string_lossy()})),
+            ("integration_delete_skill",json!({"id":skill.id})),
+            ("integration_skill_detail",json!({"id":skill.id})),
+            ("integration_set_skill_enabled",json!({"id":skill.id,"enabled":false})),
+            ("integration_set_enabled",json!({"id":connection["id"],"enabled":false})),
+            ("marketplaces_list",json!({})),
+            ("marketplaces_save",json!({"marketplace":{"name":"Blocked","kind":"plugins","location":"https://example.com/catalog.json","enabled":true}})),
+            ("marketplaces_remove",json!({"id":"blocked"})),
+            ("marketplaces_refresh",json!({"id":"blocked"})),
+            ("marketplace_entries",json!({"kind":"plugins","query":"test"})),
+            ("marketplace_install",json!({"sourceId":"blocked","entryId":"blocked","revision":"blocked"})),
+            ("marketplace_installed",json!({})),
+            ("marketplace_uninstall",json!({"sourceId":"blocked","entryId":"blocked"})),
+            ("marketplace_detail",json!({"sourceId":"blocked","entryId":"blocked"})),
+            ("marketplace_set_enabled",json!({"sourceId":"blocked","entryId":"blocked","enabled":false})),
+            ("image_provider_save",json!({"config":{"baseUrl":"http://127.0.0.1:1234/v1","modelId":"blocked"}})),
+        ] {
+            let error=dispatch_command(&owner,command,args,false).await.unwrap_err();
+            assert_eq!(error,"This operation is unavailable in remote chat","{command}");
+        }
+        assert_eq!(std::fs::read(&store).unwrap(),before);
+        assert_eq!(std::fs::read(kept.join("SKILL.md")).unwrap(),kept_before);
+        assert!(!core.data_dir.join("agent/skills/not-imported").exists());
+        assert!(!core.data_dir.join("agent/skill-settings.json").exists());
+        assert!(dispatch_control(&owner,"agent_command",json!({"command":"integrations_list","args":{}})).await.is_ok());
+        assert!(dispatch_control(&owner,"agent_command",json!({"command":"integration_skills","args":{}})).await.is_ok());
+        assert_eq!(manager.get(&chat.id).unwrap().config.permission_mode,agent::AgentPermissionMode::FullAccess);
+        std::fs::remove_dir_all(directory).unwrap();
     }
     #[test]
     fn pairing_is_one_use_revocable_and_never_serializes_credentials() {
@@ -2024,6 +2154,19 @@ mod tests {
                 && set_cookie.contains("Path=/chat")
         );
         let cookie = set_cookie.split(';').next().unwrap().to_string();
+        let image_id=uuid::Uuid::new_v4().to_string();
+        let image_directory=owner.core.data_dir.join("agent/artifacts");
+        std::fs::create_dir_all(&image_directory).unwrap();
+        let image=base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=").unwrap();
+        std::fs::write(image_directory.join(format!("{image_id}.png")),&image).unwrap();
+        std::fs::write(image_directory.join(format!("{image_id}.json")),json!({"sessionId":"fixture","extension":"png"}).to_string()).unwrap();
+        let image_url=format!("{base}/artifacts/{image_id}");
+        assert_eq!(client.get(&image_url).send().await.unwrap().status(),401);
+        let response=client.get(&image_url).header(header::COOKIE,&cookie).send().await.unwrap();
+        assert_eq!(response.status(),200);
+        assert_eq!(response.headers()[header::CONTENT_TYPE],"image/png");
+        assert!(response.headers()[header::CACHE_CONTROL].to_str().unwrap().contains("no-store"));
+        assert_eq!(response.bytes().await.unwrap().as_ref(),image.as_slice());
         assert_eq!(
             client
                 .post(format!("{base}/pair"))

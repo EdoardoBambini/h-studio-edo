@@ -12,7 +12,7 @@ use std::{
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +21,8 @@ pub struct DownloadJob {
     pub repo: String,
     pub file: String,
     pub revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
     #[serde(rename = "path")]
     pub destination: String,
     #[serde(rename = "state")]
@@ -399,6 +401,9 @@ fn partial_path(destination: &Path, expected: &str) -> PathBuf {
 }
 
 fn validate_job(job: &DownloadJob) -> Result<(), String> {
+    if let Some(url) = &job.source_url {
+        crate::marketplaces::public_url(url)?;
+    }
     validate_repo(&job.repo)?;
     validate_file(&job.file)?;
     if uuid::Uuid::parse_str(&job.id).is_err()
@@ -667,8 +672,7 @@ async fn inspect_header(client: &Client, url: url::Url, total: u64) -> Result<Va
     // The guard is declared before the open file so its cleanup also works on
     // Windows, which does not permit unlinking a file that is still open.
     let mut cleanup = HeaderScratch(None);
-    let path =
-        std::env::temp_dir().join(format!("h-studio-header-{}.part", uuid::Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("h-studio-header-{}.part", uuid::Uuid::new_v4()));
     let mut options = tokio::fs::OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -803,6 +807,57 @@ fn update(downloads: &Downloads, id: &str, f: impl FnOnce(&mut DownloadJob)) -> 
     drop(jobs);
     downloads.checkpoint(changed_state)
 }
+struct CustomDownload {
+    url: String,
+    total: u64,
+    sha256: String,
+}
+/// Reviewed marketplace GGUF files share the persistent queue and verification path.
+pub async fn start_custom(
+    downloads: Arc<Downloads>,
+    directory: PathBuf,
+    descriptor: Value,
+    local_models: Vec<crate::library::LocalModel>,
+) -> Result<DownloadJob, String> {
+    let url = descriptor["url"]
+        .as_str()
+        .ok_or("Missing model download URL")?
+        .to_owned();
+    crate::marketplaces::public_url(&url)?;
+    let sha256 = descriptor["sha256"]
+        .as_str()
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("A published SHA-256 is required")?
+        .to_lowercase();
+    let file = descriptor["fileName"]
+        .as_str()
+        .ok_or("Missing model filename")?
+        .to_owned();
+    validate_file(&file)?;
+    let total = descriptor["sizeBytes"]
+        .as_u64()
+        .filter(|value| *value > 0)
+        .ok_or("A published model size is required")?;
+    let repo = format!(
+        "marketplace/{}",
+        &format!("{:x}", Sha256::digest(url.as_bytes()))[..24]
+    );
+    let revision = sha256[..40].to_owned();
+    let client = crate::marketplaces::public_download_client(&url).await?;
+    start_inner(
+        downloads,
+        client,
+        directory,
+        repo,
+        file,
+        revision,
+        local_models,
+        None,
+        Some(CustomDownload { url, total, sha256 }),
+    )
+    .await
+}
+
 pub async fn start(
     downloads: Arc<Downloads>,
     client: Client,
@@ -820,6 +875,7 @@ pub async fn start(
         file,
         revision,
         local_models,
+        None,
         None,
     )
     .await
@@ -842,6 +898,38 @@ pub async fn resume(
     if active(&job.status) {
         return Err("This download is already running or still pausing".into());
     }
+    if let Some(url) = job.source_url.clone() {
+        validate_job(&job)?;
+        if Path::new(&job.destination).exists() {
+            return resume_existing(downloads, job).await;
+        }
+        let suffix = Path::new(&job.repo.replace('/', "--")).join(&job.file);
+        let mut directory = PathBuf::from(&job.destination);
+        for _ in suffix.components() {
+            directory.pop();
+        }
+        if directory.join(&suffix) != Path::new(&job.destination) {
+            return Err("The saved download destination is invalid".into());
+        }
+        let client = crate::marketplaces::public_download_client(&url).await?;
+        let source = CustomDownload {
+            url,
+            total: job.total_bytes,
+            sha256: job.sha256.clone(),
+        };
+        return start_inner(
+            downloads,
+            client,
+            directory,
+            job.repo.clone(),
+            job.file.clone(),
+            job.revision.clone(),
+            local_models,
+            Some(job),
+            Some(source),
+        )
+        .await;
+    }
     let suffix = Path::new(&job.repo.replace('/', "--")).join(&job.file);
     let mut directory = PathBuf::from(&job.destination);
     for _ in suffix.components() {
@@ -862,6 +950,7 @@ pub async fn resume(
         job.revision.clone(),
         local_models,
         Some(job),
+        None,
     )
     .await
 }
@@ -928,6 +1017,7 @@ async fn start_inner(
     revision: String,
     local_models: Vec<crate::library::LocalModel>,
     retry: Option<DownloadJob>,
+    custom: Option<CustomDownload>,
 ) -> Result<DownloadJob, String> {
     downloads.require_ready()?;
     if downloads.closing.load(Ordering::Acquire) {
@@ -941,19 +1031,24 @@ async fn start_inner(
     if revision.len() != 40 || !revision.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("Download must use the immutable revision returned by the catalog".into());
     }
-    let metadata = repository(&client, &repo, Some(&revision)).await?;
-    let info = metadata["files"]
-        .as_array()
-        .and_then(|a| a.iter().find(|v| v["name"] == file))
-        .ok_or("File was not found in that repository revision")?;
-    let total = info["sizeBytes"]
-        .as_u64()
-        .ok_or("The repository did not provide the file size")?;
-    let expected = info["sha256"]
-        .as_str()
-        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("A published SHA-256 is required for verified GGUF downloads")?
-        .to_lowercase();
+    let (total, expected) = if let Some(source) = &custom {
+        (source.total, source.sha256.clone())
+    } else {
+        let metadata = repository(&client, &repo, Some(&revision)).await?;
+        let info = metadata["files"]
+            .as_array()
+            .and_then(|a| a.iter().find(|v| v["name"] == file))
+            .ok_or("File was not found in that repository revision")?;
+        let total = info["sizeBytes"]
+            .as_u64()
+            .ok_or("The repository did not provide the file size")?;
+        let expected = info["sha256"]
+            .as_str()
+            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
+            .ok_or("A published SHA-256 is required for verified GGUF downloads")?
+            .to_lowercase();
+        (total, expected)
+    };
     if retry
         .as_ref()
         .is_some_and(|job| job.total_bytes != total || job.sha256 != expected)
@@ -1018,6 +1113,7 @@ async fn start_inner(
         repo: repo.clone(),
         file: file.clone(),
         revision: revision.clone(),
+        source_url: custom.as_ref().map(|source| source.url.clone()),
         destination: destination.to_string_lossy().to_string(),
         status: "queued".into(),
         downloaded_bytes: partial_bytes,
@@ -1115,6 +1211,7 @@ fn spawn_worker(
                 &job.repo,
                 &job.file,
                 &job.revision,
+                job.source_url.as_deref(),
                 job.total_bytes,
                 &job.sha256,
                 &cancellation,
@@ -1198,6 +1295,7 @@ async fn verify_existing(
         &job.revision,
         &job.sha256,
         job.total_bytes,
+        job.source_url.as_deref(),
     )
     .await;
     update(downloads, &job.id, |job| {
@@ -1210,15 +1308,137 @@ async fn verify_existing(
 
 struct PartialFileLock(std::fs::File);
 
+/// Open without truncation, inspect the exact handle, then allow the caller to
+/// modify it. Checking path metadata before OpenOptions::truncate is racy.
+fn open_download_file(path: &Path, create: bool, sidecar: bool) -> Result<std::fs::File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(if sidecar {
+                FILE_SHARE_READ | FILE_SHARE_WRITE
+            } else {
+                FILE_SHARE_READ | FILE_SHARE_DELETE
+            });
+    }
+    #[cfg(not(windows))]
+    let _ = sidecar;
+    let file = options
+        .open(path)
+        .map_err(|_| "Cannot open a regular, unlinked download partial or lock file")?;
+    check_download_handle(&file)?;
+    Ok(file)
+}
+fn check_download_handle(file: &std::fs::File) -> Result<(), String> {
+    let metadata = file
+        .metadata()
+        .map_err(|_| "Cannot inspect download file")?;
+    if !metadata.is_file() {
+        return Err("Download partials and locks must be regular files".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err("Download partials and locks cannot have hard links".into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        let info = download_file_info(file)?;
+        if info.dwFileAttributes
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+            || info.nNumberOfLinks != 1
+        {
+            return Err(
+                "Download partials and locks cannot use reparse points or hard links".into(),
+            );
+        }
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn download_file_info(
+    file: &std::fs::File,
+) -> Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION, String> {
+    use std::os::windows::io::AsRawHandle;
+    let mut info = unsafe { std::mem::zeroed() };
+    if unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle(
+            file.as_raw_handle(),
+            &mut info,
+        )
+    } == 0
+    {
+        return Err("Cannot inspect download file identity".into());
+    }
+    Ok(info)
+}
+fn download_file_identity(file: &std::fs::File) -> Result<(u64, u64), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "Cannot inspect download file identity")?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let info = download_file_info(file)?;
+        Ok((
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ))
+    }
+}
+fn check_partial_identity(path: &Path, identity: (u64, u64)) -> Result<(), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    let file = options
+        .open(path)
+        .map_err(|_| "The download partial changed during transfer; no model was promoted")?;
+    check_download_handle(&file)?;
+    if download_file_identity(&file)? != identity {
+        return Err("The download partial changed during transfer; no model was promoted".into());
+    }
+    Ok(())
+}
+
 impl PartialFileLock {
     fn acquire(path: &Path) -> Result<Self, String> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(path)
-            .map_err(|e| e.to_string())?;
+        let file = open_download_file(path, true, true)?;
         fs2::FileExt::try_lock_exclusive(&file)
             .map_err(|_| "This partial file is locked by another app instance")?;
         Ok(Self(file))
@@ -1242,6 +1462,7 @@ async fn transfer(
     repo: &str,
     file: &str,
     revision: &str,
+    source_url: Option<&str>,
     total: u64,
     expected: &str,
     cancel: &AtomicBool,
@@ -1257,10 +1478,14 @@ async fn transfer(
     // and hash; never delete the sidecar and risk locking different inodes.
     let lock_path = partial.with_extension("part.lock");
     let partial_lock = PartialFileLock::acquire(&lock_path)?;
-    let mut position = tokio::fs::metadata(&partial)
+    let opened_partial = open_download_file(&partial, true, false)?;
+    let identity = download_file_identity(&opened_partial)?;
+    let mut partial_file = tokio::fs::File::from_std(opened_partial);
+    let mut position = partial_file
+        .metadata()
         .await
-        .map(|m| m.len())
-        .unwrap_or(0);
+        .map_err(|_| "Cannot inspect download partial")?
+        .len();
     if position > total {
         let quarantined = quarantine_partial(&partial).await?;
         drop(partial_lock);
@@ -1283,6 +1508,9 @@ async fn transfer(
         for p in file.split('/') {
             seg.push(p);
         }
+    }
+    if let Some(source) = source_url {
+        url = crate::marketplaces::public_url(source)?;
     }
     let started = Instant::now();
     let initial = position;
@@ -1314,14 +1542,14 @@ async fn transfer(
         } else if !response.status().is_success() {
             return Err(format!("Download HTTP {}", response.status()));
         }
-        let mut options = tokio::fs::OpenOptions::new();
-        options.create(true).write(true);
-        if position > 0 {
-            options.append(true);
-        } else {
-            options.truncate(true);
+        let output = &mut partial_file;
+        if position == 0 {
+            output.set_len(0).await.map_err(|e| e.to_string())?;
         }
-        let mut output = options.open(&partial).await.map_err(|e| e.to_string())?;
+        output
+            .seek(std::io::SeekFrom::Start(position))
+            .await
+            .map_err(|e| e.to_string())?;
         let mut stream = response.bytes_stream();
         update(downloads, id, |j| {
             j.status = "downloading".into();
@@ -1379,7 +1607,8 @@ async fn transfer(
         j.status = "verifying".into();
         j.bytes_per_second = 0.0;
     })?;
-    let mut input = tokio::fs::File::open(&partial)
+    partial_file
+        .seek(std::io::SeekFrom::Start(0))
         .await
         .map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
@@ -1388,14 +1617,17 @@ async fn transfer(
         if cancel.load(Ordering::Relaxed) {
             return Err("Verification paused; retry to resume".into());
         }
-        let n = input.read(&mut buffer).await.map_err(|e| e.to_string())?;
+        let n = partial_file
+            .read(&mut buffer)
+            .await
+            .map_err(|e| e.to_string())?;
         if n == 0 {
             break;
         }
         hash.update(&buffer[..n]);
     }
     let actual = format!("{:x}", hash.finalize());
-    drop(input);
+    check_partial_identity(&partial, identity)?;
     if actual != expected {
         let quarantined = quarantine_partial(&partial).await?;
         drop(partial_lock);
@@ -1416,7 +1648,16 @@ async fn transfer(
         .await
         .map_err(|e| format!("Model verified and saved; cannot remove partial link: {e}"))?;
     drop(partial_lock);
-    write_receipt(destination, repo, file, revision, expected, total).await;
+    write_receipt(
+        destination,
+        repo,
+        file,
+        revision,
+        expected,
+        total,
+        source_url,
+    )
+    .await;
     update(downloads, id, |j| {
         j.status = "completed".into();
         j.downloaded_bytes = total;
@@ -1433,8 +1674,9 @@ async fn write_receipt(
     revision: &str,
     expected: &str,
     total: u64,
+    source_url: Option<&str>,
 ) {
-    let receipt = json!({"repo":repo,"file":file,"revision":revision,"sha256":expected,"sizeBytes":total,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":"Hugging Face"});
+    let receipt = json!({"repo":repo,"file":file,"revision":revision,"sha256":expected,"sizeBytes":total,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":if source_url.is_some(){"Marketplace"}else{"Hugging Face"}});
     if let Ok(mut receipt_file) = tokio::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -1539,6 +1781,7 @@ mod tests {
             repo: "owner/model".into(),
             file: "weights.gguf".into(),
             revision: "a".repeat(40),
+            source_url: None,
             destination: root
                 .join("owner--model/weights.gguf")
                 .to_string_lossy()
@@ -1550,6 +1793,81 @@ mod tests {
             sha256: "b".repeat(64),
             error: None,
         }
+    }
+
+    #[tokio::test]
+    async fn custom_marketplace_queue_restores_and_verifies_existing_file_without_network() {
+        let root =
+            std::env::temp_dir().join(format!("hstudio-custom-model-{}", uuid::Uuid::new_v4()));
+        let data = root.join("data");
+        let queue = Downloads::load(&data).unwrap();
+        let mut job = queue_fixture(&root, "paused");
+        let bytes = b"GGUF fixture for queue verification";
+        job.repo = "marketplace/custom-source".into();
+        job.source_url = Some("https://models.example/model.gguf".into());
+        job.total_bytes = bytes.len() as u64;
+        job.sha256 = format!("{:x}", Sha256::digest(bytes));
+        job.destination = root
+            .join("marketplace--custom-source/weights.gguf")
+            .to_string_lossy()
+            .into();
+        std::fs::create_dir_all(Path::new(&job.destination).parent().unwrap()).unwrap();
+        std::fs::write(&job.destination, bytes).unwrap();
+        queue
+            .jobs
+            .lock()
+            .unwrap()
+            .insert(job.id.clone(), job.clone());
+        queue.persist().unwrap();
+        drop(queue);
+        let restored = Arc::new(Downloads::load(&data).unwrap());
+        assert_eq!(
+            restored.jobs.lock().unwrap()[&job.id].source_url,
+            job.source_url
+        );
+        resume(restored.clone(), Client::new(), job.id.clone(), vec![])
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if restored.jobs.lock().unwrap()[&job.id].status == "completed" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            restored.jobs.lock().unwrap()[&job.id].downloaded_bytes,
+            bytes.len() as u64
+        );
+        let receipt: Value = serde_json::from_slice(
+            &std::fs::read(Path::new(&job.destination).with_extension("gguf.source.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receipt["source"], "Marketplace");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn custom_model_queue_rejects_unverified_or_unsafe_descriptors_without_creating_jobs() {
+        let queue = Arc::new(Downloads::default());
+        let directory =
+            std::env::temp_dir().join(format!("hstudio-invalid-custom-{}", uuid::Uuid::new_v4()));
+        for value in [
+            json!({"url":"http://127.0.0.1/model.gguf"}),
+            json!({"url":"https://models.example/model.gguf","sha256":"bad"}),
+            json!({"url":"https://models.example/model.gguf","sha256":"a".repeat(64),"fileName":"../outside.gguf","sizeBytes":1}),
+        ] {
+            assert!(
+                start_custom(queue.clone(), directory.clone(), value, vec![])
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(queue.jobs.lock().unwrap().is_empty());
+        assert!(!directory.exists());
     }
 
     #[test]
@@ -1589,8 +1907,7 @@ mod tests {
 
     #[test]
     fn completed_history_requires_the_same_verified_file_and_missing_files_are_resumable() {
-        let root =
-            std::env::temp_dir().join(format!("h-studio-complete-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("h-studio-complete-{}", uuid::Uuid::new_v4()));
         let state = Downloads::load(&root.join("data")).unwrap();
         let job = queue_fixture(&root, "verifying");
         let destination = Path::new(&job.destination);
@@ -1622,10 +1939,8 @@ mod tests {
     #[test]
     fn crash_after_finalizing_can_verify_the_same_file_offline_without_overwriting_changes() {
         tauri::async_runtime::block_on(async {
-            let root = std::env::temp_dir().join(format!(
-                "h-studio-finalize-crash-{}",
-                uuid::Uuid::new_v4()
-            ));
+            let root = std::env::temp_dir()
+                .join(format!("h-studio-finalize-crash-{}", uuid::Uuid::new_v4()));
             let state = Downloads::load(&root.join("data")).unwrap();
             let mut job = queue_fixture(&root, "verifying");
             let content = vec![b'a'; job.total_bytes as usize];
@@ -2130,10 +2445,8 @@ mod tests {
 
     #[test]
     fn hard_link_probe_cleans_up_without_changing_existing_models() {
-        let root = std::env::temp_dir().join(format!(
-            "h-studio-link-probe-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("h-studio-link-probe-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let model = root.join("existing.gguf");
         std::fs::write(&model, b"existing model bytes").unwrap();
@@ -2158,12 +2471,107 @@ mod tests {
         drop(duplicate);
         std::fs::remove_file(path).unwrap();
     }
+    #[tokio::test]
+    async fn hard_linked_partials_and_sidecars_never_modify_the_other_file() {
+        let root =
+            std::env::temp_dir().join(format!("hstudio-linked-partials-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let protected = root.join("protected");
+        std::fs::write(&protected, b"keep these bytes").unwrap();
+        let destination = root.join("model.gguf");
+        let expected = "a".repeat(64);
+        let partial = partial_path(&destination, &expected);
+        let lock = partial.with_extension("part.lock");
+        for target in [&partial, &lock] {
+            std::fs::hard_link(&protected, target).unwrap();
+            assert!(transfer(
+                &Downloads::default(),
+                "fixture",
+                &Client::new(),
+                &destination,
+                "owner/model",
+                "model.gguf",
+                &"b".repeat(40),
+                None,
+                64,
+                &expected,
+                &AtomicBool::new(false)
+            )
+            .await
+            .is_err());
+            assert_eq!(std::fs::read(&protected).unwrap(), b"keep these bytes");
+            assert!(!destination.exists());
+            std::fs::remove_file(target).unwrap();
+            if lock.exists() {
+                std::fs::remove_file(&lock).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symbolic_partial_and_lock_paths_are_rejected_before_any_network_or_write() {
+        let root =
+            std::env::temp_dir().join(format!("hstudio-symlink-partials-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let protected = root.join("protected");
+        std::fs::write(&protected, b"keep these bytes").unwrap();
+        let destination = root.join("model.gguf");
+        let expected = "a".repeat(64);
+        let partial = partial_path(&destination, &expected);
+        let lock = partial.with_extension("part.lock");
+        for target in [&partial, &lock] {
+            std::os::unix::fs::symlink(&protected, target).unwrap();
+            assert!(transfer(
+                &Downloads::default(),
+                "fixture",
+                &Client::new(),
+                &destination,
+                "owner/model",
+                "model.gguf",
+                &"b".repeat(40),
+                None,
+                64,
+                &expected,
+                &AtomicBool::new(false)
+            )
+            .await
+            .is_err());
+            assert_eq!(std::fs::read(&protected).unwrap(), b"keep these bytes");
+            assert!(!destination.exists());
+            std::fs::remove_file(target).unwrap();
+            if lock.exists() {
+                std::fs::remove_file(&lock).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn regular_partials_use_the_checked_handle_and_replacement_identity_is_rejected() {
+        let root =
+            std::env::temp_dir().join(format!("hstudio-safe-partial-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("partial");
+        std::fs::write(&path, b"regular partial").unwrap();
+        let file = open_download_file(&path, false, false).unwrap();
+        let identity = download_file_identity(&file).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"regular partial");
+        check_partial_identity(&path, identity).unwrap();
+        let moved = root.join("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::write(&path, b"another file").unwrap();
+        assert!(check_partial_identity(&path, identity).is_err());
+        assert_eq!(std::fs::read(&moved).unwrap(), b"regular partial");
+        assert_eq!(std::fs::read(&path).unwrap(), b"another file");
+        drop(file);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn invalid_partials_are_preserved_without_poisoning_gui_retry() {
         tauri::async_runtime::block_on(async {
-            let root = std::env::temp_dir()
-                .join(format!("h-studio-quarantine-{}", uuid::Uuid::new_v4()));
+            let root =
+                std::env::temp_dir().join(format!("h-studio-quarantine-{}", uuid::Uuid::new_v4()));
             tokio::fs::create_dir_all(&root).await.unwrap();
             let destination = root.join("model.gguf");
             let expected = "0".repeat(64);
@@ -2189,6 +2597,7 @@ mod tests {
                 "owner/repo",
                 "model.gguf",
                 "revision",
+                None,
                 3,
                 &expected,
                 &cancel,
@@ -2207,6 +2616,7 @@ mod tests {
                 "owner/repo",
                 "model.gguf",
                 "revision",
+                None,
                 3,
                 &expected,
                 &cancel,
@@ -2225,6 +2635,7 @@ mod tests {
                 "owner/repo",
                 "model.gguf",
                 "revision",
+                None,
                 3,
                 &expected,
                 &cancel,

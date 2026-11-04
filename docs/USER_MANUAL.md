@@ -11,6 +11,7 @@ included in the installed app; you supply the model files.
 - [API profiles and inference settings](#api-profiles-and-inference-settings)
 - [Using the chat](#using-the-chat)
 - [Tools, permissions and skills](#tools-permissions-and-skills)
+- [Extensions: plugins and skills](#extensions-plugins-and-skills)
 - [Context and token usage](#context-and-token-usage)
 - [Connecting a harness](#connecting-a-harness)
 - [Chat from another device](#chat-from-another-device)
@@ -22,12 +23,12 @@ included in the installed app; you supply the model files.
 ## First conversation
 
 1. Install and open hStudio. No separate llama.cpp installation is needed.
-2. Open **Store**, search for a model and download a complete GGUF file suited
+2. Open **Models**, search for a model and download a complete GGUF file suited
    to your computer. If you already have GGUF files, add their folder in **Models**.
 3. In **API access → API profiles**, create a profile, choose the downloaded model
    and enable the profile. Give it an alias you can recognize.
 4. Start the provider using its status button in the top bar.
-5. Open **Chat**, select the profile and send a message.
+5. Open **hChat**, select the profile and send a message.
 
 The first message loads the model. Starting the provider, selecting a profile
 or opening an existing chat does not load model weights. The status shows model
@@ -37,10 +38,22 @@ a conversation does not load it. When a sent message wakes a model, the chat
 shows **Loading model name**, then **model name ready**. The same status is
 available for external hStudio providers that advertise model-loading support.
 
-The left navigation opens **Home**, **Chat**, **Models**, **Store**,
+The left navigation opens **Home**, **hChat**, **Models**, **Extensions**,
 **API access** and **Activity**. **Settings**, updates when available, and this
 manual are at the bottom. Home shows status and resources; Activity contains
 inference activity and logs.
+
+The top-bar sidebar button opens or closes the current page's sidebar. Desktop
+sidebars share a fixed width. Back and Forward follow pages, visited chats and
+sidebar sections. Dialogs and inline connection choices do not create history
+entries. Returning to a chat restores
+its position without loading its model. Search text and filters remain when
+returning to the Models page.
+
+hChat groups conversations with the same project under **Projects**. Expand a
+project to open its chats; conversations without a project appear under
+**Recent chats**.
+
 
 In **Settings → General**, choose the **Start page** shown when you open hStudio
 (Home by default) and the **Theme**: Auto follows the device's appearance,
@@ -50,7 +63,9 @@ explicit Light/Dark preference; Auto follows the remote device's appearance.
 
 ## Finding and managing models
 
-**Store** searches public Hugging Face GGUF repositories as you type. Open a
+**Models** combines files on this computer with public Hugging Face results and
+custom model marketplaces. **All**, **Downloaded** and **Imported** filter the
+view; imported files are scanned in place. Search updates as you type. Open a
 result to compare its downloadable files. Quantizations are different encodings
 of the same model: smaller files usually need less weight memory, with a possible
 quality trade-off. File size alone does not tell you how much memory inference
@@ -63,16 +78,21 @@ quality or generation speed. Models also need support from the bundled engine.
 
 Downloads can be paused and resumed in the same download entry. The app keeps
 partial-download information across restarts; resume an unfinished item from its
-entry. An installed file is marked in Store and cannot be downloaded twice.
+entry in the **Downloads** panel in the top bar. The panel opens when a download
+starts and also lists plugin/skill installation progress. An installed file is marked in Models and cannot be downloaded twice.
 If you delete it, it can be downloaded again. Public gated repositories requiring
 sign-in or acceptance are not supported by the built-in downloader.
 
-To use files you already have, add their containing folder in **Models → Model
-folders**. You can include another app's download folder, such as LM Studio's.
-Scanning does not copy or move files. Complete split GGUF models need all their
+To use files you already have, add their containing folder in **Models → Add → Model folder**. You can include another app's download folder, such as LM Studio's.
+Discovery runs automatically at startup, when opening Models or returning to the
+app, and periodically while browsing Models. It does not load a model or copy or
+move its files. The settings button beside search manages **Model folders** and
+**Marketplaces** in one view. Complete split GGUF models need all their
 shards together; individual shard downloads are not offered.
 
-Open a model's information arrow for its path, metadata and **Delete model**.
+Click a model card for its GGUF metadata. Its three-dot menu offers **Create API
+profile** and **Delete model**. Click a card under **Discover models** to choose
+downloadable files.
 Deletion permanently removes the model files and profiles that reference them,
 including draft references. Review the confirmation. An idle model is unloaded
 before deletion; wait for any affected generation, loading or unloading to finish.
@@ -86,7 +106,7 @@ A **model** is a file. An **API profile** gives that model an API alias and a se
 of inference settings. Enabled profiles are the entries shown to harnesses and
 the internal chat. One file can have several profiles without duplicating weights.
 
-Create a profile from **API access → API profiles** or a model's **+ Add profile** action.
+Create a profile from **API access → API profiles** or a model's **Create API profile** menu action.
 Choose its model, alias and settings, then enable it. Edit the profile when you
 want to change its context, sampling or draft settings.
 
@@ -127,7 +147,7 @@ to create one. Model selection belongs to that conversation and can be changed
 between turns.
 
 The selector groups the app's profiles under the device’s name and saved connections
-under **remote**. **Download model** opens Store. **Add model** connects an
+under **remote**. **Download model** opens Models. **Add model** connects an
 OpenAI-compatible server using its base URL, exact model ID and credentials if
 required. When the server exposes metadata for that ID, hStudio imports supported
 context and reasoning information. Only that model is added. Click a model's
@@ -174,6 +194,95 @@ Web tools need internet access and use a search service separately from the
 model. The default search service receives the search query; a custom SearXNG
 HTTPS address can be set in Tools. A model's local inference endpoint alone
 does not give an external harness web or file tools; that harness supplies them.
+
+## Extensions: plugins and skills
+
+Open **Extensions → Plugins** to connect tools to hChat. Choose a suggested service,
+search the official MCP Registry, or add a local process/HTTPS MCP endpoint.
+Review local commands before saving them. **Save and check** performs the actual
+connection and discovers its tools. Services requiring an account can use browser
+sign-in when supported, or a bearer token/custom headers. Credential values stay
+in private host storage and are omitted from connection summaries and discovery.
+
+The REA suggestion offers an explicit private installation of its package and
+Node.js runtime. Additional analysis engines remain separate. Reviewed `npx`
+recipes use the same private runtime; package install scripts are disabled.
+
+The agent searches compact integration metadata and retrieves only the tool
+schemas it needs. In **Ask for approval**, integration calls ask for approval;
+**Full access** can use already authorized connections without extra tool prompts.
+New setup and account authorization always require your review. A task can wait
+for setup and continue once the connection is ready.
+
+Choose **Skills** in the Extensions sidebar to see instruction packages. Both
+catalogs separate **Installed** from **Available plugins** or **Available skills**.
+**All** shows everything. **Public** includes installed and available public
+packages; **Custom** includes manual connections, imports and custom sources.
+Skills also has **System**, for skills included with hStudio. The sidebar provides
+shortcuts to installed packages using their published names and icons. Use
+**Add → Import skill** to review and import a folder containing `SKILL.md`; supporting
+files are copied but never executed during import. Tools settings control skill
+and plugin use per chat, with token estimates and links to their management
+pages. The Tools modal does not list individual skills. Skill bodies load on demand.
+
+Open a plugin or skill card to read its details. The installed card's three-dot
+menu offers **Enable/Disable** and **Uninstall**. System skills can be disabled
+but are included with the app and cannot be uninstalled. Installed details also
+have an **Enabled** switch beside the close button: turning it off keeps the installation and saved sign-in but
+removes it from the agent's available tools or skills. A plugin containing several
+connections and skills can be enabled or disabled as a package. Skill details show
+their instructions; package display names, short descriptions and icons are used
+when supplied by their publisher. Skill instructions appear in a smaller,
+scrollable panel below the metadata. The same detail opens from the sidebar or
+catalog. The chat workflow identifies skill and plugin operations by their names
+and icons; this presentation does not add text to model requests.
+
+Opening an included skill keeps the current page in place. Its detail dialog has
+a back arrow to return to the parent plugin; the close button closes the detail.
+
+Plugin details show each MCP connection in its own card. Enabled connections are
+checked automatically while their details are open; the checks pause when the
+window is hidden and leave an active tool call alone. Open a connection's details
+to sign in or enable it when needed. Checks never execute tools or begin account
+authorization.
+Click the connection card to open its details, then use the header's back arrow
+to return to the plugin. Public catalog connections show their icon, description,
+status and tools; custom connections open their configuration editor. The card
+itself has no settings button.
+
+Plugin details list their MCP connections, included skills and any declared app
+dependencies. Registered app references that require ChatGPT services are
+identified separately; they do not become a working connection in hStudio.
+
+Searching Models, Plugins or Skills includes all their enabled catalog sources
+and installed items, regardless of the selected tab. Tabs return when you clear
+the search, keeping their previous selection.
+
+Connections belong to the computer hosting the chat, including before-login
+mode. Remote browser chats can use existing integrations; setup, credentials and
+skill imports are managed in the desktop app. External harnesses connected to
+hStudio's model API configure their own integrations.
+
+Use **Add → Marketplace** to add another source. The marketplace manager can
+refresh, disable or remove a source while retaining installed content. Only
+supported marketplace formats are accepted; see [marketplace formats](MARKETPLACES.md).
+Public catalog entries are not a guarantee of compatibility: inspect package
+requirements before installing. OpenAI public skill/plugin sources are supported
+where their packages are portable, alongside the MCP Registry.
+The catalog settings button also opens marketplace management. Uninstall removes
+the package’s owned components and credentials, preserving independently replaced
+or shared skill files.
+
+Use **Add → Create Skill** or **Add → Create Plugin** in the respective catalog to
+open a fresh hChat draft with a creation request ready to edit. The message is
+not sent automatically and does not start a model.
+
+The bundled system skills are **Create skill**, **Create plugin**, **Install skill**, **Review agent**,
+**hStudio Docs** and **Image generation**. Documentation is included with this app
+version and works offline. Review agent guides the selected model. Image generation
+requires a configured image provider; open that skill's details to configure its
+base URL, model ID and optional key. Generated images stay with their chat and are
+removed when that chat is permanently deleted.
 
 ## Context and token usage
 

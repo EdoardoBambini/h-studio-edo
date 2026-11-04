@@ -31,7 +31,7 @@ export function Sessions({
     <>
       <PageHeading
         title="Activity"
-        description="Monitor inference activity and token usage."
+        description="Monitor inference activity and token usage"
       >
         <Button
           icon="refresh"

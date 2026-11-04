@@ -138,6 +138,7 @@ impl ResponseAccumulator {
                     return Err("The provider returned an unsupported tool-call type".into());
                 }
                 let entry = self.tools.entry(index).or_insert_with(|| ToolCall {
+                    presentation: None,
                     id: String::new(),
                     name: String::new(),
                     arguments: String::new(),
@@ -204,6 +205,7 @@ impl ResponseAccumulator {
                 self.tools.insert(
                     index as u64,
                     ToolCall {
+                        presentation: None,
                         id: call["id"].as_str().unwrap_or("").into(),
                         name: call["function"]["name"].as_str().unwrap_or("").into(),
                         arguments: call["function"]["arguments"].as_str().unwrap_or("").into(),

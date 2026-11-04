@@ -146,7 +146,7 @@ The frontend receives structured data and invokes a small set of Rust commands. 
 
 Public downloads contact Hugging Face only when invoked. External harnesses contact the app's inference endpoint. The design has no required account, analytics service, automatic model update or online license check. An optional catalog can become unavailable without invalidating local GGUF files or the installed app. See [offline operation](OFFLINE.md) for what must be archived to reproduce an installation.
 
-The optional integrated agent runs only in the signed-in desktop. Each chat
+The integrated agent runs in the active provider owner: the desktop process normally, or the before-login owner when configured. Each chat
 selects an enabled local API profile or a saved external OpenAI-compatible model.
 External chat inference is independent of the bundled runner's process state.
 Changing a chat's model preserves its transcript and does not change another
@@ -261,3 +261,20 @@ VRAM checks to adapters used by the owned tree. Process RAM accounting excludes
 Linux task/thread entries and uses PSS, or macOS physical footprint, before an
 RSS fallback. Protection notifications remain global toasts; the persistent
 reason is confined to Home.
+
+### Chat integrations
+
+`integrations.rs` owns reviewed connection metadata and private credentials.
+`integration_transport.rs` uses the official MCP Rust SDK for lifecycle and
+protocol negotiation with bounded stdio/HTTP transports.
+`integration_auth.rs` owns interactive OAuth callbacks and private refresh
+credentials; configuration changes invalidate pending grants.
+`integration_catalog.rs` imports metadata from the official registry,
+`integration_install.rs` manages pinned private Node.js/REA setup, and
+`integration_skills.rs` copies reviewed instruction packages.
+
+The agent receives fixed discovery/call tools and bounded schema pages rather
+than all server schemas. Its existing approval, cancellation, token accounting
+and service-ownership guards apply. Desktop setup commands use the same active
+owner as the chat; the remote browser and public inference API cannot administer
+MCP connections, credentials or skill imports.

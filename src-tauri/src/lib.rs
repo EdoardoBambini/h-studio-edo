@@ -1,11 +1,23 @@
 mod agent;
 mod agent_commands;
 mod agent_providers;
+mod agent_images;
+mod system_skills;
+mod marketplaces;
+mod marketplace_commands;
+mod integration_icons;
 pub mod api_keys;
 mod boot_diagnostics;
 mod chat_remote;
 mod connection_setup;
 mod downloads;
+mod integrations;
+mod integration_install;
+mod integration_schema;
+mod integration_auth;
+mod integration_catalog;
+mod integration_skills;
+mod integration_transport;
 mod gguf;
 mod gpu_memory;
 #[cfg(any(target_os = "linux", test))]
@@ -15,6 +27,7 @@ mod model_api;
 mod monitor;
 mod native_security;
 mod power_access;
+mod provider_health;
 mod provider_mutation;
 pub mod remote;
 mod runner;
@@ -46,6 +59,7 @@ pub struct CoreState {
     pub client: Client,
     runner: Arc<Mutex<runner::Runner>>,
     runner_configuration: Arc<Mutex<Option<RunnerObservation>>>,
+    provider_health: Arc<Mutex<provider_health::HealthProbe>>,
     downloads: Arc<Downloads>,
     download_restore_error: Arc<Mutex<Option<String>>>,
     system: Arc<Mutex<sysinfo::System>>,
@@ -66,6 +80,7 @@ pub struct CoreState {
 #[derive(Clone)]
 struct RunnerObservation {
     running: bool,
+    started: Option<Instant>,
     safety_stopped: bool,
     pid: Option<u32>,
     endpoint: Option<String>,
@@ -78,6 +93,7 @@ impl RunnerObservation {
         let running = runner.running();
         Self {
             running,
+            started: runner.started,
             safety_stopped: !running && runner.memory_safety_blocked(),
             pid: runner.child.as_ref().map(|child| child.id()),
             endpoint: runner.endpoint.clone(),
@@ -120,6 +136,7 @@ impl CoreState {
             client,
             runner: Arc::new(Mutex::new(runner::Runner::default())),
             runner_configuration: Arc::new(Mutex::new(None)),
+            provider_health: Arc::new(Mutex::new(provider_health::HealthProbe::default())),
             downloads: Arc::new(Downloads::default()),
             download_restore_error: Arc::new(Mutex::new(None)),
             system: Arc::new(Mutex::new(sysinfo::System::new())),
@@ -257,8 +274,8 @@ impl CoreState {
                 },
             };
         }
-        let (active, endpoint, error) = match self.observe_runner() {
-            Ok(runner) => (runner.running, runner.endpoint, runner.error.is_some()),
+        let (active, endpoint, error, started, configuring) = match self.observe_runner() {
+            Ok(runner) => (runner.running, runner.endpoint, runner.error.is_some(), runner.started, runner.mutation["catalogUpdating"] == true),
             Err(_) => {
                 return Status {
                     active: false,
@@ -276,6 +293,9 @@ impl CoreState {
                     .await
                 {
                     Ok(response) if response.status().is_success() => {
+                        if let Ok(mut probe) = self.provider_health.lock() {
+                            probe.observe(started, Ok(response.status().as_u16()), configuring);
+                        }
                         let loaded = match self
                             .client
                             .get(format!("{endpoint}/models"))
@@ -305,8 +325,12 @@ impl CoreState {
                             Phase::Ready
                         }
                     }
-                    Ok(response) if response.status().as_u16() != 503 => Phase::Error,
-                    _ => Phase::Starting,
+                    response => {
+                        let response = response.map(|value| value.status().as_u16()).map_err(|error| error.to_string());
+                        if self.provider_health.lock().map_or(true, |mut probe| probe.observe(started, response, configuring).is_some()) {
+                            Phase::Error
+                        } else { Phase::Starting }
+                    },
                 },
                 None => Phase::Starting,
             }
@@ -676,6 +700,7 @@ impl CoreState {
         let observation = self.observe_runner()?;
         let RunnerObservation {
             running,
+            started,
             safety_stopped,
             pid,
             endpoint,
@@ -712,15 +737,14 @@ impl CoreState {
                 Ok(r) => {
                     health = r.status().is_success();
                     latency = Some(before.elapsed().as_millis() as u64);
-                    if !health {
-                        error = Some(format!(
-                            "Provider HTTP {} (may still be loading)",
-                            r.status()
-                        ));
-                    }
+                    let probe_error = self.provider_health.lock().map_err(|_| "Provider health state unavailable")?
+                        .observe(started, Ok(r.status().as_u16()), self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0 || mutation["catalogUpdating"] == true);
+                    if error.is_none() { error = probe_error; }
                 }
                 Err(e) => {
-                    error = Some(format!("Provider is starting or unavailable: {e}"));
+                    let probe_error = self.provider_health.lock().map_err(|_| "Provider health state unavailable")?
+                        .observe(started, Err(e.to_string()), self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0 || mutation["catalogUpdating"] == true);
+                    if error.is_none() { error = probe_error; }
                 }
             }
             if health {
@@ -880,7 +904,7 @@ impl CoreState {
             mutation["unknownActivity"] = json!(true);
         }
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if running{"starting"}else if error.is_some(){"error"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
@@ -2009,6 +2033,36 @@ pub fn run() {
             resolve_boot_issue,
             install_system_service,
             agent_commands::get_connection_identity,
+            agent_commands::integration_catalog_entry,
+            agent_commands::integration_skills,
+            agent_commands::integration_import_skill,
+            agent_commands::integration_delete_skill,
+            marketplace_commands::marketplaces_list,
+            marketplace_commands::marketplaces_save,
+            marketplace_commands::marketplaces_remove,
+            marketplace_commands::marketplaces_refresh,
+            marketplace_commands::marketplace_entries,
+            marketplace_commands::marketplace_install,
+            marketplace_commands::marketplace_detail,
+            marketplace_commands::marketplace_installed,
+            marketplace_commands::marketplace_uninstall,
+            marketplace_commands::marketplace_set_enabled,
+            marketplace_commands::integration_skill_detail,
+            marketplace_commands::integration_set_skill_enabled,
+            marketplace_commands::integration_set_enabled,
+            marketplace_commands::marketplaces_choose_file,
+            marketplace_commands::integration_choose_icon,
+            agent_commands::image_provider_get,
+            agent_commands::image_provider_save,
+            agent_commands::agent_read_artifact,
+            agent_commands::integrations_authenticate,
+            agent_commands::integrations_search_catalog,
+            agent_commands::integrations_list,
+            agent_commands::integrations_catalog,
+            agent_commands::integrations_save,
+            agent_commands::integrations_delete,
+            agent_commands::integrations_check,
+            agent_commands::integrations_install,
             agent_commands::agent_sessions,
             agent_commands::agent_session,
             agent_commands::agent_draft,
@@ -2299,6 +2353,7 @@ mod core_tests {
             repo: "owner/model".into(),
             file: "model.gguf".into(),
             revision: "1".repeat(40),
+            source_url: None,
             destination: model.path.clone(),
             status: "verifying".into(),
             downloaded_bytes: model.size_bytes,
@@ -2572,6 +2627,7 @@ mod core_tests {
             repo: "owner/model".into(),
             file: "model.gguf".into(),
             revision: "1".repeat(40),
+            source_url: None,
             destination: root.join("model.gguf").to_string_lossy().into(),
             status: "downloading".into(),
             downloaded_bytes: 4096,
