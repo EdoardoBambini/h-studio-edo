@@ -296,7 +296,27 @@ fn suppress_runtime_error_dialogs() {
     });
 }
 
+fn probe_budget(manifest: Option<&serde_json::Value>) -> (Duration, bool) {
+    let metal = manifest.is_some_and(|manifest| manifest["backend"] == "metal"
+        || manifest["backend"] == "dynamic"
+            && manifest["backends"].as_array().is_some_and(|backends| {
+                backends.iter().any(|backend| backend == "metal")
+            }));
+    (Duration::from_secs(if metal { 90 } else { 15 }), metal)
+}
+
 fn probe(binary: &Path, settings: &Settings) -> Result<(ExitStatus, String), String> {
+    // Embedded Metal libraries contain shader source. Even device enumeration
+    // compiles that source on first use, before a model is opened.
+    let manifest = binary.parent().map(|path| path.join("runtime-manifest.json"))
+        .filter(|path| fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 256 * 1024))
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let (budget, metal) = probe_budget(manifest.as_ref());
+    probe_with_budget(binary, settings, budget, metal)
+}
+
+fn probe_with_budget(binary: &Path, settings: &Settings, budget: Duration, metal: bool) -> Result<(ExitStatus, String), String> {
     let mut command = Command::new(binary);
     command
         .arg("--list-devices")
@@ -322,27 +342,32 @@ fn probe(binary: &Path, settings: &Settings) -> Result<(ExitStatus, String), Str
     }
     let stdout = collect(child.stdout.take().unwrap());
     let stderr = collect(child.stderr.take().unwrap());
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-            result => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(match result {
-                    Err(e) => format!("Cannot check bundled GPU runtime: {e}"),
-                    _ => "The bundled runtime's device check timed out. Check the graphics driver and try again.".into(),
-                });
-            }
-        }
-    };
+    let status = wait_for_probe(&mut child, budget, metal)?;
     let output = format!(
         "{}\n{}",
         stdout.join().unwrap_or_default(),
         stderr.join().unwrap_or_default()
     );
     Ok((status, output))
+}
+
+fn wait_for_probe(child: &mut std::process::Child, budget: Duration, metal: bool) -> Result<ExitStatus, String> {
+    let deadline = Instant::now() + budget;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match result {
+                    Err(e) => format!("Cannot check bundled GPU runtime: {e}"),
+                    _ if metal => "The Metal device check timed out while preparing shader libraries. First-time initialization can take longer; try starting the provider again.".into(),
+                    _ => "The bundled runtime's device check timed out. Check the graphics driver and try again.".into(),
+                });
+            }
+        }
+    }
 }
 
 pub(crate) fn configure_environment(
@@ -430,6 +455,33 @@ fn selected_cuda_variant(root: &Path) -> Option<(PathBuf,PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_declared_metal_backends_receive_the_shader_startup_budget() {
+        use serde_json::json;
+        for manifest in [json!({"backend":"metal"}), json!({"backend":"dynamic","backends":["cpu","metal"]})] {
+            assert_eq!(probe_budget(Some(&manifest)), (Duration::from_secs(90), true));
+        }
+        for manifest in [json!({"backend":"cpu"}), json!({"backend":"vulkan"}), json!({"backend":"dynamic","backends":["cpu","vulkan","cuda","hip","sycl"]}), json!({"backend":"dynamic"}), json!({"backend":"cpu","backends":["metal"]}), json!({"backend":"metal-like"})] {
+            assert_eq!(probe_budget(Some(&manifest)), (Duration::from_secs(15), false));
+        }
+        assert_eq!(probe_budget(None), (Duration::from_secs(15), false));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn timed_out_device_probe_is_bounded_reaped_and_reports_metal_initialization() {
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id() as i32;
+        let before = Instant::now();
+        let error = wait_for_probe(&mut child, Duration::from_millis(80), true).unwrap_err();
+        assert!(before.elapsed() < Duration::from_secs(3), "The timed-out child must not keep startup blocked");
+        assert!(error.contains("Metal") && error.contains("shader libraries"));
+        assert!(!error.contains("graphics driver"));
+        assert!(pid > 1 && pid != std::process::id() as i32);
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "The probe must be reaped, not left running or as a zombie");
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+        assert!(wait_for_probe(&mut child, Duration::from_secs(2), true).unwrap().success());
+    }
     #[cfg(unix)]
     fn exit(code: i32) -> ExitStatus {
         use std::os::unix::process::ExitStatusExt;

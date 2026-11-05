@@ -12,6 +12,9 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 
+#[path = "macos_bundle.rs"]
+mod bundle;
+
 const INSTALLER: &str = include_str!("../../scripts/install-macos-service.sh");
 const WARNING: &str = "Keep model folders accessible at their configured paths. Stop the provider before rebuilding source. FileVault still requires the disk to be unlocked at startup.";
 
@@ -46,17 +49,28 @@ fn boot_check_path(data_dir: &Path) -> PathBuf {
     data_dir.join("service/launchd-boot-check")
 }
 
+fn staged_runtime_identity(data_dir: &Path) -> Result<Value, String> {
+    let current = data_dir.join("service/managed-runtime");
+    match fs::symlink_metadata(&current) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
+        Err(error) => return Err(error.to_string()),
+        Ok(metadata) if !metadata.file_type().is_symlink() || metadata.uid() != uid() => return Err("Invalid managed provider runtime".into()),
+        _ => {}
+    }
+    let generation = fs::canonicalize(&current).map_err(|e| e.to_string())?;
+    let generations = fs::canonicalize(data_dir.join("service/runtime-generations")).map_err(|e| e.to_string())?;
+    if generation.parent() != Some(generations.as_path()) { return Err("Invalid provider runtime generation".into()); }
+    let name = generation.file_name().and_then(|v|v.to_str()).filter(|v|uuid::Uuid::parse_str(v).is_ok()).ok_or("Invalid provider runtime generation")?;
+    let stamp = read_source_stamp(&generation).ok_or("The provider runtime inventory is missing")?;
+    let hash = stamp["executableSha256"].as_str().filter(|v| v.len()==64 && v.bytes().all(|b|b.is_ascii_hexdigit())).ok_or("Invalid provider executable inventory")?;
+    Ok(json!({"generation":name,"executableSha256":hash}))
+}
 fn boot_check_completed(data_dir: &Path) -> bool {
     let path = boot_check_path(data_dir);
-    fs::symlink_metadata(&path).is_ok_and(|metadata| {
-        metadata.is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.uid() == uid()
-            && metadata.mode() & 0o077 == 0
-            && metadata.len() <= 16
-            && fs::read_to_string(path)
-                .is_ok_and(|value| value.trim().parse::<u32>().is_ok_and(|pid| pid > 1))
-    })
+    let Ok(metadata) = fs::symlink_metadata(&path) else { return false; };
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.uid()!=uid() || metadata.mode()&0o077!=0 || metadata.len()>4096 { return false; }
+    let Ok(value) = fs::read(path).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)) else { return false; };
+    value["pid"].as_u64().is_some_and(|pid|pid>1) && staged_runtime_identity(data_dir).is_ok_and(|identity|value["runtime"]==identity)
 }
 
 fn record_boot_check(data_dir: &Path) -> Result<(), String> {
@@ -70,7 +84,8 @@ fn record_boot_check(data_dir: &Path) -> Result<(), String> {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&temporary)
             .map_err(|error| error.to_string())?;
-        writeln!(file, "{}", std::process::id()).map_err(|error| error.to_string())?;
+        let record = json!({"pid":std::process::id(),"runtime":staged_runtime_identity(data_dir)?});
+        file.write_all(record.to_string().as_bytes()).map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
         fs::rename(&temporary, boot_check_path(data_dir)).map_err(|error| error.to_string())
     })();
@@ -279,43 +294,83 @@ fn job_pid(description: &str) -> Option<i32> {
     })
 }
 
+fn launchd_log_issue() -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    for name in ["launchd.log", "launchd-error.log"] {
+        let path=PathBuf::from(format!("/private/var/log/h-studio-{}/{name}",uid()));
+        let writable=fs::symlink_metadata(&path).is_ok_and(|metadata|metadata.is_file()&&!metadata.file_type().is_symlink()&&metadata.nlink()==1)
+            && std::ffi::CString::new(path.as_os_str().as_bytes()).is_ok_and(|path|unsafe{libc::access(path.as_ptr(),libc::W_OK)}==0);
+        if !writable {return Some(format!("The provider cannot write its macOS service log at {}. Repair provider setup in Settings before starting it.",path.display()));}
+    }
+    None
+}
+fn launchd_exit_code(description: &str) -> Option<i32> {
+    description.lines().find_map(|line|line.trim().strip_prefix("last exit code = ").and_then(|code|code.trim().parse().ok()))
+}
+
+// Explicit Start may replace a missing or outdated private runtime. Its
+// authorization comes from the protected launchd registration and activation
+// socket, independently of a successful boot check for an older generation.
+fn start_registration_issue(installed: bool, socket: bool, loaded: bool, log_issue: Option<&str>) -> Option<String> {
+    if !installed {
+        Some("Complete provider service setup in the app before using the provider".into())
+    } else if !socket {
+        Some("The provider's private activation socket is missing or has invalid permissions. Repair provider setup in Settings before starting it.".into())
+    } else if !loaded {
+        Some("macOS has not loaded the provider's launchd registration. Repair provider setup in Settings before starting it.".into())
+    } else {
+        log_issue.map(str::to_owned)
+    }
+}
+
 pub(super) async fn system_status(data_dir: &Path) -> SystemServiceStatus {
     let data = data_dir.to_path_buf();
-    let (installed, socket, runtime, enabled, daemon) = tokio::task::spawn_blocking(move || {
+    let (installed, socket, runtime, enabled, daemon, checked, log_issue) = tokio::task::spawn_blocking(move || {
         (
             installed_for(&data),
             activation_ready(),
             runtime_ready(&data),
             boot_enabled(&data),
             daemon_available(&data),
+            boot_check_completed(&data),
+            launchd_log_issue(),
         )
     })
     .await
-    .unwrap_or((false, false, false, false, false));
+    .unwrap_or((false, false, false, false, false, false, None));
     let description = if installed {
         launchd_description().await
     } else {
         None
     };
     let loaded = description.is_some();
+    let authenticated = daemon && matches!(tokio::time::timeout(Duration::from_secs(1), forward::<Value>(data_dir, "ping", json!({}))).await, Ok(Some(Ok(_))));
+    let failed_exit = if !authenticated && description.as_deref().and_then(job_pid).is_none() { description.as_deref().and_then(launchd_exit_code).filter(|code|*code!=0) } else {None};
+    let healthy = authenticated || (checked && failed_exit.is_none());
+    let launch_failure = if installed { failed_exit.map(|code|format!("macOS could not start the provider service (launchd exit code {code}). Repair provider setup in Settings; the provider has not opened its control channel.")) } else {None};
+    let warning = if installed { log_issue.clone().or(launch_failure) } else { None };
     SystemServiceStatus {
         supported: uid() != 0
             && Path::new("/bin/launchctl").is_file()
             && Path::new("/usr/bin/osascript").is_file(),
         setup_required: true,
         installed,
-        control_ready: installed && socket && runtime && loaded,
+        control_ready: installed && socket && runtime && loaded && healthy && (authenticated || log_issue.is_none()),
         enabled: installed && enabled,
         active: daemon || description.as_deref().and_then(job_pid).is_some(),
         mode: "service".into(),
-        reason: Some(if installed && !loaded {
+        reason: Some(if let Some(issue)=warning.as_ref() {
+            issue.clone()
+        } else if installed && !loaded {
             "macOS has not loaded the provider's launchd registration. Check provider setup in Settings.".into()
         } else if installed && !socket {
             "The provider's private activation socket is missing or has invalid permissions. Check provider setup in Settings.".into()
         } else if installed && !runtime {
             "The provider's private runtime files are missing or incomplete. Check provider setup in Settings.".into()
+        } else if installed && !healthy {
+            "macOS has not confirmed that this provider runtime can start. Repair provider setup in Settings.".into()
         } else { WARNING.into() }),
-        warning: None,
+        warning,
     }
 }
 
@@ -508,8 +563,10 @@ fn stage_runtime(
         return Err("The bundled service runtime must be a verified macOS llama.cpp build".into());
     }
     let chat_files = chat_asset_manifest(chat)?;
+    let application = bundle::inspect(executable)?;
     let mut stamp = source_stamp(executable, &bytes)?;
     stamp["chatFiles"] = serde_json::to_value(&chat_files).map_err(|error| error.to_string())?;
+    if let Some(application) = &application { stamp["appBundle"] = application.stamp(); }
     let current = service.join("managed-runtime");
     let generations = service.join("runtime-generations");
     fs::create_dir_all(&generations).map_err(|error| error.to_string())?;
@@ -532,12 +589,10 @@ fn stage_runtime(
         }
         if let Ok(target) = fs::canonicalize(&current) {
             let valid_generation = target.parent() == Some(generations.as_path());
-            let existing_stamp = fs::read(target.join("source-stamp.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            let existing_stamp = read_source_stamp(&target);
             if valid_generation
                 && existing_stamp.as_ref() == Some(&stamp)
-                && stamp["executableSha256"].as_str().is_some_and(|hash| verified_staged_file(&target.join("h-studio"), hash, 4 * 1024 * 1024 * 1024))
+                && if application.is_some() { bundle::matches(&target, &stamp) } else { stamp["executableSha256"].as_str().is_some_and(|hash| verified_staged_file(&target.join("h-studio"), hash, 4 * 1024 * 1024 * 1024)) }
                 && fs::read(target.join("resources/runtimes/runtime-manifest.json")).is_ok_and(|manifest| manifest == bytes)
                 && files.iter().all(|(name, hash)| hash.as_str().is_some_and(|hash| verified_staged_file(&target.join("resources/runtimes").join(name), hash, 4 * 1024 * 1024 * 1024)))
                 && chat_files.iter().all(|(name, hash)| verified_staged_file(&target.join("resources/chat").join(name), hash, 16 * 1024 * 1024))
@@ -552,6 +607,21 @@ fn stage_runtime(
         .map_err(|error| error.to_string())?;
     let link = service.join(format!(".managed-runtime-{}", uuid::Uuid::new_v4()));
     let result = (|| {
+        if let Some(application) = &application {
+            // Preserve the complete signed app envelope. A bare copy loses its
+            // Info.plist/CodeResources association even when Mach-O bytes match.
+            for (name, expected) in files {
+                let relative = Path::new(name);
+                if relative.as_os_str().is_empty() || !relative.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
+                    return Err("Invalid bundled runtime path".into());
+                }
+                let source = fs::canonicalize(runtime_root.join(relative)).map_err(|error|error.to_string())?;
+                if !source.starts_with(&runtime_root) || !expected.as_str().is_some_and(|hash|verified_staged_file(&source,hash,4*1024*1024*1024)) {
+                    return Err("The bundled runtime failed verification".into());
+                }
+            }
+            application.copy(&generation)?;
+        } else {
         copy_runtime_file(executable, &generation.join("h-studio"), None, true)?;
         let destination = generation.join("resources/runtimes");
         for (name, hash) in files {
@@ -594,14 +664,18 @@ fn stage_runtime(
         for (name, hash) in &chat_files {
             copy_runtime_file(&chat.join(name), &generation.join("resources/chat").join(name), Some(hash), false)?;
         }
+        }
         let mut after = source_stamp(executable, &bytes)?;
         after["chatFiles"] = serde_json::to_value(chat_asset_manifest(chat)?).map_err(|error| error.to_string())?;
+        if let Some(application) = bundle::inspect(executable)? { after["appBundle"] = application.stamp(); }
         if after != stamp {
             return Err("The source build changed during provider setup. Finish building before retrying setup.".into());
         }
+        let recorded = serde_json::to_vec(&stamp).map_err(|error| error.to_string())?;
+        if recorded.len() > 8 * 1024 * 1024 { return Err("The staged application inventory is too large".into()); }
         fs::write(
             generation.join("source-stamp.json"),
-            serde_json::to_vec(&stamp).map_err(|error| error.to_string())?,
+            recorded,
         )
         .map_err(|error| error.to_string())?;
         std::os::unix::fs::symlink(&generation, &link).map_err(|error| error.to_string())?;
@@ -616,7 +690,15 @@ fn stage_runtime(
     result
 }
 
+fn read_source_stamp(root: &Path) -> Option<Value> {
+    let path = root.join("source-stamp.json");
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.uid() != uid() || metadata.len() > 8 * 1024 * 1024 { return None; }
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
 fn generation_contains_only_managed_files(root: &Path) -> bool {
+    if let Some(stamp) = read_source_stamp(root).filter(|stamp| stamp.get("appBundle").is_some()) { return bundle::managed(root, &stamp); }
     let read_record = |relative: &str, limit: u64| -> Option<Value> {
         let path = root.join(relative);
         let metadata = fs::symlink_metadata(&path).ok()?;
@@ -813,6 +895,7 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
     let existing = system_status(&state.data_dir).await;
     if existing.installed
         && existing.control_ready
+        && existing.warning.is_none()
         && !state
             .gui_service_uncertain
             .load(std::sync::atomic::Ordering::Acquire)
@@ -843,7 +926,7 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
             .await
             .map_err(|error| error.to_string())??;
         let repaired = system_status(&state.data_dir).await;
-        if repaired.control_ready {
+        if repaired.control_ready && repaired.warning.is_none() {
             reconcile(&state, repaired.enabled).await?;
             return Ok(repaired);
         }
@@ -925,43 +1008,89 @@ pub(super) async fn install(
     Ok(system_status(&state.data_dir).await)
 }
 
+fn launchd_error_tail(since: std::time::SystemTime) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    let path = PathBuf::from(format!("/private/var/log/h-studio-{}/launchd-error.log",uid()));
+    let mut file=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    let metadata=file.metadata().ok()?;
+    if !metadata.is_file() || metadata.nlink()!=1 || ![0,uid()].contains(&metadata.uid()) || metadata.modified().ok()? < since {return None;}
+    let length=metadata.len().min(4096);
+    file.seek(SeekFrom::End(-(length as i64))).ok()?;
+    let mut bytes=Vec::new();file.take(length).read_to_end(&mut bytes).ok()?;
+    let text=String::from_utf8_lossy(&bytes).chars().filter(|c|!c.is_control()||matches!(c,'\n'|'\t')).collect::<String>();
+    let text=text.trim();(!text.is_empty()).then(||text.chars().take(2000).collect())
+}
+async fn start_failure(state: &CoreState, fallback: &str, since: std::time::SystemTime) -> String {
+    let status=system_status(&state.data_dir).await;
+    let mut message=status.warning.unwrap_or_else(||fallback.to_owned());
+    if let Some(description)=launchd_description().await {
+        if let Some(code)=launchd_exit_code(&description).filter(|code|*code!=0) {
+            if !message.contains("exit code") {message.push_str(&format!(" launchd last exit code: {code}."));}
+        }
+    }
+    if let Some(details)=launchd_error_tail(since) {message.push_str(&format!(" {details}"));}
+    state.log("error",message.clone());
+    message
+}
+
+async fn start_connected_provider(data_dir: &Path) -> Result<(), String> {
+    forward::<()>(data_dir, "start_runner", json!({}))
+        .await
+        .ok_or("The provider control channel disappeared")?
+}
+
 pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), String> {
     let status = system_status(&state.data_dir).await;
-    if !status.installed || !status.control_ready {
-        return Err("Complete provider service setup in the app before using the provider".into());
+    if !status.installed {
+        let message=status.warning.or(status.reason).unwrap_or_else(|| "Complete provider service setup in the app before using the provider".into());
+        state.log("error",message.clone());
+        return Err(message);
     }
     if start {
+        let (socket, log_issue) = tokio::task::spawn_blocking(|| (activation_ready(), launchd_log_issue()))
+            .await.map_err(|error| error.to_string())?;
+        let loaded = launchd_description().await.is_some();
+        if let Some(message) = start_registration_issue(status.installed, socket, loaded, log_issue.as_deref()) {
+            state.log("error", message.clone());
+            return Err(message);
+        }
         if daemon_available(&state.data_dir) {
-            return forward::<()>(&state.data_dir, "start_runner", json!({}))
-                .await
-                .ok_or("The provider control channel disappeared")?;
+            return start_connected_provider(&state.data_dir).await;
         }
         // Socket activation is authorized by filesystem ownership and launchd's
         // UserName. There is no admin dialog, shell or implicit setup here.
-        tokio::time::timeout(Duration::from_secs(15), async {
-            let mut activated = false;
+        // Wait for an exiting previous owner, then finish the bounded private
+        // copy before starting the separate control-channel deadline.
+        let already_running = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
-                if let Some(Ok(_)) = forward::<Value>(&state.data_dir, "ping", json!({})).await {
-                    return Ok::<(), String>(());
+                if let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(1), forward::<Value>(&state.data_dir, "ping", json!({}))).await {
+                    return true;
                 }
-                // A previous Stop may have closed IPC just before launchd
-                // reaps its process. Wait until that process exits, then send
-                // this Start's activation instead of losing the new request.
-                if !activated && launchd_description().await.as_deref().and_then(job_pid).is_none() {
-                    // The OS registration is already installed. Refresh only
-                    // our private runtime copy for changed app/source builds;
-                    // no system integration or administrator action occurs.
-                    let worker = state.clone();
-                    tokio::task::spawn_blocking(move || persistent_paths(&worker)).await.map_err(|error| error.to_string())??;
-                    let connection = tokio::time::timeout(Duration::from_secs(5), tokio::net::UnixStream::connect(activation_path()))
-                        .await.map_err(|_| "The provider activation connection timed out".to_string())?
-                        .map_err(|error| format!("Cannot activate the provider service: {error}"))?;
-                    drop(connection);
-                    activated = true;
-                }
+                if launchd_description().await.as_deref().and_then(job_pid).is_none() { return false; }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.map_err(|_| "The provider service did not open its control channel. Check Activity for the launchd startup error.".to_string())?
+        }).await.map_err(|_| "The previous provider service is still exiting. Wait a moment before starting it again.".to_string())?;
+        if already_running { return start_connected_provider(&state.data_dir).await; }
+        let worker = state.clone();
+        tokio::task::spawn_blocking(move || persistent_paths(&worker)).await.map_err(|error|error.to_string())??;
+        let began=std::time::SystemTime::now();
+        let result = tokio::time::timeout(Duration::from_secs(15), async {
+            let connection = tokio::time::timeout(Duration::from_secs(5), tokio::net::UnixStream::connect(activation_path()))
+                .await.map_err(|_| "The provider activation connection timed out".to_string())?
+                .map_err(|error| format!("Cannot activate the provider service: {error}"))?;
+            drop(connection);
+            loop {
+                if let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(1), forward::<Value>(&state.data_dir, "ping", json!({}))).await { return Ok::<(),String>(()); }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.unwrap_or_else(|_| Err("The provider service did not open its control channel".into()));
+        match result {
+            // IPC readiness does not imply inference is on. Send the same
+            // idempotent Start used for an already connected owner after the
+            // channel deadline, so first-use Metal setup keeps its own budget.
+            Ok(()) => start_connected_provider(&state.data_dir).await,
+            Err(error) => Err(start_failure(&state, &error, began).await),
+        }
     } else {
         if let Some(result) = super::forward_owner_shutdown(&state.data_dir).await {
             result?;
@@ -1101,6 +1230,16 @@ fn cleanup_private_installation(data_dir: &Path) -> Result<(), String> {
                 continue;
             }
             let generation = entry.path();
+            if !fs::symlink_metadata(&generation).is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink() && metadata.uid() == uid()) {
+                continue;
+            }
+            if let Some(stamp) = read_source_stamp(&generation).filter(|stamp| stamp.get("appBundle").is_some()) {
+                if bundle::cleanup(&generation, &stamp)? {
+                    remove_file(&generation.join("source-stamp.json"))?;
+                    let _ = fs::remove_dir(&generation);
+                    continue;
+                }
+            }
             let resources = generation.join("resources");
             let runtimes = resources.join("runtimes");
             let owned_directory = |path: &Path| {
@@ -1477,6 +1616,101 @@ mod tests {
     }
 
     #[test]
+    fn explicit_start_requires_protected_registration_but_not_cached_boot_proof() {
+        assert!(start_registration_issue(true, true, true, None).is_none());
+        for (installed, socket, loaded) in [(false, true, true), (true, false, true), (true, true, false)] {
+            assert!(start_registration_issue(installed, socket, loaded, None).is_some());
+        }
+        assert_eq!(start_registration_issue(true, true, true, Some("The service log is not writable")).as_deref(), Some("The service log is not writable"));
+        assert!(start_registration_issue(false, false, false, None).unwrap().contains("Complete provider service setup"));
+        assert!(start_registration_issue(true, false, true, None).unwrap().contains("activation socket"));
+        assert!(start_registration_issue(true, true, false, None).unwrap().contains("launchd registration"));
+    }
+
+    #[test]
+    fn boot_confirmation_belongs_to_one_runtime_generation_and_survives_stop() {
+        let (root, executable, runtime) = staged_fixture();
+        let data = root.join("data");
+        let chat = root.join("source/resources/chat");
+        stage_runtime(&data, &executable, &runtime, &chat).unwrap();
+        assert!(!boot_check_completed(&data));
+        record_boot_check(&data).unwrap();
+        assert!(boot_check_completed(&data));
+        // No control socket is required after a successful, deliberate Stop.
+        assert!(!daemon_available(&data));
+        assert!(boot_check_completed(&data));
+        fs::write(&executable, b"updated app binary").unwrap();
+        stage_runtime(&data, &executable, &runtime, &chat).unwrap();
+        assert!(!boot_check_completed(&data), "a previous generation cannot validate its replacement");
+        record_boot_check(&data).unwrap();
+        assert!(boot_check_completed(&data));
+        fs::write(boot_check_path(&data), format!("{}\n", std::process::id())).unwrap();
+        assert!(!boot_check_completed(&data), "an unbound legacy PID is not readiness proof");
+        assert!(start_registration_issue(true, true, true, None).is_none(), "a legacy boot record cannot prevent explicit Start from refreshing the private runtime");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn signed_bundle_staging_preserves_the_envelope_aliases_and_safe_cleanup() {
+        let (root, executable, runtime) = staged_fixture();
+        let app = root.join("source/hStudio.app");
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::rename(root.join("source/resources"), app.join("Contents/Resources")).unwrap();
+        let main = root.join("fixture.c");
+        fs::write(&main, b"int main(void) { return 0; }\n").unwrap();
+        let compiled = std::process::Command::new("/usr/bin/cc")
+            .args(["-x", "c", "-o"]).arg(app.join("Contents/MacOS/h-studio")).arg(&main).output().unwrap();
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+        fs::write(app.join("Contents/Info.plist"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.hstudio.stage-test</string><key>CFBundleExecutable</key><string>h-studio</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>"#).unwrap();
+        // Sign only this synthetic fixture; production never re-signs a bundle.
+        let signed=std::process::Command::new("/usr/bin/codesign").args(["--force","--deep","--sign","-"]).arg(&app).output().unwrap();
+        assert!(signed.status.success(), "{}",String::from_utf8_lossy(&signed.stderr));
+        let source = app.join("Contents/MacOS/h-studio");
+        let app_runtime=app.join("Contents/Resources/runtimes/llama-server");
+        let chat=app.join("Contents/Resources/chat");
+        let original=fs::read(&source).unwrap();
+        let data=root.join("data");
+        let (installed,resources)=stage_runtime(&data,&source,&app_runtime,&chat).unwrap();
+        let generation=fs::canonicalize(installed.parent().unwrap()).unwrap();
+        assert!(fs::symlink_metadata(&installed).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&resources).unwrap().file_type().is_symlink());
+        bundle::verify(&generation.join("hStudio.app")).unwrap();
+        assert!(std::process::Command::new(&installed).status().unwrap().success());
+        assert!(generation_contains_only_managed_files(&generation));
+        assert_eq!(fs::read(&source).unwrap(),original);
+        fs::write(generation.join("hStudio.app/Contents/Resources/keep.gguf"),b"user model").unwrap();
+        assert!(!generation_contains_only_managed_files(&generation));
+        cleanup_private_installation(&data).unwrap();
+        assert_eq!(fs::read(generation.join("hStudio.app/Contents/Resources/keep.gguf")).unwrap(),b"user model");
+        assert!(!generation.join("h-studio").exists());
+        assert!(source.exists());
+        assert!(executable.exists());
+        assert!(!runtime.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Requires a real signed hStudio.app; set HSTUDIO_TEST_APP_BUNDLE or install it in /Applications"]
+    fn published_app_staging_keeps_its_real_signature_and_can_execute_through_the_alias() {
+        let app = std::env::var_os("HSTUDIO_TEST_APP_BUNDLE").map(PathBuf::from).unwrap_or_else(||PathBuf::from("/Applications/hStudio.app"));
+        let source=app.join("Contents/MacOS/h-studio");
+        let runtime=app.join("Contents/Resources/runtimes/llama-server");
+        let chat=app.join("Contents/Resources/chat");
+        let root=std::env::temp_dir().join(format!("hstudio-published-stage-{}",uuid::Uuid::new_v4()));
+        let before=runtime_file_hash(&source,4*1024*1024*1024).unwrap();
+        let (installed,resources)=stage_runtime(&root,&source,&runtime,&chat).unwrap();
+        let generation=fs::canonicalize(installed.parent().unwrap()).unwrap();
+        bundle::verify(&generation.join("hStudio.app")).unwrap();
+        let output=std::process::Command::new(&installed).args(["--headless","--launchd-managed","--resources"]).arg(resources).arg("--data-dir").arg(&root).output().unwrap();
+        assert_eq!(output.status.code(),Some(1),"{}",String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("installed launchd service"),"The copied signed executable must reach Rust before rejecting a launch outside launchd");
+        assert_eq!(runtime_file_hash(&source,4*1024*1024*1024).unwrap(),before);
+        cleanup_private_installation(&root).unwrap();
+        assert!(!root.join("service").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn staging_verifies_only_runtime_files_and_prunes_known_generations() {
         let (root, executable, runtime) = staged_fixture();
         fs::write(
@@ -1675,6 +1909,22 @@ mod tests {
             fs::read(model_directory.join("keep.gguf")).unwrap(),
             b"private model"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bundle_cleanup_never_follows_a_replacement_generation_link() {
+        let root=std::env::temp_dir().join(format!("hstudio-cleanup-alias-{}",uuid::Uuid::new_v4()));
+        let outside=root.join("outside");
+        fs::create_dir_all(outside.join("hStudio.app/Contents")).unwrap();
+        fs::write(outside.join("hStudio.app/Contents/keep.txt"),b"keep").unwrap();
+        let hash=runtime_file_hash(&outside.join("hStudio.app/Contents/keep.txt"),1024).unwrap();
+        fs::write(outside.join("source-stamp.json"),json!({"appBundle":{"directory":"hStudio.app","nodes":{"Contents":{"kind":"directory"},"Contents/keep.txt":{"kind":"file","sha256":hash}}}}).to_string()).unwrap();
+        let data=root.join("data");
+        fs::create_dir_all(data.join("service/runtime-generations")).unwrap();
+        std::os::unix::fs::symlink(&outside,data.join("service/runtime-generations").join(uuid::Uuid::new_v4().to_string())).unwrap();
+        cleanup_private_installation(&data).unwrap();
+        assert_eq!(fs::read(outside.join("hStudio.app/Contents/keep.txt")).unwrap(),b"keep");
         fs::remove_dir_all(root).unwrap();
     }
 

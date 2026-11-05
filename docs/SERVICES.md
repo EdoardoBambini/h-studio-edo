@@ -85,7 +85,13 @@ if a separate volume is added. Temporary AppImage mounts cannot host a
 persistent boot service.
 
 macOS stages the verified executable and runtime outside Desktop/Documents
-privacy restrictions. Model and project access still follows OS rules.
+privacy restrictions. Packaged apps retain their signed bundle structure; source
+builds use the standalone executable. Each staged generation must complete its
+own launchd boot check before setup is considered ready. The LaunchDaemon and
+log directory remain root-protected, while its two log files are private and
+writable by the provider user. A failed launch is reported under the startup
+switch with **Repair setup**; temporary disconnection and ordinary Stop do not
+request repair. Model and project access still follows OS rules.
 [Disk unlock and resource access](STARTUP_ACCESS.md) explains FileVault,
 login-activated Linux homes and Windows credential-bound resources. The app does
 not disable encryption automatically.

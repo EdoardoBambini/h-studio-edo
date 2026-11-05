@@ -155,6 +155,8 @@ struct NativeStatus {
     state: u32,
     pid: u32,
     enabled: bool,
+    exit_code: u32,
+    specific_exit_code: u32,
 }
 fn query(name: &str, rights: u32) -> Result<Option<NativeStatus>, String> {
     let Some(service) = open_service(name, rights)? else {
@@ -207,6 +209,8 @@ fn query(name: &str, rights: u32) -> Result<Option<NativeStatus>, String> {
         state: status.dwCurrentState,
         pid: status.dwProcessId,
         enabled: unsafe { (*config).dwStartType } == SERVICE_AUTO_START,
+        exit_code: status.dwWin32ExitCode,
+        specific_exit_code: status.dwServiceSpecificExitCode,
     }))
 }
 fn registration_removed(data: &Path) -> bool {
@@ -216,6 +220,19 @@ fn registration_removed(data: &Path) -> bool {
 fn pipe_available(name:&str)->bool {
     let pipe=wide(pipe_name(name));
     unsafe{WaitNamedPipeW(pipe.as_ptr(),1)!=0 || GetLastError()==ERROR_PIPE_BUSY}
+}
+fn stopped_failure(native: NativeStatus, diagnostic: Option<String>) -> Option<String> {
+    if native.state != SERVICE_STOPPED { return None; }
+    diagnostic.filter(|message| !message.trim().is_empty()).or_else(|| {
+        (native.exit_code != ERROR_SUCCESS && native.exit_code != ERROR_SERVICE_NEVER_STARTED).then(|| {
+            let detail = if native.specific_exit_code == 0 {
+                format!("Windows error {}", native.exit_code)
+            } else {
+                format!("Windows error {}, service error {}", native.exit_code, native.specific_exit_code)
+            };
+            format!("The Windows provider service could not start ({detail}). Try Start again, or repair startup before login in Settings.")
+        })
+    })
 }
 fn status_sync(data: &Path) -> SystemServiceStatus {
     let mut status = SystemServiceStatus {
@@ -241,12 +258,8 @@ fn status_sync(data: &Path) -> SystemServiceStatus {
             status.installed = true;
             status.enabled = native.enabled;
             status.active = native.state != SERVICE_STOPPED;
-            if !status.active {
-                if let Ok(path)=bootstrap_directory(&name) {
-                    if let Ok(bytes)=std::fs::read(path.join("last-error.txt")) {
-                        if bytes.len()<=131072 {status.warning=Some(String::from_utf8_lossy(&bytes).into_owned());}
-                    }
-                }
+            if !status.active && !pipe_available(&name) {
+                status.warning = stopped_failure(native, startup_diagnostic(&name));
             }
             status.control_ready = matches!(open_service(&name, CONTROL_RIGHTS), Ok(Some(_)));
             if !status.control_ready { status.reason = Some("The provider service exists, but this Windows account cannot control it. Repair provider setup in the app to restore its scoped permissions.".into()); }
@@ -557,6 +570,7 @@ pub(super) async fn prepare(state: CoreState) -> Result<SystemServiceStatus, Str
     let existing = system_status(&state.data_dir).await;
     if existing.installed
         && existing.control_ready
+        && existing.warning.is_none()
         && !state.gui_service_uncertain.load(Ordering::Acquire)
     {
         reconcile(&state, existing.enabled).await?;
@@ -730,8 +744,11 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         if start {
-            if let Some(Ok(_)) = forward::<Value>(&state.data_dir, "ping", json!({})).await {
-                return Ok(());
+            if let Ok(Some(Ok(_))) = tokio::time::timeout(
+                Duration::from_secs(1),
+                forward::<Value>(&state.data_dir, "ping", json!({})),
+            ).await {
+                break;
             }
         } else if !daemon_available(&state.data_dir) {
             return Ok(());
@@ -747,6 +764,12 @@ pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), S
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // SCM running and an authenticated owner confirm the control channel, not
+    // inference readiness. Use the ordinary RPC after that bounded startup
+    // wait so device initialization can finish or report its real failure.
+    forward::<()>(&state.data_dir, "start_runner", json!({}))
+        .await
+        .ok_or("The Windows provider control channel disappeared before inference started")?
 }
 pub(super) async fn wait_for_shutdown(data: &Path) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -1085,6 +1108,18 @@ async fn run_service(arguments: Arguments) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopped_service_warnings_distinguish_failures_from_an_idle_registration() {
+        let idle = NativeStatus {state:SERVICE_STOPPED,pid:0,enabled:true,exit_code:ERROR_SUCCESS,specific_exit_code:0};
+        assert!(stopped_failure(idle, None).is_none(), "A fresh registration or normal Stop is not an error");
+        assert!(stopped_failure(NativeStatus {exit_code:ERROR_SERVICE_NEVER_STARTED,..idle}, None).is_none());
+        assert!(stopped_failure(idle, Some("  ".into())).is_none());
+        let failed = NativeStatus {exit_code:ERROR_SERVICE_SPECIFIC_ERROR,specific_exit_code:17,..idle};
+        let warning = stopped_failure(failed, None).unwrap();
+        assert!(warning.contains("1066") && warning.contains("17") && warning.contains("Try Start again"));
+        assert_eq!(stopped_failure(failed, Some("The configured user could not sign in".into())).as_deref(), Some("The configured user could not sign in"));
+        assert!(stopped_failure(NativeStatus {state:SERVICE_RUNNING,pid:100,..failed}, Some("old failure".into())).is_none(), "A live service must not show a stale startup failure");
+    }
     #[test]
     fn bootstrap_command_uses_native_windows_separators() {
         let command = bootstrap_command("HStudio-000000000000000000000000").unwrap();

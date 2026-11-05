@@ -484,9 +484,16 @@ must not block other models or external chat.
 
 The Linux privileged helper has sandbox scenarios for registration, quoting,
 permissions, partial failures, rollback, removal, mount paths and malformed
-requests. The macOS helper has sandbox cleanup and launchd scenarios, including
-runtime staging, path validation and cancellation. These test the privileged
-scripts without modifying the test host's native registrations.
+requests. Native Linux packaging checks also exercise the real systemd/PolicyKit
+registration, empty-catalog inference lifecycle, failed-unit repair and removal,
+using isolated data and refusing existing provider registrations. The macOS
+helper has sandbox setup/cleanup scenarios, including private log
+ownership, repair of root-owned logs, rollback, and rejection of links or foreign
+owners. Native launchd checks cover runtime staging, path validation and
+cancellation. macOS release jobs additionally exercise the actual system-domain
+installer against the signed app bundle, and refuse to replace any existing
+provider registration. The unprivileged sandbox checks do not modify the host's
+native registrations.
 
 Read-only startup checks covered macOS and Linux. The Linux check verified
 provider availability, API responses and access to configured model files.

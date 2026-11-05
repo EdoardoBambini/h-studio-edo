@@ -7,6 +7,16 @@ on:
         description: Existing version tag, for example v0.2.0
         required: true
         type: string
+      build_only:
+        description: Validate and package installers without creating or modifying a release
+        required: false
+        default: false
+        type: boolean
+      candidate_ref:
+        description: Full 40-character candidate commit (build_only only; the version tag is left unchanged)
+        required: false
+        default: ''
+        type: string
       artifacts_run_id:
         description: Reassemble already validated installers from this run (leave empty for a full build)
         required: false
@@ -31,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.candidate_ref || inputs.tag }}
           fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
@@ -40,12 +50,26 @@ jobs:
         id: version
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          CANDIDATE_REF: ${{ inputs.candidate_ref }}
         shell: bash
         run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          const {RELEASE_TAG: tag, BUILD_ONLY: buildOnly, CANDIDATE_REF: candidate = ''} = process.env;
+          if (!['true', 'false'].includes(buildOnly)) throw Error('Invalid build_only value.');
+          if (candidate && buildOnly !== 'true') throw Error('candidate_ref requires build_only.');
+          if (candidate && (candidate.length !== 40 || !/^[0-9a-f]{40}$/i.test(candidate))) throw Error('candidate_ref must be a full 40-character commit SHA.');
+          const git = (...args) => execFileSync('git', args, {encoding: 'utf8'}).trim();
+          const head = git('rev-parse', '--verify', 'HEAD^{commit}');
+          const tagged = git('rev-parse', '--verify', `refs/tags/${tag}^{commit}`);
+          if (head !== (candidate ? candidate.toLowerCase() : tagged))
+            throw Error(candidate ? 'Checked-out source differs from candidate_ref.' : 'Checked-out source differs from the version tag.');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `commit=${head}\n`);
+          console.log(`Release source verified: ${head}${candidate ? ' (build only; version tag unchanged)' : ''}`);
+          JS
           node scripts/verify-release-version.mjs
-          git rev-parse --verify "refs/tags/$RELEASE_TAG"
-          test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$RELEASE_TAG")"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Verify reusable installers belong to this exact source
         if: inputs.artifacts_run_id != ''
         env:
@@ -105,7 +129,7 @@ jobs:
 
   draft:
     name: Assemble draft release
-    if: always() && needs.preflight.result == 'success' && (needs.desktop.result == 'success' || inputs.artifacts_run_id != '')
+    if: always() && !inputs.build_only && needs.preflight.result == 'success' && (needs.desktop.result == 'success' || inputs.artifacts_run_id != '')
     needs: [preflight, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -67,7 +67,9 @@ $helper=(Resolve-Path (Join-Path $PSScriptRoot '../../src-tauri/scripts/manage-w
 $sentinel=Join-Path $models 'preserve.gguf';[IO.File]::WriteAllText($sentinel,'keep user model bytes')
 $before=(Get-Acl -LiteralPath $models).Sddl
 # Explicit isolated defaults keep the app constructor out of real user data.
-$settings=@{modelDirectories=@($models);downloadDirectory=$models;runnerBeforeLogin=$true;runnerAutostart=$false;appAutostart=$false;apiPort=19283;lanAccess=@{enabled=$false};sshAccess=@{enabled=$false};remoteChat=@{enabled=$false;tailscaleEnabled=$false}}
+$reservation=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+$reservation.Start();$apiPort=$reservation.LocalEndpoint.Port;$reservation.Stop()
+$settings=@{modelDirectories=@($models);modelProfiles=@();downloadDirectory=$models;device='none';gpuLayers='0';runnerBeforeLogin=$true;runnerAutostart=$false;appAutostart=$false;apiPort=$apiPort;lanAccess=@{enabled=$false};sshAccess=@{enabled=$false};remoteChat=@{enabled=$false;tailscaleEnabled=$false}}
 [IO.File]::WriteAllText((Join-Path $data 'settings.json'),($settings|ConvertTo-Json -Depth 9))
 # Reproduce an elevated desktop's first run: NTFS owner may be Administrators,
 # while the private store must explicitly grant the actual user SID. The later
@@ -110,11 +112,84 @@ function Wait-Ready{
  $pipes=@(Get-ChildItem '\\.\pipe\'|Where-Object{$_.Name -like '*HStudio*'}|ForEach-Object{$_.Name})
  throw ('The isolated provider did not become ready. Last control error: '+$lastControlError+' Processes: '+($processes|ConvertTo-Json -Compress)+' Pipes: '+($pipes-join ','))
 }
+function Wait-ControlTask($Task,[Diagnostics.Stopwatch]$Clock,[int]$Budget){
+ $remaining=$Budget-[int]$Clock.ElapsedMilliseconds
+ if($remaining -le 0 -or -not $Task.Wait($remaining)){throw 'The isolated provider control request timed out'}
+ return $Task.GetAwaiter().GetResult()
+}
+function Read-ControlBytes([IO.Stream]$Pipe,[byte[]]$Bytes,[Diagnostics.Stopwatch]$Clock,[int]$Budget){
+ $offset=0
+ while($offset -lt $Bytes.Length){
+  $count=Wait-ControlTask ($Pipe.ReadAsync($Bytes,$offset,$Bytes.Length-$offset)) $Clock $Budget
+  if($count -le 0){throw 'Truncated native reply'}
+  $offset+=$count
+ }
+}
 function Control([string]$Method,$Parameters){
- $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',($name+'-control-v1'),[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::None,[Security.Principal.TokenImpersonationLevel]::Identification)
- try{$pipe.Connect(1000);$payload=[Text.Encoding]::UTF8.GetBytes((@{version=1;method=$Method;params=$Parameters}|ConvertTo-Json -Depth 9 -Compress));$length=[BitConverter]::GetBytes([uint32]$payload.Length);[Array]::Reverse($length);$pipe.Write($length,0,4);$pipe.Write($payload,0,$payload.Length);$pipe.Flush();$size=New-Object byte[] 4;$count=$pipe.Read($size,0,4);if($count -ne 4){throw 'Missing native reply'};[Array]::Reverse($size);$bytes=New-Object byte[] ([BitConverter]::ToUInt32($size,0));$offset=0;while($offset -lt $bytes.Length){$n=$pipe.Read($bytes,$offset,$bytes.Length-$offset);if($n -le 0){throw 'Truncated native reply'};$offset+=$n};$reply=[Text.Encoding]::UTF8.GetString($bytes)|ConvertFrom-Json;if($reply.error){throw $reply.error};return $reply.result}finally{$pipe.Dispose()}
+ $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',($name+'-control-v1'),[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification)
+ try{
+  $pipe.Connect(1000)
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $budget=if($Method -in @('start_runner','stop_runner','shutdown_owner')){185000}else{5000}
+  $payload=[Text.Encoding]::UTF8.GetBytes((@{version=1;method=$Method;params=$Parameters}|ConvertTo-Json -Depth 9 -Compress))
+  if($payload.Length -gt 2097152){throw 'The isolated control request exceeds its frame limit'}
+  $length=[BitConverter]::GetBytes([uint32]$payload.Length);[Array]::Reverse($length)
+  [byte[]]$frame=$length+$payload
+  Wait-ControlTask ($pipe.WriteAsync($frame,0,$frame.Length)) $clock $budget|Out-Null
+  Wait-ControlTask ($pipe.FlushAsync()) $clock $budget|Out-Null
+  $size=New-Object byte[] 4
+  Read-ControlBytes $pipe $size $clock $budget
+  [Array]::Reverse($size);$replyLength=[BitConverter]::ToUInt32($size,0)
+  if($replyLength -eq 0 -or $replyLength -gt 16777216){throw 'The isolated provider reply exceeds its frame limit'}
+  $bytes=New-Object byte[] $replyLength
+  Read-ControlBytes $pipe $bytes $clock $budget
+  $reply=[Text.Encoding]::UTF8.GetString($bytes)|ConvertFrom-Json
+  if($reply.error){throw $reply.error};return $reply.result
+ }finally{$pipe.Dispose()}
+}
+function Test-EmptyInference{
+ # A responsive owner is not proof of ready inference. Use the same RPC as
+ # desktop Start, then verify both its state and the actual local API.
+ $owner=Control 'ping' @{}
+ for($cycle=0;$cycle -lt 2;$cycle++){
+  Control 'start_runner' @{}|Out-Null
+  if(-not(Control 'get_runner_status' @{}).active){throw 'Start returned before Windows inference was active'}
+  $catalog=Invoke-RestMethod -Uri ('http://127.0.0.1:'+$apiPort+'/v1/models') -TimeoutSec 10
+  if(-not($catalog.PSObject.Properties.Name -contains 'data') -or @($catalog.data).Count -ne 0){throw 'The isolated Windows inference API did not expose its empty catalog'}
+  Control 'stop_runner' @{}|Out-Null
+  if((Control 'get_runner_status' @{}).active){throw 'Windows inference remained active after Stop'}
+  if((Control 'ping' @{}).pid -ne $owner.pid){throw 'Stopping inference replaced the before-login control owner'}
+ }
+}
+function Test-ControlFraming{
+ if(-not ('HStudioPartialReadStream' -as [type])){Add-Type -TypeDefinition @'
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+public sealed class HStudioPartialReadStream : MemoryStream {
+ public HStudioPartialReadStream(byte[] bytes) : base(bytes) {}
+ public override Task<int> ReadAsync(byte[] bytes,int offset,int count,CancellationToken token) {
+  return base.ReadAsync(bytes,offset,System.Math.Min(1,count),token);
+ }
+}
+'@
+ }
+ $partial=[HStudioPartialReadStream]::new([byte[]](1,2,3,4))
+ try{
+  $header=New-Object byte[] 4
+  Read-ControlBytes $partial $header ([Diagnostics.Stopwatch]::StartNew()) 1000
+  if([BitConverter]::ToString($header) -ne '01-02-03-04'){throw 'Fragmented control headers must be read completely'}
+  $truncated=$false
+  try{Read-ControlBytes $partial $header ([Diagnostics.Stopwatch]::StartNew()) 1000}catch{if($_.Exception.Message -like '*Truncated native reply*'){$truncated=$true}else{throw}}
+  if(-not $truncated){throw 'An incomplete control reply must be rejected'}
+ }finally{$partial.Dispose()}
+ $pending=[Threading.Tasks.TaskCompletionSource[int]]::new()
+ $clock=[Diagnostics.Stopwatch]::StartNew();$timedOut=$false
+ try{Wait-ControlTask $pending.Task $clock 50|Out-Null}catch{if($_.Exception.Message -like '*control request timed out*'){$timedOut=$true}else{throw}}finally{$pending.TrySetResult(0)|Out-Null}
+ if(-not $timedOut -or $clock.Elapsed.TotalSeconds -gt 3){throw 'An unresponsive control request must time out promptly'}
 }
 try{
+ Test-ControlFraming
  # A request cannot claim another user just by changing its JSON SID/name.
  # The native request handle must actually be owned by that same account.
  $fakeOwner=$ownerSid.Substring(0,$ownerSid.LastIndexOf('-')+1)+'4294967294'
@@ -135,7 +210,7 @@ try{
  $request.enabled=$false;Invoke-Helper
  Start-Service -Name $name;Wait-Ready
  if($PermissionsOnly){$facts=[IO.File]::ReadAllLines((Join-Path $data 'worker.txt'));if($facts[0] -ne $ownerSid -or $facts[3] -ne 'False'){throw 'Worker identity or privilege is wrong'};if($facts[2] -ne $env:USERPROFILE){throw 'Worker default home differs from the desktop user'}}
- else{if($Session0Script){. $Session0Script;Test-HStudioSession0Gpu -Name $name -ModelPath $ModelPath -EvidencePath $EvidencePath;if(Get-Command Test-HStudioSession0Agent -ErrorAction SilentlyContinue){New-Item -ItemType Directory -Path (Join-Path $root 'Agent project') -Force|Out-Null;Test-HStudioSession0Agent -Name $name -ProjectPath (Join-Path $root 'Agent project') -EvidencePath ([IO.Path]::Combine([IO.Path]::GetDirectoryName($EvidencePath),'session0-agent-evidence.json')) -Resources $Resources}};$reply=Control 'get_settings' @{};if($reply.downloadDirectory -ne $models){throw 'The owner used a different data directory'};Control 'shutdown_owner' @{}|Out-Null}
+ else{Test-EmptyInference;if($Session0Script){. $Session0Script;Test-HStudioSession0Gpu -Name $name -ModelPath $ModelPath -EvidencePath $EvidencePath;if(Get-Command Test-HStudioSession0Agent -ErrorAction SilentlyContinue){New-Item -ItemType Directory -Path (Join-Path $root 'Agent project') -Force|Out-Null;Test-HStudioSession0Agent -Name $name -ProjectPath (Join-Path $root 'Agent project') -EvidencePath ([IO.Path]::Combine([IO.Path]::GetDirectoryName($EvidencePath),'session0-agent-evidence.json')) -Resources $Resources}};$reply=Control 'get_settings' @{};if($reply.downloadDirectory -ne $models){throw 'The owner used a different data directory'};Control 'shutdown_owner' @{}|Out-Null}
  $service=Get-Service -Name $name
  if($service.Status -ne 'Stopped'){Stop-Service -Name $name;$service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))}
  # Graceful shutdown/explicit Stop must not trigger crash recovery after its
@@ -144,11 +219,11 @@ try{
  if((Get-Service -Name $name).Status -ne 'Stopped'){throw 'A stopped provider was restarted by crash recovery'}
  foreach($file in @('worker.txt','ready.txt')){Remove-Item -LiteralPath (Join-Path $data $file) -Force -ErrorAction SilentlyContinue}
  Start-Service -Name $name;Wait-Ready
- if(-not $PermissionsOnly){Control 'shutdown_owner' @{}|Out-Null}
+ if(-not $PermissionsOnly){if(-not $Session0Script){Test-EmptyInference};Control 'shutdown_owner' @{}|Out-Null}
  $request.action='remove';Invoke-Helper
  if((Get-Service -Name $name -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $stage)){throw 'Startup uninstall left a service or protected bootstrap files'}
  if([IO.File]::ReadAllText($sentinel) -ne 'keep user model bytes' -or (Get-Acl -LiteralPath $models).Sddl -ne $before){throw 'Startup setup changed user model data or permissions'}
- Write-Output 'Native Windows bootstrap passed: fixed SYSTEM launcher, same-user non-admin owner, real home, scoped controls, repeated start/stop, automatic startup, complete removal and untouched model data/permissions.'
+ Write-Output 'Native Windows bootstrap passed: fixed SYSTEM launcher, same-user non-admin owner, real home, scoped controls, empty-catalog inference readiness and repeated start/stop, automatic startup, complete removal and untouched model data/permissions.'
 }finally{
  if((Get-Service -Name $name -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $stage)){$request.action='remove';Invoke-Helper}
  if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}

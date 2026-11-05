@@ -610,7 +610,23 @@ for index in "${!paths[@]}"; do
   changed[$index]=true
   mv -f -- "$temporary" "$path"
 done
-if [[ ${changed[0]} == true ]]; then systemctl_safe daemon-reload; fi
+if [[ ${changed[0]} == true || $(systemctl_safe show --property=NeedDaemonReload --value "$unit_name") == yes ]]; then
+  systemctl_safe daemon-reload
+fi
+# daemon-reload discovers files but may leave a fresh inactive unit unloaded.
+# Reading LoadState instantiates it without executing the provider. Require a
+# valid load before clearing failure counters; do not hide reset-failed errors.
+loaded_state=$(systemctl_safe show --property=LoadState --value "$unit_name")
+[[ $loaded_state == loaded ]] || { echo "The provider unit did not load successfully: $loaded_state" >&2; exit 1; }
+# An inactive unit can be garbage-collected again immediately after show.
+# Only failed units need resetting; systemd retains those until reset-failed.
+# Both property reads and a required reset must succeed; no errors are masked.
+startup_state=$(systemctl_safe show --property=ActiveState --value "$unit_name")
+case "$startup_state" in
+  failed) systemctl_safe reset-failed "$unit_name" ;;
+  active|inactive|activating|deactivating|reloading|maintenance|refreshing) ;;
+  *) echo "The provider unit has an unexpected runtime state: $startup_state" >&2; exit 1 ;;
+esac
 after_enabled=$(enabled_state)
 expected_enabled=$before_enabled
 if [[ ${before_exists[0]} == false ]]; then expected_enabled=disabled; fi

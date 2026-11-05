@@ -78,15 +78,20 @@ secure_plist() {
 if [[ -e $plist || -L $plist ]]; then
   secure_plist || { echo 'An existing launchd file is not a protected hStudio service.' >&2; exit 2; }
 fi
-if [[ $mode == remove ]]; then
-  for logfile in "$log_directory/launchd.log" "$log_directory/launchd-error.log"; do
-    if [[ -e $logfile || -L $logfile ]]; then
-      if [[ ! -f $logfile || -L $logfile || $(/usr/bin/stat -f %u "$logfile") != 0 ]]; then
-        echo "An unexpected provider log prevents safe service removal: $logfile" >&2; exit 2
-      fi
-    fi
-  done
-fi
+managed_log() {
+  local logfile=$1 owner links
+  [[ -f $logfile && ! -L $logfile ]] || return 1
+  owner=$(/usr/bin/stat -f %u "$logfile")
+  links=$(/usr/bin/stat -f %l "$logfile")
+  [[ ( $owner == 0 || $owner == "$target_uid" ) && $links == 1 ]]
+}
+for logfile in "$log_directory/launchd.log" "$log_directory/launchd-error.log"; do
+  if [[ -e $logfile || -L $logfile ]]; then
+    managed_log "$logfile" || {
+      echo "An unexpected provider log prevents safe service $mode: $logfile" >&2; exit 2
+    }
+  fi
+done
 before_loaded=false
 before_active=false
 description=$(/bin/launchctl print "$job" 2>/dev/null) && before_loaded=true || true
@@ -149,7 +154,7 @@ finish() {
     # not recursively remove either directory: unknown files are not ours.
     for logfile in "$log_directory/launchd.log" "$log_directory/launchd-error.log"; do
       if [[ -e $logfile || -L $logfile ]]; then
-        if [[ -f $logfile && ! -L $logfile && $(/usr/bin/stat -f %u "$logfile") == 0 ]]; then
+        if managed_log "$logfile"; then
           /bin/rm -f "$logfile" || result=1
         else
           echo "An unexpected file was retained during service removal: $logfile" >&2
@@ -203,11 +208,15 @@ fi
 primary_gid=$(/usr/bin/id -g "$username")
 for logfile in "$log_directory/launchd.log" "$log_directory/launchd-error.log"; do
   if [[ -e $logfile || -L $logfile ]]; then
-    if [[ ! -f $logfile || -L $logfile || $(/usr/bin/stat -f %u "$logfile") != 0 ]]; then
-      echo 'An existing provider log is not a protected regular file.' >&2; exit 2
-    fi
+    managed_log "$logfile" || { echo 'An existing provider log is not a managed regular file.' >&2; exit 2; }
+    # launchd opens these streams with UserName's credentials. Keep the parent
+    # root-protected, but give this service user private writable log files.
+    # This repairs older root-owned logs without truncating diagnostic output.
+    # The same permissions also serve the previous job if bootstrap rolls back.
+    /usr/sbin/chown "$target_uid:$primary_gid" "$logfile"
+    /bin/chmod 0600 "$logfile"
   else
-    /usr/bin/install -o root -g "$primary_gid" -m 0640 /dev/null "$logfile"
+    /usr/bin/install -o "$target_uid" -g "$primary_gid" -m 0600 /dev/null "$logfile"
   fi
 done
 xml() {

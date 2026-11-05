@@ -47,6 +47,7 @@ import { RunnerControls } from "./RunnerControls";
 import { DesktopSurface, desktopPlatform, WindowControls } from "./DesktopChrome";
 import { resolveModelContext, contextLabel, declaredModelContext } from "./lib/modelContext";
 import {
+  bootServiceFailureReason,
   bootStartupBlockedReason,
   DESKTOP_STARTUP_FIELDS as STARTUP_FIELDS,
   hasDesktopStartupDraft,
@@ -439,6 +440,10 @@ export default function App() {
   const bootServiceIssue = bootServiceDetails
     ? `Provider before login needs attention. ${bootServiceDetails}`
     : (settings.runnerBeforeLogin && serviceStatus && !serviceStatus.installed ? "To restore \"Provider before login\", turn this switch off and on again. Its system service is missing, so hStudio cannot start automatically before you sign in." : null);
+  const bootOwnerFailure = bootServiceFailureReason(settings.runnerBeforeLogin, runner, serviceStatus);
+  const ownerUnavailableReason = bootOwnerFailure
+    ? "Provider before login could not start. Open Settings → Desktop startup to repair it."
+    : undefined;
   const bootStartupReason = bootStartupBlockedReason({
     native,
     settingsReady,
@@ -462,10 +467,10 @@ export default function App() {
       : undefined;
   const profileEditorBlockedReason = !native ? nativeReason : configReason;
   const profileReason = (profile?: ModelProfile) => !native ? nativeReason
-    : configReason || profileMutationReason(profile, runner);
+    : configReason || profileMutationReason(profile, runner, ownerUnavailableReason);
   const inferenceReason = (field: HotRuntimeField) => !native ? nativeReason
-    : configReason || inferenceDefaultReason(field, settings.modelProfiles, runner);
-  const settingsApplyReason = !native ? nativeReason : configReason || runtimeDraftReason(settings, settingsDraft, runner, running);
+    : configReason || inferenceDefaultReason(field, settings.modelProfiles, runner, ownerUnavailableReason);
+  const settingsApplyReason = !native ? nativeReason : configReason || runtimeDraftReason(settings, settingsDraft, runner, running, ownerUnavailableReason);
   const downloadHistoryReason = snapshot?.downloadQueueError
     ? `Download history could not be loaded: ${snapshot.downloadQueueError}`
     : snapshot?.downloadQueueReady === false
@@ -473,7 +478,7 @@ export default function App() {
       : undefined;
   const modelDeletionBlocked = !native
     ? "Model deletion requires the desktop app."
-    : configReason || downloadHistoryReason || modelDeletionReason(detail, settings.modelProfiles, runner);
+    : configReason || downloadHistoryReason || modelDeletionReason(detail, settings.modelProfiles, runner, ownerUnavailableReason);
   useModelAutoScan({enabled:native && settingsReady && !busy.settings && !busy.service && !busy["delete-model"] && runner?.ownerConnected !== false,
     active:page === "library",directories:settings.modelDirectories,scan:api.scanModels,onScanned:setLibrary});
   const [pageHistory, setPageHistory] = useState<AppLocation[]>([{page:"overview"}]);
@@ -1282,7 +1287,7 @@ export default function App() {
             downloads={snapshot?.downloads||[]} downloadsReady={snapshot?snapshot.downloadQueueReady??true:!native} downloadError={snapshot?.downloadQueueError}
             onNotify={notify} onRefresh={refresh}
             foldersBusy={!!busy.settings} choosingFolder={choosingModelFolders} blockedReason={!native?nativeReason:configReason} onAddFolders={addFolders} onRemoveFolder={removeFolder}
-            onCreateProfile={createProfile} profileReason={model=>model.error||profileReason()} onDetails={model=>{setConfirmModelDelete(false);setDetail(model);}} onDelete={model=>{setModelSelection(model.id);setDetail(model);setConfirmModelDelete(true);}} deleteReason={model=>!native?nativeReason:configReason||downloadHistoryReason||modelDeletionReason(model,settings.modelProfiles,runner)}
+            onCreateProfile={createProfile} profileReason={model=>model.error||profileReason()} onDetails={model=>{setConfirmModelDelete(false);setDetail(model);}} onDelete={model=>{setModelSelection(model.id);setDetail(model);setConfirmModelDelete(true);}} deleteReason={model=>!native?nativeReason:configReason||downloadHistoryReason||modelDeletionReason(model,settings.modelProfiles,runner,ownerUnavailableReason)}
             selectedId={modelSelection} onNavigate={itemId=>setModelSelection(itemId)} appVersion={appVersion}/>}
           {page === "agent" && (
             <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
@@ -1404,6 +1409,9 @@ export default function App() {
                     <div className="startup-status-note">
                       <Notice tone="warning">
                         {bootServiceIssue}
+                        {bootOwnerFailure && <div><Button small icon="settings" busy={!!busy.service}
+                          disabled={!!bootStartupReason} disabledReason={bootStartupReason}
+                          onClick={() => void applyBootStartup(true)}>Repair setup</Button></div>}
                       </Notice>
                     </div>
                   )}
@@ -1878,7 +1886,7 @@ export default function App() {
           settings={settings}
           library={library}
           busy={!!busy.settings}
-          saveBlockedReason={draft => !native ? nativeReason : configReason || profileUpdateReason(profiles.find(p => p.id === editingProfile.id), draft, runner)}
+          saveBlockedReason={draft => !native ? nativeReason : configReason || profileUpdateReason(profiles.find(p => p.id === editingProfile.id), draft, runner, ownerUnavailableReason)}
           deleteBlockedReason={profileReason(profiles.find(p => p.id === editingProfile.id))}
           onSave={saveProfile}
           onDelete={

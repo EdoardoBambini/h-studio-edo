@@ -50,6 +50,24 @@ describe("model mutation policy", () => {
     expect(profileMutationReason(profile("a"), {...engine(), pid: null})).toBeUndefined();
   });
 
+  it("explains confirmed boot-owner failure without changing mutation permissions", () => {
+    const saved = profile("a");
+    const runner = {...engine(), state: "stopped", active: false, ownerConnected: false, pid: null};
+    const reason = "Provider before login could not start. Open Settings → Desktop startup to repair it.";
+    expect(profileMutationReason(saved, runner, reason)).toBe(reason);
+    expect(profileMutationReason(undefined, runner, reason)).toBeUndefined();
+    expect(profileMutationReason({...saved, enabled: false}, runner, reason)).toBeUndefined();
+    expect(profileUpdateReason(saved, {...saved, name: "Display name"}, runner, reason)).toBeUndefined();
+    expect(profileUpdateReason(saved, {...saved, contextSize: 4096}, runner, reason)).toBe(reason);
+    expect(inferenceDefaultReason("contextSize", [saved], runner, reason)).toBe(reason);
+    expect(runtimeDraftReason({...DEFAULT_SETTINGS, modelProfiles: [saved]}, {...DEFAULT_SETTINGS, modelProfiles: [saved], contextSize: 4096}, runner, false, reason)).toBe(reason);
+    expect(modelDeletionReason({path: saved.modelPath}, [saved], runner, reason)).toBe(reason);
+    expect(modelDeletionReason({path: "/unrelated.gguf"}, [saved], runner, reason)).toBeUndefined();
+    // A reconnected owner resumes the existing idle/busy rules, not the stale warning.
+    expect(profileMutationReason(saved, {...runner, ownerConnected: true}, reason)).toBeUndefined();
+    expect(profileMutationReason(saved, {...engine({busyAliases: ["a"]}), ownerConnected: true}, reason)).toMatch(/processing a request/);
+  });
+
   it("keeps unrelated files deletable and protects primary, draft and split-shard references", () => {
     const a = profile("a", "/models/main-00001-of-00003.gguf");
     const b = {...profile("b"), draft: {modelPath: "/models/aux.gguf", specType: "draft-simple" as const, draftMax: 5, gpuLayers: null, device: null, sampling: "greedy" as const}};

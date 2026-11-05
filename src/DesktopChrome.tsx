@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { invoke } from "@tauri-apps/api/core";
 import type { ThemePreference, ResolvedTheme } from "./lib/theme";
 import { Icon } from "./icons";
 import { Tooltip } from "./ui";
@@ -26,6 +27,13 @@ const RESIZE_EDGES = [
   "NorthWest",
 ] as const;
 
+/** AppKit's button frames differ with the SDK that built the app. Align the
+ * native controls to the measured toolbar instead of assuming that inset. */
+async function alignMacWindowControls() {
+  const height = document.querySelector(".topbar")?.getBoundingClientRect().height;
+  if (height) await invoke("align_window_controls", {titlebarHeight: height});
+}
+
 /** Window chrome follows the actual desktop state, rather than viewport size. */
 export function DesktopSurface({
   native,
@@ -50,6 +58,7 @@ export function DesktopSurface({
       if (!current || platform === "linux") return;
       const background = getComputedStyle(document.documentElement).getPropertyValue("--sidebar").trim();
       await window.setBackgroundColor(background || (resolvedTheme === "light" ? "#ededf0" : "#141414"));
+      if (current && platform === "mac") await alignMacWindowControls();
     }).catch(error => console.warn("Could not synchronize native appearance", error));
     return () => { current = false; };
   }, [native, platform, theme, resolvedTheme]);
@@ -77,6 +86,7 @@ export function DesktopSurface({
       );
       root.dataset.windowExpanded = String(value);
       setExpanded(value);
+      if (platform === "mac") await alignMacWindowControls().catch(error => console.warn("Could not align native window controls", error));
     };
     void refresh();
     const resized = current.onResized(() => void refresh());
@@ -85,8 +95,12 @@ export function DesktopSurface({
       // Some window managers emit a focus event after the fullscreen transition.
       void refresh();
     });
+    const topbar = document.querySelector(".topbar");
+    const toolbarResized = platform === "mac" && topbar ? new ResizeObserver(() => void refresh()) : null;
+    if (topbar) toolbarResized?.observe(topbar);
     return () => {
       disposed = true;
+      toolbarResized?.disconnect();
       void resized.then((unlisten) => unlisten()).catch(() => {});
       void focused.then((unlisten) => unlisten()).catch(() => {});
       delete root.dataset.desktopSurface;

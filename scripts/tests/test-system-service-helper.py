@@ -126,7 +126,10 @@ elif name == "systemctl":
     state.setdefault("calls", []).append(args)
     if operation == "show":
         prop = next(value.split("=", 1)[1] for value in args if value.startswith("--property="))
-        print({"Version": "259", "FragmentPath": str(unit) if exists else "", "LoadState": "loaded" if exists else "not-found", "DropInPaths": state.get("dropins", "")}.get(prop, "")); save(); sys.exit(0)
+        # Fresh inactive units may be collected as soon as a show query ends;
+        # failed/active units retain their runtime object until reset or stop.
+        if prop != "Version": state["unit_loaded"] = exists and bool(state.get("active") or state.get("failed_unit"))
+        print({"Version": "259", "FragmentPath": str(unit) if exists else "", "LoadState": "loaded" if exists else "not-found", "DropInPaths": state.get("dropins", ""), "NeedDaemonReload": "yes" if state.get("need_daemon_reload") else "no", "ActiveState": "failed" if state.get("failed_unit") else "active" if state.get("active") else "inactive"}.get(prop, "")); save(); sys.exit(0)
     if operation in ("is-enabled", "is-active"):
         if state.get("fail") == operation + "-timeout" and not state.get("failed_once"):
             state["failed_once"] = True; save(); sys.exit(124)
@@ -135,7 +138,13 @@ elif name == "systemctl":
             if "--quiet" not in args: print(enabled)
             save(); sys.exit(0 if enabled.startswith("enabled") else 1)
         save(); sys.exit(0 if state.get("active") else 3)
-    if operation == "daemon-reload": pass
+    if operation == "daemon-reload": state["need_daemon_reload"] = False
+    elif operation == "reset-failed":
+        assert not state.get("removing"), ("reset-failed belongs only to explicit setup", args)
+        if not state.get("unit_loaded"):
+            save(); print("Unit h-studio-501.service not loaded", file=sys.stderr); sys.exit(1)
+        fail_once("reset-failed")
+        state["failed_unit"] = False
     elif operation in ("enable", "disable"):
         persistent = inside(state_path.parent / "links/persistent/h-studio-501.service")
         runtime = inside(state_path.parent / "links/runtime/h-studio-501.service")
@@ -157,7 +166,7 @@ else: raise AssertionError(("Unexpected mock", name, args))
 '''
 
 
-def exercise(sandbox: Path) -> list[dict]:
+def exercise(sandbox: Path, *, registration_only=False) -> list[dict]:
     commands = sandbox / "commands"
     commands.mkdir()
     for name in ("id", "getent", "stat", "flock", "realpath", "install", "cp", "mv", "rm", "rmdir", "mktemp", "cmp", "systemctl", "timeout"):
@@ -240,6 +249,37 @@ def exercise(sandbox: Path) -> list[dict]:
                 if values["enabled"] == "enabled": self.persistent_link.symlink_to(self.unit)
                 elif values["enabled"] == "enabled-runtime": self.runtime_link.symlink_to(self.unit)
             self.state.write_text(json.dumps(state))
+
+    item = Scenario("prepare-fresh-unit-never-resets-an-unloaded-unit")
+    final = item.run()
+    assert not final["active"]
+    assert ["show", "--property=LoadState", "--value", "h-studio-501.service"] in final["calls"]
+    assert not any(call[0] == "reset-failed" for call in final["calls"])
+    item.run(operation="remove")
+    if registration_only:
+        return results
+
+    item = Scenario("prepare-clears-confirmed-failure", previous=True)
+    item.set_state(failed_unit=True)
+    final = item.run()
+    assert final["failed_unit"] is False and not final["active"] and final["enabled"] == "disabled"
+    assert ["reset-failed", "h-studio-501.service"] in final["calls"]
+    item.run(operation="remove")
+
+    item = Scenario("prepare-reset-failed-error-rolls-back", previous=True, fail="reset-failed")
+    item.set_state(failed_unit=True)
+    before = item.snapshot()
+    final = item.run(expected=1)
+    assert item.snapshot() == before and not final["active"] and final["enabled"] == "disabled"
+
+    item = Scenario("prepare-reloads-stale-unchanged-unit")
+    item.run()
+    before = item.snapshot()
+    item.set_state(need_daemon_reload=True, calls=[], mutations=[])
+    final = item.run()
+    assert item.snapshot() == before and not final["need_daemon_reload"]
+    assert ["daemon-reload"] in final["calls"] and not final["active"] and final["enabled"] == "disabled"
+    item.run(operation="remove")
 
     # Model/project mounts are explicit dependencies even when a model file is
     # on a currently unavailable volume. Values cannot create unit directives.
@@ -564,7 +604,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix=".h-studio-service-tests-", dir=Path.home()) as temporary:
             sandbox = Path(temporary).resolve()
             assert sandbox.parent == Path.home().resolve() and sandbox.stat().st_mode & 0o777 == 0o700
-            results = exercise(sandbox)
+            results = exercise(sandbox, registration_only="--registration-only" in sys.argv)
     finally:
         os.umask(previous_umask)
     print(json.dumps(results, indent=2))

@@ -11,6 +11,7 @@ mod boot_diagnostics;
 mod chat_remote;
 mod connection_setup;
 mod downloads;
+mod desktop_chrome;
 mod integrations;
 mod integration_install;
 mod integration_schema;
@@ -2059,6 +2060,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            desktop_chrome::align_window_controls,
             updates::app_update_status,
             updates::check_app_update,
             updates::download_app_update,

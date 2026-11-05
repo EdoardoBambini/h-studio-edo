@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bootServiceFailureReason,
   bootStartupBlockedReason,
   DESKTOP_STARTUP_FIELDS,
   hasDesktopStartupDraft,
@@ -66,6 +67,18 @@ const startup = {
 };
 
 describe("boot startup controls", () => {
+  it("offers recovery only for a confirmed failure of the expected boot owner", () => {
+    const disconnected = {...runner("stopped"), ownerConnected: false};
+    const service = {warning: "macOS could not start the provider."};
+    expect(bootServiceFailureReason(true, disconnected, service)).toBe(service.warning);
+    expect(bootServiceFailureReason(true, disconnected, {warning: null})).toBeUndefined();
+    expect(bootServiceFailureReason(true, disconnected, {warning: "  "})).toBeUndefined();
+    expect(bootServiceFailureReason(false, disconnected, service)).toBeUndefined();
+    expect(bootServiceFailureReason(true, null, service)).toBeUndefined();
+    // Stop keeps a healthy boot owner connected; it is not a setup failure.
+    expect(bootServiceFailureReason(true, {...disconnected, ownerConnected: true}, service)).toBeUndefined();
+  });
+
   it("allows explicit installation when the ordinary provider is stopped", () => {
     expect(bootStartupBlockedReason(startup)).toBeUndefined();
     expect(runnerControlState(runner("stopped"), null).running).toBe(false);

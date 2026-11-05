@@ -1847,6 +1847,7 @@ dependencies = [
  "macmon",
  "minisign-verify",
  "mxc-sdk",
+ "objc2-app-kit",
  "process-wrap",
  "qrcode",
  "rcgen",

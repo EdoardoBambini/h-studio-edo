@@ -1,10 +1,10 @@
 // Native, opt-in launchd smoke test. Run after `cargo build --bin h-studio`:
-// node scripts/tests/test-macos-launchd.mjs
+// node scripts/tests/test-macos-launchd.mjs --app-bundle src-tauri/target/release/bundle/macos/hStudio.app
 // Uses a temporary per-user job, isolated settings and no downloaded models.
 // It never requests administrator authorization or installs a system daemon.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,10 @@ if (process.platform !== 'darwin') {
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const temporary = await mkdtemp('/tmp/ld-launchd-');
 const executable = path.join(temporary, 'h-studio');
+const appArgument = process.argv.indexOf('--app-bundle');
+const appBundle = appArgument >= 0 ? process.argv[appArgument + 1] : process.env.HSTUDIO_TEST_APP_BUNDLE;
+if (appArgument >= 0) assert.ok(appBundle && !appBundle.startsWith('--'), '--app-bundle requires the built .app path');
+const resources = path.join(temporary, 'resources');
 const data = path.join(temporary, 'data');
 const activation = path.join(temporary, 'a.sock');
 const socket = path.join(data, 'service/control.sock');
@@ -48,7 +52,7 @@ async function until(operation, description) {
 async function request(method) {
   return await new Promise((resolve, reject) => {
     const client = net.createConnection(socket);
-    client.setTimeout(1000, () => client.destroy(Error('IPC timed out')));
+    client.setTimeout(['start_runner', 'stop_runner', 'shutdown_owner'].includes(method) ? 120000 : 1000, () => client.destroy(Error('IPC timed out')));
     let received = Buffer.alloc(0);
     client.on('connect', () => {
       const body = Buffer.from(JSON.stringify({ version: 1, method, params: {} }));
@@ -92,16 +96,32 @@ async function stop() {
 try {
   // Desktop/Documents source checkouts are protected by macOS TCC. A temporary
   // executable avoids asking a background test job for personal-folder access.
-  await copyFile(path.join(repository, `src-tauri/target/${process.argv.includes('--release') ? 'release' : 'debug'}/h-studio`), executable);
-  await chmod(executable, 0o700);
-  await mkdir(path.join(temporary, 'resources'));
+  if (appBundle) {
+    const original = path.resolve(appBundle);
+    const copied = path.join(temporary, 'hStudio.app');
+    for (const app of [original]) {
+      const checked = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { encoding: 'utf8', timeout: 60000 });
+      assert.equal(checked.status, 0, checked.stderr || checked.error?.message);
+    }
+    await cp(original, copied, { recursive: true, dereference: false, verbatimSymlinks: true });
+    await symlink('hStudio.app/Contents/MacOS/h-studio', executable);
+    await symlink('hStudio.app/Contents/Resources', resources);
+    for (const app of [copied, executable]) {
+      const checked = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { encoding: 'utf8', timeout: 60000 });
+      assert.equal(checked.status, 0, checked.stderr || checked.error?.message);
+    }
+  } else {
+    await copyFile(path.join(repository, `src-tauri/target/${process.argv.includes('--release') ? 'release' : 'debug'}/h-studio`), executable);
+    await chmod(executable, 0o700);
+    await mkdir(resources);
+  }
   await mkdir(path.join(data, 'service'), { recursive: true, mode: 0o700 });
   await writeFile(path.join(data, 'settings.json'), JSON.stringify({
     apiPort: 19082, modelDirectories: [], downloadDirectory: path.join(data, 'models'),
     modelProfiles: [], runnerBeforeLogin: false,
     runnerAutostart: false, appAutostart: false,
   }));
-  const values = [executable, '--headless', '--launchd-managed', '--data-dir', data, '--resources', path.join(temporary, 'resources')];
+  const values = [executable, '--headless', '--launchd-managed', '--data-dir', data, '--resources', resources];
   await writeFile(plist, `<?xml version="1.0"?><plist version="1.0"><dict>
     <key>Label</key><string>${label}</string>
     <key>ProgramArguments</key><array>${values.map(value => `<string>${xml(value)}</string>`).join('')}</array>

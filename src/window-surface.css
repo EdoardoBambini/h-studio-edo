@@ -3,12 +3,12 @@
   --window-radius: 16px;
 }
 
-/* Windows owns its exterior border, rounding and shadow through DWM. A second
-   CSS radius on an opaque WebView leaves a visibly nested corner inside it. */
-html[data-desktop-surface="windows"] {
+/* NSWindow and DWM own the exterior border, rounding and shadow. A second CSS
+   curve inside the native mask leaves a visibly nested corner. */
+html:is([data-desktop-surface="mac"], [data-desktop-surface="windows"]) {
   --window-radius: 0px;
 }
-html[data-desktop-surface="windows"] .desktop-surface-border {
+html:is([data-desktop-surface="mac"], [data-desktop-surface="windows"]) .desktop-surface-border {
   display: none;
 }
 

@@ -183,13 +183,23 @@ jobs:
       - name: Compile desktop without installers
         if: ${{ !inputs.release }}
         run: npm run tauri -- build --config .runtime-build/ci-build-config.json --no-bundle
+      - name: Verify native Linux system service
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: node scripts/tests/test-linux-system-service.mjs --ci --executable src-tauri/target/release/h-studio --resources src-tauri/resources
       - name: Verify native Windows service lifecycle
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/tests/test-windows-service.ps1 -Executable ./src-tauri/target/release/h-studio.exe -Resources ./src-tauri/resources
       - name: Verify native macOS launchd lifecycle
         if: runner.os == 'macOS'
+        env:
+          HSTUDIO_TEST_APP_BUNDLE: ${{ inputs.release && 'src-tauri/target/release/bundle/macos/hStudio.app' || '' }}
         run: node scripts/tests/test-macos-launchd.mjs --release
+      - name: Verify packaged macOS system service
+        if: runner.os == 'macOS' && inputs.release
+        timeout-minutes: 5
+        run: node scripts/tests/test-macos-system-service.mjs --ci --app-bundle src-tauri/target/release/bundle/macos/hStudio.app
       - name: Normalize and verify packaged AppImage runtime inventory
         if: runner.os == 'Linux' && inputs.release
         run: node scripts/normalize-linux-appimage.mjs

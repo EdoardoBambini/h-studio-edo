@@ -30,6 +30,17 @@ export function runnerControlState(
   };
 }
 
+/** A missing IPC channel alone can be a normal transition. Only a confirmed
+ * native failure makes boot-owner recovery actionable. */
+export function bootServiceFailureReason(
+  beforeLogin: boolean,
+  runner: AppSnapshot["runner"] | null | undefined,
+  service: Pick<SystemServiceStatus, "warning"> | null | undefined,
+): string | undefined {
+  if (!beforeLogin || runner?.ownerConnected !== false) return undefined;
+  return service?.warning?.trim() || undefined;
+}
+
 /** A system-service probe controls boot setup only, never ordinary inference. */
 export function bootStartupBlockedReason({
   native,

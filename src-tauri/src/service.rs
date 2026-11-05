@@ -15,6 +15,9 @@ mod control;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 #[path = "service/linux_identity.rs"]
 mod linux_identity;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[path = "service/linux_health.rs"]
+mod linux_health;
 #[cfg(test)]
 pub(crate) use control::{ControlState as TestControlState, Request as TestControlRequest,
     dispatch as test_dispatch, IPC_VERSION as TEST_IPC_VERSION};
@@ -124,7 +127,10 @@ pub(crate) async fn start_with_status(
         }
         return Ok(());
     }
-    if !status.installed || !status.control_ready {
+    // macOS can refresh its user-owned runtime after an app update. Its Start
+    // path validates the protected registration before staging and activation;
+    // a previous generation's boot check must not prevent that refresh.
+    if !status.installed || (!cfg!(target_os = "macos") && !status.control_ready) {
         let detail = status.installed.then_some(status.reason.as_deref()).flatten()
             .filter(|reason| !reason.trim().is_empty()).map(|reason|format!(" {reason}")).unwrap_or_default();
         return Err(format!("Startup before login is enabled, but its system service is unavailable.{detail} Turn it off in Settings to use the desktop provider, or repair its setup."));
@@ -1391,17 +1397,17 @@ mod linux {
             _ => None,
         }
     }
-    async fn unit_registration_matches() -> bool {
-        let Some(binary) = systemctl() else { return false; };
+    async fn unit_observation() -> (bool, Option<String>) {
+        let Some(binary) = systemctl() else { return (false, None); };
         let mut command = tokio::process::Command::new(binary);
-        command.args(["show", "--property=FragmentPath", "--property=DropInPaths", "--property=NeedDaemonReload", &unit_name()]).kill_on_drop(true);
-        let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), command.output()).await else { return false; };
-        if !output.status.success() { return false; }
+        command.args(["show", "--property=FragmentPath", "--property=DropInPaths", "--property=NeedDaemonReload", "--property=ActiveState", "--property=SubState", "--property=Result", "--property=ExecMainStatus", "--property=MainPID", &unit_name()]).kill_on_drop(true);
+        let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), command.output()).await else { return (false, None); };
+        if !output.status.success() { return (false, None); }
         let text = String::from_utf8_lossy(&output.stdout);
         let fragment = format!("FragmentPath=/etc/systemd/system/{}", unit_name());
-        text.lines().any(|line| line == fragment)
+        (text.lines().any(|line| line == fragment)
             && text.lines().any(|line| line == "DropInPaths=")
-            && text.lines().any(|line| line == "NeedDaemonReload=no")
+            && text.lines().any(|line| line == "NeedDaemonReload=no"), super::linux_health::startup_issue(&text))
     }
     pub(super) async fn system_status(data_dir: &Path) -> SystemServiceStatus {
         let data = data_dir.to_path_buf();
@@ -1432,8 +1438,9 @@ mod linux {
         } else {
             (Some(false), Some(false))
         };
+        let (registration, warning) = if installed { unit_observation().await } else { (false, None) };
         let control_ready = integration_files && enabled.is_some() && active.is_some()
-            && unit_registration_matches().await && policy_registered().await;
+            && registration && policy_registered().await;
         SystemServiceStatus {
             supported,
             setup_required: true,
@@ -1442,12 +1449,16 @@ mod linux {
             enabled: enabled.unwrap_or(false),
             active: active.unwrap_or(false),
             mode: if daemon { "service" } else { "desktop" }.into(),
-            reason: Some(if supported {
+            reason: Some(if let Some(message) = warning.as_ref() {
+                message.clone()
+            } else if installed && !control_ready {
+                "The provider's systemd or PolicyKit registration is unavailable. Repair provider setup in Settings.".into()
+            } else if supported {
                 SERVICE_WARNING.into()
             } else {
                 "Provider service setup requires Linux with systemd, PolicyKit and a normal user account. Use a native installation or a persistent source build.".into()
             }),
-            warning: None,
+            warning,
         }
     }
     fn persistent_paths(state: &CoreState) -> Result<(PathBuf, PathBuf), String> {
@@ -1499,6 +1510,7 @@ mod linux {
         }
         if existing.installed
             && existing.control_ready
+            && existing.warning.is_none()
             && !state
                 .gui_service_uncertain
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -1571,7 +1583,7 @@ mod linux {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             let status = system_status(&state.data_dir).await;
-            if status.installed && status.control_ready {
+            if status.installed && status.control_ready && status.warning.is_none() {
                 reconcile_boot_settings(&state, &status).await?;
                 state
                     .gui_service_uncertain
@@ -1714,43 +1726,78 @@ mod linux {
             .kill_on_drop(true);
         command
     }
+    async fn start_failure(state: &CoreState, fallback: &str, since: std::time::SystemTime) -> String {
+        let status = system_status(&state.data_dir).await;
+        let mut message = status.warning.unwrap_or_else(|| fallback.to_owned());
+        let unit=unit_name();
+        let seconds=since.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let details=tokio::task::spawn_blocking(move || -> Option<String> {
+            use std::io::Read;
+            let mut child=std::process::Command::new("/usr/bin/journalctl")
+                .args(["--no-pager","--quiet","-o","cat","-n","12","--unit",&unit,"--since",&format!("@{seconds}")])
+                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+            let output=child.stdout.take()?;
+            let reader=std::thread::spawn(move || {let mut bytes=Vec::new();let _=output.take(8192).read_to_end(&mut bytes);String::from_utf8_lossy(&bytes).trim().chars().take(4000).collect::<String>()});
+            let deadline=std::time::Instant::now()+Duration::from_secs(3);
+            loop {match child.try_wait() {
+                Ok(Some(_))=>return reader.join().ok().filter(|text|!text.is_empty()),
+                Ok(None) if std::time::Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(25)),
+                _=>{let _=child.kill();let _=child.wait();return None;}
+            }}
+        }).await.ok().flatten();
+        if let Some(details)=details {message.push_str(&format!(" {details}"));}
+        state.log("error",message.clone());
+        message
+    }
     pub(super) async fn runner_action(state: CoreState, start: bool) -> Result<(), String> {
         let action = if start { "start" } else { "stop" };
+        let began = std::time::SystemTime::now();
         let mut command = runtime_command(&systemctl().ok_or("systemd is unavailable")?, start);
-        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
-            .await
-            .map_err(|_| format!("The provider {action} operation timed out"))?
-            .map_err(|error| format!("Cannot {action} the provider's system service: {error}"))?;
+        let output = match tokio::time::timeout(Duration::from_secs(30), command.output()).await {
+            Ok(Ok(output)) => output,
+            error => {
+                let message = match error {Ok(Err(error))=>format!("Cannot {action} the provider's system service: {error}"),_=>format!("The provider {action} operation timed out")};
+                return Err(if start {start_failure(&state,&message,began).await} else {message});
+            }
+        };
         if !output.status.success() {
             let detail = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
+            let message = format!(
                 "Could not {action} the provider's system service: {}",
                 if detail.trim().is_empty() {
                     "service control is unavailable; reopen the app to repair provider setup"
                 } else {
                     detail.trim()
                 }
-            ));
+            );
+            return Err(if start {start_failure(&state,&message,began).await} else {message});
         }
         if !start {
             return unix::wait_for_shutdown(&state.data_dir).await;
         }
-        // Return control before model readiness so Stop stays available while
-        // the engine is loading or recovering from a startup error.
-        tokio::time::timeout(Duration::from_secs(10), async {
+        // Separate control-channel readiness from the engine's own startup
+        // budget. Engine initialization must not consume this ten-second limit.
+        let ready = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if let Some(Ok(_)) = forward::<Value>(
+                if let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(1), forward::<Value>(
                     &state.data_dir,
                     "ping",
                     json!({}),
-                ).await {
+                )).await {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
         })
         .await
-        .map_err(|_| "The provider service did not open its control channel within ten seconds. Inspect Activity for its startup error.".into())
+        .map_err(|_| "The provider service did not open its control channel within ten seconds".to_owned());
+        if let Err(error) = ready { return Err(start_failure(&state, &error, began).await); }
+        // IPC availability is separate from inference. This explicit,
+        // idempotent request keeps the normal operation budget for engine setup.
+        let result = forward::<()>(&state.data_dir, "start_runner", json!({})).await
+            .ok_or_else(|| "The provider control channel disappeared".to_owned())?;
+        if let Err(error) = &result { state.log("error", error.clone()); }
+        result
     }
     async fn persist(
         state: &CoreState,

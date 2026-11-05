@@ -476,6 +476,9 @@ the provider again. Dismissing the notice does not restart it.
 ### Optional GPU acceleration
 
 The installed app is ready with CPU/Vulkan on Windows/Linux or Metal on macOS.
+On the first Metal startup, the driver compiles shader libraries before reporting
+its devices. hStudio allows up to 90 seconds for that check; no model is loaded
+by device detection.
 When another applicable backend is missing, a setup offer can appear at launch
 and below **Default device** in **Settings → Provider defaults**. Choose the setup
 action to obtain only the component needed for the detected hardware. Progress
@@ -525,6 +528,7 @@ does not erase copies held by an external backup system.
 | Model loads only when sending | Expected: selection and chat opening do not load models. |
 | Model unloads while provider stays online | Check the idle timeout. Active reasoning and generation are not idle. |
 | Model fails to load or memory protection stops it | Read Activity, reduce context or select a smaller model, then start again. |
+| Provider before login cannot start; controls wait for its connection | Open Settings → Desktop startup and use **Repair setup** in the startup warning. Confirm OS authorization if requested. A healthy stopped provider does not require repair. |
 | Port already in use | Close the previous app/provider or choose an unused port in API access. Do not start two providers against the same port. |
 | Tool-call tags appear as text | The model/template may not support structured tool calls. Read the saved compatibility error and use a compatible model. |
 | Context or reasoning choices are missing | The model/server may not publish enough metadata. Set an external context manually; unsupported reasoning choices are not guessed. |
