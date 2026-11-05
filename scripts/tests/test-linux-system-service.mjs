@@ -35,7 +35,7 @@ const temporary=await mkdtemp(path.join(homedir(),'.hstudio-systemd-qa-'));
 const data=path.join(temporary,'data'), executable=path.join(temporary,'h-studio');
 const socket=path.join(data,'service/control.sock');
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-let attempted=false,interrupted=false,cleaned=false;
+let attempted=false,interrupted=false,cleaned=false,failure;
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{interrupted=true;});
 async function until(operation,message){const end=Date.now()+30000;let last;while(Date.now()<end&&!interrupted){try{const value=await operation();if(value)return value;}catch(error){last=error;}await delay(100);}throw Error(`${message}${last?`: ${last.message}`:''}`);}
 async function request(method){return await new Promise((resolve,reject)=>{
@@ -86,8 +86,11 @@ try{
   const journal=run('/usr/bin/sudo',['-n','/usr/bin/journalctl','--unit',unit,'--no-pager','-o','cat','-n','40']);
   assert.ok(journal.includes('hStudio headless control ready'),'The service stdout must reach journald');
   console.log('PASS: real systemd install, scoped unprivileged controls, empty API readiness, repeat Start/Stop, EXEC failure repair, boot enable/disable, same-owner inference restart and journald output.');
-}catch(error){console.error(systemctl('status','--no-pager',unit).stdout);console.error(command('/usr/bin/sudo',['-n','/usr/bin/journalctl','--unit',unit,'--no-pager','-n','40']).stdout);throw error;
+}catch(error){failure=error;console.error(systemctl('status','--no-pager',unit).stdout);console.error(command('/usr/bin/sudo',['-n','/usr/bin/journalctl','--unit',unit,'--no-pager','-n','40']).stdout);
 }finally{
-  if(attempted){const removal=command('/usr/bin/sudo',['-n','/bin/bash',installer,'remove',String(uid),data],60000);cleaned=removal.status===0&&!artifacts.some(existsAsRoot);if(!cleaned)throw Error(`System service cleanup could not be confirmed: ${removal.stderr||removal.stdout}`);assert.equal(await readFile(path.join(data,'models/keep-fixture.gguf'),'utf8'),'model sentinel');}
-  if(!attempted||cleaned)await rm(temporary,{recursive:true,force:true});
+  try{
+    if(attempted){const removal=command('/usr/bin/sudo',['-n','/bin/bash',installer,'remove',String(uid),data],60000);cleaned=removal.status===0&&!artifacts.some(existsAsRoot);if(!cleaned)throw Error(`System service cleanup could not be confirmed: ${removal.stderr||removal.stdout}`);assert.equal(await readFile(path.join(data,'models/keep-fixture.gguf'),'utf8'),'model sentinel');}
+    if(!attempted||cleaned)await rm(temporary,{recursive:true,force:true});
+  }catch(error){failure=failure?new AggregateError([failure,error],'The Linux service test failed and cleanup also failed'):error;}
 }
+if(failure)throw failure;

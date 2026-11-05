@@ -30,42 +30,43 @@ permissions:
 
 jobs:
   runtime:
-    if: inputs.runtime_run_id == ''
     name: Inference tests ${{ matrix.id }}
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - id: linux-x64
-            os: ubuntu-24.04
-            bundles: deb,appimage
-          - id: windows-x64
-            os: windows-2022
-            bundles: nsis
-          - id: macos-arm64
-            os: macos-15
-            bundles: app,dmg
+        include: ${{ fromJSON(inputs.runtime_run_id == '' && '[{"id":"linux-x64","os":"ubuntu-24.04","bundles":"deb,appimage"},{"id":"windows-x64","os":"windows-2022","bundles":"nsis"},{"id":"macos-arm64","os":"macos-15","bundles":"app,dmg"}]' || '[{"id":"reused-inputs","os":"ubuntu-24.04"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:
       CARGO_TERM_COLOR: always
     steps:
+      # A successful lightweight leg avoids a skipped ancestor in recovery runs,
+      # while the package matrix keeps GitHub's normal cancellation conditions.
+      - name: Confirm previously validated inference inputs
+        if: inputs.runtime_run_id != ''
+        run: echo 'Using the runtime and frontend already validated by the caller.'
       - uses: actions/checkout@v7
+        if: inputs.runtime_run_id == ''
         with:
           ref: ${{ inputs.ref }}
       - uses: actions/setup-node@v6
+        if: inputs.runtime_run_id == ''
         with:
           node-version: '22'
           cache: npm
       - run: npm ci
+        if: inputs.runtime_run_id == ''
       - uses: actions/download-artifact@v8
+        if: inputs.runtime_run_id == ''
         with:
           name: checked-frontend
       - uses: ./.github/actions/setup-native
+        if: inputs.runtime_run_id == ''
         timeout-minutes: 15
         with:
           profile: debug
       - name: Restore bundled runtime cache
+        if: inputs.runtime_run_id == ''
         id: runtime-cache
         uses: actions/cache/restore@v5
         with:
@@ -75,12 +76,13 @@ jobs:
             src-tauri/resources/tailscale
           key: runtime-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime.lock.json', 'runtime.assets.lock.json', 'scripts/*runtime*.mjs', 'scripts/licenses/*', 'tailscale.runtime.lock.json') }}
       - name: Verify restored runtime before using the cache
-        if: steps.runtime-cache.outputs.cache-hit == 'true'
+        if: inputs.runtime_run_id == '' && steps.runtime-cache.outputs.cache-hit == 'true'
         run: npm run runtime:verify
       - name: Acquire and verify pinned provider runtimes without GPU SDKs
+        if: inputs.runtime_run_id == ''
         run: node scripts/prepare-runtime.mjs --baseline && npm run tailscale:prepare && npm run runtime:verify
       - name: Save bundled runtime cache
-        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        if: inputs.runtime_run_id == '' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: |
@@ -89,6 +91,7 @@ jobs:
             src-tauri/resources/tailscale
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Restore pinned smoke model cache
+        if: inputs.runtime_run_id == ''
         id: model-cache
         uses: actions/cache/restore@v5
         with:
@@ -96,16 +99,17 @@ jobs:
           key: smoke-model-v1-${{ hashFiles('scripts/fetch-smoke-model.mjs') }}
           enableCrossOsArchive: true
       - name: Exercise bundled inference and CPU fallback
+        if: inputs.runtime_run_id == ''
         run: npm run test:runtime
       - name: Save pinned smoke model cache
-        if: steps.model-cache.outputs.cache-hit != 'true'
+        if: inputs.runtime_run_id == '' && steps.model-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: artifacts/models
           key: ${{ steps.model-cache.outputs.cache-primary-key }}
           enableCrossOsArchive: true
       - name: Preserve native inference report
-        if: always() && !cancelled()
+        if: inputs.runtime_run_id == '' && always() && !cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: native-smoke-${{ matrix.id }}
@@ -113,9 +117,11 @@ jobs:
           if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
           retention-days: 7
       - name: Archive the verified inference runtime
+        if: inputs.runtime_run_id == ''
         shell: bash
         run: tar -czf validated-runtime.tar.gz -C src-tauri/resources runtimes tailscale
       - uses: actions/upload-artifact@v7
+        if: inputs.runtime_run_id == ''
         with:
           name: validated-runtime-${{ matrix.id }}
           path: validated-runtime.tar.gz
@@ -125,7 +131,6 @@ jobs:
   package:
     name: ${{ inputs.release && 'Package' || 'Compile' }} ${{ matrix.id }}
     needs: runtime
-    if: always() && !cancelled() && (needs.runtime.result == 'success' || inputs.runtime_run_id != '')
     strategy:
       fail-fast: true
       matrix:
@@ -152,6 +157,10 @@ jobs:
         timeout-minutes: 15
         with:
           profile: release
+      - name: Prepare native Linux service fixture
+        if: runner.os == 'Linux'
+        timeout-minutes: 1
+        run: sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" "$(command -v node)" scripts/tests/prepare-linux-service-ci-directories.mjs --ci
       - name: Install AppImage validation tools
         if: runner.os == 'Linux' && inputs.release
         run: sudo apt-get install -y desktop-file-utils
