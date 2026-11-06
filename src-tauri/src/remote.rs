@@ -78,6 +78,30 @@ fn private_peer(address: IpAddr) -> bool {
             }),
     }
 }
+/// LAN HTTP stays on non-public addresses, including IPv6 ULA. A wildcard
+/// setting means automatic interface selection, never an all-interface bind.
+pub(crate) fn lan_bind_address_allowed(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => ip.is_unspecified() || ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().map(|v| lan_bind_address_allowed(IpAddr::V4(v)))
+            .unwrap_or_else(|| ip.is_unspecified() || ip.is_loopback() || ip.is_unique_local() && !tailscale_v6(ip)),
+    }
+}
+fn tailscale_v6(address: std::net::Ipv6Addr) -> bool {
+    address.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0]
+}
+fn advertised_lan_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => ip.is_private(),
+        IpAddr::V6(ip) => ip.is_unique_local() && !tailscale_v6(ip),
+    }
+}
+pub(crate) fn parse_lan_address(value: &str) -> Result<IpAddr, String> {
+    let value = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')).unwrap_or(value);
+    value.parse::<IpAddr>().ok().filter(|ip| lan_bind_address_allowed(*ip))
+        .map(|ip| match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip), _ => ip })
+        .ok_or_else(|| "LAN HTTP requires a private IPv4 or unique-local IPv6 address".into())
+}
 fn network_addresses() -> Vec<String> {
     let networks = sysinfo::Networks::new_with_refreshed_list();
     let mut addresses: Vec<_> = networks
@@ -85,7 +109,6 @@ fn network_addresses() -> Vec<String> {
         .flat_map(|network| network.ip_networks())
         .map(|network| network.addr)
         .filter(|address| !address.is_loopback() && discovered_address(*address))
-        .filter(|address| matches!(address, IpAddr::V4(_)))
         .map(|address| address.to_string())
         .collect();
     addresses.sort();
@@ -109,40 +132,21 @@ pub(crate) fn preferred_network_address(
     addresses: &[String],
     route: Option<IpAddr>,
 ) -> Option<String> {
-    let mut candidates = addresses
-        .iter()
-        .filter_map(|value| {
-            let address = value.parse::<std::net::Ipv4Addr>().ok()?;
-            (!address.is_loopback() && discovered_address(IpAddr::V4(address))).then_some(address)
-        })
-        .collect::<Vec<_>>();
-    candidates.sort();
+    let mut candidates = addresses.iter().filter_map(|value| value.parse::<IpAddr>().ok())
+        .filter(|address| advertised_lan_address(*address)).collect::<Vec<_>>();
+    candidates.sort_by_key(|ip| (ip.is_ipv6(), *ip));
     candidates.dedup();
-    // A full-tunnel VPN can own the default route. Prefer a discovered RFC1918
-    // LAN address to a 100.64/10 overlay address when both are available.
-    let lan = candidates
-        .iter()
-        .copied()
-        .filter(std::net::Ipv4Addr::is_private)
-        .collect::<Vec<_>>();
-    let route = route.and_then(|value| {
-        if let IpAddr::V4(address) = value {
-            Some(address)
-        } else {
-            None
-        }
-    });
-    route
-        .filter(|address| lan.contains(address))
-        .or_else(|| lan.first().copied())
-        .or_else(|| route.filter(|address| candidates.contains(address)))
-        .or_else(|| candidates.first().copied())
-        .map(|address| address.to_string())
+    route.filter(|ip| candidates.contains(ip))
+        .or_else(|| candidates.first().copied()).map(|ip| ip.to_string())
 }
 /// LAN HTTP serves inference on a private interface with the same API key.
 pub async fn lan_status(state: &CoreState) -> LanStatus {
     let (addresses, preferred_address) = tokio::task::spawn_blocking(|| {
-        let addresses = network_addresses();
+        // Public IPv6, link-local addresses without scope, and overlay endpoints
+        // are not LAN HTTP advertisements. Anywhere remains a separate route.
+        let addresses = network_addresses().into_iter().filter(|address| {
+            address.parse::<IpAddr>().is_ok_and(advertised_lan_address)
+        }).collect::<Vec<_>>();
         let preferred = preferred_network_address(&addresses, route_address());
         (addresses, preferred)
     })
@@ -208,7 +212,8 @@ async fn sync_http(state: &CoreState, ssh: bool) -> Result<(), String> {
         && settings.lan_access.enabled
         && endpoint.is_some()
         && !settings.lan_access.advertised_host.is_empty()
-        && !addresses.contains(&settings.lan_access.advertised_host)
+        && !addresses.iter().any(|address| address.parse::<IpAddr>().ok()
+            == parse_lan_address(&settings.lan_access.advertised_host).ok())
     {
         return Err("The LAN address must belong to this computer".into());
     }
@@ -216,8 +221,9 @@ async fn sync_http(state: &CoreState, ssh: bool) -> Result<(), String> {
         "127.0.0.1".to_string()
     } else if !settings.lan_access.advertised_host.is_empty() {
         settings.lan_access.advertised_host.clone()
-    } else if settings.lan_access.bind_address == "0.0.0.0" {
-        preferred_network_address(&addresses, route_address()).unwrap_or_default()
+    } else if matches!(settings.lan_access.bind_address.as_str(), "0.0.0.0" | "::") {
+        let candidates = addresses.iter().filter(|address| settings.lan_access.bind_address != "::" || address.contains(':')).cloned().collect::<Vec<_>>();
+        preferred_network_address(&candidates, route_address()).unwrap_or_default()
     } else {
         settings.lan_access.bind_address.clone()
     };
@@ -259,14 +265,12 @@ async fn sync_http(state: &CoreState, ssh: bool) -> Result<(), String> {
     if !desired {
         return Ok(());
     }
-    let ip: std::net::Ipv4Addr = bind
-        .parse()
-        .map_err(|_| "No private LAN interface is available")?;
-    if !private_peer(IpAddr::V4(ip)) {
-        return Err("LAN HTTP requires a private interface".into());
+    let ip = parse_lan_address(&bind)?;
+    if ip.is_unspecified() {
+        return Err("No private LAN interface is available".into());
     }
-    let address = SocketAddr::new(IpAddr::V4(ip), port);
-    let listener = std::net::TcpListener::bind(address).map_err(|e| {
+    let address = SocketAddr::new(ip, port);
+    let listener = crate::model_api::bind_owned_listener(address).map_err(|e| {
         format!(
             "Cannot bind {} inference endpoint: {e}",
             if ssh { "SSH" } else { "LAN" }
@@ -556,6 +560,11 @@ mod tests {
     }
     #[tokio::test]
     async fn lan_http_authenticates_streams_rotates_and_stops_with_runner() {
+        for bind in ["127.0.0.1", "::1"] {
+            lan_http_case(bind).await;
+        }
+    }
+    async fn lan_http_case(bind: &str) {
         let _isolation = TEST_GATEWAY_LOCK.lock().await;
         assert!(!private_peer("8.8.8.8".parse().unwrap()));
         let root = std::env::temp_dir().join(format!("h-studio-lan-live-{}", uuid::Uuid::new_v4()));
@@ -576,7 +585,7 @@ mod tests {
             }));
             axum::serve(listener, app).await.unwrap();
         });
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
+        let port = std::net::TcpListener::bind((bind, 0))
             .unwrap()
             .local_addr()
             .unwrap()
@@ -584,7 +593,7 @@ mod tests {
         {
             let mut settings = state.settings.lock().unwrap();
             settings.lan_access.enabled = true;
-            settings.lan_access.bind_address = "127.0.0.1".into();
+            settings.lan_access.bind_address = bind.into();
             settings.lan_access.port = port;
         }
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -612,7 +621,7 @@ mod tests {
         sync(&state).await.unwrap();
         assert!(lan_status(&state).await.running);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let url = format!("http://127.0.0.1:{port}");
+        let url = format!("http://{}", SocketAddr::new(bind.parse().unwrap(), port));
         let issued_key = crate::api_keys::issue(&state.data_dir, crate::api_keys::ApiKeyScope::Lan, "Client".into(), None).unwrap();
         let key = issued_key.secret;
         let issued = crate::api_keys::issue(
@@ -755,6 +764,9 @@ mod tests {
         state.settings.lock().unwrap().lan_access.enabled = true;
         sync(&state).await.unwrap();
         assert!(lan_status(&state).await.running);
+        let restarted = client.get(format!("{url}/v1/models")).bearer_auth(&next).send().await.unwrap();
+        assert_eq!(restarted.status(), StatusCode::OK);
+        assert!(restarted.json::<serde_json::Value>().await.unwrap()["data"].is_array());
         state.stop_runner().unwrap();
         sync(&state).await.unwrap();
         assert!(!lan_status(&state).await.running);
@@ -792,6 +804,13 @@ mod tests {
 
     #[test]
     fn preferred_network_address_uses_the_route_but_keeps_lan_ahead_of_overlay_vpn() {
+        for address in ["fd00::1", "FD12:3456::1", "::1", "::", "192.168.1.42"] {
+            assert!(parse_lan_address(address).is_ok(), "{address}");
+        }
+        for address in ["2001:db8::1", "fd7a:115c:a1e0::1", "::ffff:8.8.8.8", "fe80::1%en0", "fe80::1"] {
+            assert!(parse_lan_address(address).is_err(), "{address}");
+        }
+        assert_eq!(preferred_network_address(&["fd00::1".into(), "fd7a:115c:a1e0::1".into(), "fe80::1".into()], None).as_deref(), Some("fd00::1"));
         let addresses = vec![
             "100.64.12.5".into(),
             "192.168.1.42".into(),
@@ -820,8 +839,19 @@ mod tests {
                 Some("100.64.12.5".parse().unwrap())
             )
             .as_deref(),
-            Some("100.64.12.5")
+            None,
+            "Overlay-only hosts use the separate Anywhere connection"
         );
+        assert_eq!(
+            preferred_network_address(&["169.254.74.9".into()], Some("169.254.74.9".parse().unwrap())),
+            None,
+            "An unconfigured link-local adapter is never advertised as the LAN"
+        );
+        assert_eq!(
+            preferred_network_address(&["169.254.74.9".into(), "192.168.1.42".into()], Some("169.254.74.9".parse().unwrap())).as_deref(),
+            Some("192.168.1.42")
+        );
+        assert!(private_peer("169.254.74.9".parse().unwrap()), "Advertisement does not alter peer authorization");
         assert_eq!(
             preferred_network_address(&[], Some("192.168.1.42".parse().unwrap())),
             None

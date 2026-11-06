@@ -1,3 +1,4 @@
+import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
 import { useEffect, useRef, useState } from "react";
 import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { modelCatalogAvailability } from "./lib/modelCatalog";
@@ -31,6 +32,7 @@ export function Models({
   models,
   settings,
   system,
+  runtimeReport = null,
   downloads,
   downloadsReady,
   downloadError,
@@ -55,6 +57,7 @@ export function Models({
   models: ScannedModel[];
   settings: Settings;
   system: AppSnapshot["system"] | null;
+  runtimeReport?: RuntimeDeviceReport | null;
   downloads: DownloadJob[];
   downloadsReady: boolean;
   downloadError?: string | null;
@@ -284,9 +287,12 @@ export function Models({
                         {model.quantization || "GGUF"} ·{" "}
                         {bytes(model.sizeBytes)}
                         {model.isAuxiliary ? " · Auxiliary" : ""}
+                        {model.role === "embedding" ? " · Embedding model" : ""}
                       </p>
                       {model.error ? (
                         <p className="model-error">{model.error}</p>
+                      ) : model.role === "embedding" ? (
+                        <p className="form-help">Not available for generative chat profiles</p>
                       ) : !model.isAuxiliary && !profiles.length ? (
                         <p className="model-profile-hint">
                           <Icon name="info" />
@@ -357,6 +363,7 @@ export function Models({
                   native={native}
                   settings={settings}
                   system={system}
+                  runtimeReport={runtimeReport}
                   downloads={downloads}
                   downloadsReady={downloadsReady}
                   downloadError={downloadError}

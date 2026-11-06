@@ -1,5 +1,8 @@
 //! Resolve usable dynamic backends, with CPU fallback for static Vulkan builds.
-//! Probing enumerates devices only; it never opens a model or adopts a provider.
+//! Enumeration is followed by isolated synthetic GPU verification. It never
+//! opens a user's model, adopts a provider, or changes the exposed catalog.
+#[path = "runtime_workload_probe.rs"]
+mod workload;
 use crate::settings::Settings;
 use std::{
     fs,
@@ -16,8 +19,8 @@ pub(crate) struct Selection {
     pub report: Option<RuntimeDevices>,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub(crate) struct RuntimeDevice {
     pub(super) id: String,
     pub(super) name: String,
@@ -25,6 +28,12 @@ pub(crate) struct RuntimeDevice {
     pub(super) vendor: String,
     pub(super) memory_kind: String,
     pub(super) total_memory_mib: u64,
+    /// Backend-scoped identity; never an enumeration ordinal.
+    pub(super) identity: Option<String>,
+    /// Same PCI identity correlates one physical GPU across different backends.
+    pub(super) hardware_id: Option<String>,
+    pub(super) verification: String,
+    pub(super) verification_error: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -34,6 +43,20 @@ pub(crate) struct RuntimeDevices {
     pub(super) warning: Option<String>,
     pub(super) recommended: RuntimeRecommendation,
     pub(super) capabilities: RuntimeCapabilities,
+}
+impl RuntimeDevices {
+    pub(crate) fn has_verified_backend(&self, backend: &str) -> bool {
+        self.devices.iter().any(|device|device.backend == backend && device.verification == "verified")
+    }
+    pub(crate) fn backend_verification(&self, backend: &str) -> Result<bool,String> {
+        let devices=self.devices.iter().filter(|device|device.backend == backend).collect::<Vec<_>>();
+        if devices.iter().any(|device|device.verification == "verified") { return Ok(true); }
+        if devices.iter().any(|device|device.verification != "failed") { return Ok(false); }
+        if let Some(device)=devices.first() {
+            return Err(device.verification_error.clone().unwrap_or_else(||"GPU workload verification failed".into()));
+        }
+        Ok(false)
+    }
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,25 +77,29 @@ pub(super) struct RuntimeCapabilities {
 pub(crate) fn devices(settings: &Settings, resources: &Path) -> Result<RuntimeDevices, String> {
     #[cfg(windows)]
     suppress_runtime_error_dialogs();
-    let selection = select(crate::runner::resolve_binary(settings, resources)?, settings)?;
+    let selection = select(crate::runner::resolve_binary(settings, resources)?, settings,
+    )?;
     if let Some(mut report) = selection.report {
-        report.warning = selection.warning;
+        if let Some(warning) = selection.warning {
+            report.warning = Some(report.warning.map_or(warning.clone(), |existing|format!("{warning} {existing}")));
+        }
         return Ok(report);
     }
     let (status, output) = probe(&selection.binary, settings)?;
     if !status.success() {
         return Err(format!("Cannot read inference devices: {}", diagnostic(status, &output)));
     }
-    let mut report = super::runtime_device_policy::report(parse_devices(&output)?, selection.warning);
+    let mut report = verified_report(&selection.binary, settings, parse_devices(&output)?, selection.warning, None);
     if !settings.runner_path.is_empty() {
         // Custom engines own their Auto policy; enumeration still provides
         // explicit device choices without mislabelling the engine's default.
-        report.recommended = RuntimeRecommendation {backend: "other".into(), device_ids: vec![], name: "Runtime default".into()};
+        report.recommended = RuntimeRecommendation {backend: "other".into(), device_ids: vec![], name: "Runtime default".into(),
+        };
     }
     Ok(report)
 }
 
-fn parse_devices(output: &str) -> Result<Vec<RuntimeDevice>, String> {
+pub(crate) fn parse_devices(output: &str) -> Result<Vec<RuntimeDevice>, String> {
     let (_, report) = output.split_once("Available devices:")
         .ok_or("The inference runtime returned an unrecognized device report")?;
     let mut devices = Vec::<RuntimeDevice>::new();
@@ -90,7 +117,9 @@ fn parse_devices(output: &str) -> Result<Vec<RuntimeDevice>, String> {
         let name = name.trim();
         if !name.is_empty() && !devices.iter().any(|device| device.id == id) {
             devices.push(RuntimeDevice {id: id.into(), name: name.chars().take(256).collect(),
-                backend: "other".into(), vendor: "other".into(), memory_kind: "unknown".into(), total_memory_mib: total.parse().unwrap_or(0)});
+                backend: "other".into(), vendor: "other".into(), memory_kind: "unknown".into(), total_memory_mib: total.parse().unwrap_or(0),
+                ..Default::default()
+            });
         }
     }
     if devices.is_empty() && !report.lines().any(|line| line.trim() == "(none)") {
@@ -116,17 +145,38 @@ mod device_tests {
         assert!(parse_devices("Available devices:\nunrecognized report").is_err());
     }
     #[test]
+    fn physical_gpu_choices_survive_reordering_and_missing_devices_never_substitute() {
+        let mut devices = parse_devices("Available devices:\n  CUDA0: second (8000 MiB, 7000 MiB free)\n  CUDA1: first (8000 MiB, 7000 MiB free)\n").unwrap();
+        devices[0].identity=Some("cuda:pci:0000:04:00.0".into());
+        devices[1].identity=Some("cuda:pci:0000:03:00.0".into());
+        devices[0].hardware_id=Some("pci:0000:04:00.0".into());
+        devices[1].hardware_id=Some("pci:0000:03:00.0".into());
+        devices[1].verification="inconclusive".into();
+        let report=super::super::runtime_device_policy::report(devices,None);
+        let identity=vec!["cuda:pci:0000:03:00.0".into()];
+        assert_eq!(resolve_device_identities("CUDA0",&identity,&report).unwrap(),"CUDA1");
+        assert!(resolve_device_identities("CUDA0",&["cuda:pci:0000:05:00.0".into()],&report).is_err());
+        let mut settings=Settings{device:"CUDA0".into(),device_identities:identity.clone(),model_profiles:vec![crate::settings::ModelProfile{device:Some("CUDA0".into()),device_identities:identity.clone(),draft:Some(crate::settings::DraftProfile{device:Some("CUDA0".into()),device_identities:identity,..Default::default()}),..Default::default()}],..Default::default()};
+        let resolved=resolve_settings_devices(&settings,&report).unwrap();
+        assert_eq!(resolved.device,"CUDA1");assert_eq!(resolved.model_profiles[0].device.as_deref(),Some("CUDA1"));assert_eq!(resolved.model_profiles[0].draft.as_ref().unwrap().device.as_deref(),Some("CUDA1"));
+        assert_eq!(settings.device,"CUDA0","Persisted settings are never rewritten during a read/start");
+        settings.device="".into();assert_eq!(resolve_settings_devices(&settings,&report).unwrap().device,"");
+    }
+    #[test]
     fn cuda_variant_requires_the_driver_and_every_gpu_to_match() {
         use crate::cuda_compat::{CudaCompatibility, CudaDeviceCompatibility};
         let variants: Vec<CudaVariant> = serde_json::from_value(serde_json::json!([
             {"version":"12.4","directory":"cuda/12","library":"cuda/12/ggml-cuda.dll","minimumDriverApi":12040,"minCompute":[5,0],"maxComputeMajor":9},
             {"version":"13.4","directory":"cuda/13","library":"cuda/13/ggml-cuda.dll","minimumDriverApi":13040,"minCompute":[7,5]}
         ])).unwrap();
-        let mut c=CudaCompatibility{driver_version:13040,devices:vec![CudaDeviceCompatibility{name:"NVIDIA".into(),compute_major:8,compute_minor:6}]};
+        let mut c=CudaCompatibility{driver_version:13040,devices:vec![CudaDeviceCompatibility{name:"NVIDIA".into(),compute_major:8,compute_minor:6,
+            }],
+        };
         assert_eq!(compatible_cuda(&variants,&c).unwrap().version,"13.4");
         c.devices[0].compute_major=6;c.devices[0].compute_minor=1;
         assert_eq!(compatible_cuda(&variants,&c).unwrap().version,"12.4");
-        c.devices.push(CudaDeviceCompatibility{name:"NVIDIA".into(),compute_major:12,compute_minor:0});
+        c.devices.push(CudaDeviceCompatibility{name:"NVIDIA".into(),compute_major:12,compute_minor:0,
+        });
         assert!(compatible_cuda(&variants,&c).is_none(),"Mixed old and new cards cannot silently use an incompatible module");
         c.devices.remove(0);c.driver_version=13000;
         assert!(compatible_cuda(&variants,&c).is_none(),"PTX compatibility is not inferred from a major version alone");
@@ -138,7 +188,8 @@ mod device_tests {
 pub(crate) fn select(primary: PathBuf, settings: &Settings) -> Result<Selection, String> {
     // User overrides are intentional, and are never replaced by an app binary.
     if !settings.runner_path.is_empty() {
-        return Ok(Selection {binary: primary, warning: None, report: None});
+        return Ok(Selection {binary: primary, warning: None, report: None,
+        });
     }
     let Some(directory) = primary.parent() else {
         return Ok(Selection {
@@ -167,9 +218,10 @@ pub(crate) fn select(primary: PathBuf, settings: &Settings) -> Result<Selection,
         if !status.success() {
             return Err(format!("The bundled runtime could not enumerate devices: {}", diagnostic(status, &output)));
         }
-        let report = super::runtime_device_policy::report(parse_devices(&output)?, None);
-        let warning = (report.recommended.backend == "cpu").then(|| "No compatible GPU device is available. Using CPU inference.".to_owned());
-        return Ok(Selection {binary:primary, warning, report:Some(report)});
+        let report = verified_report(&primary, settings, parse_devices(&output)?, None, None);
+        let warning = (report.recommended.backend == "cpu").then(|| "No verified compatible GPU device is available. Using CPU inference.".to_owned());
+        return Ok(Selection {binary:primary, warning, report:Some(report),
+        });
     }
     if value["backend"] != "vulkan" {
         return Ok(Selection {
@@ -195,10 +247,11 @@ pub(crate) fn select(primary: PathBuf, settings: &Settings) -> Result<Selection,
     let (status, output) = probe(&primary, settings)?;
     let reason = fallback_reason(status, &output)?;
     let Some(reason) = reason else {
+        let report = parse_devices(&output).ok().map(|devices| verified_report(&primary, settings, devices, None, None));
         return Ok(Selection {
             binary: primary,
             warning: None,
-            report: parse_devices(&output).ok().map(|devices| super::runtime_device_policy::report(devices, None)),
+            report,
         });
     };
     // Verify the fallback itself starts; never hide an unrelated damaged install.
@@ -214,6 +267,86 @@ pub(crate) fn select(primary: PathBuf, settings: &Settings) -> Result<Selection,
         warning: Some(format!("{reason}. Using the bundled CPU runtime; inference may be slower. GPU acceleration requires a compatible GPU and graphics driver.")),
         report: parse_devices(&cpu_output).ok().map(|devices| super::runtime_device_policy::report(devices, None)),
     })
+}
+
+pub(crate) fn verified_report(binary: &Path, settings: &Settings, devices: Vec<RuntimeDevice>, warning: Option<String>, cancel: Option<&std::sync::atomic::AtomicBool>) -> RuntimeDevices {
+    let mut report = super::runtime_device_policy::report(devices, warning);
+    // The synthetic fixture and log protocol are pinned to our own engine.
+    // A custom engine remains an intentional user override, never a claimed
+    // verified binary based on guesses about its CLI or native ABI.
+    if !settings.runner_path.is_empty() { return report; }
+    let mut failures = Vec::new();
+    // The owner IPC budget also includes ordinary enumeration/driver startup.
+    // Bound all synthetic checks together rather than multiplying it per GPU.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for device in &mut report.devices {
+        if matches!(device.backend.as_str(), "cpu" | "other") { device.verification = "enumerated".into(); continue; }
+        match workload::verify(binary, &device.id, settings, cancel, deadline) {
+            Ok(verified) => {
+                device.verification = match &verified.error {None=>"verified",Some(error) if workload::conclusively_incompatible(error)=>"failed",Some(_)=>"inconclusive"}.into();
+                device.verification_error = verified.error;
+                if let Some(pci) = verified.pci_bus_id {
+                    device.hardware_id = Some(format!("pci:{pci}"));
+                    device.identity = Some(format!("{}:pci:{pci}",device.backend));
+                }
+                if device.verification == "failed" { failures.push(format!("{} ({})",device.name,device.id)); }
+            }
+            Err(error) => {
+                device.verification = if workload::conclusively_incompatible(&error) { "failed" } else { "inconclusive" }.into();
+                device.verification_error = Some(error);
+                if device.verification == "failed" { failures.push(format!("{} ({})",device.name,device.id)); }
+            }
+        }
+    }
+    // PCI identifies a physical adapter, not necessarily a unique logical
+    // partition (e.g. multiple compute instances). Do not persist ambiguous
+    // per-backend identities when the pinned engine exposes no instance UUID.
+    let mut counts = std::collections::HashMap::<String,usize>::new();
+    for identity in report.devices.iter().filter_map(|device|device.identity.as_ref()) { *counts.entry(identity.clone()).or_default() += 1; }
+    for device in &mut report.devices {
+        if device.identity.as_ref().is_some_and(|identity|counts.get(identity).is_some_and(|count|*count>1)) { device.identity=None; }
+    }
+    let mut report = super::runtime_device_policy::report(report.devices, report.warning);
+    if !failures.is_empty() {
+        let warning = format!("GPU verification failed for {}. These devices will not be selected automatically.", failures.join(", "));
+        report.warning = Some(report.warning.map_or(warning.clone(), |previous|format!("{previous} {warning}")));
+    }
+    report
+}
+
+/// Resolve persistent hardware choices into the engine's current ordinals.
+/// Legacy/no-identity choices keep their literal CLI value; Auto is unchanged.
+pub(crate) fn resolve_device_identities(value: &str, identities: &[String], report: &RuntimeDevices) -> Result<String, String> {
+    if value.is_empty() || value == "none" { return Ok(value.into()); }
+    if identities.is_empty() {
+        for id in value.split(',').map(str::trim) {
+            if let Some(device) = report.devices.iter().find(|device|device.id == id && device.verification == "failed") {
+                return Err(format!("GPU verification failed for {}. Select another device or Auto in the provider/profile settings.",device.name));
+            }
+        }
+        return Ok(value.into());
+    }
+    let mut ids = Vec::new();
+    for identity in identities {
+        let matching = report.devices.iter().filter(|device|device.identity.as_ref() == Some(identity)).collect::<Vec<_>>();
+        if matching.len() != 1 { return Err("A selected GPU is no longer available. Select another device or Auto in the provider/profile settings.".into()); }
+        if matching[0].verification == "failed" { return Err(format!("GPU verification failed for {}. Select another device or Auto in the provider/profile settings.",matching[0].name)); }
+        ids.push(matching[0].id.clone());
+    }
+    Ok(ids.join(","))
+}
+
+pub(crate) fn resolve_settings_devices(settings: &Settings, report: &RuntimeDevices) -> Result<Settings, String> {
+    let mut resolved = settings.clone();
+    resolved.device = resolve_device_identities(&settings.device,&settings.device_identities,report)?;
+    for profile in &mut resolved.model_profiles {
+        if !profile.enabled { continue; }
+        if let Some(device) = &profile.device { profile.device = Some(resolve_device_identities(device,&profile.device_identities,report)?); }
+        if let Some(draft) = &mut profile.draft {
+            if let Some(device) = &draft.device { draft.device = Some(resolve_device_identities(device,&draft.device_identities,report)?); }
+        }
+    }
+    Ok(resolved)
 }
 
 fn fallback_reason(status: ExitStatus, output: &str) -> Result<Option<&'static str>, String> {
@@ -296,27 +429,40 @@ fn suppress_runtime_error_dialogs() {
     });
 }
 
+/// First-time Windows DLL scans can serialize backend initialization. Keep the
+/// probe bounded without rejecting a usable installation while Defender scans.
+/// The caller retains its shorter ordinary budget on the other platforms.
+pub(crate) fn device_probe_budget(ordinary: Duration) -> Duration {
+    device_probe_budget_for_platform(ordinary, cfg!(windows))
+}
+fn device_probe_budget_for_platform(ordinary: Duration, windows: bool) -> Duration {
+    if windows { ordinary.max(Duration::from_secs(90)) } else { ordinary }
+}
+
 fn probe_budget(manifest: Option<&serde_json::Value>) -> (Duration, bool) {
-    let metal = manifest.is_some_and(|manifest| manifest["backend"] == "metal"
+    let metal = manifest.is_some_and(|manifest| {
+        manifest["backend"] == "metal"
         || manifest["backend"] == "dynamic"
-            && manifest["backends"].as_array().is_some_and(|backends| {
-                backends.iter().any(|backend| backend == "metal")
-            }));
-    (Duration::from_secs(if metal { 90 } else { 15 }), metal)
+            && manifest["backends"].as_array().is_some_and(|backends| backends.iter().any(|backend| backend == "metal"))
+    });
+    (device_probe_budget(Duration::from_secs(if metal { 90 } else { 15 })), metal)
 }
 
 fn probe(binary: &Path, settings: &Settings) -> Result<(ExitStatus, String), String> {
     // Embedded Metal libraries contain shader source. Even device enumeration
     // compiles that source on first use, before a model is opened.
     let manifest = binary.parent().map(|path| path.join("runtime-manifest.json"))
-        .filter(|path| fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 256 * 1024))
+        .filter(|path| {
+            fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 256 * 1024)
+        })
         .and_then(|path| fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
     let (budget, metal) = probe_budget(manifest.as_ref());
     probe_with_budget(binary, settings, budget, metal)
 }
 
-fn probe_with_budget(binary: &Path, settings: &Settings, budget: Duration, metal: bool) -> Result<(ExitStatus, String), String> {
+fn probe_with_budget(binary: &Path, settings: &Settings, budget: Duration, metal: bool,
+) -> Result<(ExitStatus, String), String> {
     let mut command = Command::new(binary);
     command
         .arg("--list-devices")
@@ -351,7 +497,8 @@ fn probe_with_budget(binary: &Path, settings: &Settings, budget: Duration, metal
     Ok((status, output))
 }
 
-fn wait_for_probe(child: &mut std::process::Child, budget: Duration, metal: bool) -> Result<ExitStatus, String> {
+fn wait_for_probe(child: &mut std::process::Child, budget: Duration, metal: bool,
+) -> Result<ExitStatus, String> {
     let deadline = Instant::now() + budget;
     loop {
         match child.try_wait() {
@@ -431,13 +578,18 @@ fn safe_runtime_file(root: &Path, relative: &str) -> Option<PathBuf> {
     let path = root.join(path).canonicalize().ok()?;
     path.starts_with(root).then_some(path)
 }
-fn compatible_cuda<'a>(variants: &'a [CudaVariant], compatibility: &crate::cuda_compat::CudaCompatibility) -> Option<&'a CudaVariant> {
-    variants.iter().filter(|variant| compatibility.driver_version >= variant.minimum_driver_api
+fn compatible_cuda<'a>(variants: &'a [CudaVariant], compatibility: &crate::cuda_compat::CudaCompatibility,
+) -> Option<&'a CudaVariant> {
+    variants.iter().filter(|variant| {
+            compatibility.driver_version >= variant.minimum_driver_api
         && !compatibility.devices.is_empty() && compatibility.devices.iter().all(|device| {
             [device.compute_major,device.compute_minor] >= variant.min_compute
                 && variant.max_compute_major.is_none_or(|maximum| device.compute_major <= maximum)
-        }))
-        .max_by_key(|variant| variant.version.split('.').map(|part|part.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>())
+        })
+        })
+        .max_by_key(|variant| {
+            variant.version.split('.').map(|part|part.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>()
+        })
 }
 fn selected_cuda_variant(root: &Path) -> Option<(PathBuf,PathBuf)> {
     let metadata = fs::metadata(root.join("runtime-manifest.json")).ok()?;
@@ -456,15 +608,25 @@ fn selected_cuda_variant(root: &Path) -> Option<(PathBuf,PathBuf)> {
 mod tests {
     use super::*;
     #[test]
-    fn only_declared_metal_backends_receive_the_shader_startup_budget() {
+    fn metal_and_windows_receive_their_initialization_budgets() {
         use serde_json::json;
-        for manifest in [json!({"backend":"metal"}), json!({"backend":"dynamic","backends":["cpu","metal"]})] {
+        for manifest in [json!({"backend":"metal"}), json!({"backend":"dynamic","backends":["cpu","metal"]}),
+        ] {
             assert_eq!(probe_budget(Some(&manifest)), (Duration::from_secs(90), true));
         }
-        for manifest in [json!({"backend":"cpu"}), json!({"backend":"vulkan"}), json!({"backend":"dynamic","backends":["cpu","vulkan","cuda","hip","sycl"]}), json!({"backend":"dynamic"}), json!({"backend":"cpu","backends":["metal"]}), json!({"backend":"metal-like"})] {
-            assert_eq!(probe_budget(Some(&manifest)), (Duration::from_secs(15), false));
+        for manifest in [json!({"backend":"cpu"}), json!({"backend":"vulkan"}), json!({"backend":"dynamic","backends":["cpu","vulkan","cuda","hip","sycl"]}), json!({"backend":"dynamic"}), json!({"backend":"cpu","backends":["metal"]}), json!({"backend":"metal-like"}),
+        ] {
+            assert_eq!(probe_budget(Some(&manifest)), (device_probe_budget(Duration::from_secs(15)), false));
         }
-        assert_eq!(probe_budget(None), (Duration::from_secs(15), false));
+        assert_eq!(probe_budget(None), (device_probe_budget(Duration::from_secs(15)), false));
+    }
+    #[test]
+    fn windows_budget_covers_first_dll_scan_without_shortening_longer_budgets() {
+        for seconds in [15, 20] {
+            assert_eq!(device_probe_budget_for_platform(Duration::from_secs(seconds), true), Duration::from_secs(90));
+            assert_eq!(device_probe_budget_for_platform(Duration::from_secs(seconds), false), Duration::from_secs(seconds));
+        }
+        assert_eq!(device_probe_budget_for_platform(Duration::from_secs(120), true), Duration::from_secs(120));
     }
     #[cfg(unix)]
     #[test]

@@ -23,6 +23,147 @@ async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
     )
 }
 
+// Wire overhead may exceed a frame budget many times without limiting the
+// model's complete response. The saved assistant output stays deliberately small.
+#[tokio::test]
+async fn streamed_response_over_eight_mb_keeps_reasoning_text_and_reported_usage() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let router = Router::new().route("/v1/chat/completions", post(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            let mut frames = Vec::new();
+            for index in 0..40 {
+                let delta = if index % 2 == 0 {
+                    json!({"reasoning_content":"Consider. "})
+                } else {
+                    json!({"content":"Answer. "})
+                };
+                // JSON whitespace is legal payload overhead, not generated text.
+                frames.push(format!("data: {}{}\n\n", " ".repeat(256_000), json!({"choices":[{"delta":delta}]})));
+            }
+            frames.push(format!("data: {}\n\n", json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":41,"completion_tokens":60,"completion_tokens_details":{"reasoning_tokens":30},"prompt_tokens_details":{"cached_tokens":12}}})));
+            frames.push("data: [DONE]\n\n".into());
+            assert!(frames.iter().map(String::len).sum::<usize>() > 8_000_000);
+            let stream = futures_util::stream::iter(frames.into_iter().map(Ok::<_, std::io::Error>));
+            axum::response::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(stream)).unwrap()
+        }
+    }));
+    let (endpoint, server) = serve(router).await;
+    let data = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let chat = start(&manager, "Exercise many independent streaming events");
+    let (_tx, cancel) = watch::channel(false);
+    manager.run(None, &chat.id, "run", AgentTarget::internal(endpoint, "fixture".into(), 0), cancel).await.unwrap();
+    let saved = manager.get(&chat.id).unwrap();
+    let message = saved.messages.last().unwrap();
+    assert_eq!(message.reasoning, "Consider. ".repeat(20));
+    assert_eq!(message.content, "Answer. ".repeat(20));
+    assert_eq!(saved.usage.prompt_tokens, 41);
+    assert_eq!(saved.usage.completion_tokens, 60);
+    assert_eq!(saved.usage.reasoning_tokens, 30);
+    assert_eq!(saved.usage.cached_prompt_tokens, 12);
+    assert_eq!(saved.usage.requests, 1);
+    assert!(saved.usage.last_request_completed && saved.usage.last_usage_reported);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    drop(manager);
+    let reopened = AgentManager::new(&data.0).unwrap().get(&chat.id).unwrap();
+    assert_eq!(reopened.messages.last().unwrap().content, "Answer. ".repeat(20));
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn oversized_stream_event_keeps_partial_usage_and_never_executes_queued_tools() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gated = release.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let router = Router::new().route("/v1/chat/completions", post(move || {
+        let gated = gated.clone();
+        counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            let initial = format!("data: {}\n\n", json!({"choices":[{"delta":{"content":"Before oversized event.","reasoning_content":"Reviewed.","tool_calls":[{"index":0,"id":"queued","type":"function","function":{"name":"write_file","arguments":json!({"path":"must-not-exist.txt","content":"not executed"}).to_string()}}]}}],"usage":{"prompt_tokens":41,"completion_tokens":7,"completion_tokens_details":{"reasoning_tokens":3}}}));
+            let first = futures_util::stream::once(async move { Ok::<_, std::io::Error>(initial) });
+            let oversized = futures_util::stream::once(async move {
+                gated.notified().await;
+                Ok::<_, std::io::Error>(format!("data: {}\n\n", json!({"choices":[{"delta":{"tool_calls":[{"index":1,"id":"oversized","type":"function","function":{"name":"write_file","arguments":"x".repeat(8_000_001)}}]},"finish_reason":"tool_calls"}]})))
+            });
+            axum::response::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(first.chain(oversized))).unwrap()
+        }
+    }));
+    let (endpoint, server) = serve(router).await;
+    let data = Temp::new();
+    let project = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let chat = start(&manager, "Write a fixture file");
+    let mut config = chat.config.clone();
+    config.permission_mode = AgentPermissionMode::FullAccess;
+    manager.configure_project(&chat.id, chat.profile_alias.clone(), config, Some(project.0.to_string_lossy().into_owned())).unwrap();
+    let (_tx, cancel) = watch::channel(false);
+    let worker = manager.clone();
+    let id = chat.id.clone();
+    let run = tokio::spawn(async move { worker.run(None, &id, "run", AgentTarget::internal(endpoint, "fixture".into(), 0), cancel).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let saved = manager.get(&chat.id).unwrap();
+            if saved.messages.last().is_some_and(|message| message.tool_calls.len() == 1) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    release.notify_one();
+    let error = tokio::time::timeout(Duration::from_secs(10), run).await.unwrap().unwrap().unwrap_err();
+    assert!(error.contains("Provider stream") && error.contains("8 MB") && error.contains("limit"), "{error}");
+    let saved = manager.get(&chat.id).unwrap();
+    assert_eq!(saved.messages.last().unwrap().content, "Before oversized event.");
+    assert_eq!(saved.messages.last().unwrap().reasoning, "Reviewed.");
+    assert!(saved.messages.last().unwrap().tool_calls.is_empty());
+    assert!(!saved.messages.iter().any(|message| message.role == "tool"));
+    assert!(!project.0.join("must-not-exist.txt").exists());
+    assert_eq!(saved.usage.prompt_tokens, 41);
+    assert_eq!(saved.usage.completion_tokens, 7);
+    assert_eq!(saved.usage.reasoning_tokens, 3);
+    assert_eq!(saved.usage.requests, 1);
+    assert!(!saved.usage.last_request_completed);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn empty_completed_generations_fail_without_retrying_or_losing_reasoning_usage() {
+    for reasoning in ["", "Considering the request."] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let captured = calls.clone();
+        let app = Router::new().route("/v1/chat/completions", post(move || {
+            let calls = captured.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"choices":[{"message":{"role":"assistant","content":"","reasoning_content":reasoning},"finish_reason":"stop"}],"usage":{"prompt_tokens":25,"completion_tokens":7}}))
+            }
+        }));
+        let (endpoint, server) = serve(app).await;
+        let data = Temp::new();
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let chat = start(&manager, "Reply briefly");
+        let (_tx, cancel) = watch::channel(false);
+        let error = manager.run(None, &chat.id, "run", AgentTarget::internal(endpoint, "fixture".into(), 32768), cancel).await.unwrap_err();
+        assert!(error.contains(if reasoning.is_empty() { "without returning an answer" } else { "reasoning but no final answer" }), "{error}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let saved = manager.get(&chat.id).unwrap();
+        assert_eq!(saved.messages.last().unwrap().reasoning, reasoning);
+        assert_eq!(saved.usage.requests, 1);
+        assert_eq!(saved.usage.completion_tokens, 7);
+        server.abort();
+    }
+}
+
 #[tokio::test]
 async fn mcp_tools_are_discovered_on_demand_and_results_continue_the_agent_turn() {
     use axum::{http::StatusCode, response::IntoResponse};
@@ -73,9 +214,11 @@ async fn mcp_tools_are_discovered_on_demand_and_results_continue_the_agent_turn(
     let (endpoint, server) = serve(llm).await;
     let chat = start(&manager,"Use the fixture integration");
     let mut config=chat.config.clone();config.permission_mode=AgentPermissionMode::FullAccess;
+    config.internet = false;
     manager.configure(&chat.id,chat.profile_alias.clone(),config).unwrap();
     let (_tx,cancel)=watch::channel(false);
-    manager.run(None,&chat.id,"run",AgentTarget::internal(endpoint,"fixture".into(),32768),cancel).await.unwrap();
+    manager.run(None,&chat.id,"run",AgentTarget::internal(endpoint,"fixture".into(),32768),cancel,
+        ).await.unwrap();
     let saved=manager.get(&chat.id).unwrap();
     assert_eq!(saved.messages.last().unwrap().content,"Integration completed.");
     assert_eq!(saved.usage.requests,4);
@@ -83,7 +226,9 @@ async fn mcp_tools_are_discovered_on_demand_and_results_continue_the_agent_turn(
     assert_eq!(saved.usage.completion_tokens,20);
     assert_eq!(calls.lock().unwrap().len(),1);
     assert!(saved.messages.iter().any(|message|message.role=="tool" && message.content.contains("Fixture: hello")));
-    let presented: Vec<_> = saved.messages.iter().flat_map(|message| &message.tool_calls).filter(|call| matches!(call.name.as_str(), "list_integration_tools" | "call_integration_tool")).collect();
+    let presented: Vec<_> = saved.messages.iter().flat_map(|message| &message.tool_calls).filter(|call| {
+            matches!(call.name.as_str(), "list_integration_tools" | "call_integration_tool")
+        }).collect();
     assert_eq!(presented.len(), 2);
     assert!(presented.iter().all(|call| call.presentation.as_ref().map(|value| value.display_name.as_str()) == Some("Fixture tools")), "Identity must be saved before discovery/call completes");
     let requests=requests.lock().unwrap();
@@ -116,9 +261,14 @@ async fn approved_integration_setup_waits_for_a_real_user_connection_before_retu
     let mut config=chat.config.clone();config.permission_mode=AgentPermissionMode::FullAccess;
     let chat=manager.configure(&chat.id,"test".into(),config).unwrap();
     let id=chat.id.clone();let connection_id=connection.id.clone();let(tx,mut cancel)=watch::channel(false);
-    manager.active.lock().unwrap().insert(id.clone(),ActiveRun{id:"run".into(),cancel:tx,approval:None});
+    manager.active.lock().unwrap().insert(id.clone(),ActiveRun{id:"run".into(),cancel:tx,approval:None,
+        },
+    );
     let worker=manager.clone();let worker_id=id.clone();
-    let task=tokio::spawn(async move{worker.execute(None,&worker_id,"run",&chat,("request_integration_setup",json!({"integrationId":connection_id})),&mut cancel).await});
+    let task=tokio::spawn(async move{worker.execute(None,&worker_id,"run",&chat,("request_integration_setup",json!({"integrationId":connection_id}),
+                ),
+                &mut cancel,
+            ).await});
     let approval=tokio::time::timeout(Duration::from_secs(5),async{
         loop{if let Some(approval)=manager.pending_approval(&id).unwrap(){break approval;}tokio::time::sleep(Duration::from_millis(10)).await;}
     }).await.unwrap();
@@ -176,12 +326,16 @@ fn every_tool_validates_its_declared_schema_before_execution() {
         ),
         ("search_skills", json!({"query":"review","offset":0})),
         ("search_skill_marketplace", json!({"query":"writing"})),
-        ("install_skill", json!({"sourceId":"fixture","entryId":"writing","revision":"fixture-revision"})),
+        ("install_skill", json!({"sourceId":"fixture","entryId":"writing","revision":"fixture-revision"}),
+        ),
         ("import_skill", json!({"path":"skill-package"})),
         ("search_integrations", json!({"query":"mail"})),
-        ("list_integration_tools", json!({"integrationId":"fixture","query":"search","offset":0})),
-        ("call_integration_tool", json!({"integrationId":"fixture","toolName":"search","arguments":{"query":"test"}})),
-        ("request_integration_setup", json!({"integrationId":"fixture"})),
+        ("list_integration_tools", json!({"integrationId":"fixture","query":"search","offset":0}),
+        ),
+        ("call_integration_tool", json!({"integrationId":"fixture","toolName":"search","arguments":{"query":"test"}}),
+        ),
+        ("request_integration_setup", json!({"integrationId":"fixture"}),
+        ),
     ];
     assert_eq!(tools.len(), arguments.len());
     for (name, arguments) in arguments {

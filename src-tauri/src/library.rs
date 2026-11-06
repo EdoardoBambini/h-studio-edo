@@ -23,6 +23,16 @@ pub struct LocalModel {
     pub parameter_count: Option<u64>,
     #[serde(rename = "isAuxiliary")]
     pub auxiliary: bool,
+    #[serde(default)]
+    pub role: gguf::ModelRole,
+    #[serde(default)]
+    pub role_source: String,
+    #[serde(default)]
+    pub tensor_count: u64,
+    #[serde(default)]
+    pub tensor_info_complete: bool,
+    #[serde(default)]
+    pub compatibility_error: Option<String>,
     pub split: bool,
     pub exposed: bool,
     pub source_directory: String,
@@ -64,6 +74,11 @@ pub fn model_id(path: &Path) -> String {
         .collect();
     format!("{}-{:x}", clean, h.finalize())[..(clean.len() + 13)].to_string()
 }
+fn is_incomplete_split_directory(name: &str) -> bool {
+    name.strip_prefix(".hstudio-split-")
+        .and_then(|name| name.strip_suffix(".partial"))
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
 
 pub fn scan(settings: &Settings) -> ScanResult {
     let mut models = vec![];
@@ -87,6 +102,10 @@ pub fn scan(settings: &Settings) -> ScanResult {
             .follow_links(false)
             .max_depth(12)
             .into_iter()
+            .filter_entry(|entry| {
+                !entry.file_type().is_dir()
+                    || !is_incomplete_split_directory(entry.file_name().to_string_lossy().as_ref())
+            })
         {
             visited += 1;
             if visited > 50_000 {
@@ -133,18 +152,48 @@ pub fn scan(settings: &Settings) -> ScanResult {
                 .to_string_lossy()
                 .to_string();
             let lower = file.to_lowercase();
-            let auxiliary = ["mmproj", "dflash", "drafter", "mtp-only", "projector"]
-                .iter()
-                .any(|x| lower.contains(x));
             let split = is_split_gguf(&lower);
             // Subsequent shards are part of the first file, not separate models.
             if split && !lower.contains("-00001-of-") {
                 continue;
             }
-            let (meta, mut error) = match gguf::read(&canonical) {
+            let (mut meta, mut error) = match gguf::read(&canonical) {
                 Ok(m) => (m, None),
                 Err(e) => (gguf::Metadata::default(), Some(e)),
             };
+            if split && error.is_none() {
+                match model_files(&canonical).and_then(|files| {
+                    for shard in files.iter().skip(1) {
+                        let next = gguf::read(shard)?;
+                        next.validate_weight_span(
+                            shard.metadata().map_err(|error| error.to_string())?.len(),
+                        )?;
+                        meta.header_bytes = meta.header_bytes.saturating_add(next.header_bytes);
+                        if meta.header_bytes > 512 * 1024 * 1024 {
+                            return Err(
+                                "Split GGUF headers exceed the 512 MiB aggregate scan budget"
+                                    .into(),
+                            );
+                        }
+                        meta.memory_metadata
+                            .merge_tensor_footprint(&next.memory_metadata);
+                        if meta.compatibility_error.is_none() {
+                            meta.compatibility_error = next.compatibility_error;
+                        }
+                    }
+                    meta.finalize_split_role();
+                    Ok(())
+                }) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        error = Some(e);
+                        meta.memory_metadata.tensor_data_bytes = None;
+                        meta.memory_metadata.tensor_footprint_complete = false;
+                    }
+                }
+            }
+            let auxiliary = meta.role.is_auxiliary()
+                || error.is_some() && gguf::filename_role(&file).is_auxiliary();
             header_bytes = header_bytes.saturating_add(if error.is_some() {
                 32 * 1024 * 1024
             } else {
@@ -153,6 +202,14 @@ pub fn scan(settings: &Settings) -> ScanResult {
             if header_bytes > 512 * 1024 * 1024 {
                 warnings.push("Scan stopped at its 512 MiB aggregate header budget; choose narrower model folders".into());
                 return ScanResult { models, warnings };
+            }
+            if error.is_none() {
+                error = meta.compatibility_error.clone().or_else(|| {
+                    meta.validate_weight_span(
+                        canonical.metadata().map(|value| value.len()).unwrap_or(0),
+                    )
+                    .err()
+                });
             }
             let path = canonical.to_string_lossy().to_string();
             let mut size_bytes = canonical.metadata().map(|m| m.len()).unwrap_or(0);
@@ -179,6 +236,11 @@ pub fn scan(settings: &Settings) -> ScanResult {
                 capabilities: meta.capabilities,
                 memory_metadata: meta.memory_metadata,
                 auxiliary,
+                role: meta.role,
+                role_source: meta.role_source,
+                tensor_count: meta.tensor_count,
+                tensor_info_complete: meta.tensor_info_complete,
+                compatibility_error: meta.compatibility_error,
                 split,
                 exposed,
                 source_directory: root.clone(),
@@ -216,11 +278,17 @@ fn read_download_receipt(path: &Path, size: u64) -> Option<DownloadReceipt> {
         return None;
     }
     let sha = value["sha256"].as_str()?;
-    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
-    let source_id = value["marketplaceSourceId"].as_str()
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let source_id = value["marketplaceSourceId"]
+        .as_str()
         .filter(|id| crate::downloads::valid_source_id(id))
         .or_else(|| (value["source"] == "Hugging Face").then_some("huggingface"));
-    Some(DownloadReceipt {sha256: sha.to_ascii_lowercase(), source_id: source_id.map(str::to_owned)})
+    Some(DownloadReceipt {
+        sha256: sha.to_ascii_lowercase(),
+        source_id: source_id.map(str::to_owned),
+    })
 }
 
 pub fn local_download_match(
@@ -276,13 +344,17 @@ pub fn annotate_downloads(
 ) {
     if let Some(files) = files.as_array_mut() {
         for file in files {
-            let matching = file["name"]
-                .as_str()
-                .zip(file["sizeBytes"].as_u64())
-                .zip(file["sha256"].as_str())
-                .and_then(|((name, size), sha)| {
-                    local_download_match(models, directory, repo, name, size, sha)
-                });
+            let matching = if file["splitFiles"].is_array() {
+                crate::downloads::annotate_split_download(file, models, directory, repo)
+            } else {
+                file["name"]
+                    .as_str()
+                    .zip(file["sizeBytes"].as_u64())
+                    .zip(file["sha256"].as_str())
+                    .and_then(|((name, size), sha)| {
+                        local_download_match(models, directory, repo, name, size, sha)
+                    })
+            };
             if let Some((path, kind)) = matching {
                 file["localPath"] = path.into();
                 file["localMatch"] = kind.into();
@@ -543,7 +615,7 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     // Only configured profiles are inspected. Starting the API never traverses
     // library folders or silently promotes a drafter to a standalone model.
     for p in profiles {
-        validate_profile_file(&p.model_path, false)
+        let primary = validated_profile_metadata(&p.model_path, false)
             .map_err(|e| format!("Profile {}: {e}", p.api_alias))?;
         ini.push_str(&format!(
             "\n[{}]\nmodel = {}\nreasoning = {}\n",
@@ -551,7 +623,8 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
         ));
         // Resolve each profile independently. Zero asks the engine to derive
         // its maximum if a usable limit is absent from our header inspection.
-        let context = read_profile_context_size(&p, settings.context_size).unwrap_or(0);
+        let context =
+            profile_context_size(&p, settings.context_size, primary.context_length).unwrap_or(0);
         ini.push_str(&format!("ctx-size = {context}\n"));
         if let Some(value) = p.reasoning_budget {
             ini.push_str(&format!("reasoning-budget = {value}\n"));
@@ -588,13 +661,15 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
             ini.push_str(&format!("fit = {value}\n"));
         }
         if let Some(d) = p.draft {
-            validate_profile_file(&d.model_path, true)
+            let draft = validated_profile_metadata(&d.model_path, true)
                 .map_err(|e| format!("Draft for {}: {e}", p.api_alias))?;
             if Path::new(&d.model_path).canonicalize().ok()
                 == Path::new(&p.model_path).canonicalize().ok()
             {
                 return Err("Draft and primary paths resolve to the same file".into());
             }
+            gguf::validate_draft_compatibility(&primary, &draft, &d.spec_type)
+                .map_err(|e| format!("Draft for {}: {e}", p.api_alias))?;
             ini.push_str(&format!("spec-type = {}\nmodel-draft = {}\nspec-draft-n-max = {}\nspec-draft-sampling = {}\n",d.spec_type,d.model_path,d.draft_max,d.sampling));
             if d.spec_type == "draft-dflash" && p.flash_attention.is_none() {
                 ini.push_str("flash-attn = on\n");
@@ -611,7 +686,11 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     }
     Ok(ini)
 }
+#[cfg(test)]
 fn validate_profile_file(path: &str, allow_auxiliary: bool) -> Result<(), String> {
+    validated_profile_metadata(path, allow_auxiliary).map(|_| ())
+}
+fn validated_profile_metadata(path: &str, allow_auxiliary: bool) -> Result<gguf::Metadata, String> {
     let path = Path::new(path);
     if !path.is_file() {
         return Err(format!("Model is unavailable: {}", path.display()));
@@ -621,29 +700,163 @@ fn validate_profile_file(path: &str, allow_auxiliary: bool) -> Result<(), String
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
-    if !allow_auxiliary
-        && [
-            "mmproj",
-            "dflash",
-            "draft",
-            "drafter",
-            "mtp-only",
-            "projector",
-        ]
-        .iter()
-        .any(|part| name.contains(part))
-    {
-        return Err("Auxiliary weights must be paired with a primary profile".into());
+    let files = if is_split_gguf(&name) {
+        model_files(path)?
+    } else {
+        vec![path.to_path_buf()]
+    };
+    let mut first = None;
+    let mut header_bytes = 0u64;
+    for (index, file) in files.iter().enumerate() {
+        let metadata = gguf::read(file)?;
+        header_bytes = header_bytes.saturating_add(metadata.header_bytes);
+        if header_bytes > 512 * 1024 * 1024 {
+            return Err("Split GGUF headers exceed the 512 MiB aggregate scan budget".into());
+        }
+        if let Some(error) = &metadata.compatibility_error {
+            return Err(error.clone());
+        }
+        if index == 0 {
+            if metadata.role == gguf::ModelRole::Embedding {
+                return Err("Embedding and encoder models cannot be used in generative chat profiles or as speculative draft models".into());
+            }
+            if !allow_auxiliary && metadata.role.is_auxiliary() {
+                return Err("Auxiliary weights must be paired with a primary profile; select the complete language model for this profile".into());
+            }
+            if allow_auxiliary
+                && matches!(
+                    metadata.role,
+                    gguf::ModelRole::Projector | gguf::ModelRole::Adapter
+                )
+            {
+                return Err(
+                    "Projector and adapter weights cannot be used as a speculative draft model"
+                        .into(),
+                );
+            }
+            metadata
+                .validate_weight_span(file.metadata().map_err(|error| error.to_string())?.len())?;
+            first = Some(metadata);
+        } else if let Some(first) = &mut first {
+            metadata
+                .validate_weight_span(file.metadata().map_err(|error| error.to_string())?.len())?;
+            first
+                .memory_metadata
+                .merge_tensor_footprint(&metadata.memory_metadata);
+        }
     }
-    if is_split_gguf(&name) {
-        split_size(path)?;
+    let mut first = first.ok_or_else(|| "The model has no GGUF files".to_string())?;
+    if files.len() > 1 {
+        first.finalize_split_role();
     }
-    gguf::read(path).map(|_| ())
+    if !allow_auxiliary && first.role.is_auxiliary() {
+        return Err("Auxiliary weights must be paired with a primary profile; select the complete language model for this profile".into());
+    }
+    Ok(first)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_owned_incomplete_split_staging_directories_are_hidden() {
+        let owned = format!(".hstudio-split-{}.partial", "a".repeat(64));
+        assert!(is_incomplete_split_directory(&owned));
+        assert!(!is_incomplete_split_directory(".models"));
+        assert!(!is_incomplete_split_directory(
+            ".hstudio-split-custom.partial"
+        ));
+        assert!(!is_incomplete_split_directory(
+            &owned.replace(".partial", "")
+        ));
+        assert!(!is_incomplete_split_directory(&format!("{owned}.backup")));
+    }
+    fn tensor_header(kind: u32, arch: Option<&str>) -> Vec<u8> {
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend(u64::from(arch.is_some()).to_le_bytes());
+        let text = |text: &str| {
+            let mut b = (text.len() as u64).to_le_bytes().to_vec();
+            b.extend(text.as_bytes());
+            b
+        };
+        if let Some(arch) = arch {
+            bytes.extend(text("general.architecture"));
+            bytes.extend(8u32.to_le_bytes());
+            bytes.extend(text(arch));
+        }
+        bytes.extend(text("blk.0.ffn_down.weight"));
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(32u64.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        // The profile preflight now verifies the real tensor payload span.
+        // A Q4_0 row of32 elements encodes18 bytes; reserve32 including padding.
+        let header = bytes.len().div_ceil(32) * 32;
+        bytes.resize(header + 32, 0);
+        bytes
+    }
+    #[test]
+    fn incompatible_renamed_weights_are_reported_and_rejected_before_startup() {
+        let (root, _) = deletion_fixture();
+        let path = root.join("renamed.gguf");
+        std::fs::write(&path, tensor_header(33, Some("llama"))).unwrap();
+        let settings = Settings {
+            model_directories: vec![root.to_string_lossy().into()],
+            ..Default::default()
+        };
+        let models = scan(&settings).models;
+        let bad = models
+            .iter()
+            .find(|m| m.path == path.canonicalize().unwrap().to_string_lossy())
+            .unwrap();
+        assert!(bad.error.as_deref().unwrap().contains("Q4_0_8_8"));
+        assert!(validate_profile_file(&path.to_string_lossy(), false)
+            .unwrap_err()
+            .contains("Q4_0_8_8"));
+        assert!(validate_profile_file(&path.to_string_lossy(), true).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn compatibility_preflight_checks_later_split_shards() {
+        let (root, _) = deletion_fixture();
+        let first = root.join("model-00001-of-00002.gguf");
+        let second = root.join("model-00002-of-00002.gguf");
+        std::fs::write(&first, tensor_header(2, Some("llama"))).unwrap();
+        std::fs::write(&second, tensor_header(33, Some("llama"))).unwrap();
+        assert!(validate_profile_file(&first.to_string_lossy(), false)
+            .unwrap_err()
+            .contains("Q4_0_8_8"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn projectors_cannot_become_primary_or_speculative_draft_profiles() {
+        let (root, _) = deletion_fixture();
+        let path = root.join("renamed.gguf");
+        std::fs::write(&path, tensor_header(2, Some("clip"))).unwrap();
+        assert!(validate_profile_file(&path.to_string_lossy(), false)
+            .unwrap_err()
+            .contains("Auxiliary weights"));
+        assert!(validate_profile_file(&path.to_string_lossy(), true)
+            .unwrap_err()
+            .contains("Projector"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn embedding_models_have_a_dedicated_chat_profile_error_without_quantization_failure() {
+        let (root, _) = deletion_fixture();
+        let path = root.join("encoder.gguf");
+        std::fs::write(&path, tensor_header(2, Some("bert"))).unwrap();
+        let metadata = gguf::read(&path).unwrap();
+        assert!(metadata.compatibility_error.is_none());
+        for draft in [false, true] {
+            assert!(validate_profile_file(&path.to_string_lossy(), draft)
+                .unwrap_err()
+                .contains("Embedding and encoder"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn split_models_preserve_uppercase_extensions_and_unicode_prefixes() {
         let (root, _) = deletion_fixture();
@@ -738,22 +951,45 @@ mod tests {
     }
     #[test]
     fn model_marketplace_provenance_comes_only_from_matching_download_receipts() {
-        let (root,model)=deletion_fixture();
-        let settings=Settings{model_directories:vec![root.to_string_lossy().into()],..Default::default()};
+        let (root, model) = deletion_fixture();
+        let settings = Settings {
+            model_directories: vec![root.to_string_lossy().into()],
+            ..Default::default()
+        };
         assert!(scan(&settings).models[0].marketplace_source_id.is_none());
-        let path=Path::new(&model.path).with_extension("gguf.source.json");
-        let sha="b".repeat(64);
+        let path = Path::new(&model.path).with_extension("gguf.source.json");
+        let sha = "b".repeat(64);
         std::fs::write(&path,serde_json::json!({"sizeBytes":model.size_bytes,"sha256":sha,"marketplaceSourceId":"team-models"}).to_string()).unwrap();
-        let scanned=scan(&settings).models.remove(0);
-        assert_eq!(scanned.marketplace_source_id.as_deref(),Some("team-models"));
-        assert_eq!(scanned.download_sha256.as_deref(),Some(sha.as_str()));
+        let scanned = scan(&settings).models.remove(0);
+        assert_eq!(
+            scanned.marketplace_source_id.as_deref(),
+            Some("team-models")
+        );
+        assert_eq!(scanned.download_sha256.as_deref(), Some(sha.as_str()));
         std::fs::write(&path,serde_json::json!({"sizeBytes":model.size_bytes+1,"sha256":sha,"marketplaceSourceId":"team-models"}).to_string()).unwrap();
-        let scanned=scan(&settings).models.remove(0);
-        assert!(scanned.marketplace_source_id.is_none());assert!(scanned.download_sha256.is_none());
-        std::fs::write(&path,serde_json::json!({"sizeBytes":model.size_bytes,"sha256":sha,"source":"Hugging Face"}).to_string()).unwrap();
-        assert_eq!(scan(&settings).models[0].marketplace_source_id.as_deref(),Some("huggingface"));
-        std::fs::write(&path,serde_json::json!({"sizeBytes":model.size_bytes,"sha256":sha,"source":"Marketplace"}).to_string()).unwrap();
-        assert!(scan(&settings).models[0].marketplace_source_id.is_none(),"unknown marketplace files must not be assigned an invented origin");
+        let scanned = scan(&settings).models.remove(0);
+        assert!(scanned.marketplace_source_id.is_none());
+        assert!(scanned.download_sha256.is_none());
+        std::fs::write(
+            &path,
+            serde_json::json!({"sizeBytes":model.size_bytes,"sha256":sha,"source":"Hugging Face"})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            scan(&settings).models[0].marketplace_source_id.as_deref(),
+            Some("huggingface")
+        );
+        std::fs::write(
+            &path,
+            serde_json::json!({"sizeBytes":model.size_bytes,"sha256":sha,"source":"Marketplace"})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(
+            scan(&settings).models[0].marketplace_source_id.is_none(),
+            "unknown marketplace files must not be assigned an invented origin"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -849,8 +1085,10 @@ mod tests {
         let settings = Settings {
             model_directories: vec![root.to_string_lossy().to_string()],
             model_profiles: vec![crate::settings::ModelProfile {
-                id: "fixture".into(), api_alias: crate::library::model_id(&first),
-                model_path: first.to_string_lossy().into_owned(), ..Default::default()
+                id: "fixture".into(),
+                api_alias: crate::library::model_id(&first),
+                model_path: first.to_string_lossy().into_owned(),
+                ..Default::default()
             }],
             ..Settings::default()
         };
@@ -985,8 +1223,7 @@ mod tests {
     #[test]
     fn profiles_preserve_api_aliases_and_pair_draft_inside_one_section() {
         use crate::settings::{DraftProfile, ModelProfile};
-        let root =
-            std::env::temp_dir().join(format!("h-studio-profiles-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("h-studio-profiles-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let main = root.join("primary.gguf");
         let draft = root.join("dflash.gguf");
@@ -1038,7 +1275,9 @@ mod tests {
             .unwrap()
             .contains("fit-target = 2048\n"));
         more_gpu_headroom.memory_protection_enabled = false;
-        assert!(generate_preset(&more_gpu_headroom).unwrap().contains("fit-target = 1024\n"));
+        assert!(generate_preset(&more_gpu_headroom)
+            .unwrap()
+            .contains("fit-target = 1024\n"));
         let mut never_sleep = settings.clone();
         never_sleep.model_idle_timeout_seconds = 0;
         assert!(generate_preset(&never_sleep)

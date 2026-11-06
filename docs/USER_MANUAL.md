@@ -81,6 +81,15 @@ memory. An incomplete estimate means required information is unavailable, not
 that the missing part costs no memory. Fit guidance does not predict response
 quality or generation speed. Models also need support from the bundled engine.
 
+Headers also identify auxiliary weights and incompatible quantizations. MTP
+heads, DFlash/EAGLE3 helpers, projectors and adapters are not standalone chat
+models. A complete model containing MTP weights remains a normal primary model.
+Old repacked formats such as `Q4_0_8_8` are no longer supported: download `Q4_0`
+or another supported quantization instead. Renaming a GGUF does not convert its
+weights. A complete inspected tensor directory takes precedence over file-name
+hints. Embedding and encoder models are valid files, but cannot be used for
+generative chat profiles or speculative drafts.
+
 Downloads can be paused and resumed in the same download entry. The app keeps
 partial-download information across restarts; resume an unfinished item from its
 entry in the **Downloads** panel in the top bar. The panel opens when a download
@@ -98,8 +107,11 @@ To use files you already have, add their containing folder in **Models → Add �
 Discovery runs automatically at startup, when opening Models or returning to the
 app, and periodically while browsing Models. It does not load a model or copy or
 move its files. The settings button beside search manages **Model folders** and
-**Marketplaces** in separate tabs. Complete split GGUF models need all their
-shards together; individual shard downloads are not offered.
+**Marketplaces** in separate tabs. A complete split GGUF model appears as one
+choice with its total size and file count. hStudio downloads and verifies every
+shard in the same download entry before adding the model to your library. Pause
+and resume apply to the whole set. Incomplete sets cannot be downloaded; if you
+already have all their files, add the folder containing them.
 
 Click a model card for its GGUF metadata. Its three-dot menu offers **Create API
 profile** and **Delete model**. Click a card under **Discover models** to choose
@@ -147,14 +159,25 @@ Profile names, disabled profiles and unrelated files remain manageable.
   as **Auto — CUDA**. Only devices enumerated by the inference runtime are offered;
   an installed display adapter alone does not establish support. Profiles can
   keep Provider default; auxiliary models retain their runtime defaults. CPU only
-  disables device offload. Detection does not load a model.
+  disables device offload. Detection never loads your models; packaged engines
+  can check a tiny generated fixture in a separate process.
   See [GPU compatibility and backends](GPU_COMPATIBILITY.md).
 - **Reasoning:** supported effort choices come from recognized model metadata
   and templates. An effort in the profile is a fallback; a supporting harness
   can choose it for each request. Missing choices are not invented.
 - **Draft model:** a compatible helper can accelerate supported speculative
-  decoding. Select the main profile in your harness, not the helper. Main and
-  draft files can live in different scanned folders.
+  decoding. Choose ordinary drafting, DFlash, MTP or EAGLE3 to match the helper.
+  An ordinary draft can be a smaller complete language model. Dedicated helpers
+  must match their target; known architecture, layout and vocabulary mismatches
+  are rejected when saving. Missing metadata does not guarantee compatibility.
+  Select the main profile in your harness, not the helper. Main and draft files
+  can live in different scanned folders.
+
+**Memory estimate** previews the profile's effective context, device, offload,
+Flash Attention and auxiliary choices without loading its model. Expand it for
+the known components and remaining limitations. Incomplete layouts or unknown
+device allocations are not presented as a confirmed fit. Metal's recommended
+working-set budget is guidance; it does not change your protection settings.
 
 The app keeps one main profile resident at a time. After inactivity, it unloads
 model weights while leaving the provider online. **Settings → Provider defaults
@@ -181,6 +204,13 @@ required. When the server exposes metadata for that ID, hStudio imports supporte
 context and reasoning information. Only that model is added. Click a model's
 name to select it, or choose a reasoning level when available. Use the settings
 button beside an external model to edit its connection or delete it.
+
+For minimal OpenAI-compatible catalogs, the app can also query LM Studio's or
+Ollama's native read-only metadata for the same exact model. This does not load
+weights. Named reasoning levels are shown only when explicitly advertised;
+an on/off thinking capability alone does not establish Low/Medium/High levels.
+The training context limit and the currently allocated context are different:
+if the allocation is unavailable, set the external model's context explicitly.
 
 Internal models need the provider running. External models work while the local
 provider is stopped. Changing to an external model sends the conversation's
@@ -237,8 +267,15 @@ Reviewed `npx` recipes use a private Node.js runtime; package install scripts
 are disabled. There are no built-in service suggestions outside your enabled
 marketplaces.
 
-The agent searches compact integration metadata and retrieves only the tool
-schemas it needs. In **Ask for approval**, integration calls ask for approval;
+The agent searches every enabled plugin marketplace, including custom sources
+and the MCP Registry, even when an installed connection already matches. Results
+follow marketplace order and include source-specific paging. A failed source does
+not hide results from the others. Empty searches and chats with Internet disabled
+list matching installed connections without contacting marketplaces. Discovery
+returns compact metadata; setup opens the same package review used in Extensions
+and never installs or connects a plugin automatically. After explicit installation
+and connection, the chat can continue with its ready tools or bundled skills.
+The agent retrieves only the tool schemas it needs. In **Ask for approval**, integration calls ask for approval;
 **Full access** can use already authorized connections without extra tool prompts.
 New setup and account authorization always require your review. A task can wait
 for setup and continue once the connection is ready.
@@ -351,6 +388,10 @@ and **Use these settings on the client** instructions.
 | **Anywhere** | A harness elsewhere. Connect both devices to Tailscale, use the host's SSH service and run the generated tunnel command on the client. Traffic is encrypted; no router forwarding or public domain is needed. |
 
 For LAN, copy an API key when creating or rotating it; it is not shown again.
+Private IPv6 ULA addresses are supported as well as private IPv4. IPv6 URLs use
+brackets, for example `http://[fd12:3456::10]:8083/v1`. The app selects an assigned
+private interface; it does not open HTTP on public IPv6, a wildcard interface or
+a link-local address requiring a scope identifier.
 Delete a key to revoke it. The SSH route authenticates through SSH and needs
 no additional hStudio key. hStudio reuses an existing SSH service at the current
 Tailscale address; each client opens its own forwarding session. Follow the
@@ -477,8 +518,9 @@ the provider again. Dismissing the notice does not restart it.
 
 The installed app is ready with CPU/Vulkan on Windows/Linux or Metal on macOS.
 On the first Metal startup, the driver compiles shader libraries before reporting
-its devices. hStudio allows up to 90 seconds for that check; no model is loaded
-by device detection.
+its devices. hStudio allows up to 90 seconds for that check. A separate tiny
+generated fixture verifies the packaged engine's selected GPU; detection does
+not open your models or send a request to your provider.
 When another applicable backend is missing, a setup offer can appear at launch
 and below **Default device** in **Settings → Provider defaults**. Choose the setup
 action to obtain only the component needed for the detected hardware. Progress

@@ -18,6 +18,40 @@ use std::{
     time::Duration,
 };
 
+/// Bind a specific owned endpoint, preserving immediate Unix restarts.
+/// Unix requires reuse on both listeners to restart after server-side TIME_WAIT;
+/// Windows deliberately retains std's non-reuse policy to avoid socket takeover.
+pub(crate) fn bind_owned_listener(address: std::net::SocketAddr) -> std::io::Result<TcpListener> {
+    if address.ip().is_unspecified() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Owned HTTP endpoints require a specific local address"));
+    }
+    #[cfg(target_os = "macos")]
+    if address.port() != 0 {
+        // BSD permits a reused specific listener to supersede an existing reused
+        // wildcard listener. Refuse reachable listeners first, including these
+        // wildcard endpoints; TIME_WAIT has no listener and refuses connections.
+        match std::net::TcpStream::connect_timeout(&address, Duration::from_millis(150)) {
+            Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "An existing listener already serves this address")),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
+            Err(error) => return Err(error),
+        }
+    }
+    #[cfg(unix)]
+    {
+        use socket2::{Domain, Protocol, Socket, Type};
+        let domain = if address.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
+        let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
+        socket.set_reuse_address(true)?;
+        socket.bind(&address.into())?;
+        socket.listen(128)?;
+        Ok(socket.into())
+    }
+    #[cfg(not(unix))]
+    {
+        TcpListener::bind(address)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelDetails {
@@ -108,6 +142,7 @@ pub struct ApiServer {
     _lifetime: Arc<ApiLifetime>,
     route: Arc<std::sync::RwLock<Arc<GatewayRoute>>>,
     admission: Arc<Mutex<Admission>>,
+    runtime_logs: RuntimeLogs,
 }
 struct ApiLifetime {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -118,6 +153,7 @@ struct Gateway {
     route: Arc<std::sync::RwLock<Arc<GatewayRoute>>>,
     client: reqwest::Client,
     admission: Arc<Mutex<Admission>>,
+    runtime_logs: RuntimeLogs,
 }
 #[derive(Default)]
 struct Admission {
@@ -128,6 +164,8 @@ struct Admission {
 struct RequestAdmission {
     admission: Arc<Mutex<Admission>>,
     alias: String,
+    started: chrono::DateTime<chrono::Utc>,
+    diagnostic_id: String,
 }
 impl Drop for RequestAdmission {
     fn drop(&mut self) {
@@ -163,13 +201,29 @@ fn admit(admission: &Arc<Mutex<Admission>>, alias: String) -> Result<RequestAdmi
     Ok(RequestAdmission {
         admission: admission.clone(),
         alias,
+        started: chrono::Utc::now(),
+        diagnostic_id: uuid::Uuid::new_v4().to_string(),
     })
 }
+type RuntimeLogs = Arc<
+    std::sync::RwLock<
+        Option<std::sync::Weak<Mutex<std::collections::VecDeque<crate::runner::LogEntry>>>>,
+    >,
+>;
+
 struct GatewayRoute {
     backend: String,
     catalog: Arc<Value>,
 }
 impl ApiServer {
+    pub(crate) fn set_runtime_logs(
+        &self,
+        logs: Arc<Mutex<std::collections::VecDeque<crate::runner::LogEntry>>>,
+    ) {
+        if let Ok(mut slot) = self.runtime_logs.write() {
+            *slot = Some(Arc::downgrade(&logs));
+        }
+    }
     pub fn begin_update(&self, affected: &BTreeSet<String>) -> Result<CatalogUpdateGuard, String> {
         let mut state = self
             .admission
@@ -251,6 +305,8 @@ impl ApiServer {
         let serving_route = route.clone();
         let admission = Arc::new(Mutex::new(Admission::default()));
         let serving_admission = admission.clone();
+        let runtime_logs = RuntimeLogs::default();
+        let serving_logs = runtime_logs.clone();
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -274,6 +330,7 @@ impl ApiServer {
                         route: serving_route,
                         client,
                         admission: serving_admission,
+                        runtime_logs: serving_logs,
                     });
                     tokio::select! { _ = axum::serve(listener, app) => {}, _ = stopped => {} }
                 });
@@ -286,6 +343,7 @@ impl ApiServer {
             }),
             route,
             admission,
+            runtime_logs,
         })
     }
 }
@@ -429,7 +487,7 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
         .send()
         .await
     {
-        Ok(upstream) => {
+        Ok(mut upstream) => {
             let mut response = Response::builder().status(upstream.status());
             for (name, value) in upstream.headers() {
                 if !matches!(
@@ -439,8 +497,55 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
                     response = response.header(name, value);
                 }
             }
+            // A router child can fail before it returns an inference response.
+            // Its public error is generic; only augment it with a safe reason
+            // from this request's current child, never raw runtime log text.
+            let inspect_error = upstream.status() == StatusCode::INTERNAL_SERVER_ERROR
+                && request_admission.is_some()
+                && !upstream.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.starts_with("text/event-stream"));
+            let mut prefix = Vec::new();
+            let mut body_error = None;
+            if inspect_error {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                let mut complete = false;
+                while prefix.len() <= 64 * 1024 {
+                    match tokio::time::timeout_at(deadline, upstream.chunk()).await {
+                        Ok(Ok(Some(chunk))) => prefix.extend_from_slice(&chunk),
+                        Ok(Ok(None)) => { complete = true; break; }
+                        Ok(Err(error)) => { body_error = Some(error); break; }
+                        Err(_) => break,
+                    }
+                }
+                if complete && prefix.len() <= 64 * 1024 {
+                    let request = request_admission.as_ref().unwrap();
+                    if is_generic_load_error(&prefix, &request.alias) {
+                        // stderr/stdout readers can trail the terminal HTTP error.
+                        // Wait only for this model's diagnostic, never hold locks
+                        // across a wait, retry inference, or delay successful SSE.
+                        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+                        let reason = loop {
+                            let reason = current_load_diagnosis(&state, request);
+                            if reason.is_some() || tokio::time::Instant::now() >= deadline { break reason; }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        };
+                        if let Some(bytes) = enrich_load_error(&prefix, request, reason) {
+                            record_load_diagnostic(&state, request, reason);
+                            return response.header("x-hstudio-diagnostic-id", &request.diagnostic_id).body(Body::from(bytes)).unwrap();
+                        }
+                    }
+                }
+            }
+            // Unrecognized errors and successful SSE responses retain the
+            // upstream bytes. A bounded diagnostic read must not truncate them.
+            let prefix = futures_util::stream::once(async move {
+                Ok::<_, reqwest::Error>(axum::body::Bytes::from(prefix))
+            });
+            let stream = prefix
+                .chain(futures_util::stream::iter(body_error.map(Err)))
+                .chain(upstream.bytes_stream());
             let stream = futures_util::stream::unfold(
-                (Box::pin(upstream.bytes_stream()), request_admission),
+                (Box::pin(stream), request_admission),
                 |(mut stream, guard)| async move {
                     stream.next().await.map(|chunk| (chunk, (stream, guard)))
                 },
@@ -449,6 +554,39 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
         }
         Err(_) => error(StatusCode::BAD_GATEWAY, "Local provider unavailable"),
     }
+}
+
+fn is_generic_load_error(bytes: &[u8], alias: &str) -> bool {
+    serde_json::from_slice::<Value>(bytes).ok().is_some_and(|value|
+        value.pointer("/error/message").and_then(Value::as_str) == Some(format!("model name={alias} failed to load").as_str()))
+}
+fn current_load_diagnosis(state: &Gateway, request: &RequestAdmission) -> Option<crate::runner::failure::FailureReason> {
+    let logs = state.runtime_logs.read().ok()?.as_ref()?.upgrade()?;
+    let entries = logs.lock().ok()?;
+    crate::runner::failure::model_diagnosis(&entries, &request.alias, request.started)
+}
+fn record_load_diagnostic(state: &Gateway, request: &RequestAdmission, reason: Option<crate::runner::failure::FailureReason>) {
+    let Some(logs) = state.runtime_logs.read().ok().and_then(|slot| slot.as_ref().and_then(std::sync::Weak::upgrade)) else { return; };
+    let Ok(mut entries) = logs.lock() else { return; };
+        if entries.len() >= 1000 { entries.pop_front(); }
+        entries.push_back(crate::runner::LogEntry {
+            timestamp: chrono::Utc::now().to_rfc3339(), level: "error".into(),
+            message: format!("Model load diagnostic {}: profile {}, {}", request.diagnostic_id,
+                request.alias.chars().filter(|c| !c.is_control()).take(128).collect::<String>(), reason.map(|r| r.kind).unwrap_or("unknown_load_failure")),
+        });
+}
+fn enrich_load_error(bytes: &[u8], request: &RequestAdmission, reason: Option<crate::runner::failure::FailureReason>) -> Option<Vec<u8>> {
+    if !is_generic_load_error(bytes, &request.alias) { return None; }
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    let fallback = format!("The runtime did not report a specific cause. Open Activity on the provider device and find diagnostic {} for the loading details.", request.diagnostic_id);
+    let error = value.get_mut("error")?.as_object_mut()?;
+    error.insert("message".into(), json!(format!("Model failed to load. {}", reason.map(|r| r.message).unwrap_or(&fallback))));
+    error.entry("h_studio").or_insert_with(|| json!({
+        "diagnostic_id": request.diagnostic_id,
+        "reason": reason.map(|r| r.kind).unwrap_or("unknown_load_failure"),
+        "cause_identified": reason.is_some(),
+    }));
+    serde_json::to_vec(&value).ok()
 }
 
 fn public_route(method: &Method, path: &str, query: Option<&str>) -> bool {
@@ -612,6 +750,89 @@ async fn live_catalog(state: &Gateway, route: &GatewayRoute) -> Value {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn owned_listener_rebinds_after_server_closes_a_health_connection_first() {
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpStream};
+        let listener = bind_owned_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(address).unwrap();
+        let (mut accepted, _) = listener.accept().unwrap();
+        for stream in [&client, &accepted] {
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        }
+        let request = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        client.write_all(request).unwrap();
+        let mut read_request = vec![0; request.len()];
+        accepted.read_exact(&mut read_request).unwrap();
+        assert_eq!(read_request, request);
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+        accepted.write_all(response).unwrap();
+        let mut read_response = vec![0; response.len()];
+        client.read_exact(&mut read_response).unwrap();
+        assert_eq!(read_response, response);
+        // Complete the FIN handshake with the server as the active closer.
+        accepted.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(client.read(&mut [0]).unwrap(), 0);
+        client.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(accepted.read(&mut [0]).unwrap(), 0);
+        drop(accepted);
+        drop(client);
+        drop(listener);
+        let rebound = bind_owned_listener(address).expect("TIME_WAIT must not prevent an owned endpoint restart");
+        assert_eq!(rebound.local_addr().unwrap(), address);
+    }
+
+    #[test]
+    fn owned_listener_refuses_an_occupied_owned_or_external_endpoint() {
+        let owned = bind_owned_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+        let owned_address = owned.local_addr().unwrap();
+        assert_eq!(bind_owned_listener(owned_address).unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+        assert_eq!(owned.local_addr().unwrap(), owned_address);
+        let external = TcpListener::bind("127.0.0.1:0").unwrap();
+        let external_address = external.local_addr().unwrap();
+        assert_eq!(bind_owned_listener(external_address).unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+        assert_eq!(external.local_addr().unwrap(), external_address);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owned_listener_refuses_an_existing_reused_wildcard_endpoint() {
+        use socket2::{Domain, Protocol, Socket, Type};
+        for (wildcard, local) in [("0.0.0.0:0", "127.0.0.1"), ("[::]:0", "::1")] {
+            let wildcard: std::net::SocketAddr = wildcard.parse().unwrap();
+            let domain = if wildcard.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
+            let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP)).unwrap();
+            socket.set_reuse_address(true).unwrap();
+            if wildcard.is_ipv6() { socket.set_only_v6(true).unwrap(); }
+            socket.bind(&wildcard.into()).unwrap();
+            socket.listen(128).unwrap();
+            let existing: TcpListener = socket.into();
+            let target = std::net::SocketAddr::new(local.parse().unwrap(), existing.local_addr().unwrap().port());
+            assert_eq!(bind_owned_listener(target).unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+            assert!(std::net::TcpStream::connect_timeout(&target, Duration::from_secs(2)).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn owned_provider_restarts_immediately_after_real_health_requests() {
+        let mut listener = bind_owned_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        for _ in 0..3 {
+            let server = ApiServer::start_empty(listener).unwrap();
+            let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+            let response = client.get(format!("http://{address}/health")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.json::<Value>().await.unwrap()["status"], "ok");
+            drop(server);
+            drop(client);
+            listener = bind_owned_listener(address).expect("stopping the provider must release its endpoint immediately");
+        }
+    }
+
     #[tokio::test]
     async fn empty_provider_supports_native_and_openai_health_paths() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -629,6 +850,144 @@ mod admission_tests {
         }
         drop(server);
     }
+    #[test]
+    fn load_error_enrichment_preserves_code_and_refuses_unrelated_errors() {
+        let admission = Arc::new(Mutex::new(Admission::default()));
+        let request = admit(&admission, "coder".into()).unwrap();
+        let original = br#"{"error":{"code":500,"message":"model name=coder failed to load","type":"server_error"},"extra":"preserved"}"#;
+        let value: Value = serde_json::from_slice(
+            &enrich_load_error(original, &request, Some(crate::runner::failure::FailureReason {kind: "test", message: "Safe explanation."})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["error"]["code"], 500);
+        assert_eq!(value["error"]["type"], "server_error");
+        assert_eq!(value["extra"], "preserved");
+        assert_eq!(value["error"]["h_studio"]["reason"], "test");
+        assert_eq!(value["error"]["h_studio"]["cause_identified"], true);
+        let unknown: Value = serde_json::from_slice(&enrich_load_error(original, &request, None).unwrap()).unwrap();
+        assert_eq!(unknown["error"]["h_studio"]["reason"], "unknown_load_failure");
+        assert_eq!(unknown["error"]["h_studio"]["cause_identified"], false);
+        assert!(unknown["error"]["message"].as_str().unwrap().contains(&request.diagnostic_id));
+        assert_eq!(
+            value["error"]["message"],
+            "Model failed to load. Safe explanation."
+        );
+        for original in [
+            br#"{"error":{"message":"model name=other failed to load"}}"#.as_slice(),
+            br#"{"error":{"message":"generation failed"}}"#,
+            b"not json",
+        ] {
+            assert!(enrich_load_error(original, &request, None).is_none());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn model_failure_explains_current_child_without_exposing_private_logs() {
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicU16, Ordering};
+        let backend_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", backend_listener.local_addr().unwrap());
+        let logs = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let backend_logs = logs.clone();
+        let status = Arc::new(AtomicU16::new(500));
+        let backend_status = status.clone();
+        let backend_task = tokio::spawn(async move {
+            let app = Router::new().route("/v1/chat/completions", post(move || {
+                let logs = backend_logs.clone();
+                let status = backend_status.clone();
+                async move {
+                    for message in [
+                        "spawning server instance with name=coder on port 60956",
+                        "[60956] tensor secret/path/model.gguf of type 33 (TYPE_Q4_0_8_8 REMOVED, use Q4_0 with runtime repacking)",
+                    ] {
+                        logs.lock().unwrap().push_back(crate::runner::LogEntry {
+                            timestamp: chrono::Utc::now().to_rfc3339(),
+                            level: "info".into(), message: message.into(),
+                        });
+                    }
+                    let status = StatusCode::from_u16(status.load(Ordering::Relaxed)).unwrap();
+                    (status, Json(json!({"error":{"code":500,"message":"model name=coder failed to load","type":"server_error"}})))
+                }
+            }));
+            axum::serve(backend_listener, app).await.unwrap();
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = ApiServer::start(listener, backend, json!({"data":[]})).unwrap();
+        server.set_runtime_logs(logs);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for code in [500, 502, 503] {
+            status.store(code, Ordering::Relaxed);
+            let response = client
+                .post(format!("{endpoint}/v1/chat/completions"))
+                .json(&json!({"model":"coder"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), code);
+            let value: Value = response.json().await.unwrap();
+            assert_eq!(value["error"]["code"], 500);
+            let message = value["error"]["message"].as_str().unwrap();
+            if code == 500 {
+                assert!(message.contains("standard Q4_0"));
+            } else {
+                assert_eq!(message, "model name=coder failed to load");
+            }
+            assert!(!message.contains("secret"));
+        }
+        drop(server);
+        backend_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn load_failure_waits_for_late_logs_and_marks_an_unknown_cause_explicitly() {
+        use axum::routing::post;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let logs = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let backend_logs = logs.clone();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/v1/chat/completions", post(move |Json(input): Json<Value>| {
+                let logs = backend_logs.clone();
+                async move {
+                    let alias = input["model"].as_str().unwrap().to_owned();
+                    if alias == "late" {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(40)).await;
+                            for message in ["spawning server instance with name=late on port 60957", "[60957] invalid device: secret-path-device"] {
+                                logs.lock().unwrap().push_back(crate::runner::LogEntry {
+                                    timestamp: chrono::Utc::now().to_rfc3339(), level: "error".into(), message: message.into(),
+                                });
+                            }
+                        });
+                    }
+                    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":{"code":500,"type":"server_error","message":format!("model name={alias} failed to load")},"extra":true})))
+                }
+            }))).await.unwrap();
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = ApiServer::start(listener, backend, json!({"data":[]})).unwrap();
+        server.set_runtime_logs(logs.clone());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (alias, code) in [("late", "device_unavailable"), ("unknown", "unknown_load_failure")] {
+            let response = client.post(format!("{endpoint}/v1/chat/completions")).json(&json!({"model":alias})).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let reference = response.headers()["x-hstudio-diagnostic-id"].to_str().unwrap().to_owned();
+            uuid::Uuid::parse_str(&reference).unwrap();
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["extra"], true);
+            assert_eq!(body["error"]["code"], 500);
+            assert_eq!(body["error"]["h_studio"]["diagnostic_id"], reference);
+            assert_eq!(body["error"]["h_studio"]["reason"], code);
+            assert_eq!(body["error"]["h_studio"]["cause_identified"], alias == "late");
+            assert!(!body.to_string().contains("secret-path"));
+            assert!(logs.lock().unwrap().iter().any(|entry| entry.message.contains(&reference)));
+        }
+        drop(server);
+        task.abort();
+    }
+
     #[test]
     fn updates_block_affected_requests_and_wildcards_but_preserve_other_streams() {
         let server = ApiServer::start_empty(TcpListener::bind("127.0.0.1:0").unwrap()).unwrap();

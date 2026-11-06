@@ -2,12 +2,16 @@ import { reportFieldError } from "./FieldErrors";
 import { useEffect, useState } from "react";
 import { api } from "./lib/bridge";
 import { DeviceSelect, GpuLayersSelect } from "./InferenceControls";
+import { draftCandidates } from "./lib/draftModels";
+import { ProfileMemoryPreview } from "./ProfileMemoryPreview";
+import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
 import { contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
 import type {
   ModelDefaults,
   ModelProfile,
   ScannedModel,
   Settings,
+  AppSnapshot,
 } from "./lib/types";
 import {
   Button,
@@ -82,6 +86,8 @@ export function ProfileEditor({
   profile,
   settings,
   library,
+  hardware = null,
+  runtimeReport = null,
   busy,
   saveBlockedReason,
   deleteBlockedReason,
@@ -92,6 +98,8 @@ export function ProfileEditor({
   profile: ModelProfile;
   settings: Settings;
   library: ScannedModel[];
+  hardware?: AppSnapshot["system"] | null;
+  runtimeReport?: RuntimeDeviceReport | null;
   busy: boolean;
   saveBlockedReason?: (profile: ModelProfile) => string | undefined;
   deleteBlockedReason?: string;
@@ -114,6 +122,7 @@ export function ProfileEditor({
   const model = library.find((file) => file.path === profile.modelPath);
   const modelMaximum = declaredModelContext(model?.contextLength);
   const effectiveContext = resolveModelContext(draft, settings.contextSize, model);
+  const scannedDrafts = draft.draft ? draftCandidates(library, draft.draft.specType, draft.modelPath) : [];
   const inheritedContext = resolveModelContext({ contextSize: null }, settings.contextSize, model);
   const contextChoices = [
     ...new Set([
@@ -267,6 +276,7 @@ export function ProfileEditor({
           </button>
         ))}
       </div>
+      <ProfileMemoryPreview profile={draft} settings={settings} library={library} hardware={hardware} runtimeReport={runtimeReport} />
       {tab === "profile" && (
         <>
           <Field
@@ -596,8 +606,10 @@ export function ProfileEditor({
               id="device"
               configurationKey={JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround, settings.cudaLargerLaunchQueues])}
               value={draft.device ?? ""}
+              identities={draft.deviceIdentities}
               inherit={settings.device}
-              onChange={(value) => set("device", value || null)}
+              inheritIdentities={settings.deviceIdentities}
+              onChange={(value, identities) => setDraft(current => ({...current, device: value || null, deviceIdentities: identities}))}
             />
           </Field>
         </>
@@ -637,19 +649,19 @@ export function ProfileEditor({
                   onChange={(e) =>
                     set("draft", {
                       ...draft.draft!,
-                      specType: e.target.value as
-                        | "draft-dflash"
-                        | "draft-simple",
+                      specType: e.target.value as NonNullable<ModelProfile["draft"]>["specType"],
                     })
                   }
                 >
                   <option value="draft-dflash">DFlash</option>
                   <option value="draft-simple">Draft model</option>
+                  <option value="draft-mtp">MTP</option>
+                  <option value="draft-eagle3">EAGLE3</option>
                 </Select>
               </Field>
               <Field
                 label="Draft GGUF"
-                help="DFlash requires a drafter trained for this exact target model family."
+                help="Dedicated MTP, DFlash and EAGLE3 helpers must match the target model. An ordinary draft uses a smaller language model with a compatible vocabulary."
               >
                 <div className="form-row">
                   <input
@@ -673,7 +685,7 @@ export function ProfileEditor({
                   </Button>
                 </div>
               </Field>
-              {library.filter((m) => m.isAuxiliary).length > 0 && (
+              {scannedDrafts.length > 0 && (
                 <Field label="From scanned files">
                   <Select
                     id="from-scanned-files"
@@ -691,8 +703,7 @@ export function ProfileEditor({
                     }}
                   >
                     <option value="">Select a draft file…</option>
-                    {library
-                      .filter((m) => m.isAuxiliary)
+                    {scannedDrafts
                       .map((m) => (
                         <option key={m.path} value={m.path}>
                           {m.name}
@@ -752,11 +763,14 @@ export function ProfileEditor({
                     id="draft-device"
                     configurationKey={JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround, settings.cudaLargerLaunchQueues])}
                     value={draft.draft.device ?? ""}
+                    identities={draft.draft.deviceIdentities}
                     inherit={draft.device || settings.device}
-                    onChange={(value) =>
+                    inheritIdentities={draft.device ? draft.deviceIdentities : settings.deviceIdentities}
+                    onChange={(value, identities) =>
                       set("draft", {
                         ...draft.draft!,
                         device: value || null,
+                        deviceIdentities: identities,
                       })
                     }
                   />

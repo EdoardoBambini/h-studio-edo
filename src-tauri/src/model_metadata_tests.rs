@@ -269,7 +269,7 @@ async fn native_fallback_and_identity_changes_refresh_only_the_existing_connecti
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let app=Router::new().fallback(any(|request:Request|async move {
         assert_eq!(request.method(),"GET");assert_eq!(request.headers()[header::AUTHORIZATION],"Bearer fixture-key");
-        if request.uri().path()=="/v1/models" { return Response::builder().status(404).body(Body::empty()).unwrap(); }
+        if ["/v1/models", "/api/v1/models"].contains(&request.uri().path()) { return Response::builder().status(404).body(Body::empty()).unwrap(); }
         assert_eq!(request.uri().path(),"/models");
         Response::builder().header(header::CONTENT_TYPE,"application/json").body(Body::from(json!({"data":[
             {"id":"selected","meta":{"n_ctx_train":8192}},{"id":"neighbour","context_length":4096}]}).to_string())).unwrap()
@@ -360,5 +360,300 @@ async fn metadata_redirects_never_forward_authentication_or_break_manual_connect
     assert_eq!(store.list().unwrap().len(), 1);
     task.abort();
     target_task.abort();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn lmstudio_native_metadata_uses_exact_ids_and_loaded_context_without_invented_levels() {
+    let native = json!({"models":[
+        {"key":"neighbour","display_name":"selected","max_context_length":999999},
+        {"key":"selected","architecture":"qwen35","quantization":{"name":"Q4_K_M"},"max_context_length":131072,
+         "loaded_instances":[{"id":"custom-alias","config":{"context_length":4096}}],
+         "capabilities":{"trained_for_tool_use":true,"reasoning":{"allowed_options":["low","medium","high"],"default":"medium"}}}
+    ]});
+    for id in ["selected", "custom-alias"] {
+        let found = discovery::selected_lmstudio(&native, id).unwrap();
+        assert_eq!(found.context_tokens, Some(4096));
+        assert_eq!(found.model_context_tokens, Some(131072));
+        assert_eq!(found.architecture.as_deref(), Some("qwen35"));
+        assert_eq!(found.quantization.as_deref(), Some("Q4_K_M"));
+        assert_eq!(found.capabilities.tool_calls, Some(true));
+        assert_eq!(
+            found.capabilities.reasoning_effort_levels,
+            Some(vec!["low".into(), "medium".into(), "high".into()])
+        );
+        assert_eq!(
+            found.capabilities.reasoning_effort_default.as_deref(),
+            Some("medium")
+        );
+    }
+    assert!(discovery::selected_lmstudio(&native, "missing").is_none());
+    let toggle = json!({"models":[{"key":"selected","max_context_length":65536,"loaded_instances":[],"capabilities":{"reasoning":{"allowed_options":["off","on"],"default":"on"}}}]});
+    let found = discovery::selected_lmstudio(&toggle, "selected").unwrap();
+    assert_eq!(
+        found.context_tokens, None,
+        "Training maximum is not a loaded context allocation"
+    );
+    assert_eq!(found.capabilities.thinking_toggle, Some(true));
+    assert_eq!(found.capabilities.reasoning_effort, Some(false));
+    assert!(found.capabilities.reasoning_effort_levels.is_none());
+    let ambiguous = json!({"models":[{"key":"selected","loaded_instances":[{"id":"one","config":{"context_length":4096}},{"id":"two","config":{"context_length":8192}}]}]});
+    assert_eq!(
+        discovery::selected_lmstudio(&ambiguous, "selected")
+            .unwrap()
+            .context_tokens,
+        None
+    );
+    assert_eq!(
+        discovery::selected_lmstudio(&ambiguous, "two")
+            .unwrap()
+            .context_tokens,
+        Some(8192)
+    );
+    assert!(discovery::selected_lmstudio(
+        &json!({"models":[{"key":"selected"},{"key":"selected"}]}),
+        "selected"
+    )
+    .is_none());
+}
+
+#[test]
+fn ollama_native_metadata_preserves_unknown_context_and_explicit_controls() {
+    let mut native = json!({"model_info":{"general.architecture":"qwen35","general.parameter_count":27000000000u64,"qwen35.context_length":262144},
+        "details":{"quantization_level":"Q4_K_M"},"capabilities":["completion","thinking","tools"],"thinking":{"values":[false,true],"default":true}});
+    let found = discovery::selected_ollama(&native).unwrap();
+    assert_eq!(found.model_context_tokens, Some(262144));
+    assert_eq!(
+        found.context_tokens, None,
+        "The training limit must not be advertised as a runtime allocation"
+    );
+    assert_eq!(found.parameter_count, Some(27000000000));
+    assert_eq!(found.capabilities.tool_calls, Some(true));
+    assert_eq!(found.capabilities.thinking_toggle, Some(true));
+    assert_eq!(found.capabilities.reasoning_effort, Some(false));
+    assert!(found.capabilities.reasoning_effort_levels.is_none());
+    native["parameters"] = json!("temperature 0.8\nnum_ctx 8192\n");
+    native["thinking"] = json!({"values":["low","high"],"default":"high"});
+    let found = discovery::selected_ollama(&native).unwrap();
+    assert_eq!(found.context_tokens, Some(8192));
+    assert_eq!(
+        found.capabilities.reasoning_effort_levels,
+        Some(vec!["low".into(), "high".into()])
+    );
+    assert_eq!(
+        found.capabilities.reasoning_effort_default.as_deref(),
+        Some("high")
+    );
+    native["thinking"] = json!({"values":["low","high"],"default":"medium"});
+    assert!(discovery::selected_ollama(&native)
+        .unwrap()
+        .capabilities
+        .reasoning_effort_levels
+        .is_none());
+    assert!(discovery::selected_ollama(&json!({"data":[]})).is_none());
+    assert!(discovery::selected(&json!({"data":[{"id":"selected","context_length":4096},{"id":"selected","context_length":8192}]}),"selected").is_none());
+}
+
+#[tokio::test]
+async fn native_lmstudio_lookup_keeps_reverse_proxy_prefix_and_never_loads_a_model() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/proxy/v1", listener.local_addr().unwrap());
+    let app=Router::new().fallback(any(move |request:Request| {let seen=seen.clone(); async move {
+        assert_eq!(request.method(),"GET");
+        assert_eq!(request.headers()[header::AUTHORIZATION],"Bearer fixture-key");
+        let path=request.uri().path().to_owned();seen.lock().unwrap().push(path.clone());
+        let value=match path.as_str() {
+            "/proxy/v1/models" => json!({"data":[{"id":"selected"},{"id":"neighbour"}]}),
+            "/proxy/api/v1/models" => json!({"models":[{"key":"selected","loaded_instances":[{"id":"selected","config":{"context_length":4096}}],"max_context_length":131072,"capabilities":{"trained_for_tool_use":true,"reasoning":{"allowed_options":["low","high"],"default":"high"}}}]}),
+            "/proxy/models" => return Response::builder().status(404).body(Body::empty()).unwrap(),
+            _ => panic!("Unexpected metadata route {path}"),
+        };
+        Json(value).into_response()
+    }}));
+    use axum::response::IntoResponse;
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let root = std::env::temp_dir().join(format!("hstudio-lm-native-{}", Uuid::new_v4()));
+    let store = ExternalModelStore::new(&root).unwrap();
+    let saved = store.save(input(&base)).unwrap();
+    let found = store.refresh_metadata(&saved.id).await.unwrap();
+    assert_eq!(found.context_tokens, Some(4096));
+    assert_eq!(found.reasoning_effort_levels, vec!["low", "high"]);
+    assert_eq!(store.list().unwrap().len(), 1);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec!["/proxy/v1/models", "/proxy/models", "/proxy/api/v1/models"]
+    );
+    server.abort();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn native_ollama_lookup_posts_only_selected_show_and_reads_loaded_context() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/ollama/v1", listener.local_addr().unwrap());
+    let app=Router::new().fallback(any(move |request:Request| {let seen=seen.clone(); async move {
+        assert_eq!(request.headers()[header::AUTHORIZATION],"Bearer fixture-key");
+        let path=request.uri().path().to_owned();let method=request.method().clone();seen.lock().unwrap().push((method.to_string(),path.clone()));
+        let value=match path.as_str() {
+            "/ollama/v1/models" => json!({"data":[{"id":"selected"},{"id":"neighbour"}]}),
+            "/ollama/api/show" => {
+                assert_eq!(method,"POST");
+                let bytes=to_bytes(request.into_body(),4096).await.unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(),json!({"model":"selected","verbose":false}));
+                json!({"model_info":{"general.architecture":"qwen35","qwen35.context_length":262144},"parameters":"num_ctx 2048","capabilities":["thinking","tools"],"thinking":{"values":["low","high"],"default":"high"}})
+            }
+            "/ollama/api/ps" => {assert_eq!(method,"GET");json!({"models":[{"name":"neighbour","context_length":999999},{"name":"selected","model":"selected","context_length":8192}]})},
+            "/ollama/models" | "/ollama/api/v1/models" => return Response::builder().status(404).body(Body::empty()).unwrap(),
+            _=>panic!("Unexpected metadata route {path}"),
+        };Json(value).into_response()
+    }}));
+    use axum::response::IntoResponse;
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let root = std::env::temp_dir().join(format!("hstudio-ollama-native-{}", Uuid::new_v4()));
+    let store = ExternalModelStore::new(&root).unwrap();
+    let saved = store.save(input(&base)).unwrap();
+    let found = store.refresh_metadata(&saved.id).await.unwrap();
+    assert_eq!(found.context_tokens, Some(8192));
+    assert_eq!(found.metadata.unwrap().model_context_tokens, Some(262144));
+    assert_eq!(found.reasoning_effort_levels, vec!["low", "high"]);
+    assert_eq!(store.list().unwrap().len(), 1);
+    let calls = calls.lock().unwrap();
+    assert_eq!(
+        calls.iter().filter(|(method, _)| method == "POST").count(),
+        1
+    );
+    assert!(calls
+        .iter()
+        .all(|(_, path)| !path.contains("load") && !path.contains("chat")));
+    server.abort();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn native_discovery_rejects_redirects_oversized_bodies_and_unconfirmed_ollama_ids() {
+    use axum::response::IntoResponse;
+    let leaked = Arc::new(AtomicUsize::new(0));
+    let observed = leaked.clone();
+    let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect = format!("http://{}/secret-target", other.local_addr().unwrap());
+    let other_task = tokio::spawn(async move {
+        axum::serve(
+            other,
+            Router::new().fallback(any(move || {
+                let observed = observed.clone();
+                async move {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({}))
+                }
+            })),
+        )
+        .await
+        .unwrap()
+    });
+    let show_calls = Arc::new(AtomicUsize::new(0));
+    let seen = show_calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(any(move |request: Request| {
+        let redirect = redirect.clone();
+        let seen = seen.clone();
+        async move {
+            let path = request.uri().path();
+            if path.ends_with("/api/show") {
+                seen.fetch_add(1, Ordering::SeqCst);
+                return Json(json!({})).into_response();
+            }
+            if path.ends_with("/v1/models") && !path.contains("/api/") {
+                let id = if path.starts_with("/unconfirmed/") {
+                    "neighbour"
+                } else {
+                    "selected"
+                };
+                return Json(json!({"data":[{"id":id}]})).into_response();
+            }
+            if path == "/redirect/api/v1/models" {
+                return Response::builder()
+                    .status(302)
+                    .header(header::LOCATION, redirect)
+                    .body(Body::empty())
+                    .unwrap();
+            }
+            if path == "/oversized/api/v1/models" {
+                // No Content-Length: enforce the streamed byte limit as well.
+                let stream = futures_util::stream::iter(
+                    (0..33).map(|_| Ok::<_, std::io::Error>(vec![b' '; 65536])),
+                );
+                return Response::new(Body::from_stream(stream));
+            }
+            if path == "/unconfirmed/api/v1/models" {
+                return Json(json!({"models":[{"key":"neighbour","max_context_length":131072}]}))
+                    .into_response();
+            }
+            Response::builder().status(404).body(Body::empty()).unwrap()
+        }
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let root = std::env::temp_dir().join(format!(
+        "hstudio-native-metadata-failures-{}",
+        Uuid::new_v4()
+    ));
+    let store = ExternalModelStore::new(&root).unwrap();
+    for case in ["redirect", "oversized", "unconfirmed"] {
+        let saved = store.save(input(&format!("{base}/{case}/v1"))).unwrap();
+        let found = store.refresh_metadata(&saved.id).await.unwrap();
+        assert_eq!(found.context_tokens, None);
+        assert!(found.reasoning_effort_levels.is_empty());
+        if case == "unconfirmed" {
+            assert!(
+                found.metadata.is_none(),
+                "Neither the requested ID nor a neighbour may be inferred"
+            );
+        } else {
+            assert_eq!(
+                found.metadata.unwrap().provider.unwrap().id,
+                "openai-compatible"
+            );
+        }
+    }
+    assert_eq!(
+        leaked.load(Ordering::SeqCst),
+        0,
+        "Redirects must not forward credentials"
+    );
+    assert_eq!(
+        show_calls.load(Ordering::SeqCst),
+        2,
+        "A selected model ID must be confirmed before read-only show"
+    );
+    task.abort();
+    other_task.abort();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn truncated_metadata_transport_never_accepts_a_valid_json_prefix() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = vec![0; 4096];
+        let _ = stream.read(&mut request).await.unwrap();
+        let body = json!({"data":[{"id":"selected","context_length":131072}]}).to_string();
+        let response=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len()+100,body);
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    let root = std::env::temp_dir().join(format!("hstudio-truncated-metadata-{}", Uuid::new_v4()));
+    let store = ExternalModelStore::new(&root).unwrap();
+    let saved = store.save(input(&base)).unwrap();
+    let found = store.refresh_metadata(&saved.id).await.unwrap();
+    assert!(found.metadata.is_none());
+    assert_eq!(found.context_tokens, None);
+    task.await.unwrap();
     fs::remove_dir_all(root).unwrap();
 }

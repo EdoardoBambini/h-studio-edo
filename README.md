@@ -166,6 +166,7 @@ behavior and remaining platform limits.
 - [Architecture](docs/ARCHITECTURE.md)
 - [Offline use and backups](docs/OFFLINE.md)
 - [Platform coverage](docs/PLATFORM_PARITY.md)
+- [Provider implementation comparison](docs/PROVIDER-COMPARISON.md)
 - [Release notes](docs/releases/0.2.1.md)
 
 ## Contributing and reporting problems

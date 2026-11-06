@@ -4,6 +4,86 @@ Checks are run locally unless a GitHub Actions run is explicitly requested.
 CI and release workflows use manual dispatch; source checks gate native builds,
 and matrix jobs cancel their siblings after a failure.
 
+## Per-event streaming budget — 6 November 2026
+
+The follow-up replaces the removed cumulative 2 MiB response cap with an
+8 MB (8,000,000-byte) cap on each assembled SSE data event. HTTP chunks and
+the total reply are not capped. Both inference and compaction use incremental
+decoding, preserving earlier text/usage if a later event in the same network
+chunk fails. Multi-line payloads count their joined newlines; incomplete lines
+are bounded separately. Non-streaming JSON retains no equivalent byte cap.
+
+The final macOS run passed **582 native library tests**, with 23 opt-in tests
+excluded, and warning-denied Clippy on all targets. Added regressions cover
+exact boundaries, fragmented UTF-8, CR/LF/CRLF, EOF, multi-line payloads,
+heartbeat comments, large coalesced chunks, over-10-MB total streams, reasoning,
+structured tool arguments, usage preservation, blocked pending tools and failed
+summary checkpoint retention. The independent implementation review found no
+material issue. Linux was not tested in this final follow-up; its prior
+554-test native result below is not a test of this new decoder.
+
+## Provider completion — 6 November 2026
+
+The ten follow-up improvements passed the complete native library suites on
+macOS (**571 passed**) and Linux (**554 passed**), with 23 opt-in tests excluded
+from each default run. Separately executed real tests cover CPU/GPU inference,
+empty catalogs, request-aware idle release/wake, live catalog changes, gateway
+authentication and headless profile control. SmolLM2 confirmed 31/31 layers
+offloaded through Metal on macOS and Vulkan on Linux; a generated
+40 KiB workload also verified initialization and numerical results without
+opening a user's model. The Linux-only separate CPU-runtime fallback passed.
+
+Both hosts passed **335 frontend tests**, **53 build-script tests**, TypeScript,
+desktop/remote-chat production builds, runtime/Tailscale manifest checks and
+warning-denied Clippy on all targets. The remaining Vite notices concern bundle
+size, not failed builds. No release or GitHub Actions run was started.
+
+Twelve public live integration tests passed across the two hosts: catalog
+refreshes, real skill/plugin installation, the full Cloudflare package, private
+Node/npm with a real MCP call, Registry search and web/Exa. Real hChat on each
+host used OpenRouter in isolated fixtures to load a skill,
+read a project file, discover/call a local MCP with approval, write the result
+and produce the expected final answer. Every request reported usage. A live
+three-shard pinned GGUF download passed on both hosts with all hashes checked.
+
+Chromium/WebKit checks covered eight main pages, five profile tabs, memory
+preview, theme cancellation, local/remote chat controls, extension lifecycle
+and downloads. Linux additionally ran page/profile checks in its actual
+WebKitGTK. These UI fixtures simulate the native bridge; real core, headless,
+driver, gateway and integration execution was verified separately.
+
+Independent reviews corrected effective-context/device/default mismatches in
+the preview and late-log ambiguity in load diagnostics. The full Linux suite
+also exposed existing shutdown/restart bugs: remote-chat cancellation now waits
+for listener teardown, and owned Unix API/LAN/SSH listeners allow immediate
+restart after TCP `TIME_WAIT`, while refusing existing live listeners, including
+macOS wildcard overlaps. Deterministic regressions and subsequent full runs
+passed; failed pre-fix logs were retained.
+
+The [completion report](reports/2026-11-06-provider-completion.md) maps all ten
+points, exact evidence, corrections and remaining limitations. Protection
+thresholds/policies and personal services were not changed. No new physical
+Windows run, before-login reboot or deliberately out-of-memory load is claimed.
+
+## Provider comparison — 6 November 2026
+
+The review passed 528 native library tests on macOS and 512 on Linux, 308
+frontend tests, 53 build-script tests, warning-denied Clippy and both frontend
+production builds. Separate real-runtime tests passed on each host for CPU
+inference, request-aware idle release/wake, LAN/SSH gateway authentication and
+headless control with profile swapping. GPU inference additionally confirmed
+31/31 layers offloaded through Metal on macOS and Vulkan on Linux.
+
+Real bounded Qwen main/MTP headers verify structural role detection. The Qwen
+27B + DFlash2 files already present on Linux also passed pair preflight and
+preset generation without loading their weights. These checks do not establish
+full DFlash generation, all GPU/backend combinations or a fresh Windows reboot.
+
+See the [implementation comparison](PROVIDER-COMPARISON.md) and the
+[detailed verification report](reports/2026-11-06-provider-audit.md) for findings,
+evidence, test setup corrections and remaining limits. No release, privileged
+service installation or change to personal connection settings was performed.
+
 ## 0.2.4 release review — 4 November 2026
 
 The final local review passed 475 native tests (18 optional tests excluded),

@@ -171,7 +171,9 @@ pub fn sample(monitor: &mut Monitor, provider_pid: Option<u32>) -> Value {
         "id":gpu.id,"name":gpu.name,"memoryKind":gpu.memory_kind,
         "memoryTotalBytes":gpu.total_bytes,"memoryUsedBytes":gpu.used_bytes,
         "memoryAvailableBytes":gpu.available_bytes,"utilizationPercent":gpu.utilization_percent,
-        "temperatureCelsius":gpu.temperature_celsius,"powerWatts":gpu.power_watts
+        "temperatureCelsius":gpu.temperature_celsius,"powerWatts":gpu.power_watts,
+        "allocationBudgetBytes":crate::gpu_memory::allocation_limits(&gpu.id).budget_bytes,
+        "maxAllocationBytes":crate::gpu_memory::allocation_limits(&gpu.id).max_allocation_bytes
     })).collect();
     let primary = gpus.iter().max_by_key(|v| {
         (

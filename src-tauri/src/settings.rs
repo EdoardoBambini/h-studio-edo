@@ -27,6 +27,7 @@ pub struct Settings {
     pub runner_vram_limit_mib: u32,
     pub gpu_layers: String,
     pub device: String,
+    pub device_identities: Vec<String>,
     pub amd_vulkan_workaround: bool,
     pub cuda_larger_launch_queues: bool,
     pub model_profiles: Vec<ModelProfile>,
@@ -104,6 +105,7 @@ pub struct ModelProfile {
     pub repeat_penalty: Option<f64>,
     pub gpu_layers: Option<String>,
     pub device: Option<String>,
+    pub device_identities: Vec<String>,
     pub flash_attention: Option<String>,
     pub fit: Option<String>,
     pub draft: Option<DraftProfile>,
@@ -127,6 +129,7 @@ impl Default for ModelProfile {
             repeat_penalty: None,
             gpu_layers: None,
             device: None,
+            device_identities: vec![],
             flash_attention: None,
             fit: None,
             draft: None,
@@ -141,6 +144,7 @@ pub struct DraftProfile {
     pub draft_max: u32,
     pub gpu_layers: Option<String>,
     pub device: Option<String>,
+    pub device_identities: Vec<String>,
     pub sampling: String,
 }
 impl Default for DraftProfile {
@@ -151,6 +155,7 @@ impl Default for DraftProfile {
             draft_max: 4,
             gpu_layers: None,
             device: None,
+            device_identities: vec![],
             sampling: "greedy".into(),
         }
     }
@@ -181,7 +186,8 @@ pub struct SshAccessSettings {
     pub port: u16,
 }
 impl Default for SshAccessSettings {
-    fn default() -> Self { Self { enabled: false, port: 8085 } }
+    fn default() -> Self { Self { enabled: false, port: 8085,
+        } }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -190,7 +196,8 @@ pub struct RemoteChatSettings {
     pub port: u16,
 }
 impl Default for RemoteChatSettings {
-    fn default() -> Self { Self { enabled: false, port: 8084 } }
+    fn default() -> Self { Self { enabled: false, port: 8084,
+        } }
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -228,6 +235,7 @@ impl Default for Settings {
             runner_vram_limit_mib: 0,
             gpu_layers: "all".into(),
             device: String::new(),
+            device_identities: vec![],
             amd_vulkan_workaround: false,
             cuda_larger_launch_queues: false,
             model_profiles: vec![],
@@ -315,6 +323,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
     if settings.device.contains(['\n', '\r', '\0']) {
         return Err("Device contains invalid characters".into());
     }
+    validate_device_identities(&settings.device_identities)?;
     if !settings.download_directory.is_empty()
         && !Path::new(&settings.download_directory).is_absolute()
     {
@@ -393,6 +402,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
         if let Some(device) = &p.device {
             validate_line(device)?;
         }
+        validate_device_identities(&p.device_identities)?;
         if let Some(flash) = &p.flash_attention {
             if !["auto", "on", "off"].contains(&flash.as_str()) {
                 return Err("Flash attention must be auto, on, or off".into());
@@ -408,8 +418,10 @@ fn validate(settings: &Settings) -> Result<(), String> {
             if d.model_path == p.model_path {
                 return Err("Draft and primary model paths must differ".into());
             }
-            if !["draft-dflash", "draft-simple"].contains(&d.spec_type.as_str()) {
-                return Err("Draft type must be draft-dflash or draft-simple".into());
+            if !["draft-dflash", "draft-simple", "draft-mtp", "draft-eagle3"].contains(&d.spec_type.as_str()) {
+                return Err("Draft type must be draft-dflash, draft-simple, draft-mtp, or draft-eagle3"
+                        .into(),
+                );
             }
             if d.draft_max == 0 || d.draft_max > 128 {
                 return Err("Draft tokens must be between 1 and 128".into());
@@ -423,11 +435,13 @@ fn validate(settings: &Settings) -> Result<(), String> {
             if let Some(device) = &d.device {
                 validate_line(device)?;
             }
+            validate_device_identities(&d.device_identities)?;
         }
     }
     let ssh = &settings.ssh_access;
     if ssh.enabled && (ssh.port < 1024 || ssh.port == settings.api_port || ssh.port == settings.lan_access.port || ssh.port == settings.remote_chat.port) {
-        return Err("Remote tunnel port must be at least 1024 and different from the other provider ports".into());
+        return Err("Remote tunnel port must be at least 1024 and different from the other provider ports".into(),
+        );
     }
     let lan = &settings.lan_access;
     let chat = &settings.remote_chat;
@@ -441,20 +455,25 @@ fn validate(settings: &Settings) -> Result<(), String> {
         );
     }
     if lan.enabled {
-        let address: std::net::Ipv4Addr = lan
-            .bind_address
-            .parse()
-            .map_err(|_| "LAN binding must be an IPv4 address")?;
-        if !(address.is_unspecified()
-            || address.is_private()
-            || address.is_loopback()
-            || address.is_link_local())
-        {
-            return Err("LAN HTTP must bind to a private interface".into());
+        crate::remote::parse_lan_address(&lan.bind_address)
+            .map_err(|_| "LAN HTTP must bind to a private interface (IPv4 or unique-local IPv6)")?;
+        if !lan.advertised_host.is_empty() {
+            let address = crate::remote::parse_lan_address(&lan.advertised_host)?;
+            if address.is_unspecified() || address.is_loopback() {
+                return Err("The LAN address must identify a private network interface on this computer".into());
+            }
         }
         if lan.port < 1024 || lan.port == settings.api_port {
             return Err("LAN port must be at least 1024 and different from the API port".into());
         }
+    }
+    Ok(())
+}
+
+fn validate_device_identities(identities: &[String]) -> Result<(),String> {
+    let mut unique=std::collections::HashSet::new();
+    if identities.len()>64 || identities.iter().any(|identity|identity.is_empty() || identity.len()>256 || identity.chars().any(char::is_control) || !unique.insert(identity)) {
+        return Err("Saved device identities must be unique and contain at most 64 bounded identifiers".into());
     }
     Ok(())
 }
@@ -487,7 +506,8 @@ mod tests {
         assert_eq!(previous.theme, AppTheme::System);
         assert_eq!(previous.start_page, StartPage::Overview);
         for theme in ["system", "light", "dark"] {
-            for page in ["overview", "agent", "library", "discover", "sessions", "connections"] {
+            for page in ["overview", "agent", "library", "discover", "sessions", "connections",
+            ] {
                 let mut value = serde_json::to_value(&previous).unwrap();
                 value["theme"] = serde_json::json!(theme);
                 value["startPage"] = serde_json::json!(page);
@@ -526,7 +546,8 @@ mod tests {
         let restored: Settings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
         assert!(restored.ssh_access.enabled);
         assert_eq!(restored.ssh_access.port, 18085);
-        for port in [80, settings.api_port, settings.lan_access.port, settings.remote_chat.port] {
+        for port in [80, settings.api_port, settings.lan_access.port, settings.remote_chat.port,
+        ] {
             settings.ssh_access.port = port;
             assert!(settings.validate().is_err());
         }

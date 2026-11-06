@@ -247,6 +247,19 @@ impl ResponseAccumulator {
         }
         Ok(self.tools.values().cloned().collect())
     }
+    /// A confirmed stop can still contain no answer (for example, a broken
+    /// template or a reasoning-only response). Keep the partial work, but do
+    /// not report that turn as successfully answered or repeat its tools.
+    pub fn require_answer_or_tools(&self) -> Result<(), String> {
+        if !self.tools.is_empty() || !self.content.trim().is_empty() {
+            return Ok(());
+        }
+        if self.reasoning.trim().is_empty() {
+            Err("The model finished without returning an answer or a tool call. Check the model and its chat template, or choose another model. No automatic retry was made.".into())
+        } else {
+            Err("The model returned reasoning but no final answer or tool call. Check the model and its chat template, or choose another model. The reasoning is saved; no automatic retry was made.".into())
+        }
+    }
     pub fn unparsed_tool_markup(&self) -> bool {
         // Diagnostic only. Never interpret markup from text, code examples,
         // quoted user content, reasoning or tool output as executable actions.
@@ -275,64 +288,125 @@ impl ResponseAccumulator {
     }
 }
 
+// Match Ollama's client event-buffer size (decimal MB). This is not a cap on
+// generated text, accumulated tool arguments, an HTTP chunk or the whole reply.
+pub(super) const MAX_STREAM_EVENT_BYTES: usize = 8_000_000;
+// A single data line also contains the SSE `data: ` prefix. Bound unfinished
+// lines independently, including comments/unknown fields, before buffering them.
+const MAX_STREAM_LINE_BYTES: usize = MAX_STREAM_EVENT_BYTES + b"data: ".len();
+
 /// SSE frames may span HTTP chunks, UTF-8 codepoints and data lines. The last
 /// frame is still processed if a compatible server closes without a final LF.
 #[derive(Default)]
 pub(super) struct SseDecoder {
     pending: Vec<u8>,
-    data: Vec<String>,
+    data: String,
+    has_data: bool,
+    skip_lf: bool,
     pub done: bool,
 }
 impl SseDecoder {
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Value>, String> {
-        self.pending.extend_from_slice(bytes);
-        let mut events = Vec::new();
-        while let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
-            let line = self.pending.drain(..=end).collect::<Vec<_>>();
-            self.line(&line[..line.len() - 1], &mut events)?;
-            if self.done {
+    pub fn push<'a>(
+        &'a mut self,
+        mut bytes: &'a [u8],
+    ) -> impl Iterator<Item = Result<Value, String>> + 'a {
+        let mut failed = false;
+        std::iter::from_fn(move || {
+            if failed {
+                return None;
+            }
+            match self.next_event(&mut bytes) {
+                Ok(Some(event)) => Some(Ok(event)),
+                Ok(None) => None,
+                Err(error) => {
+                    failed = true;
+                    Some(Err(error))
+                }
+            }
+        })
+    }
+    fn next_event(&mut self, bytes: &mut &[u8]) -> Result<Option<Value>, String> {
+        // Process each event before reading the next: one network chunk may
+        // contain many valid events, even beyond 8 MB, followed by a bad one.
+        // Earlier content/usage must reach the caller before that error.
+        while !bytes.is_empty() && !self.done {
+            if self.skip_lf {
+                self.skip_lf = false;
+                if bytes[0] == b'\n' {
+                    *bytes = &bytes[1..];
+                    continue;
+                }
+            }
+            let end = bytes.iter().position(|byte| matches!(byte, b'\n' | b'\r'));
+            let segment = &bytes[..end.unwrap_or(bytes.len())];
+            if self.pending.len().saturating_add(segment.len()) > MAX_STREAM_LINE_BYTES {
+                return Err("Provider stream line exceeded the 8 MB buffer limit".into());
+            }
+            self.pending.extend_from_slice(segment);
+            let Some(end) = end else {
+                *bytes = &[];
                 break;
+            };
+            self.skip_lf = bytes[end] == b'\r';
+            *bytes = &bytes[end + 1..];
+            let line = std::mem::take(&mut self.pending);
+            if let Some(event) = self.line(&line)? {
+                return Ok(Some(event));
             }
         }
-        Ok(events)
+        Ok(None)
     }
     pub fn finish(&mut self) -> Result<Vec<Value>, String> {
         let mut events = Vec::new();
         if !self.pending.is_empty() && !self.done {
             let line = std::mem::take(&mut self.pending);
-            self.line(&line, &mut events)?;
+            if let Some(event) = self.line(&line)? {
+                events.push(event);
+            }
         }
         if !self.done {
-            self.flush(&mut events)?;
+            if let Some(event) = self.flush()? {
+                events.push(event);
+            }
         }
         Ok(events)
     }
-    fn line(&mut self, line: &[u8], events: &mut Vec<Value>) -> Result<(), String> {
+    fn line(&mut self, line: &[u8]) -> Result<Option<Value>, String> {
         let line = std::str::from_utf8(line).map_err(|_| "Invalid UTF-8 in provider stream")?;
-        let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() {
-            return self.flush(events);
+            return self.flush();
         }
         if let Some(data) = line.strip_prefix("data:") {
-            self.data
-                .push(data.strip_prefix(' ').unwrap_or(data).to_owned());
+            let data = data.strip_prefix(' ').unwrap_or(data);
+            let separator = usize::from(self.has_data);
+            if self.data.len().saturating_add(separator).saturating_add(data.len())
+                > MAX_STREAM_EVENT_BYTES
+            {
+                return Err("Provider stream event exceeded the 8 MB per-event limit".into());
+            }
+            if self.has_data {
+                self.data.push('\n');
+            }
+            self.data.push_str(data);
+            self.has_data = true;
         }
-        Ok(())
+        // Comments, heartbeat lines and other SSE fields do not accumulate
+        // toward the next event's payload budget.
+        Ok(None)
     }
-    fn flush(&mut self, events: &mut Vec<Value>) -> Result<(), String> {
-        let data = std::mem::take(&mut self.data).join("\n");
+    fn flush(&mut self) -> Result<Option<Value>, String> {
+        let data = std::mem::take(&mut self.data);
+        self.has_data = false;
         if data.trim().is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         if data.trim() == "[DONE]" {
             self.done = true;
-            return Ok(());
+            return Ok(None);
         }
-        events.push(
-            serde_json::from_str(&data)
-                .map_err(|e| format!("Invalid provider stream event: {e}"))?,
-        );
-        Ok(())
+        serde_json::from_str(&data)
+            .map(Some)
+            .map_err(|e| format!("Invalid provider stream event: {e}"))
     }
 }
 
@@ -340,13 +414,16 @@ impl SseDecoder {
 mod tests {
     use super::*;
     use serde_json::json;
+    fn push(decoder: &mut SseDecoder, bytes: &[u8]) -> Result<Vec<Value>, String> {
+        decoder.push(bytes).collect()
+    }
     #[test]
     fn sse_chunked_utf8_crlf_multiline_and_final_frame() {
         let wire = "event: message\r\ndata: {\"choices\":\r\ndata: [{\"delta\":{\"content\":\"é\"}}]}\r\n\r\n: ping\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}";
         let mut decoder = SseDecoder::default();
         let mut events = vec![];
         for byte in wire.as_bytes() {
-            events.extend(decoder.push(&[*byte]).unwrap());
+            events.extend(push(&mut decoder, &[*byte]).unwrap());
         }
         events.extend(decoder.finish().unwrap());
         let mut response = ResponseAccumulator::default();
@@ -356,6 +433,158 @@ mod tests {
         assert_eq!(response.content, "é");
         assert!(response.finished);
     }
+    fn padded_event(size: usize) -> String {
+        let mut data = json!({"choices":[{"delta":{"content":"é"}}]}).to_string();
+        assert!(data.len() <= size);
+        data.extend(std::iter::repeat_n(' ', size - data.len()));
+        data
+    }
+
+    #[test]
+    fn sse_exact_event_limit_and_eof_are_valid_and_budget_resets() {
+        let data = padded_event(MAX_STREAM_EVENT_BYTES);
+        let mut decoder = SseDecoder::default();
+        for ending in ["\n\n", ""] {
+            let wire = format!("data: {data}{ending}");
+            let mut events = Vec::new();
+            for chunk in wire.as_bytes().chunks(31_337) {
+                events.extend(push(&mut decoder, chunk).unwrap());
+            }
+            events.extend(decoder.finish().unwrap());
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["choices"][0]["delta"]["content"], "é");
+            assert!(decoder.pending.is_empty());
+            assert!(decoder.data.is_empty());
+        }
+    }
+
+    #[test]
+    fn sse_rejects_oversized_events_and_unterminated_lines_before_buffering() {
+        let data = padded_event(MAX_STREAM_EVENT_BYTES + 1);
+        let mut decoder = SseDecoder::default();
+        // No delimiter is required to reject an overlong physical line.
+        assert!(push(&mut decoder, format!("data: {data}").as_bytes()).unwrap_err().contains("8 MB"));
+        assert!(decoder.pending.len() <= MAX_STREAM_LINE_BYTES);
+        assert!(decoder.data.is_empty());
+
+        // Splitting a line between network chunks must not bypass the check.
+        let mut decoder = SseDecoder::default();
+        push(&mut decoder, b"data: ").unwrap();
+        for chunk in data.as_bytes()[..MAX_STREAM_EVENT_BYTES].chunks(4096) {
+            assert!(push(&mut decoder, chunk).unwrap().is_empty());
+        }
+        assert!(push(&mut decoder, b" ").unwrap_err().contains("8 MB"));
+        assert_eq!(decoder.pending.len(), MAX_STREAM_LINE_BYTES);
+    }
+
+    #[test]
+    fn sse_multiline_payload_limit_counts_joined_newlines() {
+        for extra in [0, 1] {
+            let data = padded_event(MAX_STREAM_EVENT_BYTES - 1 + extra);
+            // Split at a JSON whitespace boundary, not inside a JSON string.
+            let wire = format!("data: {{\ndata: {}\n\n", &data[1..]);
+            let mut decoder = SseDecoder::default();
+            let result = push(&mut decoder, wire.as_bytes());
+            if extra == 0 {
+                assert_eq!(result.unwrap().len(), 1);
+            } else {
+                assert!(result.unwrap_err().contains("per-event limit"));
+            }
+        }
+    }
+
+    #[test]
+    fn sse_large_coalesced_stream_keeps_text_reasoning_tool_arguments_and_usage() {
+        let mut wire = String::new();
+        for index in 0..80 {
+            let arguments = match index {
+                0 => "{\"text\":\"",
+                79 => "\"}",
+                _ => "x",
+            };
+            let mut call = json!({"index":0,"function":{"arguments":arguments}});
+            if index == 0 {
+                call["id"] = json!("call");
+                call["type"] = json!("function");
+                call["function"]["name"] = json!("write_file");
+            }
+            let event = json!({"choices":[{"delta":{"content":"a","reasoning_content":"b","tool_calls":[call]}}]});
+            // JSON whitespace inflates transport, not conversation/context.
+            wire.push_str(&format!("data: {event}{}\n\n", " ".repeat(128_000)));
+        }
+        wire.push_str(&format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n", json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}), json!({"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":160}})));
+        assert!(wire.len() > MAX_STREAM_EVENT_BYTES);
+        // A single HTTP chunk larger than the cap is still valid.
+        let mut decoder = SseDecoder::default();
+        let events = push(&mut decoder, wire.as_bytes()).unwrap();
+        let mut response = ResponseAccumulator::default();
+        for event in events {
+            response.consume(&event).unwrap();
+        }
+        assert_eq!(response.content, "a".repeat(80));
+        assert_eq!(response.reasoning, "b".repeat(80));
+        let calls = response.calls().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(serde_json::from_str::<Value>(&calls[0].arguments).unwrap()["text"], "x".repeat(78));
+        assert!(response.finished && response.usage_reported() && decoder.done);
+        assert_eq!((response.prompt_tokens, response.completion_tokens), (42, 160));
+    }
+
+    #[test]
+    fn sse_heartbeat_and_unknown_fields_do_not_accumulate_or_reset_pending_data() {
+        let mut decoder = SseDecoder::default();
+        push(&mut decoder, b"data: {\n").unwrap();
+        let heartbeat = format!(": {}\nid: ignored\n", " ".repeat(1_000_000));
+        for _ in 0..9 {
+            assert!(push(&mut decoder, heartbeat.as_bytes()).unwrap().is_empty());
+        }
+        let events = push(&mut decoder, b"data: \"choices\":[{\"delta\":{}}]}\n\n").unwrap();
+        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn sse_delivers_prior_events_before_error_in_the_same_http_chunk() {
+        for tail in [format!("data: {}", " ".repeat(MAX_STREAM_LINE_BYTES)), "data: invalid json\n\n".into()] {
+            let first = json!({"choices":[{"delta":{"content":"Kept."}}],"usage":{"prompt_tokens":41,"completion_tokens":2}});
+            let wire = format!("data: {first}\n\n{tail}");
+            let mut decoder = SseDecoder::default();
+            let mut events = decoder.push(wire.as_bytes());
+            let mut response = ResponseAccumulator::default();
+            response.consume(&events.next().unwrap().unwrap()).unwrap();
+            assert_eq!(response.content, "Kept.");
+            assert_eq!((response.prompt_tokens, response.completion_tokens), (41, 2));
+            assert!(events.next().unwrap().is_err());
+            assert!(events.next().is_none());
+        }
+    }
+
+    #[test]
+    fn sse_done_ignores_trailing_oversized_bytes_in_same_or_later_chunks() {
+        let mut wire = b"data: [DONE]\n\n".to_vec();
+        wire.resize(wire.len() + MAX_STREAM_LINE_BYTES + 1, b'x');
+        let mut decoder = SseDecoder::default();
+        assert!(push(&mut decoder, &wire).unwrap().is_empty());
+        assert!(decoder.done);
+        assert!(push(&mut decoder, &wire).unwrap().is_empty());
+        assert!(decoder.finish().unwrap().is_empty());
+        assert!(decoder.pending.is_empty());
+    }
+
+    #[test]
+    fn sse_lf_crlf_and_cr_delimiters_are_independent_of_chunk_boundaries() {
+        for ending in ["\n", "\r\n", "\r"] {
+            let wire = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"é\"}}}}]}}{ending}{ending}data: [DONE]{ending}{ending}");
+            let mut decoder = SseDecoder::default();
+            let mut events = Vec::new();
+            for byte in wire.as_bytes() {
+                events.extend(push(&mut decoder, &[*byte]).unwrap());
+            }
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["choices"][0]["delta"]["content"], "é");
+            assert!(decoder.done);
+        }
+    }
+
     #[test]
     fn usage_snapshots_are_not_deltas_and_zero_is_a_report() {
         let mut response = ResponseAccumulator::default();
@@ -487,6 +716,46 @@ mod tests {
         assert!(response.usage_reported());
         assert_eq!(response.completion_tokens, 5);
     }
+    #[test]
+    fn completed_empty_or_reasoning_only_responses_are_not_answers() {
+        for content in [Value::Null, json!(""), json!(" \n\t")] {
+            let mut response = ResponseAccumulator::default();
+            response.consume_full(&json!({"choices":[{"message":{"role":"assistant","content":content},"finish_reason":"stop"}]})).unwrap();
+            assert!(response.calls().unwrap().is_empty());
+            assert!(response
+                .require_answer_or_tools()
+                .unwrap_err()
+                .contains("without returning an answer"));
+        }
+        let mut response = ResponseAccumulator::default();
+        response
+            .consume(&json!({"choices":[{"delta":{"reasoning_content":"I will consider it."}}]}))
+            .unwrap();
+        response.consume(&json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}})).unwrap();
+        assert!(response
+            .require_answer_or_tools()
+            .unwrap_err()
+            .contains("reasoning but no final answer"));
+        assert_eq!(response.reasoning, "I will consider it.");
+        assert_eq!(response.completion_tokens, 7);
+    }
+
+    #[test]
+    fn answer_validation_keeps_tools_refusals_and_normal_answers_usable() {
+        for message in [
+            json!({"role":"assistant","content":"Done."}),
+            json!({"role":"assistant","content":null,"refusal":"I cannot help with that."}),
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]}),
+        ] {
+            let mut response = ResponseAccumulator::default();
+            response
+                .consume_full(&json!({"choices":[{"message":message,"finish_reason":"stop"}]}))
+                .unwrap();
+            response.calls().unwrap();
+            response.require_answer_or_tools().unwrap();
+        }
+    }
+
     #[test]
     fn text_markup_is_diagnostic_and_cannot_produce_a_tool_call() {
         let mut response = ResponseAccumulator::default();

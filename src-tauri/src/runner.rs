@@ -3,6 +3,8 @@ use crate::{library, settings::Settings};
 mod catalog_updates;
 #[path = "memory_guard.rs"]
 mod memory_guard;
+#[path = "runner_failure.rs"]
+pub(crate) mod failure;
 #[path = "runtime_selection.rs"]
 pub(crate) mod runtime_selection;
 #[path = "runtime_device_policy.rs"]
@@ -70,6 +72,8 @@ pub struct Runner {
     api_server: Option<crate::model_api::ApiServer>,
     backend_endpoint: Option<String>,
     auto_device: Option<String>,
+    device_report: Option<runtime_selection::RuntimeDevices>,
+    runtime_started: Option<chrono::DateTime<chrono::Utc>>,
 }
 impl Default for Runner {
     fn default() -> Self {
@@ -85,17 +89,28 @@ impl Default for Runner {
             api_server: None,
             backend_endpoint: None,
             auto_device: None,
+            device_report: None,
+            runtime_started: None,
         }
     }
 }
 impl Runner {
-    fn auto_preset(&self, settings: &Settings, ini: String) -> String {
+    pub(crate) fn cached_device_report(&self) -> Option<runtime_selection::RuntimeDevices> {
+        self.child.as_ref().and(self.device_report.clone())
+    }
+    fn auto_preset(&self, settings: &Settings, ini: String) -> Result<String, String> {
+        let ini = if let Some(report) = &self.device_report {
+            let resolved = runtime_selection::resolve_settings_devices(settings,report)?;
+            if resolved.device != settings.device || resolved.model_profiles != settings.model_profiles {
+                library::generate_preset(&resolved)?
+            } else { ini }
+        } else { ini };
         if settings.device.is_empty() {
             if let Some(device) = &self.auto_device {
-                return ini.replacen("[*]\n", &format!("[*]\ndevice = {device}\n"), 1);
+                return Ok(ini.replacen("[*]\n", &format!("[*]\ndevice = {device}\n"), 1));
             }
         }
-        ini
+        Ok(ini)
     }
     pub fn push(&self, level: &str, message: String) {
         push_log(&self.logs, level, message);
@@ -140,7 +155,14 @@ impl Runner {
                         }
                     }
                     if memory_failure.is_none() {
-                        self.last_error = Some(format!("Provider exited with {status}"));
+                        let reason = self.runtime_started.and_then(|since| {
+                            let logs = self.logs.lock().ok()?;
+                            failure::provider_explanation(&logs, since)
+                        });
+                        self.last_error = Some(match reason {
+                            Some(reason) => format!("Provider exited with {status}. {reason}"),
+                            None => format!("Provider exited with {status}"),
+                        });
                     }
                     self.push("error", format!("Provider exited with {status}"));
                 }
@@ -148,6 +170,7 @@ impl Runner {
             }
         }
         self.child = None;
+        self.runtime_started = None;
         self.api_server = None;
         if let Some(guard) = &self.memory_guard {
             guard.cancel();
@@ -266,7 +289,7 @@ impl Runner {
     ) -> Result<(), String> {
         // Keep an empty provider's listener alive while its first runtime starts.
         let listener = if reused.is_none() {
-            Some(TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port)).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?)
+            Some(crate::model_api::bind_owned_listener(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port).into()).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?)
         } else {
             None
         };
@@ -290,6 +313,8 @@ impl Runner {
             self.started = Some(Instant::now());
             self.endpoint = Some(format!("http://127.0.0.1:{}", settings.api_port));
             self.runtime_path = None;
+            self.device_report = None;
+            self.runtime_started = None;
             self.backend_endpoint = None;
             self.last_error = None;
             self.acknowledged_memory_failure = None;
@@ -303,6 +328,7 @@ impl Runner {
         let selected = runtime_selection::select(resolve_binary(settings, resources)?, settings)?;
         self.auto_device = selected.report.as_ref().map(|report| report.recommended.device_ids.join(","))
             .map(|ids| if ids.is_empty() {"none".into()} else {ids});
+        self.device_report = selected.report.clone();
         let runtime_devices = selected.report;
         if let Some(warning) = selected.warning {
             self.push("warning", warning);
@@ -316,7 +342,7 @@ impl Runner {
             .port();
         let catalog = crate::model_api::catalog(settings);
         let memory_policy = memory_guard::MemoryPolicy::for_current_system(settings)?;
-        let ini = self.auto_preset(settings, library::generate_preset(settings)?);
+        let ini = self.auto_preset(settings, library::generate_preset(settings)?)?;
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
         let preset = data_dir.join("models.ini");
         catalog_updates::atomic_write(&preset, ini.as_bytes())?;
@@ -375,6 +401,8 @@ impl Runner {
             )?,
             None => crate::model_api::ApiServer::start_empty(listener.unwrap())?,
         };
+        api_server.set_runtime_logs(self.logs.clone());
+        self.runtime_started = Some(chrono::Utc::now());
         drop(backend_listener);
         let mut child = command
             .spawn()
@@ -453,6 +481,7 @@ impl Runner {
                 self.started = None;
                 self.endpoint = None;
                 self.runtime_path = None;
+                self.runtime_started = None;
                 self.backend_endpoint = None;
                 return Ok(());
             }
@@ -527,6 +556,7 @@ impl Runner {
         self.endpoint = None;
         self.api_server = None;
         self.backend_endpoint = None;
+        self.runtime_started = None;
         self.push("info", "Managed provider stopped".into());
         Ok(())
     }
@@ -581,8 +611,24 @@ mod tests {
         let mut runner=Runner::default();runner.auto_device=Some("CUDA0".into());
         let mut settings=Settings::default();
         let ini="[*]\nctx-size = 4096\n[explicit]\ndevice = Vulkan0\n".to_owned();
-        assert_eq!(runner.auto_preset(&settings,ini.clone()),"[*]\ndevice = CUDA0\nctx-size = 4096\n[explicit]\ndevice = Vulkan0\n");
-        settings.device="none".into();assert_eq!(runner.auto_preset(&settings,ini.clone()),ini);
+        assert_eq!(runner.auto_preset(&settings,ini.clone()).unwrap(),"[*]\ndevice = CUDA0\nctx-size = 4096\n[explicit]\ndevice = Vulkan0\n");
+        settings.device="none".into();assert_eq!(runner.auto_preset(&settings,ini.clone()).unwrap(),ini);
+    }
+    #[test]
+    fn active_owners_reuse_hardware_results_without_starting_another_gpu_check() {
+        let root=std::env::temp_dir().join(format!("hstudio-cached-devices-{}",uuid::Uuid::new_v4()));
+        let state=crate::CoreState::new(root.join("data"),root.join("missing-resources")).unwrap();
+        let report=runtime_device_policy::report(vec![runtime_selection::RuntimeDevice{id:"CUDA41".into(),name:"Owner's verified fixture".into(),verification:"verified".into(),..Default::default()}],None);
+        {
+            let mut runner=state.runner.lock().unwrap();
+            runner.child=Some(Command::new("/bin/sh").args(["-c","exec sleep 20"]).spawn().unwrap());
+            runner.device_report=Some(report);
+        }
+        let result=state.inference_devices();
+        let mut runner=state.runner.lock().unwrap();
+        let mut child=runner.child.take().unwrap();let _=child.kill();let _=child.wait();
+        assert_eq!(result.unwrap().devices[0].id,"CUDA41");
+        drop(runner);drop(state);fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn managed_process_stops_without_adopting_an_occupied_port() {

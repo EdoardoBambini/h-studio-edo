@@ -21,7 +21,12 @@ pub(super) struct ExistingLibrary {
     pub sha256: String,
 }
 
-pub(super) fn probe_runtime(binary: &Path, settings: &Settings) -> Result<String, String> {
+pub(super) fn probe_runtime(
+    binary: &Path,
+    settings: &Settings,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    if let Some(cancel) = cancel { archive::cancelled(cancel)?; }
     let mut command = Command::new(binary);
     command
         .arg("--list-devices")
@@ -46,21 +51,8 @@ pub(super) fn probe_runtime(binary: &Path, settings: &Settings) -> Result<String
     };
     let stdout = collect(Box::new(child.stdout.take().unwrap()));
     let stderr = collect(Box::new(child.stderr.take().unwrap()));
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(30)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(
-                    "Acceleration device detection timed out. Check the GPU driver and retry."
-                        .into(),
-                );
-            }
-        }
-    };
+    let budget = crate::runner::runtime_selection::device_probe_budget(Duration::from_secs(20));
+    let status = wait_for_probe(&mut child, budget, cancel)?;
     let output = format!(
         "{}\n{}",
         stdout.join().unwrap_or_default(),
@@ -73,6 +65,37 @@ pub(super) fn probe_runtime(binary: &Path, settings: &Settings) -> Result<String
         );
     }
     Ok(output)
+}
+
+fn wait_for_probe(
+    child: &mut std::process::Child,
+    budget: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<std::process::ExitStatus, String> {
+    let deadline = Instant::now() + budget;
+    loop {
+        let cancelled = cancel.is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Relaxed));
+        let result = child.try_wait();
+        if !cancelled {
+            match &result {
+                Ok(Some(status)) => return Ok(*status),
+                Ok(None) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(30));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(if cancelled {
+            "Acceleration setup cancelled".into()
+        } else if result.is_err() {
+            "Cannot inspect the acceleration component".into()
+        } else {
+            "Acceleration device detection timed out. Check the GPU driver and retry.".into()
+        });
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -573,6 +596,21 @@ impl Drop for Library {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_acceleration_probe_is_reaped_without_waiting_for_startup_budget() {
+        let cancel = AtomicBool::new(true);
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id() as i32;
+        let started = Instant::now();
+        assert_eq!(wait_for_probe(&mut child, Duration::from_secs(90), Some(&cancel)).unwrap_err(), "Acceleration setup cancelled");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        assert!(wait_for_probe(&mut child, Duration::from_millis(30), None).unwrap_err().contains("timed out"));
+        assert!(child.try_wait().unwrap().is_some());
+    }
     use super::*;
     #[test]
     fn versions_require_a_minor_and_unknown_user_paths_are_not_trusted() {

@@ -12,7 +12,7 @@ import { reportFieldError } from "./FieldErrors";
 import { Spinner } from "./Spinner";
 import { Button, Empty, Field, Modal, Select, Switch, number } from "./ui";
 import {
-  integrationDraft, integrationInput, integrationCredentialsDraft, integrationCredentialsInput, integrationStatusLabel, isMcpLoopbackHost, checkSavedIntegration, IntegrationFieldError, canSearchIntegrationRegistry,
+  integrationDraft, integrationInput, integrationCredentialsDraft, integrationCredentialsInput, integrationStatusLabel, isMcpLoopbackHost, checkSavedIntegration, IntegrationFieldError, canSearchIntegrationRegistry, pluginMarketplaceTarget,
   type IntegrationCatalogEntry, type IntegrationDraft, type IntegrationCredentialsDraft, type IntegrationCredentialRow, type IntegrationSecretRow, type McpIntegration, type IntegrationCheckResult,
 } from "./lib/integrations";
 import { MarketplaceManager } from "./MarketplaceManager";
@@ -356,8 +356,17 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
     const requested = requestedCatalogId;
     openingSetup.current = requested;
     const current = () => mounted.current && requestedSetup.current === requested;
-    const openEntry = (entry: IntegrationCatalogEntry) => {
+    const openEntry = async (entry: IntegrationCatalogEntry) => {
       if (!current()) return;
+      const target = pluginMarketplaceTarget(entry);
+      if (target) {
+        const detail = await marketplaceApi.detail(target);
+        if (!current()) return;
+        if (detail.kind !== "plugins" || detail.revision !== target.revision)
+          throw new Error("This plugin changed. Search its marketplace again before reviewing it.");
+        setPackageDetails(detail);
+        return;
+      }
       if (entry.supported === false || entry.manualSetup) {
         setCatalogDetails(entry);
       } else {

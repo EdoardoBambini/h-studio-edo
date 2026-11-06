@@ -215,7 +215,7 @@ export function Connections({
   let targetError = "";
   if (lan) {
     try {
-      targetUrl = lanEndpoint(`http://${selectedLan}:${settings.lanAccess.port}/v1`);
+      targetUrl = lanEndpoint(networkEndpoint(selectedLan, settings.lanAccess.port));
     } catch (error) {
       targetError = error instanceof Error ? error.message : String(error);
     }
@@ -1309,8 +1309,8 @@ function AdvancedConnections({settings, runnerRunning, busy, native, onSaveLocal
       if (port !== settings.apiPort && runnerRunning)
         throw new ConnectionFieldError("local-api-port", "Stop the provider before changing this port.");
       const address = bind.trim();
-      if (address !== "0.0.0.0" && !connectionAddresses([address]).some(value => !isVpnAddress(value)))
-        throw new ConnectionFieldError("lan-bind", "Use 0.0.0.0 or a private LAN IPv4 address.");
+      if (!["0.0.0.0", "::"].includes(address) && !connectionAddresses([address]).some(value => !isVpnAddress(value)))
+        throw new ConnectionFieldError("lan-bind", "Use Auto (0.0.0.0), IPv6 Auto (::), or a private LAN IPv4/IPv6 address.");
       const patch: Partial<Pick<Settings, "apiPort" | "lanAccess" | "sshAccess">> = {};
       const tunnelPort = Number(remotePort);
       if (!Number.isInteger(tunnelPort) || tunnelPort < 1024 || tunnelPort > 65535 || [port, settings.lanAccess.port, settings.remoteChat.port].includes(tunnelPort))

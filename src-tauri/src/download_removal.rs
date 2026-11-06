@@ -53,6 +53,7 @@ pub async fn remove(
         }
         current.bytes_per_second = 0.0;
     }
+    let group = downloads.groups.lock().map_err(lock_err)?.get(&id).cloned();
     let cleanup_job = job.clone();
     let result = tokio::task::spawn_blocking(move || {
         if cleanup_job.status == "completed" || shared_partial {
@@ -61,6 +62,8 @@ pub async fn remove(
                 total_files: 0,
             });
             Ok(())
+        } else if let Some(group) = group {
+            groups::cleanup(&cleanup_job, &group, &progress)
         } else {
             cleanup(&cleanup_job, &progress)
         }
@@ -70,7 +73,12 @@ pub async fn remove(
     .and_then(|result| result);
     if let Err(error) = result {
         let mut restored = job;
-        restored.error = Some(format!("Cannot remove download: {error}").chars().take(2048).collect());
+        restored.error = Some(
+            format!("Cannot remove download: {error}")
+                .chars()
+                .take(2048)
+                .collect(),
+        );
         downloads
             .jobs
             .lock()
@@ -85,7 +93,15 @@ pub async fn remove(
         .lock()
         .map_err(lock_err)?
         .remove(&id);
+    let group = downloads.groups.lock().map_err(lock_err)?.remove(&id);
     if let Err(error) = downloads.persist() {
+        if let Some(group) = group {
+            downloads
+                .groups
+                .lock()
+                .map_err(lock_err)?
+                .insert(id.clone(), group);
+        }
         downloads
             .jobs
             .lock()

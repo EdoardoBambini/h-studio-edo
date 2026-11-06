@@ -7,9 +7,10 @@ import {
   mergeRepositories,
   modelFit,
   quantization,
+  applyModelInspection,
   type FitHardware,
 } from "./discovery";
-import type { HubModel, ModelMemoryMetadata } from "./types";
+import type { HubModel, HubFile, ModelMemoryMetadata } from "./types";
 const G = 1024 ** 3;
 const file = (size: number) => ({ sizeBytes: size * G, isAuxiliary: false });
 const desktop: FitHardware = {
@@ -34,6 +35,82 @@ const llama: ModelMemoryMetadata = {
   hasPerLayerAttention: false,
 };
 describe("metadata-based memory guidance", () => {
+  it("does not confuse zero GPU weight layers with an explicitly disabled accelerator", () => {
+    for (const backend of ["vulkan", "metal", "cuda", "unknown"] as const) {
+      const fit=modelFit(file(2), desktop, 8192, "0", llama, {backend});
+      expect(fit.label).toBe("GPU operation memory uncertain");
+      expect(fit.tone).toBe("warning");
+      expect(fit.confidence).toBe("incomplete");
+      expect(fit.vramEstimateBytes).toBeNull();
+    }
+    expect(modelFit(file(2),desktop,8192,"0",llama,{backend:"cpu"}).label).toBe("Fits RAM capacity · estimate");
+    expect(modelFit(file(2),desktop,8192,"0",llama).label).toBe("Fits RAM capacity · estimate");
+  });
+  it("never calls a CPU primary RAM-only when its draft GPU placement is unknown", () => {
+    const metadata: ModelMemoryMetadata = {
+      ...llama, blockCount: 2, tensorDataBytes: 2 * G,
+      tensorLayerBytes: [G / 2, G / 2], tensorLayerMaxBytes: [G / 2, G / 2],
+      tensorInputBytes: G / 2, tensorInputEmbeddingBytes: G / 2,
+      tensorOutputBytes: G / 2, tensorOutputProjectionBytes: G / 2,
+      tensorOutputMaxBytes: G / 2, tensorOtherBytes: 0,
+      outputEmbeddingTied: false, tensorFootprintComplete: true,
+    };
+    const primaryCpu = {backend: "cpu" as const, flashAttention: "on" as const};
+    const unknown = modelFit(file(2), desktop, 8192, "all", metadata, {
+      ...primaryCpu, draft: {metadata, backend: "unknown", gpuLayers: "auto", mode: "draft-simple"},
+    });
+    expect(unknown.estimatedBytes).not.toBeNull();
+    expect(unknown.ramEstimateBytes).toBeNull();
+    expect(unknown.vramEstimateBytes).toBeNull();
+    expect(unknown.label).toBe("Draft allocation uncertain");
+    expect(unknown.tone).toBe("warning");
+    const cpuDraft = modelFit(file(2), desktop, 8192, "all", metadata, {
+      ...primaryCpu, draft: {metadata, backend: "cpu", gpuLayers: "0", mode: "draft-simple"},
+    });
+    expect(cpuDraft.label).toBe("Fits RAM capacity · estimate");
+    const hostDraftWithGpuOps = modelFit(file(2), desktop, 8192, "all", metadata, {
+      ...primaryCpu, draft: {metadata, backend: "cuda", gpuLayers: "0", mode: "draft-simple"},
+    });
+    expect(hostDraftWithGpuOps.label).toBe("GPU operation memory uncertain");
+    expect(hostDraftWithGpuOps.vramEstimateBytes).toBeNull();
+    const gpuDraft = modelFit(file(2), desktop, 8192, "all", metadata, {
+      ...primaryCpu, draft: {metadata, backend: "cuda", gpuLayers: "all", mode: "draft-simple"},
+    });
+    expect(gpuDraft.vramEstimateBytes).toBeGreaterThan(0);
+    expect(gpuDraft.label).not.toBe("Fits RAM capacity · estimate");
+  });
+  it("keeps incompatible quantizations distinct from memory estimates", () => {
+    const incompatible = { ...file(1), compatibilityError: "Q4_0_8_8 is no longer supported", unsupportedReason: "Q4_0_8_8 is no longer supported" };
+    const fit = modelFit(incompatible, desktop, 32768, "all", llama);
+    expect(fit.tone).toBe("error");
+    expect(fit.label).toBe("Incompatible quantization");
+    expect(fit.estimatedBytes).toBeNull();
+    expect(fit.reason).toBe(incompatible.compatibilityError);
+  });
+
+  it("uses header role and tensor compatibility over filename hints", () => {
+    const base: HubFile = {name: "model.gguf", sizeBytes: G, sha256: "a".repeat(64), revision: "b".repeat(40), isAuxiliary: false};
+    const header = {...llama, role: "draft" as const, tensorInfoComplete: true, compatibilityError: null};
+    expect(applyModelInspection(base, header).isAuxiliary).toBe(true);
+    const misleading = {...base, role: "draft" as const, isAuxiliary: true, compatibilityError: "Obsolete filename", unsupportedReason: "Obsolete filename"};
+    const complete = applyModelInspection(misleading, {...header, role: "primary"});
+    expect(complete.isAuxiliary).toBe(false);
+    expect(complete.unsupportedReason).toBeNull();
+    const partial = applyModelInspection(misleading, {...header, tensorInfoComplete: false});
+    expect(partial.unsupportedReason).toBe("Obsolete filename");
+    expect(applyModelInspection(misleading, {...header, role: "primary", tensorInfoComplete: false}).isAuxiliary).toBe(true);
+    const split = applyModelInspection({...misleading, unsupportedReason: "Import complete shards"}, {...header, role: "primary"});
+    expect(split.unsupportedReason).toBe("Import complete shards");
+    const renamed = applyModelInspection(base, {...header, role: "primary", compatibilityError: "Removed tensor type"});
+    expect(renamed.unsupportedReason).toBe("Removed tensor type");
+    expect(renamed.compatibilityError).toBe("Removed tensor type");
+    expect(applyModelInspection(base, {...header, role: "unknown", tensorInfoComplete: false}).isAuxiliary).toBe(false);
+    const embedding = applyModelInspection(base, {...header, role: "embedding"});
+    expect(embedding.isAuxiliary).toBe(false);
+    expect(embedding.unsupportedReason).toBeFalsy();
+    expect(modelFit(embedding, desktop, 32768, "all", llama).label).toBe("Embedding model");
+  });
+
   it("estimates the full declared context for the model-maximum policy", () => {
     const fit = modelFit(file(17), desktop, 0, "all", llama);
     expect(fit.contextTokens).toBe(131072);

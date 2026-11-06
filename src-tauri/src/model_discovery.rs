@@ -1,12 +1,79 @@
 //! Metadata lookup for one explicitly selected model. Catalogue neighbours are
 //! never imported; no completion, props or load endpoint is called.
 use super::SavedModel;
-use crate::model_api::ModelDetails;
-use serde_json::Value;
+use crate::model_api::{ModelDetails, ProviderIdentity};
+use reqwest::header::HeaderMap;
+use serde_json::{json, Value};
 use std::time::Duration;
 
+const MAX_METADATA_BYTES: usize = 2 * 1024 * 1024;
+
+enum MetadataResponse {
+    Json(Value),
+    Unavailable,
+    Denied,
+}
+async fn metadata_response(request: reqwest::RequestBuilder) -> MetadataResponse {
+    let Ok(mut response) = request.send().await else {
+        return MetadataResponse::Unavailable;
+    };
+    if matches!(response.status().as_u16(), 401 | 403) {
+        return MetadataResponse::Denied;
+    }
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|length| length > MAX_METADATA_BYTES as u64)
+    {
+        return MetadataResponse::Unavailable;
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > MAX_METADATA_BYTES {
+                    return MetadataResponse::Unavailable;
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => return MetadataResponse::Unavailable,
+        }
+    }
+    serde_json::from_slice(&bytes)
+        .map(MetadataResponse::Json)
+        .unwrap_or(MetadataResponse::Unavailable)
+}
+fn generic_identity() -> ModelDetails {
+    ModelDetails {
+        provider: Some(ProviderIdentity {
+            id: "openai-compatible".into(),
+            protocol_version: 0,
+            features: vec![],
+        }),
+        ..Default::default()
+    }
+}
+fn exact_generic_entry(catalog: &Value, id: &str) -> bool {
+    let Some(entries) = catalog
+        .get("data")
+        .or_else(|| catalog.get("models"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    entries
+        .iter()
+        .filter(|entry| entry["id"].as_str() == Some(id))
+        .count()
+        == 1
+}
+
 pub(super) async fn discover(model: &SavedModel) -> Option<ModelDetails> {
-    tokio::time::timeout(Duration::from_secs(6), async {
+    // Preserve the passive identity result if an optional native metadata API
+    // is unavailable or exhausts the shared deadline.
+    let mut fallback = None;
+    let result = tokio::time::timeout(Duration::from_secs(6), async {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -15,49 +82,51 @@ pub(super) async fn discover(model: &SavedModel) -> Option<ModelDetails> {
             .build()
             .ok()?;
         let headers = model.request_headers().ok()?;
+        let root = model.base_url.strip_suffix("/v1");
         let mut urls = vec![format!("{}/models", model.base_url)];
-        if let Some(base) = model.base_url.strip_suffix("/v1") {
-            urls.push(format!("{base}/models"));
+        if let Some(root) = root {
+            urls.push(format!("{root}/models"));
         }
         for url in urls {
-            let Ok(mut response) = client.get(url).headers(headers.clone()).send().await else {
-                continue;
-            };
-            if matches!(response.status().as_u16(), 401 | 403) {
-                return None;
-            }
-            if !response.status().is_success()
-                || response
-                    .content_length()
-                    .is_some_and(|n| n > 2 * 1024 * 1024)
-            {
-                continue;
-            }
-            let mut bytes = Vec::new();
-            while let Ok(Some(chunk)) = response.chunk().await {
-                if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-                    return None;
+            match metadata_response(client.get(url).headers(headers.clone())).await {
+                MetadataResponse::Denied => return None,
+                MetadataResponse::Json(value) => {
+                    if let Some(details) = selected(&value, &model.model_id) {
+                        return Some(details);
+                    }
+                    if exact_generic_entry(&value, &model.model_id) {
+                        fallback = Some(generic_identity());
+                    }
                 }
-                bytes.extend_from_slice(&chunk);
+                MetadataResponse::Unavailable => {}
             }
-            let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-                continue;
-            };
-            if let Some(details) = selected(&value, &model.model_id) {
-                return Some(details);
+        }
+        // Retain a reverse-proxy prefix rather than guessing an origin-root API.
+        let root = root?;
+        match metadata_response(
+            client
+                .get(format!("{root}/api/v1/models"))
+                .headers(headers.clone()),
+        )
+        .await
+        {
+            MetadataResponse::Denied => return None,
+            MetadataResponse::Json(value) => {
+                if let Some(details) = selected_lmstudio(&value, &model.model_id) {
+                    return Some(details);
+                }
             }
-            if value.get("data").or_else(|| value.get("models")).and_then(Value::as_array)
-                .is_some_and(|rows| rows.iter().any(|row| row["id"].as_str() == Some(&model.model_id))) {
-                return Some(ModelDetails { provider: Some(crate::model_api::ProviderIdentity {
-                    id: "openai-compatible".into(), protocol_version: 0, features: vec![],
-                }), ..Default::default() });
-            }
+            MetadataResponse::Unavailable => {}
+        }
+        // Ollama's show is read-only despite POST. Do not call it unless the
+        // configured OpenAI endpoint has already confirmed this exact model ID.
+        if fallback.is_some() {
+            return discover_ollama(&client, &headers, root, &model.model_id, &mut fallback).await;
         }
         None
     })
-    .await
-    .ok()
-    .flatten()
+    .await;
+    result.ok().flatten().or(fallback)
 }
 fn positive(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64).filter(|n| *n > 0)
@@ -101,9 +170,13 @@ pub(super) fn selected(catalog: &Value, id: &str) -> Option<ModelDetails> {
         .get("data")
         .or_else(|| catalog.get("models"))?
         .as_array()?;
-    let entry = entries
+    let mut matches = entries
         .iter()
-        .find(|entry| entry["id"].as_str() == Some(id))?;
+        .filter(|entry| entry["id"].as_str() == Some(id));
+    let entry = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
     let own = &entry["h_studio"];
     let mut details = if own["schema_version"] == 1 {
         serde_json::from_value::<ModelDetails>(own["model"].clone()).unwrap_or_default()
@@ -112,14 +185,35 @@ pub(super) fn selected(catalog: &Value, id: &str) -> Option<ModelDetails> {
     };
     // Identity is declared through the versioned extension, never a display name.
     details.provider = if own["schema_version"] == 1 && own["model"].is_object() {
-        let mut identity = crate::model_api::ProviderIdentity { id: "h-studio".into(), protocol_version: 1, features: vec![] };
+        let mut identity = crate::model_api::ProviderIdentity {
+            id: "h-studio".into(),
+            protocol_version: 1,
+            features: vec![],
+        };
         if own["provider"]["id"] == "h-studio" && own["provider"]["protocolVersion"] == 1 {
-            identity.features = own["provider"]["features"].as_array().into_iter().flatten().filter_map(Value::as_str)
-                .filter(|value| value.len() <= 64 && value.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
-                .take(32).map(str::to_owned).collect();
+            identity.features = own["provider"]["features"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|value| {
+                    value.len() <= 64
+                        && value
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                })
+                .take(32)
+                .map(str::to_owned)
+                .collect();
         }
         Some(identity)
-    } else { Some(crate::model_api::ProviderIdentity { id: "openai-compatible".into(), protocol_version: 0, features: vec![] }) };
+    } else {
+        Some(crate::model_api::ProviderIdentity {
+            id: "openai-compatible".into(),
+            protocol_version: 0,
+            features: vec![],
+        })
+    };
     // Effective runtime context always takes precedence over a training maximum.
     details.context_tokens = context(entry.get("context_length"))
         .or_else(|| context(entry.get("context_window")))
@@ -243,7 +337,10 @@ pub(super) fn selected(catalog: &Value, id: &str) -> Option<ModelDetails> {
     }
     .into();
     if details.context_tokens.is_none()
-        && details.provider.as_ref().is_none_or(|provider| provider.id != "h-studio")
+        && details
+            .provider
+            .as_ref()
+            .is_none_or(|provider| provider.id != "h-studio")
         && details.model_context_tokens.is_none()
         && cap.reasoning.is_none()
         && cap.tool_calls.is_none()
@@ -254,6 +351,217 @@ pub(super) fn selected(catalog: &Value, id: &str) -> Option<ModelDetails> {
         && details.defaults.source == "unavailable"
     {
         return None;
+    }
+    Some(details)
+}
+
+/// Only provider-advertised controls become request options. Boolean thinking
+/// controls never become invented low/medium/high reasoning-effort levels.
+fn explicit_reasoning(cap: &mut crate::gguf::ModelCapabilities, values: &Value, default: &Value) {
+    let Some(values) = values
+        .as_array()
+        .filter(|values| !values.is_empty() && values.len() <= 16)
+    else {
+        return;
+    };
+    let mut names = Vec::new();
+    let mut enabled = false;
+    let mut disabled = false;
+    for value in values {
+        match value {
+            Value::Bool(value) => {
+                if *value {
+                    enabled = true;
+                } else {
+                    disabled = true;
+                }
+            }
+            Value::String(value) if value == "on" => enabled = true,
+            Value::String(value) if value == "off" => disabled = true,
+            Value::String(_) => {
+                let Some(mut name) = levels(Some(&json!([value]))) else {
+                    return;
+                };
+                let name = name.remove(0);
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            _ => return,
+        }
+    }
+    if !values.contains(default) {
+        return;
+    }
+    cap.reasoning = Some(enabled || !names.is_empty());
+    cap.thinking_toggle = Some(disabled && (enabled || !names.is_empty()));
+    cap.reasoning_effort = Some(!names.is_empty());
+    cap.reasoning_effort_default = default
+        .as_str()
+        .filter(|value| names.iter().any(|name| name == value))
+        .map(str::to_owned);
+    cap.reasoning_effort_levels = (!names.is_empty()).then_some(names);
+}
+
+/// Native LM Studio keys and loaded-instance IDs are exact identifiers; display
+/// names and neighbouring quantizations are never used as aliases.
+pub(super) fn selected_lmstudio(catalog: &Value, id: &str) -> Option<ModelDetails> {
+    let rows = catalog["models"].as_array()?;
+    let matches = rows
+        .iter()
+        .filter(|entry| {
+            entry["key"].as_str() == Some(id)
+                || entry["loaded_instances"]
+                    .as_array()
+                    .is_some_and(|instances| {
+                        instances
+                            .iter()
+                            .any(|instance| instance["id"].as_str() == Some(id))
+                    })
+        })
+        .collect::<Vec<_>>();
+    if matches.len() != 1 {
+        return None;
+    }
+    let entry = matches[0];
+    let instances = entry["loaded_instances"].as_array();
+    let exact = instances
+        .into_iter()
+        .flatten()
+        .filter(|instance| instance["id"].as_str() == Some(id))
+        .collect::<Vec<_>>();
+    if exact.len() > 1 {
+        return None;
+    }
+    let current_context = if let Some(instance) = exact.first() {
+        context(instance.pointer("/config/context_length"))
+    } else if entry["key"].as_str() == Some(id) {
+        // Multiple instances may use different contexts. Only a single loaded
+        // instance is unambiguous when the client selected the model key.
+        instances
+            .filter(|instances| instances.len() == 1)
+            .and_then(|instances| context(instances[0].pointer("/config/context_length")))
+    } else {
+        None
+    };
+    let mut details = ModelDetails {
+        provider: Some(ProviderIdentity {
+            id: "lm-studio".into(),
+            protocol_version: 1,
+            features: vec![],
+        }),
+        context_tokens: current_context,
+        model_context_tokens: positive(entry.get("max_context_length"))
+            .filter(|value| *value <= 16_777_216),
+        architecture: text(entry.get("architecture")),
+        quantization: text(entry.pointer("/quantization/name")),
+        ..Default::default()
+    };
+    details.capabilities.tool_calls = entry
+        .pointer("/capabilities/trained_for_tool_use")
+        .and_then(Value::as_bool);
+    let reasoning = &entry["capabilities"]["reasoning"];
+    explicit_reasoning(
+        &mut details.capabilities,
+        &reasoning["allowed_options"],
+        &reasoning["default"],
+    );
+    details.capabilities.source = "provider".into();
+    Some(details)
+}
+
+fn configured_ollama_context(parameters: &str) -> Option<u32> {
+    let mut values = parameters.lines().filter_map(|line| {
+        let mut parts = line.split_whitespace();
+        if parts.next()? != "num_ctx" {
+            return None;
+        }
+        let value = parts.next()?.parse::<u32>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        context(Some(&json!(value)))
+    });
+    let value = values.next()?;
+    values.next().is_none().then_some(value)
+}
+pub(super) fn selected_ollama(value: &Value) -> Option<ModelDetails> {
+    let info = value["model_info"].as_object()?;
+    let architecture = text(info.get("general.architecture"));
+    let training_context = architecture
+        .as_ref()
+        .and_then(|architecture| positive(info.get(&format!("{architecture}.context_length"))))
+        .filter(|value| *value <= 16_777_216);
+    let mut details = ModelDetails {
+        provider: Some(ProviderIdentity {
+            id: "ollama".into(),
+            protocol_version: 1,
+            features: vec![],
+        }),
+        context_tokens: value["parameters"]
+            .as_str()
+            .and_then(configured_ollama_context),
+        model_context_tokens: training_context,
+        architecture,
+        quantization: text(value.pointer("/details/quantization_level")),
+        parameter_count: positive(info.get("general.parameter_count")),
+        ..Default::default()
+    };
+    if let Some(capabilities) = value["capabilities"]
+        .as_array()
+        .filter(|values| values.iter().all(Value::is_string))
+    {
+        details.capabilities.tool_calls = Some(capabilities.iter().any(|value| value == "tools"));
+        details.capabilities.reasoning = Some(capabilities.iter().any(|value| value == "thinking"));
+    }
+    explicit_reasoning(
+        &mut details.capabilities,
+        &value["thinking"]["values"],
+        &value["thinking"]["default"],
+    );
+    details.capabilities.source = "provider".into();
+    Some(details)
+}
+fn ollama_loaded_context(value: &Value, id: &str) -> Option<u32> {
+    let rows = value["models"].as_array()?;
+    let matches = rows
+        .iter()
+        .filter(|entry| entry["name"].as_str() == Some(id) || entry["model"].as_str() == Some(id))
+        .collect::<Vec<_>>();
+    (matches.len() == 1)
+        .then(|| context(matches[0].get("context_length")))
+        .flatten()
+}
+async fn discover_ollama(
+    client: &reqwest::Client,
+    headers: &HeaderMap,
+    root: &str,
+    id: &str,
+    fallback: &mut Option<ModelDetails>,
+) -> Option<ModelDetails> {
+    let MetadataResponse::Json(value) = metadata_response(
+        client
+            .post(format!("{root}/api/show"))
+            .headers(headers.clone())
+            .json(&json!({"model":id,"verbose":false})),
+    )
+    .await
+    else {
+        return None;
+    };
+    let mut details = selected_ollama(&value)?;
+    // A slow /api/ps must not discard already verified model capabilities.
+    *fallback = Some(details.clone());
+    if let MetadataResponse::Json(value) = metadata_response(
+        client
+            .get(format!("{root}/api/ps"))
+            .headers(headers.clone()),
+    )
+    .await
+    {
+        if let Some(context) = ollama_loaded_context(&value, id) {
+            details.context_tokens = Some(context);
+        }
     }
     Some(details)
 }

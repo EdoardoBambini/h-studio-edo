@@ -1,3 +1,5 @@
+import { memoryConfiguration } from "./lib/memoryConfiguration";
+import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
 import { Spinner } from "./Spinner";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
@@ -7,7 +9,7 @@ import type {
   DownloadJob,
   HubFile,
   HubModel,
-  ModelMemoryMetadata,
+  ModelHeaderInspection,
   Settings,
   ScannedModel,
 } from "./lib/types";
@@ -17,6 +19,7 @@ import {
   modelFit,
   quantization,
   downloadAvailability,
+  applyModelInspection,
 } from "./lib/discovery";
 import { Icon } from "./icons";
 import { Disclosure } from "./Disclosure";
@@ -46,6 +49,7 @@ interface DiscoverProps {
   onNavigateRepository?: (id: string | null) => void;
   settings: Settings;
   system: AppSnapshot["system"] | null;
+  runtimeReport?: RuntimeDeviceReport | null;
   downloads: DownloadJob[];
   downloadsReady?: boolean;
   downloadError?: string | null;
@@ -76,6 +80,7 @@ export function Discover({
   onNavigateRepository,
   settings,
   system,
+  runtimeReport = null,
   downloads,
   downloadsReady = true,
   downloadError = null,
@@ -104,9 +109,9 @@ export function Discover({
   const [selectedFile, setSelectedFile] = useState("");
   const [estimateContext, setEstimateContext] = useState(settings.contextSize);
   const [inspected, setInspected] = useState<
-    Record<string, ModelMemoryMetadata>
+    Record<string, ModelHeaderInspection>
   >({});
-  const inspectionCache = useRef<Record<string, ModelMemoryMetadata>>({});
+  const inspectionCache = useRef<Record<string, ModelHeaderInspection>>({});
   const [inspecting, setInspecting] = useState<Set<string>>(new Set());
   const [inspectionErrors, setInspectionErrors] = useState<
     Record<string, string>
@@ -122,25 +127,29 @@ export function Discover({
     : !downloadsReady
       ? "Wait for the saved download queue to finish loading."
       : undefined;
-  const selected = files?.find((file) => file.name === selectedFile);
+  const visibleFiles = useMemo(() => files?.map(file => applyModelInspection(file,
+    repository ? inspected[inspectionKey(repository.id, file)] : null)), [files, repository, inspected]);
+  const selected = visibleFiles?.find((file) => file.name === selectedFile);
   const selectedKey =
     repository && selected ? inspectionKey(repository.id, selected) : null;
   const selectedMetadata = selectedKey ? inspected[selectedKey] || null : null;
   const inspectionError = selectedKey
     ? inspectionErrors[selectedKey] || null
     : null;
+  const fitConfiguration = useMemo(() => memoryConfiguration(settings, null, runtimeReport, system), [settings, runtimeReport, system]);
   const selectedFit = useMemo(
     () =>
       selected
         ? modelFit(
             selected,
-            system,
+            fitConfiguration.hardware,
             estimateContext,
             settings.gpuLayers,
             selectedMetadata,
+            fitConfiguration.options,
           )
         : null,
-    [selected, system, estimateContext, settings.gpuLayers, selectedMetadata],
+    [selected, fitConfiguration, estimateContext, settings.gpuLayers, selectedMetadata],
   );
   useEffect(
     () => setEstimateContext(settings.contextSize),
@@ -195,8 +204,7 @@ export function Discover({
     const queue = files
       .filter(
         (file) =>
-          !file.isAuxiliary &&
-          !file.unsupportedReason &&
+          (!file.unsupportedReason || !!file.compatibilityError) &&
           !inspectionCache.current[inspectionKey(repository.id, file)],
       )
       .sort(
@@ -535,13 +543,14 @@ export function Discover({
                 are included after inspection.
               </p>
               <div className="file-options">
-                {files.map((file) => {
+                {visibleFiles?.map((file) => {
                   const fit = modelFit(
                     file,
-                    system,
+                    fitConfiguration.hardware,
                     estimateContext,
                     settings.gpuLayers,
                     inspected[inspectionKey(repository.id, file)] || null,
+                    fitConfiguration.options,
                   );
                   const availability = downloadAvailability(
                     repository.id,
@@ -573,6 +582,7 @@ export function Discover({
                         <strong>{file.name}</strong>
                         <p>
                           Disk: {bytes(file.sizeBytes)}
+                          {file.splitCount ? ` · ${file.splitCount} files` : ""}
                           {quant ? ` · ${quant}` : ""}
                           {unavailable ? ` · ${unavailable}` : ""}
                         </p>

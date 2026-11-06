@@ -6,7 +6,7 @@ Enabling a profile publishes its alias in `/v1/models`; adding a model file alon
 does not expose it. A single model can have several profiles without copying its
 weights, for example a long-context profile and a DFlash profile.
 
-Create a profile from a model's **+ Add profile** action or from **API profiles →
+Create a profile from a model's **Create API profile** menu action or from **API profiles →
 Create profile**, then choose a model. The raw model row has no exposure switch
 or singular “Edit profile” action. Edit or enable the specific profile instead.
 A draft model belongs to the profile that uses it; it is not selected as a separate
@@ -14,7 +14,7 @@ chat model in a coding client.
 
 ## Context allocation
 
-The app default is **32,768 tokens**. New profiles use **App default**, capped at
+The provider default is **32,768 tokens**. New profiles use **Provider default**, capped at
 that model's declared limit when it is smaller. A profile's `null` context means
 inherit the app setting; a positive profile value is an explicit allocation.
 
@@ -34,6 +34,62 @@ does not improve short answers or guarantee that the model fits this computer.
 Select a smaller profile allocation if needed. Use the actual
 allocated context in the client, not the maximum advertised by the model. The app
 uses one main profile resident at a time; a request for another alias can evict it.
+
+## Device placement and persistent selections
+
+Provider defaults, primary profiles and draft profiles share the device selector.
+Auto keeps the existing backend recommendation; a profile can inherit its provider
+default, and a draft can inherit the primary model's device. GPU layers and device
+selection remain separate controls. See [GPU compatibility](GPU_COMPATIBILITY.md)
+for backend requirements and CPU fallback.
+
+An explicit selection stores the runtime's current device ID and, when available,
+a separate persistent identifier. The app resolves that identifier back to the
+current runtime ID before generating startup or updated catalog presets. A change
+from `Vulkan0` to `Vulkan1` therefore need not change the selected physical adapter.
+The same resolution applies independently to the provider default, primary model
+and auxiliary model. It does not rewrite the saved settings during a read or start.
+
+The pinned engine reports PCI addresses for supporting backends. Those addresses
+also correlate representations of the same adapter across backends; the saved
+selection remains backend-specific. An ambiguous PCI address, such as one shared
+by several logical devices in the same backend, is not treated as a unique
+instance identifier. Missing UUIDs are not invented.
+
+On Apple Silicon, an exact OS-confirmed name can identify the sole built-in
+unified-memory Metal GPU as a logical target. This requires one Metal device and
+one matching OS device; it is not a hardware UUID or a cross-backend PCI identity.
+Multiple devices, duplicate names and unconfirmed topology do not qualify. Metal's
+temporary IORegistry identifier is not saved as a permanent hardware identity.
+
+If a saved identifier cannot be matched uniquely, the selector shows Unavailable
+and startup does not substitute whichever GPU now has the old runtime ID. Choose
+another device or Auto. Choices without a supported persistent identifier keep
+their literal runtime ID; custom executable overrides retain their engine's own
+device and Auto behavior.
+
+The packaged engine's GPU checks run in an isolated process using a generated
+roughly 40 KiB synthetic GGUF. They exercise initialization, offload, prompt evaluation
+and decoding, then check the output against expected numerical results. No user
+model is opened, and no API profile or chat is created for the check. The synthetic
+workload is a basic compatibility check, not certification of every quantization,
+Flash Attention configuration or real model allocation.
+
+Successful checks are cached in the owner process for five minutes; other results
+have a fifteen-second retry window. Runtime/module files, OS GPU inventory,
+visibility variables and relevant device tweaks contribute to the cache key.
+Selector refreshes reuse the active provider's recorded device report rather than
+running another workload alongside it. Hot catalog updates use that same report.
+
+Insufficient memory, busy devices and workload timeouts are inconclusive. They do
+not disable an installed device or force Auto to CPU. Concrete unsupported-kernel
+or invalid-result failures exclude a device from Auto and are reported. Publishing
+a newly installed acceleration component requires a completed successful check;
+an inconclusive result leaves the existing provider component in place.
+
+Selecting a profile or opening a chat still does not load its model. User models
+load on an inference request; idle unloading and memory-protection policies are
+unchanged by device verification.
 
 ## Sampling defaults
 
@@ -63,9 +119,28 @@ and the request's top-level `reasoning_effort` then takes precedence. GGUF sampl
 metadata is used for parameters not explicitly set. Runtime source revision and
 upstream URL are recorded in `runtime.lock.json`.
 
+## Auxiliary roles and speculative decoding
+
+Profile creation inspects bounded GGUF metadata and the tensor directory. It
+distinguishes complete language models, embedding/encoder models, projectors,
+adapters and dedicated drafts. A Qwen model with embedded MTP weights is still a
+primary model; an MTP-only head is auxiliary. File names provide fallback hints,
+not proof of role. An ordinary small language model can also serve as a draft.
+
+Choose **Draft**, **DFlash**, **MTP** or **EAGLE3** for the matching helper. Pair
+validation checks known architecture, hidden widths, extraction layers and token
+assignments, with the separate EAGLE3 vocabulary-mapping rules. Unknown metadata
+does not certify a pair: the native runtime still performs its final load checks.
+Primary and helper files may live in different scanned folders.
+
+Removed repacked tensor formats such as `Q4_0_8_8` and `IQ4_NL_8_8` are rejected
+before inference. Obtain standard `Q4_0`/`IQ4_NL` or another supported conversion;
+renaming a file does not convert it. All shards of a configured split model are
+checked, with per-file and aggregate header budgets.
+
 ## Idle unloading
 
-Inference defaults includes **Unload idle models**, set to one minute by default; Never disables it. The timeout starts only when inference work is idle: prompt processing, reasoning and generation keep the model active, including non-streaming requests. Unloading releases model weights and KV cache while the runner remains available; the next inference request reloads the model. Dashboard polling does not keep an idle model loaded.
+Provider defaults includes **Unload idle models**, set to one minute by default; Never disables it. The timeout starts only when inference work is idle: prompt processing, reasoning and generation keep the model active, including non-streaming requests. Unloading releases model weights and KV cache while the runner remains available; the next inference request reloads the model. Dashboard polling does not keep an idle model loaded.
 
 
 ## Memory protection

@@ -1007,8 +1007,11 @@ fn validate_mcp(value: &Value) -> Result<(), String> {
         // Only package-root substitution is portable. User environment and
         // command placeholders need a manually reviewed connection recipe.
         for text in ["command", "url", "cwd"].into_iter().filter_map(|key| server[key].as_str())
-            .chain(server["args"].as_array().into_iter().flatten().filter_map(Value::as_str))
-            .chain(["env", "headers"].into_iter().flat_map(|key| server[key].as_object().into_iter().flatten().filter_map(|(_, value)| value.as_str())))
+            .chain(server["args"].as_array().into_iter().flatten().filter_map(Value::as_str),
+            )
+            .chain(["env", "headers"].into_iter().flat_map(|key| {
+                server[key].as_object().into_iter().flatten().filter_map(|(_, value)| value.as_str())
+            }))
         {
             if unresolved_setting(text) {
                 return Err("This plugin needs values that must be configured manually. Add its MCP connection using the reviewed settings.".into());
@@ -1494,7 +1497,10 @@ fn plugin_catalog_result(
         Err(error) if matches!(error.as_str(),
             "Cancelled" | "Marketplace DNS lookup timed out" | "The marketplace host could not be resolved"
             | "Cannot initialize marketplace downloads" | "The marketplace could not be reached"
-            | "Marketplace download was interrupted") || error.starts_with("Marketplace request returned HTTP ") => Err(error),
+            | "Marketplace download was interrupted") || error.starts_with("Marketplace request returned HTTP ") =>
+        {
+            Err(error)
+        }
         Err(error) => {
             let mut public = new_entry(source, id, id, "");
             public.setup_notes = bounded(&error, 400);
@@ -2313,6 +2319,38 @@ pub async fn entries(
     cursor: Option<&str>,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<Value, String> {
+    entries_page(data_dir, entry_kind, query, source_id, cursor, 40, cancel).await
+}
+
+/// Compact static pages for agent discovery; live registries retain their own cursors.
+pub(crate) async fn plugin_search_page(
+    data_dir: &Path,
+    query: &str,
+    source_id: &str,
+    cursor: Option<&str>,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<Value, String> {
+    entries_page(
+        data_dir,
+        "plugins",
+        query,
+        Some(source_id),
+        cursor,
+        8,
+        cancel,
+    )
+    .await
+}
+
+async fn entries_page(
+    data_dir: &Path,
+    entry_kind: &str,
+    query: &str,
+    source_id: Option<&str>,
+    cursor: Option<&str>,
+    page_size: usize,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<Value, String> {
     if !kind(entry_kind) || query.len() > 512 {
         return Err("Choose a marketplace content type and a shorter search".into());
     }
@@ -2365,17 +2403,18 @@ pub async fn entries(
         );
     }
     values.sort_by(|a, b| {
-        source_priority.get(&a.source_id).copied().unwrap_or(usize::MAX).cmp(&source_priority.get(&b.source_id).copied().unwrap_or(usize::MAX))
+        source_priority.get(&a.source_id).copied().unwrap_or(usize::MAX).cmp(&source_priority.get(&b.source_id).copied().unwrap_or(usize::MAX),
+            )
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then(a.id.cmp(&b.id))
     });
     let offset = page_offset(cursor)?;
-    let next = (offset + 40 < values.len()).then(|| (offset + 40).to_string());
+    let next = (offset + page_size < values.len()).then(|| (offset + page_size).to_string());
     let receipts = read(data_dir)?.receipts;
     let values = values
         .into_iter()
         .skip(offset)
-        .take(40)
+        .take(page_size)
         .map(|mut entry| {
             installed(data_dir, &mut entry, &receipts);
             listing_entry(entry)
@@ -2463,6 +2502,60 @@ async fn live_entries(
     Ok(
         json!({"entries":entries.into_iter().map(|entry|listing_entry(entry.public)).collect::<Vec<_>>(),"nextCursor":next}),
     )
+}
+/// Resolve an approved installed revision independently of later catalog refreshes.
+pub(crate) fn installed_plugin_revision(
+    data: &Path,
+    source_id: &str,
+    entry_id: &str,
+    revision: &str,
+) -> Result<Option<MarketplaceEntry>, String> {
+    let store = read(data)?;
+    let Some(receipt) = store.receipts.iter().find(|receipt| {
+        receipt.source_id == source_id
+            && receipt.entry_id == entry_id
+            && receipt.revision == revision
+    }) else {
+        return Ok(None);
+    };
+    let Some(mut entry) = receipt_entry(&store, receipt).filter(|entry| entry.kind == "plugins")
+    else {
+        return Ok(None);
+    };
+    installed(data, &mut entry, &store.receipts);
+    Ok(entry.installed.then(|| listing_entry(entry)))
+}
+
+/// Uninstalled discoveries must still match an enabled subscription's revision.
+pub(crate) fn reviewed_plugin(
+    data: &Path,
+    source_id: &str,
+    entry_id: &str,
+    revision: &str,
+) -> Result<MarketplaceEntry, String> {
+    let store = read(data)?;
+    let source = store
+        .sources
+        .iter()
+        .find(|source| {
+            source.public.id == source_id
+                && source.public.enabled
+                && source.public.kind == "plugins"
+        })
+        .ok_or("Enable this plugin marketplace before reviewing its packages")?;
+    let cached = source
+        .entries
+        .iter()
+        .find(|entry| entry.public.id == entry_id)
+        .ok_or("This plugin is no longer available. Search its marketplace again.")?;
+    if cached.public.revision != revision {
+        return Err(
+            "This plugin changed. Search its marketplace again before reviewing it.".into(),
+        );
+    }
+    let mut entry = cached.public.clone();
+    installed(data, &mut entry, &store.receipts);
+    Ok(listing_entry(entry))
 }
 fn selected(
     data_dir: &Path,
@@ -3041,8 +3134,11 @@ pub async fn install_skill(
     installation
 }
 fn substitute_package_roots(value: &str, root: &str, windows: bool) -> String {
-    const MARKERS: [&str; 3] = ["${CLAUDE_PLUGIN_ROOT}", "${CODEX_PLUGIN_ROOT}", "${PLUGIN_ROOT}"];
-    let next_marker = |text: &str| MARKERS.iter().filter_map(|marker| text.find(marker).map(|offset| (offset, marker.len()))).min_by_key(|(offset, _)| *offset);
+    const MARKERS: [&str; 3] = ["${CLAUDE_PLUGIN_ROOT}", "${CODEX_PLUGIN_ROOT}", "${PLUGIN_ROOT}",
+    ];
+    let next_marker = |text: &str| {
+        MARKERS.iter().filter_map(|marker| text.find(marker).map(|offset| (offset, marker.len()))).min_by_key(|(offset, _)| *offset)
+    };
     let mut remaining = value;
     let mut result = String::new();
     while let Some((offset, length)) = next_marker(remaining) {
@@ -3136,8 +3232,10 @@ fn integration_input(
                     package
                 } else {
                     let path = requested.components().map(|component| match component {
-                        std::path::Component::Normal(part) => Ok(part.to_string_lossy().into_owned()),
-                        _ => Err("Plugin working directories must remain inside their package"),
+                        std::path::Component::Normal(part) => {
+                                Ok(part.to_string_lossy().into_owned())
+                            }
+                            _ => Err("Plugin working directories must remain inside their package"),
                     }).collect::<Result<Vec<_>, _>>()?.join("/");
                     local_file(&package, &path)?
                 }
@@ -3567,18 +3665,22 @@ mod tests {
         let plugin_root = source_root.join("plugins/workspace-helper");
         fs::create_dir_all(source_root.join(".agents/plugins")).unwrap();
         fs::create_dir_all(plugin_root.join("skills/workspace-review")).unwrap();
-        fs::write(source_root.join(".agents/plugins/marketplace.json"), blocks[0].to_string()).unwrap();
+        fs::write(source_root.join(".agents/plugins/marketplace.json"), blocks[0].to_string(),
+        ).unwrap();
         fs::write(plugin_root.join("plugin.json"), blocks[1].to_string()).unwrap();
         fs::write(plugin_root.join("skills/workspace-review/SKILL.md"), "---\nname: workspace-review\ndescription: Review the current workspace\n---\nRead the project conventions and report findings.\n").unwrap();
         let data = root.join("data");
-        let source = save(&data, MarketplaceInput {id: None, name: "Local workspace tools".into(), kind: "plugins".into(), location: source_root.to_string_lossy().into(), enabled: true}).unwrap();
+        let source = save(&data, MarketplaceInput {id: None, name: "Local workspace tools".into(), kind: "plugins".into(), location: source_root.to_string_lossy().into(), enabled: true,
+            },
+        ).unwrap();
         let (_tx, mut cancel) = watch::channel(false);
         refresh(&data, &source.id, &mut cancel).await.unwrap();
         let manager = Arc::new(AgentManager::new(&data).unwrap());
         let entry = detail(&manager, &source.id, "workspace-helper").unwrap();
         assert!(entry.compatible);
         assert_eq!(entry.name, "Workspace helper");
-        let result = install(manager.clone(), &source.id, &entry.id, &entry.revision, &mut cancel).await.unwrap();
+        let result = install(manager.clone(), &source.id, &entry.id, &entry.revision, &mut cancel,
+        ).await.unwrap();
         assert_eq!(result["skillIds"].as_array().unwrap().len(), 1);
         assert!(manager.integrations.list().unwrap().is_empty());
         assert!(manager.skills_for_session(&crate::agent::AgentSession::draft()).iter().any(|skill| skill.name == "workspace-review"));
@@ -3587,7 +3689,8 @@ mod tests {
     #[test]
     fn network_failures_abort_refresh_instead_of_disabling_individual_plugins() {
         let source = defaults().into_iter().find(|source| source.public.id == "openai-plugins").unwrap().public;
-        for error in ["The marketplace host could not be resolved", "Marketplace DNS lookup timed out", "The marketplace could not be reached", "Marketplace download was interrupted", "Marketplace request returned HTTP 429", "Marketplace request returned HTTP 503", "Cancelled"] {
+        for error in ["The marketplace host could not be resolved", "Marketplace DNS lookup timed out", "The marketplace could not be reached", "Marketplace download was interrupted", "Marketplace request returned HTTP 429", "Marketplace request returned HTTP 503", "Cancelled",
+        ] {
             assert_eq!(plugin_catalog_result(&source, "sample", Err(error.into())).err().unwrap(), error);
         }
         let invalid = plugin_catalog_result(&source, "sample", Err("Plugin manifest is invalid".into())).unwrap();
@@ -3601,13 +3704,19 @@ mod tests {
         cached.public.last_refreshed = Some("2026-11-04T00:00:00Z".into());
         cached.presentation_schema = PRESENTATION_SCHEMA;
         assert!(!reusable_git_catalog(&cached, &commit));
-        cached.entries.push(finish(new_entry(&cached.public, "sample", "Sample", "A skill"), json!({"type":"github","commit":commit})).unwrap());
+        cached.entries.push(finish(new_entry(&cached.public, "sample", "Sample", "A skill"), json!({"type":"github","commit":commit}),
+            )
+            .unwrap(),
+        );
         assert!(reusable_git_catalog(&cached, &commit));
         assert!(!reusable_git_catalog(&cached, &"b".repeat(40)));
         cached.presentation_schema = 0;
         assert!(!reusable_git_catalog(&cached, &commit));
         cached.presentation_schema = PRESENTATION_SCHEMA;
-        cached.entries.push(finish(new_entry(&cached.public, "other", "Other", "Another skill"), json!({"type":"github","commit":"b".repeat(40)})).unwrap());
+        cached.entries.push(finish(new_entry(&cached.public, "other", "Other", "Another skill"), json!({"type":"github","commit":"b".repeat(40)}),
+            )
+            .unwrap(),
+        );
         assert!(!reusable_git_catalog(&cached, &commit));
     }
     fn fixture() -> PathBuf {
@@ -4197,7 +4306,8 @@ mod tests {
         let entry = finish(new_entry(&source,"fixture","Fixture",""),json!({})).unwrap();
         let input = integration_input(&entry,"fixture",&json!({"command":"npx","args":["--yes","fixture@1.0.0"],"requiredEnvironment":["API_KEY"]}),None).unwrap();
         assert_eq!(input.env.unwrap()["API_KEY"], "");
-        let input = integration_input(&entry,"fixture",&json!({"url":"https://example.com/mcp","requiredHeaders":["X-API-Key"]}),None).unwrap();
+        let input = integration_input(&entry,"fixture",&json!({"url":"https://example.com/mcp","requiredHeaders":["X-API-Key"]}),None,
+        ).unwrap();
         assert_eq!(input.headers.unwrap()["X-API-Key"], "");
     }
     #[test]
@@ -4207,8 +4317,11 @@ mod tests {
         fs::create_dir_all(package.join("scripts/nested")).unwrap();
         let source = defaults().remove(2).public;
         let entry = finish(new_entry(&source,"fixture","Fixture",""),json!({})).unwrap();
-        for (cwd, expected) in [("${PLUGIN_ROOT}", package.clone()), ("${CODEX_PLUGIN_ROOT}/scripts/nested", package.join("scripts/nested")), ("./scripts/nested", package.join("scripts/nested"))] {
-            let input = integration_input(&entry,"fixture",&json!({"command":"node","cwd":cwd}),Some(&package)).unwrap();
+        for (cwd, expected) in [("${PLUGIN_ROOT}", package.clone()), ("${CODEX_PLUGIN_ROOT}/scripts/nested", package.join("scripts/nested"),
+            ), ("./scripts/nested", package.join("scripts/nested")),
+        ] {
+            let input = integration_input(&entry,"fixture",&json!({"command":"node","cwd":cwd}),Some(&package),
+            ).unwrap();
             assert_eq!(PathBuf::from(input.cwd.unwrap()), expected.canonicalize().unwrap());
         }
         for cwd in ["${PLUGIN_ROOT}/../outside", "../outside"] {
@@ -4219,12 +4332,14 @@ mod tests {
     }
     #[test]
     fn package_root_substitution_uses_windows_separators_without_rewriting_unrelated_text() {
-        for root in [r"\\?\C:\Users\Test User\plugin", r"\\?\UNC\server\share\plugin"] {
+        for root in [r"\\?\C:\Users\Test User\plugin", r"\\?\UNC\server\share\plugin",
+        ] {
             assert_eq!(substitute_package_roots("${PLUGIN_ROOT}/scripts/server.mjs", root, true), format!(r"{root}\scripts\server.mjs"));
             assert_eq!(substitute_package_roots("--file=${CODEX_PLUGIN_ROOT}/scripts/a file.mjs", root, true), format!(r"--file={root}\scripts\a file.mjs"));
             assert_eq!(substitute_package_roots("--map=${PLUGIN_ROOT}/config.json=https://example.com/a/b", root, true), format!(r"--map={root}\config.json=https://example.com/a/b"));
             assert_eq!(substitute_package_roots("${PLUGIN_ROOT}/a;${CLAUDE_PLUGIN_ROOT}/b", root, true), format!(r"{root}\a;{root}\b"));
-            for text in ["https://example.com/a/b", "--url=https://example.com/a/b", "plain/value"] {
+            for text in ["https://example.com/a/b", "--url=https://example.com/a/b", "plain/value",
+            ] {
                 assert_eq!(substitute_package_roots(text, root, true), text);
             }
         }

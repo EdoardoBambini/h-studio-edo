@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { integrationDraft, integrationInput, integrationCredentialsDraft, integrationCredentialsInput, integrationSecretValues, integrationStatusLabel, checkSavedIntegration, canSearchIntegrationRegistry, type McpIntegration } from "./integrations";
+import { integrationDraft, integrationInput, integrationCredentialsDraft, integrationCredentialsInput, integrationSecretValues, integrationStatusLabel, checkSavedIntegration, canSearchIntegrationRegistry, pluginMarketplaceTarget, type McpIntegration } from "./integrations";
+
+it("routes discovered marketplace plugins to exact package review while retaining custom MCP setup", () => {
+  const entry = {id:"marketplace:opaque",name:"Readable plugin",description:"Metadata",marketplace:{sourceId:"custom-market",entryId:"nested/plugin",revision:"a".repeat(64)}};
+  expect(pluginMarketplaceTarget(entry)).toEqual({sourceId:"custom-market",id:"nested/plugin",revision:"a".repeat(64)});
+  expect(pluginMarketplaceTarget({...entry,marketplace:undefined})).toBeNull();
+  for (const marketplace of [{...entry.marketplace,revision:"changed"},{...entry.marketplace,sourceId:""},{...entry.marketplace,entryId:""}])
+    expect(() => pluginMarketplaceTarget({...entry,marketplace})).toThrow("Search its marketplace again");
+});
 
 it("waits for three trimmed Unicode characters before registry search", () => {
   for (const query of ["", " ", "r", "re", " re ", "é", "你好", "😀😀"])

@@ -27,9 +27,12 @@ The app checks installed hardware, drivers and usable runtime libraries before
 making an offer. Setup begins only after the user chooses it. The same component
 shows download and verification progress, and completed components are retained
 in hStudio's data rather than installed as a global SDK. Only the needed package
-is obtained; matching, verified cached components can be reused. Downloading or
-checking acceleration never opens a model or interrupts active inference.
-A newly prepared component is used after the provider next starts.
+is obtained; matching, verified cached components can be reused. Verification uses
+an isolated process and generated synthetic data, never the user's model files or
+API profiles. It does not replace or restart the running provider. A newly prepared
+component is published only after its workload check succeeds and is used after
+the provider next starts. An inconclusive check can be retried without replacing
+the current component.
 
 NVIDIA candidates require a driver-compatible CUDA variant and compatible GPU
 compute capabilities. Windows Intel candidates require a usable Level Zero GPU.
@@ -73,17 +76,32 @@ vary; use the OS/vendor's supported driver installation procedure.
 
 ## Availability and CPU fallback
 
-The app runs the selected runtime's device-list command before choosing Auto.
-No model is opened. Modules whose dependencies or driver cannot load are not
-usable GPU devices. A successful report with no suitable GPU selects CPU
-inference and records a warning; model/context RAM requirements still apply.
+The app first runs the selected runtime's device-list command. For the packaged
+engine, it then checks GPU initialization and inference in an isolated process
+with a generated, roughly 40 KiB single-layer GGUF. The check requests four input tokens
+and two generated tokens, requires the selected device and full layer offload,
+and validates finite output probabilities against expected results. It never
+opens a user's model, exposes a profile or contacts an external provider.
+
+Modules whose dependencies or driver cannot load are not usable GPU devices.
+Concrete unsupported-kernel or incorrect-result failures exclude that device
+from Auto and produce a warning. A successful enumeration with no eligible GPU
+selects CPU inference; model/context RAM requirements still apply.
 The packaged CPU implementations choose kernels appropriate to their supported
 host. A CPU fallback does not create a Vulkan driver or provide GPU acceleration.
 
+Insufficient free memory, a busy device and a timed-out synthetic workload are
+inconclusive, rather than proof of incompatibility. These results do not disable
+an installed device, force Auto to CPU or propose reinstalling an already present
+component. A new acceleration component still needs a successful workload check
+before publication. Free GPU resources and retry when such a check cannot finish.
+
 An executable failure, malformed report or timed-out driver check is reported
-as an error rather than a successful fallback. A damaged or incompatible core
+as an error when enumeration itself cannot establish the available devices; it
+is not reported as a successful CPU fallback. A damaged or incompatible core
 runtime must still be repaired. Advanced executable overrides are not replaced
-by an app binary. The pinned Vulkan implementation excludes software CPU devices
+by an app binary or assumed to support the packaged engine's synthetic protocol.
+The pinned Vulkan implementation excludes software CPU devices
 by device type during normal enumeration; display-adapter names are insufficient
 evidence of a usable inference backend.
 
@@ -104,14 +122,58 @@ runtime's `--list-devices` command. Auto identifies the resolved backend, such a
 draft device inheritance follows the primary model, while the draft's own
 GPU-layer runtime default is Auto.
 
-Detection runs off the UI thread, without opening a model or starting the
-provider. It uses the same runtime selection, driver environment and CPU fallback
-as inference, including the before-login owner's configuration. Concurrent
-selectors share an in-flight probe; reopening or returning to the app can refresh
-the list automatically. Stored IDs that are absent are retained as unavailable,
-not silently replaced. Selecting a device writes its runtime ID, not its display
-name. A custom provider build may expose additional backends without changing
-the selector. Display-adapter telemetry is separate from inference eligibility.
+Detection runs off the UI thread, without opening a user model or starting the
+exposed provider. It uses the same runtime selection, driver environment and CPU
+fallback as inference, including the before-login owner's configuration.
+Concurrent selectors share an in-flight request; reopening or returning to the
+app can refresh the list automatically. While the provider has an active engine,
+selector refreshes reuse its startup device report instead of running another
+synthetic workload. Hot catalog changes also reuse that report.
+
+Selecting a device stores its current CLI ID plus a separate persistent selection
+identifier when one can be established. A backend-reported PCI address identifies
+the physical adapter and correlates its representations across backends. The saved
+choice also includes the backend: choosing CUDA does not silently change it to
+Vulkan. Before starting or updating the catalog, hStudio resolves the saved
+identifier into that engine's current ordinal. Missing or ambiguous matches remain
+Unavailable and cannot silently select a different adapter at the old ordinal.
+
+PCI addresses shared by multiple logical devices in the same backend are not
+unique instance identities; no unavailable UUID is guessed. The sole built-in
+Apple Silicon Metal GPU can instead use an OS-confirmed, exact-name logical key
+when both inventories establish one unified-memory device. That key is not a
+hardware UUID or PCI identity. Multiple Metal devices, duplicate names, dedicated
+memory or missing OS confirmation do not qualify. Metal IORegistry IDs are not
+assumed persistent across boots.
+
+Choices without a supported persistent identifier retain their literal runtime
+ID. Custom provider builds can expose additional backends and keep their own Auto
+policy; hStudio does not apply a synthetic load protocol to an unknown engine.
+Display-adapter telemetry remains separate from inference eligibility.
+
+### Verification cache and lifetime
+
+The owner process caches completed successful workload checks for five minutes
+and other results for fifteen seconds. The key includes runtime/module file
+identity, OS GPU inventory, device visibility variables and relevant startup
+tweaks. Changing those inputs invalidates the cached result. The synthetic checks
+have a combined deadline rather than multiplying an unbounded wait per device;
+first-time driver enumeration retains its separate platform-aware startup budget.
+
+Cancellation terminates the isolated child with a bounded wait. Successful checks
+and ordinary cancellation remove its temporary GGUF; a wedged driver can delay
+process or file release.
+The pinned server's managed-instance protocol also exits on stdin EOF after
+initialization, binding an initialized child to its owner on all platforms. Linux
+additionally installs a parent-death signal before exec. On macOS and Windows,
+owner death during native initialization can be noticed only after the upstream
+stdin monitor starts; normal cancellation still kills the process. Crash cleanup
+of temporary files is left to the OS temporary-directory lifecycle.
+
+These checks do not change backend ranking, memory-protection thresholds or
+on-request user-model loading. They establish that a small F32 workload runs;
+they do not certify every kernel, quantization, speculative-decoding combination,
+large allocation or backend's relative performance.
 
 ## Backend assessment — 4 November 2026
 
@@ -180,8 +242,19 @@ Primary references for the assessment:
 - [Mesa platforms and drivers](https://docs.mesa3d.org/systems.html)
 - [Mesa RADV](https://docs.mesa3d.org/drivers/radv.html)
 - [Pinned Vulkan initialization and device filtering](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/ggml/src/ggml-vulkan/ggml-vulkan.cpp)
+- [Pinned GGML device identity contract](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/ggml/include/ggml-backend.h#L163)
+- [Pinned engine device identity records](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/src/llama.cpp#L302)
+- [Pinned managed-instance EOF handling](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/tools/server/server-common.cpp#L2241)
 
 ## Validation scope
+
+The isolated synthetic workload passed on Metal and Vulkan. The Linux engine
+reported a PCI address for the tested Vulkan device. Both hosts also passed an initialized
+server's exit-on-stdin-EOF check. Tests cover ordinal changes, missing devices,
+unambiguous PCI correlation, Apple built-in logical-key requirements, temporary
+pressure versus incompatibility, numerical validation, cancellation/reaping and
+temporary-file cleanup. No physical CUDA, HIP, SYCL or Windows GPU workload was
+executed for this addition.
 
 The host macOS checks built an isolated CPU-only binary from the pinned source,
 verified its system-only library dependencies, and generated 12 tokens through

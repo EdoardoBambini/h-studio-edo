@@ -93,6 +93,7 @@ struct RunnerObservation {
     error: Option<String>,
     runtime_path: Option<PathBuf>,
     mutation: Value,
+    device_report: Option<runner::runtime_selection::RuntimeDevices>,
 }
 impl RunnerObservation {
     fn capture(runner: &mut runner::Runner) -> Self {
@@ -106,6 +107,7 @@ impl RunnerObservation {
             error: runner.last_error.clone(),
             runtime_path: running.then(|| runner.runtime_path.clone()).flatten(),
             mutation: runner.mutation_state(),
+            device_report: runner.cached_device_report(),
         }
     }
 }
@@ -240,6 +242,10 @@ impl CoreState {
     }
     pub fn is_runner_running(&self) -> bool {
         self.observe_runner().is_ok_and(|runner| runner.running)
+    }
+    pub(crate) fn inference_devices(&self) -> Result<runner::runtime_selection::RuntimeDevices,String> {
+        if let Some(report) = self.observe_runner()?.device_report { return Ok(report); }
+        runner::runtime_selection::devices(&self.settings_snapshot()?, &self.inference_resources())
     }
     fn observe_runner(&self) -> Result<RunnerObservation, String> {
         let mut stored = self
@@ -736,6 +742,7 @@ impl CoreState {
             error,
             runtime_path: active_runtime,
             mut mutation,
+            ..
         } = observation;
         let logs = self
             .runner
@@ -908,7 +915,8 @@ impl CoreState {
             "id":gpu["id"], "name":gpu["name"], "memoryKind":gpu["memoryKind"],
             "usagePercent":gpu["utilizationPercent"], "memoryUsedBytes":gpu["memoryUsedBytes"],
             "memoryTotalBytes":gpu["memoryTotalBytes"], "memoryAvailableBytes":gpu["memoryAvailableBytes"],
-            "temperatureC":gpu["temperatureCelsius"], "powerWatts":gpu["powerWatts"], "powerAccess":gpu_memory::power_access_state()
+            "temperatureC":gpu["temperatureCelsius"], "powerWatts":gpu["powerWatts"], "powerAccess":gpu_memory::power_access_state(),
+            "allocationBudgetBytes":gpu["allocationBudgetBytes"], "maxAllocationBytes":gpu["maxAllocationBytes"]
         }));
         let (downloads, library) = self.file_snapshot()?;
         // Admission counts cover streaming and queued requests; model states
@@ -1284,7 +1292,7 @@ async fn runtime_devices(state: State<'_, CoreState>) -> Result<runner::runtime_
         return result;
     }
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || runner::runtime_selection::devices(&state.settings_snapshot()?, &state.inference_resources()))
+    tauri::async_runtime::spawn_blocking(move || state.inference_devices())
         .await.map_err(|error| error.to_string())?
 }
 #[tauri::command]

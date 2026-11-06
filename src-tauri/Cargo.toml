@@ -37,6 +37,7 @@ rmcp = { version = "=3.8.0", default-features = false, features = ["client", "au
 reqwest-mcp = { package = "reqwest", version = "0.13.2", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 process-wrap = { version = "=10.0.0", features = ["tokio1"] }
+socket2 = "0.6.5"
 sse-stream = "=0.2.4"
 async-trait = "0.1"
 flate2 = "1"

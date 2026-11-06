@@ -11,7 +11,7 @@ import type {
   ScannedModel,
   HubSearchPage,
   HubFile,
-  ModelMemoryMetadata,
+  ModelHeaderInspection,
   DownloadJob,
   LanAccessStatus,
   SystemServiceStatus,
@@ -123,7 +123,7 @@ export const api = {
   listRepositoryFiles: (repo: string) =>
     call<HubFile[]>("list_repository_files", { repo }),
   inspectRepositoryFile: (repo: string, file: string, revision: string) =>
-    call<ModelMemoryMetadata>("inspect_repository_file", {
+    call<ModelHeaderInspection>("inspect_repository_file", {
       repo,
       file,
       revision,

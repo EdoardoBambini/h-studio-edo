@@ -43,6 +43,15 @@ reasoning levels for that chat. Providers without metadata remain usable manuall
 discovery never calls a completion, props or model-load endpoint. See
 [model metadata](MODEL_API.md) for the field contract.
 
+A minimal OpenAI catalog can be supplemented by the selected model's native
+LM Studio `/api/v1/models` metadata or Ollama `/api/show` and `/api/ps` metadata.
+These probes preserve the origin and reverse-proxy prefix, do not follow
+redirects, and share an overall timeout and bounded response sizes. They are
+optional: an unsupported or failed native probe retains usable catalog data.
+Only explicit named reasoning domains establish effort choices; a boolean
+thinking capability does not imply a Low/Medium/High selector. A training context
+maximum alone is not treated as the current allocation.
+
 Provider credentials are saved separately in `agent/connections/models.json`
 under the app's per-user data folder. Unix files use mode `0600` inside a `0700`
 directory; Windows uses a protected owner/System ACL. This is permission-protected
@@ -249,6 +258,18 @@ and output, cumulative request input/output and reported reasoning/cache details
 when present. Repeated streaming usage snapshots are not added as token deltas.
 Missing or interrupted usage is marked incomplete rather than presented as an
 exact zero; reasoning/cache details are subsets, not extra tokens added again.
+
+Streaming has an 8 MB (8,000,000 bytes) limit on each assembled SSE data event,
+not on the total reply, generated text or accumulated tool arguments. Multiple
+`data:` lines belong to the same event and count together, including their joined
+newlines. Incomplete physical lines are also bounded (with space for the SSE
+prefix); heartbeat comments and ignored fields do not accumulate toward later
+events. HTTP chunk boundaries do not affect the limit. Both generation and
+compaction share this decoder. An oversized event reports a transport error and
+never executes pending tools; received content and known usage remain recorded.
+Non-streaming JSON responses have no equivalent byte cap. Existing context,
+cancellation, tool-validation and saved-transcript limits remain independent.
+
 For known model contexts, compaction is automatic before an input request gets
 large and while streamed reasoning, text or tool arguments approach the working
 budget. The current task can span multiple checkpoints without another user Send.
@@ -322,6 +343,11 @@ While a turn is active, its log opens and shows `Working for …`. On successful
 completion it changes to `Worked for …` and closes; the final assistant answer
 stays visible below a subtle divider. Cancelled, failed and interrupted turns
 have distinct labels and do not promote partial text to a final answer.
+
+A completed generation with no answer and no structured tool calls is recorded
+as a turn failure, including when only reasoning was returned. Partial output
+and reported usage remain available. The app does not retry automatically or
+repeat tool actions to conceal an empty result.
 
 Turn start, elapsed duration and outcome are stored in the transcript. Elapsed
 time includes tool execution and approval waits. These fields never enter model

@@ -73,6 +73,7 @@ export function integrationCredentialsInput(draft: IntegrationCredentialsDraft):
   return result;
 }
 export interface IntegrationCatalogEntry {
+  marketplace?: {sourceId: string; entryId: string; revision: string};
   id: string;
   name: string;
   description: string;
@@ -94,6 +95,16 @@ export interface IntegrationCatalogEntry {
   setupNotes?: string;
 }
 export interface IntegrationCatalogPage { entries: IntegrationCatalogEntry[]; cursor?: string | null }
+/** Marketplace discoveries open package review, never a blank MCP editor. */
+export function pluginMarketplaceTarget(entry: IntegrationCatalogEntry) {
+  if (!entry.marketplace) return null;
+  const {sourceId, entryId, revision} = entry.marketplace;
+  if (typeof sourceId !== "string" || !sourceId || sourceId.length > 120 ||
+      typeof entryId !== "string" || !entryId || entryId.length > 512 ||
+      typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
+    throw new Error("This plugin result is no longer available. Search its marketplace again.");
+  return {sourceId, id: entryId, revision};
+}
 export function canSearchIntegrationRegistry(query: string) {
   return [...query.trim()].length >= 3;
 }

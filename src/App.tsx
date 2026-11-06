@@ -16,6 +16,7 @@ import type {
 } from "./lib/types";
 import { useAppTheme } from "./lib/theme";
 import { useModelAutoScan } from "./lib/useModelAutoScan";
+import { chatProfileModelReason, draftMethodLabel } from "./lib/draftModels";
 import { Icon, type IconName } from "./icons";
 import {
   Badge,
@@ -194,7 +195,7 @@ export default function App() {
   const runtimeDeviceKey = JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround,
     settings.cudaLargerLaunchQueues, snapshot?.runner.runtimePath,
     acceleration.status?.phase === "ready" ? acceleration.status.candidate?.id : ""]);
-  const runtimeDevices = useRuntimeDevices(runtimeDeviceKey, native && settingsReady && page === "settings");
+  const runtimeDevices = useRuntimeDevices(runtimeDeviceKey, native && settingsReady && (page === "settings" || page === "library" || !!editingProfile));
   const runtimeTweaks = runtimeTweakAvailability(runtimeDevices.report, settingsDraft);
   useEffect(() => { void acceleration.refresh(); }, [acceleration.refresh, snapshot?.runner.runtimePath, snapshot?.runner.pid]);
   const refresh = useCallback(async () => {
@@ -651,9 +652,10 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", guard);
   }, [settingsDirty]);
   const availableModels = library.filter(
-    (model) => !model.isAuxiliary && !model.error,
+    (model) => !chatProfileModelReason(model),
   );
   const createProfile = (model: ScannedModel) => {
+    if (chatProfileModelReason(model)) return;
     const profile = newProfile(model, settings.contextSize);
     let suffix = 2;
     while (profiles.some((existing) => existing.apiAlias === profile.apiAlias))
@@ -858,12 +860,7 @@ export default function App() {
                               </td>
                               <td>
                                 {profile.draft
-                                  ? `${
-                                      profile.draft.specType ===
-                                      "draft-dflash"
-                                        ? "DFlash"
-                                        : "Draft"
-                                    } · ${profile.draft.draftMax}`
+                                  ? `${draftMethodLabel(profile.draft.specType)} · ${profile.draft.draftMax}`
                                   : "None"}
                               </td>
                               <td>
@@ -1283,11 +1280,11 @@ export default function App() {
             section={location.section==="skills"?"skills":"plugins"} onNavigate={({section})=>navigate({page:"integrations",section})}
             onCreate={kind => { setChatCreationRequest({id: ++chatCreationSequence.current, text: `Help me create a ${kind}`}); navigate({page:"agent",chatId:null}); }}
             requestedCatalogId={requestedIntegration} onSetupRequestHandled={() => setRequestedIntegration(null)} /></Suspense>}
-          {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} settings={settings} system={snapshot?.system||null}
+          {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} settings={settings} system={snapshot?.system||null} runtimeReport={runtimeDevices.report}
             downloads={snapshot?.downloads||[]} downloadsReady={snapshot?snapshot.downloadQueueReady??true:!native} downloadError={snapshot?.downloadQueueError}
             onNotify={notify} onRefresh={refresh}
             foldersBusy={!!busy.settings} choosingFolder={choosingModelFolders} blockedReason={!native?nativeReason:configReason} onAddFolders={addFolders} onRemoveFolder={removeFolder}
-            onCreateProfile={createProfile} profileReason={model=>model.error||profileReason()} onDetails={model=>{setConfirmModelDelete(false);setDetail(model);}} onDelete={model=>{setModelSelection(model.id);setDetail(model);setConfirmModelDelete(true);}} deleteReason={model=>!native?nativeReason:configReason||downloadHistoryReason||modelDeletionReason(model,settings.modelProfiles,runner,ownerUnavailableReason)}
+            onCreateProfile={createProfile} profileReason={model=>chatProfileModelReason(model)||profileReason()} onDetails={model=>{setConfirmModelDelete(false);setDetail(model);}} onDelete={model=>{setModelSelection(model.id);setDetail(model);setConfirmModelDelete(true);}} deleteReason={model=>!native?nativeReason:configReason||downloadHistoryReason||modelDeletionReason(model,settings.modelProfiles,runner,ownerUnavailableReason)}
             selectedId={modelSelection} onNavigate={itemId=>setModelSelection(itemId)} appVersion={appVersion}/>}
           {page === "agent" && (
             <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
@@ -1653,10 +1650,12 @@ export default function App() {
                             error={runtimeDevices.error}
                             disabled={!!inferenceReason("device")}
                             value={settingsDraft.device}
-                            onChange={(value) =>
+                            identities={settingsDraft.deviceIdentities}
+                            onChange={(value, identities) =>
                               setSettingsDraft((s) => ({
                                 ...s,
                                 device: value,
+                                deviceIdentities: identities,
                               }))
                             }
                           />
@@ -1885,6 +1884,8 @@ export default function App() {
           profile={editingProfile}
           settings={settings}
           library={library}
+          hardware={snapshot?.system ?? null}
+          runtimeReport={runtimeDevices.report}
           busy={!!busy.settings}
           saveBlockedReason={draft => !native ? nativeReason : configReason || profileUpdateReason(profiles.find(p => p.id === editingProfile.id), draft, runner, ownerUnavailableReason)}
           deleteBlockedReason={profileReason(profiles.find(p => p.id === editingProfile.id))}

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   effectiveRuntimeDevices, runtimeAutoLabel, runtimeInheritedLabel,
   runtimeSelectionAvailable, runtimeTweakAvailability,
+  resolveRuntimeSelection, runtimeSelectionIdentities,
   type RuntimeBackend, type RuntimeDevice, type RuntimeDeviceReport,
 } from "./runtimeDevices";
 
@@ -20,6 +21,20 @@ const report = (backend: RuntimeBackend = "cuda", ids = ["CUDA0", "CUDA1"]): Run
 const configuration = (device = "") => ({device, modelProfiles: [] as {enabled: boolean; device: string | null; draft: {device: string | null} | null}[]});
 
 describe("runtime device presentation and applicable controls", () => {
+  it("persists physical devices across ordinal changes without substituting another GPU", () => {
+    const current = {...report(), devices: [
+      {...devices[0],id:"CUDA1",identity:"cuda:pci:0000:03:00.0",hardwareId:"pci:0000:03:00.0"},
+      {...devices[1],id:"CUDA0",identity:"cuda:pci:0000:04:00.0",hardwareId:"pci:0000:04:00.0"},
+    ]};
+    expect(resolveRuntimeSelection(current,"CUDA0",["cuda:pci:0000:03:00.0"])).toBe("CUDA1");
+    expect(resolveRuntimeSelection(current,"CUDA0",["cuda:pci:0000:05:00.0"])).toBeNull();
+    expect(runtimeSelectionIdentities(current,"CUDA1")).toEqual(["cuda:pci:0000:03:00.0"]);
+    expect(runtimeSelectionIdentities(current,"CUDA1,missing")).toEqual([]);
+    expect(resolveRuntimeSelection(current,"",["old"])).toBe("");
+    expect(resolveRuntimeSelection(current,"none",["old"])).toBe("none");
+    expect(runtimeSelectionAvailable({...current,devices:[{...current.devices[0],verification:"failed"}]},"CUDA1")).toBe(false);
+    expect(runtimeSelectionAvailable({...current,devices:[{...current.devices[0],verification:"inconclusive"}]},"CUDA1")).toBe(true);
+  });
   it("labels only the native runtime recommendation, including CPU fallback", () => {
     expect(runtimeAutoLabel(null)).toBe("Auto");
     expect(runtimeAutoLabel({devices, warning: null})).toBe("Auto");

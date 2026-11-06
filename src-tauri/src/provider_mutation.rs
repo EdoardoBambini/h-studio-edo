@@ -29,6 +29,7 @@ pub(crate) fn catalog_settings_changed(previous: &Settings, next: &Settings) -> 
         || previous.context_size != next.context_size
         || previous.gpu_layers != next.gpu_layers
         || previous.device != next.device
+        || previous.device_identities != next.device_identities
         || previous.model_idle_timeout_seconds != next.model_idle_timeout_seconds
         || fit_headroom(previous) != fit_headroom(next)
 }

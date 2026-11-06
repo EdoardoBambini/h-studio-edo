@@ -6,6 +6,11 @@ export interface RuntimeDevice {
   backend: RuntimeBackend;
   vendor: string;
   memoryKind?: "dedicated" | "unified" | "unknown";
+  totalMemoryMib?: number;
+  identity?: string | null;
+  hardwareId?: string | null;
+  verification?: "enumerated" | "verified" | "failed" | "inconclusive" | "";
+  verificationError?: string | null;
 }
 
 export interface RuntimeDeviceReport {
@@ -28,14 +33,29 @@ function selectedIds(value: string): string[] {
   return [...new Set(value.split(",").map(id => id.trim()).filter(Boolean))];
 }
 
+/** Keep an explicit physical GPU selected if backend enumeration order changes.
+ * Missing/ambiguous identities remain unavailable, never another GPU at the old ordinal. */
+export function resolveRuntimeSelection(report: RuntimeDeviceReport | null, value: string, identities: readonly string[] = []): string | null {
+  if (!value || value === "none" || !identities.length || !report) return value;
+  const devices = identities.map(identity => report.devices.filter(device => device.identity === identity));
+  return devices.every(matches => matches.length === 1) ? devices.map(matches => matches[0].id).join(",") : null;
+}
+
+export function runtimeSelectionIdentities(report: RuntimeDeviceReport | null, value: string): string[] {
+  if (!report || !value || value === "none") return [];
+  const devices = selectedIds(value).map(id => report.devices.find(device => device.id === id));
+  return devices.every(device => !!device?.identity) ? devices.map(device => device!.identity!) : [];
+}
+
 /** Resolve an explicit list or the host's real Auto recommendation. Unknown
  * IDs remain unknown instead of being reassigned to a different accelerator. */
-export function effectiveRuntimeDevices(report: RuntimeDeviceReport | null, value: string, inherit = ""): RuntimeDevice[] {
+export function effectiveRuntimeDevices(report: RuntimeDeviceReport | null, value: string, inherit = "", identities: readonly string[] = [], inheritedIdentities: readonly string[] = []): RuntimeDevice[] {
   if (!report) return [];
-  const selected = value || inherit;
+  const selected = resolveRuntimeSelection(report, value || inherit, value ? identities : inheritedIdentities);
+  if (selected === null) return [];
   if (selected === "none") return [];
   const ids = selected ? selectedIds(selected) : report.recommended?.deviceIds || [];
-  const devices = ids.map(id => report.devices.find(device => device.id === id)).filter((device): device is RuntimeDevice => !!device);
+  const devices = ids.map(id => report.devices.find(device => device.id === id && device.verification !== "failed")).filter((device): device is RuntimeDevice => !!device);
   return devices.length === ids.length ? devices : [];
 }
 
@@ -50,7 +70,7 @@ export function runtimeSelectionAvailable(report: RuntimeDeviceReport | null, va
   if (!value || value === "none") return true;
   if (!report) return false;
   const ids = selectedIds(value);
-  return ids.length > 0 && ids.every(id => report.devices.some(device => device.id === id));
+  return ids.length > 0 && ids.every(id => report.devices.some(device => device.id === id && device.verification !== "failed"));
 }
 
 export function supportsAmdVulkanWorkaround(report: RuntimeDeviceReport | null, value: string, inherit = ""): boolean {
@@ -60,15 +80,19 @@ export function supportsAmdVulkanWorkaround(report: RuntimeDeviceReport | null, 
 
 type DeviceConfiguration = {
   device: string;
-  modelProfiles: readonly {enabled: boolean; device: string | null; draft: {device: string | null} | null}[];
+  deviceIdentities?: string[];
+  modelProfiles: readonly {enabled: boolean; device: string | null; deviceIdentities?: string[]; draft: {device: string | null; deviceIdentities?: string[]} | null}[];
 };
 
 export function runtimeTweakAvailability(report: RuntimeDeviceReport | null, configuration: DeviceConfiguration) {
-  const selections = [{value: configuration.device, inherit: ""}];
+  const resolve = (value: string, identities?: string[]) => resolveRuntimeSelection(report, value, identities) ?? "__unavailable_device_identity__";
+  const inherited = resolve(configuration.device, configuration.deviceIdentities);
+  const selections = [{value: inherited, inherit: ""}];
   for (const profile of configuration.modelProfiles) {
     if (!profile.enabled) continue;
-    selections.push({value: profile.device || "", inherit: configuration.device});
-    if (profile.draft) selections.push({value: profile.draft.device || "", inherit: profile.device || configuration.device});
+    const selected = resolve(profile.device || "", profile.deviceIdentities);
+    selections.push({value: selected, inherit: inherited});
+    if (profile.draft) selections.push({value: resolve(profile.draft.device || "", profile.draft.deviceIdentities), inherit: selected || inherited});
   }
   return {
     amdVulkanWorkaround: selections.some(({value, inherit}) => supportsAmdVulkanWorkaround(report, value, inherit)),

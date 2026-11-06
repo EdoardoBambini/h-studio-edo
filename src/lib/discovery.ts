@@ -1,7 +1,52 @@
-import type { HubFile, HubModel, MemoryKind, ModelMemoryMetadata } from "./types";
-import { declaredModelContext, resolveContextSize } from "./modelContext";
+import type {
+  HubFile,
+  HubModel,
+  MemoryKind,
+  ModelMemoryMetadata,
+  ModelHeaderInspection,
+} from "./types";
+import { resolveContextSize } from "./modelContext";
+import {
+  estimateCache,
+  weightPlacement,
+  hybridState,
+  type MemoryOptions,
+} from "./modelMemory";
+export type { MemoryOptions } from "./modelMemory";
 
 const GiB = 1024 ** 3;
+
+/** Header evidence overrides catalog naming hints, without clearing independent
+ * restrictions such as incomplete split downloads or missing checksums. */
+export function applyModelInspection(
+  file: HubFile,
+  inspection?: ModelHeaderInspection | null,
+): HubFile {
+  if (!inspection) return file;
+  const complete = inspection.tensorInfoComplete === true;
+  const role =
+    complete && inspection.role && inspection.role !== "unknown"
+      ? inspection.role
+      : file.role;
+  const compatibilityError = complete
+    ? (inspection.compatibilityError ?? null)
+    : file.compatibilityError;
+  const namingRestriction =
+    !!file.compatibilityError &&
+    file.unsupportedReason === file.compatibilityError;
+  return {
+    ...file,
+    role,
+    isAuxiliary:
+      role && role !== "unknown"
+        ? ["projector", "draft", "adapter"].includes(role)
+        : file.isAuxiliary,
+    compatibilityError,
+    unsupportedReason:
+      compatibilityError ||
+      (complete && namingRestriction ? null : file.unsupportedReason),
+  };
+}
 export interface FitHardware {
   os: string;
   memoryTopology?: MemoryKind;
@@ -11,6 +56,8 @@ export interface FitHardware {
     memoryKind?: MemoryKind;
     memoryTotalBytes: number | null;
     memoryUsedBytes: number | null;
+    allocationBudgetBytes?: number | null;
+    maxAllocationBytes?: number | null;
   } | null;
 }
 export interface ModelFit {
@@ -33,6 +80,16 @@ export interface ModelFit {
   vramAvailableBytes: number | null;
   currentHeadroomInsufficient: boolean | null;
   placement: "cpu" | "gpu" | "shared" | "split" | "unknown";
+  ramEstimateBytes?: number | null;
+  vramEstimateBytes?: number | null;
+  weightsRamBytes?: number | null;
+  weightsVramBytes?: number | null;
+  allocationBudgetBytes?: number | null;
+  maxAllocationBytes?: number | null;
+  largestAllocationBytes?: number | null;
+  auxiliaryBytes?: number | null;
+  placementReason?: string;
+  runtimeReserveReason?: string;
 }
 function gib(value: number) {
   return `${(value / GiB).toFixed(1)} GiB`;
@@ -40,116 +97,12 @@ function gib(value: number) {
 function positiveInteger(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
-// These use a conventional uniform full-attention KV layout. Recurrent,
-// sliding-window, MLA and per-layer layouts require a runtime estimator.
-const STANDARD_ATTENTION = new Set([
-  "llama",
-  "mistral",
-  "qwen2",
-  "qwen2moe",
-  "qwen3",
-  "qwen3moe",
-  "phi2",
-  "phi3",
-  "starcoder2",
-  "stablelm",
-  "gpt2",
-  "gptneox",
-  "olmo",
-  "olmo2",
-]);
-
 export function estimateKvCache(
   metadata: ModelMemoryMetadata | null,
   context: number,
-): { bytes: number | null; reason: string; paddedTokens: number | null } {
-  if (declaredModelContext(context) === null)
-    return {
-      bytes: null,
-      reason: "A valid context allocation is needed to estimate KV memory.",
-      paddedTokens: null,
-    };
-  const paddedTokens = Math.ceil(context / 256) * 256;
-  if (!metadata)
-    return {
-      bytes: null,
-      reason:
-        "Inspect the GGUF header to read layer and attention dimensions; KV-cache memory is unknown.",
-      paddedTokens,
-    };
-  const hybrid = ["qwen35", "qwen35moe"].includes(metadata.architecture || "");
-  if (
-    (!hybrid && metadata.hasRecurrentState) ||
-    metadata.hasPerLayerAttention ||
-    (metadata.slidingWindow || 0) > 0 ||
-    (!hybrid &&
-      !STANDARD_ATTENTION.has(metadata.architecture?.toLowerCase() || ""))
-  ) {
-    return {
-      bytes: null,
-      reason: `The ${metadata.architecture || "unknown"} architecture has an unsupported or nonuniform layout. Recurrent state, sliding-window attention and MLA need a runtime-specific estimator.`,
-      paddedTokens,
-    };
-  }
-  const layout = hybrid ? hybridLayout(metadata) : null;
-  if (hybrid && !layout)
-    return {
-      bytes: null,
-      reason:
-        "The hybrid attention mask or recurrent-state dimensions are missing or inconsistent.",
-      paddedTokens,
-    };
-  const layers = layout?.attentionLayers ?? metadata.blockCount,
-    heads = metadata.attentionHeadCount,
-    // GGUF/llama.cpp specify ordinary multi-head attention when this optional
-    // key is absent. An explicitly invalid value must still fail validation.
-    kvHeads = metadata.attentionHeadCountKv ?? heads;
-  if (
-    !positiveInteger(layers) ||
-    !positiveInteger(heads) ||
-    !positiveInteger(kvHeads) ||
-    kvHeads > heads ||
-    heads % kvHeads !== 0
-  ) {
-    return {
-      bytes: null,
-      reason:
-        "Layer count or attention / KV head dimensions are missing or inconsistent.",
-      paddedTokens,
-    };
-  }
-  const derivedHead =
-    positiveInteger(metadata.embeddingLength) &&
-    metadata.embeddingLength % heads === 0
-      ? metadata.embeddingLength / heads
-      : null;
-  const key = positiveInteger(metadata.attentionKeyLength)
-    ? metadata.attentionKeyLength
-    : derivedHead;
-  const value = positiveInteger(metadata.attentionValueLength)
-    ? metadata.attentionValueLength
-    : derivedHead;
-  if (!positiveInteger(key) || !positiveInteger(value))
-    return {
-      bytes: null,
-      reason:
-        "Key/value head dimensions cannot be determined from this GGUF header.",
-      paddedTokens,
-    };
-  const bytes = paddedTokens * layers * kvHeads * (key + value) * 2;
-  if (!Number.isSafeInteger(bytes) || bytes <= 0)
-    return {
-      bytes: null,
-      reason: "The KV-cache calculation exceeds the supported numeric range.",
-      paddedTokens,
-    };
-  return {
-    bytes,
-    reason: `${layers} ${hybrid ? "full-attention layers" : "layers"} × ${kvHeads} KV heads × (${key} K + ${value} V) dimensions × ${paddedTokens.toLocaleString(
-      "en-US",
-    )} cache tokens × 2 bytes (f16).`,
-    paddedTokens,
-  };
+  options: MemoryOptions = {},
+) {
+  return estimateCache(metadata, context, options);
 }
 
 // Pinned llama.cpp qwen35{moe}, hparams and memory_recurrent: one sequence,
@@ -197,42 +150,226 @@ export function hybridLayout(
 
 /** A metadata-based planning estimate, never an observed RAM/VRAM allocation. */
 export function modelFit(
-  file: Pick<HubFile, "sizeBytes" | "isAuxiliary" | "unsupportedReason">,
+  file: Pick<
+    HubFile,
+    | "sizeBytes"
+    | "isAuxiliary"
+    | "unsupportedReason"
+    | "compatibilityError"
+    | "role"
+  >,
   hardware: FitHardware | null,
   contextSize: number,
   gpuLayers = "all",
   metadata: ModelMemoryMetadata | null = null,
+  options: MemoryOptions = {},
 ): ModelFit {
+  const explicitBackend = options.backend;
+  if (options.backend === "cpu") gpuLayers = "0";
+  options = {
+    ...options,
+    unifiedMemory: hardware?.memoryTopology === "unified",
+    backend:
+      options.backend ||
+      (hardware?.os === "Darwin" && hardware.memoryTopology === "unified"
+        ? "metal"
+        : undefined),
+  };
   const diskBytes = positiveInteger(file.sizeBytes) ? file.sizeBytes : null;
   const tensorBytes =
     positiveInteger(metadata?.tensorDataBytes) &&
     (diskBytes === null || metadata.tensorDataBytes <= diskBytes)
       ? metadata.tensorDataBytes
       : null;
-  const weightsBytes = tensorBytes || diskBytes;
-  const contextTokens = resolveContextSize(contextSize, metadata?.contextLength);
-  const kv = contextSize === 0 && contextTokens === null
-    ? { bytes: null, reason: "The model maximum is not available until its GGUF header is inspected.", paddedTokens: null }
-    : estimateKvCache(metadata, contextTokens ?? 0);
-  const hybrid =
-    metadata && ["qwen35", "qwen35moe"].includes(metadata.architecture || "");
-  const recurrentStateBytes = hybrid
-    ? (hybridLayout(metadata)?.stateBytes ?? null)
-    : metadata?.hasRecurrentState
-      ? null
-      : 0;
-  // Compute graphs and allocator overhead depend on the backend, batch size and
-  // flash attention. This is an explicit reserve, not a fabricated measurement.
+  const distribution = weightPlacement(metadata, gpuLayers, options);
+  const weightsBytes = distribution
+    ? distribution.cpuBytes +
+      distribution.gpuBytes -
+      distribution.sharedAliasBytes
+    : tensorBytes || diskBytes;
+  const contextTokens = resolveContextSize(
+    contextSize,
+    metadata?.contextLength,
+  );
+  const kv =
+    contextSize === 0 && contextTokens === null
+      ? {
+          bytes: null,
+          reason:
+            "The model maximum is not available until its GGUF header is inspected.",
+          paddedTokens: null,
+        }
+      : estimateKvCache(metadata, contextTokens ?? 0, options);
+  const recurrentStateBytes =
+    "stateBytes" in kv ? kv.stateBytes : metadata?.hasRecurrentState ? null : 0;
+  const ubatch = options.microBatchSize ?? 256;
+  const batch = options.batchSize ?? 512;
+  const effectiveBatch = Math.min(ubatch, batch, contextTokens ?? ubatch);
+  const heads = Math.max(
+    metadata?.attentionHeadCount || 0,
+    ...(metadata?.attentionHeadCounts || [0]),
+  );
+  const activationWidth = Math.max(
+    metadata?.embeddingLength || 0,
+    metadata?.feedForwardLength || 0,
+    ...(metadata?.feedForwardLengths || [0]),
+  );
+  const scores =
+    options.flashAttention === "on"
+      ? 0
+      : heads * effectiveBatch * (contextTokens ?? 0) * 4;
+  const activation = activationWidth * effectiveBatch * 4;
+  const computeLowerBound = Math.max(scores, activation);
   const runtimeReserveBytes =
     weightsBytes === null
       ? null
-      : Math.ceil(Math.max(GiB, weightsBytes * 0.1) + (kv.bytes || 0) * 0.05);
+      : Math.ceil(
+          Math.max(
+            Math.max(GiB, weightsBytes * 0.1) + (kv.bytes || 0) * 0.05,
+            Number.isSafeInteger(computeLowerBound) ? computeLowerBound : 0,
+          ),
+        );
+  const runtimeReserveReason = `Planning allowance for ${options.backend || "selected backend"}, batch ${batch} / micro-batch ${ubatch}, Flash Attention ${options.flashAttention || "auto"}. At least 1 GiB or 10% of weights plus 5% of known KV; never below the largest known attention/activation buffer. Backend scratch space and repacking remain unmeasured.`;
+  let auxiliaryBytes: number | null = 0;
+  let auxiliaryRamBytes: number | null = 0;
+  let auxiliaryVramBytes: number | null = 0;
+  let auxiliaryLargestAllocation = 0;
+  let auxiliaryReason = "";
+  if (options.draft) {
+    const draft = options.draft.metadata;
+    const draftContext = options.draft.contextTokens ?? contextTokens;
+    // The runtime has independent draft cache defaults and defaults draft
+    // offload to auto; it does not inherit primary GPU layers/cache types.
+    const draftOptions: MemoryOptions = {
+      ...options,
+      backend: options.draft.backend ?? options.backend,
+      cacheTypeK: "f16",
+      cacheTypeV: "f16",
+      kvOffload: options.draft.kvOffload ?? true,
+      mtpEnabled: false,
+      draft: null,
+      projector: null,
+    };
+    const draftCache = draftContext
+      ? estimateCache(draft, draftContext, draftOptions)
+      : null;
+    const draftPlacement = weightPlacement(
+      draft,
+      draftOptions.backend === "cpu"
+        ? "0"
+        : (options.draft.gpuLayers ?? "auto"),
+      draftOptions,
+    );
+    if (
+      !draft?.tensorFootprintComplete ||
+      !positiveInteger(draft.tensorDataBytes) ||
+      draftCache?.bytes == null ||
+      draftCache.stateBytes == null ||
+      options.draft.mode === "draft-mtp" ||
+      options.draft.mode === "draft-eagle3"
+    ) {
+      auxiliaryBytes = null;
+      auxiliaryRamBytes = auxiliaryVramBytes = null;
+      auxiliaryReason +=
+        " Draft weight/cache sharing or runtime state is not fully estimated.";
+    } else {
+      const draftWeights = draftPlacement
+        ? draftPlacement.cpuBytes +
+          draftPlacement.gpuBytes -
+          draftPlacement.sharedAliasBytes
+        : draft.tensorDataBytes +
+          (draft.outputEmbeddingTied
+            ? draft.tensorInputEmbeddingBytes || 0
+            : 0);
+      const draftReserve = Math.ceil(
+        Math.max(GiB, draftWeights * 0.1) + draftCache.bytes * 0.05,
+      );
+      const draftSplitReserve =
+        draftPlacement &&
+        draftPlacement.gpuBytes > 0 &&
+        draftPlacement.gpuLayerIndices.length <
+          (draft.blockCount || 0) - (draft.nextnPredictLayers || 0)
+          ? draftReserve
+          : 0;
+      auxiliaryBytes =
+        draftWeights +
+        draftCache.bytes +
+        draftCache.stateBytes +
+        draftReserve +
+        draftSplitReserve;
+      if (draftPlacement && draftCache.layerBytes) {
+        const indices = new Set(draftPlacement.gpuLayerIndices);
+        const draftState = hybridState(draft, draftCache.layerBytes.length);
+        const gpuState =
+          draftOptions.kvOffload === false
+            ? 0
+            : draftCache.layerBytes.reduce(
+                (sum, bytes, index) =>
+                  sum +
+                  (indices.has(index)
+                    ? bytes + (draftState?.layerBytes[index] || 0)
+                    : 0),
+                0,
+              );
+        const gpuReserve = draftPlacement.gpuBytes > 0 ? draftReserve : 0;
+        auxiliaryVramBytes = draftPlacement.gpuBytes + gpuState + gpuReserve;
+        auxiliaryRamBytes =
+          draftPlacement.cpuBytes +
+          draftCache.bytes +
+          draftCache.stateBytes -
+          gpuState +
+          (gpuReserve ? draftSplitReserve : draftReserve);
+        auxiliaryLargestAllocation = Math.max(
+          draftPlacement.largestTensorBytes || 0,
+          ...(draftOptions.kvOffload !== false
+            ? draftPlacement.gpuLayerIndices.map(
+                (index) => draftCache.layerAllocationBytes?.[index] || 0,
+              )
+            : [0]),
+        );
+      } else {
+        auxiliaryRamBytes = auxiliaryVramBytes = null;
+      }
+      auxiliaryReason +=
+        " Draft encoded weights, configured-context f16 cache and a separate compute allowance are included.";
+      if (!draftPlacement)
+        auxiliaryReason +=
+          " Draft offload is automatic or unknown; its RAM/VRAM split is not predicted.";
+    }
+  }
+  if (options.projector) {
+    const projector = options.projector.metadata;
+    if (
+      auxiliaryBytes !== null &&
+      projector?.tensorFootprintComplete &&
+      positiveInteger(projector.tensorDataBytes)
+    )
+      auxiliaryBytes += projector.tensorDataBytes;
+    // Image/audio token count is input-dependent and cannot be derived from weights.
+    auxiliaryBytes = null;
+    auxiliaryRamBytes = auxiliaryVramBytes = null;
+    auxiliaryReason +=
+      " Projector weights are known when inspected; image/audio activation memory depends on the input and is not fully estimated.";
+  }
+  const splitCpuReserve =
+    distribution &&
+    distribution.gpuBytes > 0 &&
+    distribution.gpuLayerIndices.length <
+      (metadata?.blockCount || 0) - (metadata?.nextnPredictLayers || 0)
+      ? runtimeReserveBytes
+      : 0;
   const estimate =
     weightsBytes !== null &&
     kv.bytes !== null &&
     recurrentStateBytes !== null &&
-    runtimeReserveBytes !== null
-      ? weightsBytes + kv.bytes + recurrentStateBytes + runtimeReserveBytes
+    runtimeReserveBytes !== null &&
+    auxiliaryBytes !== null
+      ? weightsBytes +
+        kv.bytes +
+        recurrentStateBytes +
+        runtimeReserveBytes +
+        (splitCpuReserve || 0) +
+        auxiliaryBytes
       : null;
   const estimatedBytes =
     estimate !== null && Number.isSafeInteger(estimate) ? estimate : null;
@@ -251,7 +388,10 @@ export function modelFit(
     kvCacheBytes: kv.bytes,
     kvCacheReason: kv.reason,
     recurrentStateBytes,
-    runtimeReserveBytes,
+    runtimeReserveBytes:
+      runtimeReserveBytes === null
+        ? null
+        : runtimeReserveBytes + (splitCpuReserve || 0),
     estimatedBytes,
     contextTokens,
     ramCapacityBytes: null,
@@ -260,12 +400,48 @@ export function modelFit(
     vramAvailableBytes: null,
     currentHeadroomInsufficient: null,
     placement: "unknown",
+    weightsRamBytes: distribution?.cpuBytes ?? null,
+    weightsVramBytes: distribution?.gpuBytes ?? null,
+    placementReason: distribution?.reason,
+    runtimeReserveReason,
+    auxiliaryBytes,
+    largestAllocationBytes: distribution
+      ? Math.max(
+          auxiliaryLargestAllocation,
+          distribution.largestTensorBytes || 0,
+          ...("layerAllocationBytes" in kv &&
+          kv.layerAllocationBytes &&
+          options.kvOffload !== false
+            ? distribution.gpuLayerIndices.map(
+                (index) => kv.layerAllocationBytes![index] || 0,
+              )
+            : [0]),
+        ) || null
+      : null,
   };
+  if (file.compatibilityError)
+    return {
+      ...base,
+      tone: "error",
+      label: "Incompatible quantization",
+      reason: file.compatibilityError,
+      estimatedBytes: null,
+      confidence: "incomplete",
+    };
   if (file.unsupportedReason)
     return {
       ...base,
       label: "Import required",
       reason: file.unsupportedReason,
+      estimatedBytes: null,
+      confidence: "incomplete",
+    };
+  if (file.role === "embedding")
+    return {
+      ...base,
+      label: "Embedding model",
+      reason:
+        "This file is an embedding or encoder model. hChat and generative API profiles require a language model.",
       estimatedBytes: null,
       confidence: "incomplete",
     };
@@ -293,7 +469,7 @@ export function modelFit(
     kv.bytes === null ? kv.reason : `KV cache: ${gib(kv.bytes)}. ${kv.reason}`
   } Recurrent state: ${recurrentStateBytes === null ? "unknown" : gib(recurrentStateBytes)} (one sequence, no draft rollback). Working-buffer / allocator reserve: ${gib(
     runtimeReserveBytes!,
-  )} (at least 1 GiB or 10% of weights, plus 5% of known KV). `;
+  )}${splitCpuReserve ? ` plus ${gib(splitCpuReserve)} for the CPU compute backend` : ""}. ${runtimeReserveReason} ${auxiliaryReason} ${distribution?.reason || ""} `;
   const limits =
     "This is a planning estimate, not a load test or speed prediction. Backend repacking, flash attention, batching, drafts and vision projectors can change actual allocation.";
   if (!hardware || !positiveInteger(hardware.memoryTotalBytes))
@@ -311,9 +487,18 @@ export function modelFit(
   // Native topology handles UMA on Windows/Linux too; OS names cannot tell
   // dedicated VRAM apart from a firmware reservation inside shared RAM.
   const sharedMemory = hardware.memoryTopology === "unified";
-  const cpuOnly = gpuLayers === "0";
+  // No weight layers on a GPU does not disable the scheduler's independent
+  // host-operation offload. Only the explicit CPU device guarantees that.
+  const primaryOperationsUncertain = gpuLayers === "0" && explicitBackend !== undefined && explicitBackend !== "cpu";
+  const draftBackend = options.draft?.backend ?? explicitBackend;
+  const draftOperationsUncertain = options.draft?.gpuLayers === "0" && draftBackend !== undefined && draftBackend !== "cpu";
+  const operationsUncertain = primaryOperationsUncertain || draftOperationsUncertain;
+  const cpuOnly = gpuLayers === "0" && auxiliaryVramBytes === 0 && !operationsUncertain;
   const gpuTotal =
-    !sharedMemory && !cpuOnly && hardware.gpu?.memoryKind === "dedicated" && positiveInteger(hardware.gpu.memoryTotalBytes)
+    !sharedMemory &&
+    !cpuOnly &&
+    hardware.gpu?.memoryKind === "dedicated" &&
+    positiveInteger(hardware.gpu.memoryTotalBytes)
       ? hardware.gpu.memoryTotalBytes
       : null;
   const gpuUsed = hardware.gpu?.memoryUsedBytes;
@@ -335,23 +520,79 @@ export function modelFit(
       : gpuLayers === "all"
         ? "gpu"
         : "split";
+  let ramEstimateBytes: number | null = null,
+    vramEstimateBytes: number | null = null;
+  if (
+    estimatedBytes !== null &&
+    distribution &&
+    "layerBytes" in kv &&
+    kv.layerBytes &&
+    auxiliaryRamBytes !== null &&
+    auxiliaryVramBytes !== null
+  ) {
+    const stateLayout = metadata
+      ? hybridState(metadata, kv.layerBytes.length)
+      : null;
+    const gpuIndices = new Set(distribution.gpuLayerIndices);
+    const gpuState =
+      options.kvOffload === false
+        ? 0
+        : kv.layerBytes.reduce(
+            (sum, bytes, index) =>
+              sum +
+              (gpuIndices.has(index)
+                ? bytes + (stateLayout?.layerBytes[index] || 0)
+                : 0),
+            0,
+          );
+    const totalState = (kv.bytes || 0) + (recurrentStateBytes || 0);
+    const reserveGpu = gpuLayers !== "0" ? runtimeReserveBytes! : 0;
+    vramEstimateBytes =
+      distribution.gpuBytes + gpuState + reserveGpu + auxiliaryVramBytes;
+    ramEstimateBytes =
+      distribution.cpuBytes +
+      (totalState - gpuState) +
+      (gpuLayers === "0" ? runtimeReserveBytes! : splitCpuReserve || 0) +
+      auxiliaryRamBytes;
+  }
+  if (operationsUncertain) vramEstimateBytes = null;
+  const metal =
+    (options.backend === "metal" ||
+      (!options.backend && hardware.os === "Darwin" && sharedMemory)) &&
+    !cpuOnly;
+  const allocationBudgetBytes =
+    metal && positiveInteger(hardware.gpu?.allocationBudgetBytes)
+      ? hardware.gpu.allocationBudgetBytes
+      : null;
+  const maxAllocationBytes =
+    metal && positiveInteger(hardware.gpu?.maxAllocationBytes)
+      ? hardware.gpu.maxAllocationBytes
+      : null;
   const measured = {
     ...base,
     ramCapacityBytes: ram,
+    ramEstimateBytes,
+    vramEstimateBytes,
+    allocationBudgetBytes,
+    maxAllocationBytes,
     vramCapacityBytes: vram,
     ramAvailableBytes: ramAvailable,
     vramAvailableBytes: vramAvailable,
     currentHeadroomInsufficient:
-      estimatedBytes === null
-        ? null
-        : cpuOnly || sharedMemory
-          ? ramAvailable === null
-            ? null
-            : estimatedBytes > ramAvailable
-          : gpuLayers === "all" && vramAvailable !== null
-            ? estimatedBytes > vramAvailable ||
-              (ramAvailable !== null && ramAvailable < GiB)
-            : null,
+      !sharedMemory && ramEstimateBytes !== null && vramEstimateBytes !== null
+        ? ramAvailable === null || vramAvailable === null
+          ? null
+          : ramEstimateBytes > ramAvailable || vramEstimateBytes > vramAvailable
+        : estimatedBytes === null
+          ? null
+          : cpuOnly || sharedMemory
+            ? ramAvailable === null
+              ? null
+              : estimatedBytes > ramAvailable
+            : gpuLayers === "all" && vramAvailable !== null
+              ? estimatedBytes > vramAvailable ||
+                (ramAvailable !== null && ramAvailable < GiB)
+              : null,
     placement,
   } as ModelFit;
   const budgets = `Capacity after safety headroom: ${gib(ram)} RAM${
@@ -410,18 +651,58 @@ export function modelFit(
           : "Exceeds RAM capacity",
       reason,
     };
-  if (sharedMemory)
+  if (operationsUncertain)
     return {
       ...measured,
-      tone: estimatedBytes > ram ? "error" : "warning",
+      tone: "warning",
+      label: "GPU operation memory uncertain",
+      confidence: "incomplete",
+      reason: reason + " GPU layers is zero, but the selected accelerator can still execute operations on host tensors. GPU compute allocations are not estimated. Select the CPU-only device to disable accelerator use.",
+    };
+  if (
+    options.draft &&
+    (auxiliaryRamBytes === null || auxiliaryVramBytes === null)
+  )
+    return {
+      ...measured,
+      tone: "warning",
+      label: "Draft allocation uncertain",
+      reason:
+        reason +
+        " The draft's device/offload allocation is unknown; capacity fit cannot be confirmed.",
+    };
+  if (sharedMemory) {
+    if (
+      maxAllocationBytes !== null &&
+      base.largestAllocationBytes! > maxAllocationBytes
+    )
+      return {
+        ...measured,
+        tone: "error",
+        label: "Exceeds Metal buffer limit",
+        reason:
+          reason +
+          ` The largest known tensor/cache allocation exceeds Metal's ${gib(maxAllocationBytes)} maximum buffer length.`,
+      };
+    const exceedsBudget =
+      allocationBudgetBytes !== null &&
+      vramEstimateBytes !== null &&
+      vramEstimateBytes > allocationBudgetBytes;
+    return {
+      ...measured,
+      tone:
+        estimatedBytes > ram ? "error" : exceedsBudget ? "warning" : "warning",
       label:
         estimatedBytes > ram
           ? "Exceeds shared-memory capacity"
-          : "Shared-memory estimate",
+          : exceedsBudget
+            ? "Above Metal recommended budget"
+            : "Shared-memory estimate",
       reason:
         reason +
-        " CPU and GPU share one memory pool. The GPU allocation budget is not measured, so GPU fit is not confirmed.",
+        ` CPU and GPU share one memory pool.${allocationBudgetBytes !== null ? ` Metal recommends keeping the GPU working set below ${gib(allocationBudgetBytes)}; this is a performance guideline, not a physical memory limit or an allocation guarantee.` : " The GPU allocation budget is not measured, so GPU fit is not confirmed."}`,
     };
+  }
   if (vram === null)
     return {
       ...measured,
@@ -438,6 +719,26 @@ export function modelFit(
       label: "Exceeds memory capacity",
       reason,
     };
+  if (
+    gpuLayers !== "all" &&
+    distribution &&
+    ramEstimateBytes !== null &&
+    vramEstimateBytes !== null
+  )
+    return {
+      ...measured,
+      tone:
+        ramEstimateBytes > ram || vramEstimateBytes > vram
+          ? "warning"
+          : "success",
+      label:
+        ramEstimateBytes > ram || vramEstimateBytes > vram
+          ? "Reduce GPU offload or context"
+          : "Fits split allocation · estimate",
+      reason:
+        reason +
+        ` Planned placement: ${gib(ramEstimateBytes)} RAM and ${gib(vramEstimateBytes)} VRAM, including configured cache placement. Backend allocation overhead remains estimated.`,
+    };
   if (gpuLayers !== "all")
     return {
       ...measured,
@@ -447,7 +748,11 @@ export function modelFit(
         reason +
         " Layer counts do not determine an exact RAM/VRAM split because layers and output tensors differ in size. RAM and VRAM are not interchangeable pools.",
     };
-  if (estimatedBytes <= vram && ram >= GiB)
+  if (
+    (vramEstimateBytes ?? estimatedBytes) <= vram &&
+    (ramEstimateBytes ?? GiB) <= ram &&
+    ram >= GiB
+  )
     return {
       ...measured,
       tone: "success",

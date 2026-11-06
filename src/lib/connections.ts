@@ -70,7 +70,16 @@ export function migrateTailscaleSshHost(
 }
 
 /** Interface addresses are candidates, not a promise of reachability from a client. */
+/** Return the URL-canonical IPv6 literal without brackets, never a hostname. */
+function canonicalIpv6(address: string): string | null {
+  const value = address.startsWith("[") && address.endsWith("]") ? address.slice(1, -1) : address;
+  if (!value.includes(":") || !/^[0-9a-f:.]+$/i.test(value)) return null;
+  try { return new URL(`http://[${value}]/`).hostname.slice(1, -1); }
+  catch { return null; }
+}
 export function isVpnAddress(address: string): boolean {
+  const ipv6 = canonicalIpv6(address);
+  if (ipv6) return ipv6.startsWith("fd7a:115c:a1e0:");
   const parts = address.split(".").map(Number);
   return (
     parts.length === 4 &&
@@ -83,7 +92,9 @@ export function isVpnAddress(address: string): boolean {
 export function connectionAddresses(addresses: string[]): string[] {
   return [
     ...new Set(
-      addresses.filter((address) => {
+      addresses.map(address => canonicalIpv6(address) || address).filter((address) => {
+        const ipv6 = canonicalIpv6(address);
+        if (ipv6) return /^f[cd][0-9a-f]{2}:/.test(ipv6) && !isVpnAddress(ipv6);
         const parts = address.split(".");
         return (
           parts.length === 4 &&
@@ -106,10 +117,12 @@ export function connectionAddresses(addresses: string[]): string[] {
         ? 0
         : value.startsWith("10.")
         ? 1
-        : isVpnAddress(value)
+        : value.includes(":")
         ? 3
-        : value.startsWith("169.254.")
+        : isVpnAddress(value)
         ? 4
+        : value.startsWith("169.254.")
+        ? 5
         : 2;
     return (
       priority(a) - priority(b) ||
@@ -123,6 +136,7 @@ export function networkEndpoint(host: string, port: number): string {
       host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
     }:${validPort(port)}/v1`
   );
+  if (canonicalIpv6(host)) return parsed.origin + "/v1";
   if (parsed.hostname !== host && parsed.hostname !== `[${host}]`) {
     // URL parsing normalizes DNS case; never accept paths, credentials or ports in a host field.
     if (parsed.hostname.toLowerCase() !== host.toLowerCase())
@@ -143,7 +157,7 @@ export function lanEndpoint(value: string): string {
     isVpnAddress(parsed.hostname)
   ) {
     throw new Error(
-      "LAN HTTP requires a private IPv4 address without credentials or extra paths."
+      "LAN HTTP requires a private IPv4 or unique-local IPv6 address without credentials or extra paths."
     );
   }
   return parsed.origin + "/v1";

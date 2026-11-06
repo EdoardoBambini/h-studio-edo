@@ -1,9 +1,10 @@
 export interface DraftProfile {
   modelPath: string;
-  specType: "draft-dflash" | "draft-simple";
+  specType: "draft-dflash" | "draft-simple" | "draft-mtp" | "draft-eagle3";
   draftMax: number;
   gpuLayers: string | null;
   device: string | null;
+  deviceIdentities?: string[];
   sampling: "greedy" | "probabilistic";
 }
 export interface ModelProfile {
@@ -25,6 +26,7 @@ export interface ModelProfile {
   repeatPenalty: number | null;
   gpuLayers: string | null;
   device: string | null;
+  deviceIdentities?: string[];
   draft: DraftProfile | null;
 }
 export interface LanAccessSettings {
@@ -97,6 +99,7 @@ export interface Settings {
   runnerVramLimitMib: number;
   gpuLayers: string;
   device: string;
+  deviceIdentities?: string[];
   amdVulkanWorkaround: boolean;
   cudaLargerLaunchQueues: boolean;
   modelProfiles: ModelProfile[];
@@ -142,6 +145,35 @@ export interface ModelMemoryMetadata {
   attentionValueLength: number | null;
   contextLength: number | null;
   tensorDataBytes: number | null;
+  tensorLayerBytes?: number[] | null;
+  tensorLayerMaxBytes?: number[] | null;
+  tensorLayerFootprints?: {index:number;bytes:number;maxTensorBytes:number}[];
+  tensorInputBytes?: number | null;
+  tensorInputEmbeddingBytes?: number | null;
+  tensorOutputBytes?: number | null;
+  tensorOutputProjectionBytes?: number | null;
+  tensorOutputMaxBytes?: number | null;
+  tensorOtherBytes?: number | null;
+  largestTensorBytes?: number | null;
+  outputEmbeddingTied?: boolean | null;
+  tensorFootprintComplete?: boolean;
+  hasMtpProjection?: boolean;
+  attentionHeadCounts?: number[] | null;
+  attentionHeadCountsKv?: number[] | null;
+  attentionKeyLengths?: number[] | null;
+  attentionValueLengths?: number[] | null;
+  slidingWindowPattern?: boolean[] | null;
+  slidingWindowInterval?: number | null;
+  attentionKeyLengthSwa?: number | null;
+  attentionValueLengthSwa?: number | null;
+  attentionKvLoraRank?: number | null;
+  ropeDimensionCount?: number | null;
+  attentionKeyLengthMla?: number | null;
+  attentionValueLengthMla?: number | null;
+  attentionSharedKvLayers?: number | null;
+  feedForwardLength?: number | null;
+  feedForwardLengths?: number[] | null;
+  vocabSize?: number | null;
   slidingWindow: number | null;
   recurrentLayers?: boolean[] | null;
   fullAttentionInterval?: number | null;
@@ -152,6 +184,14 @@ export interface ModelMemoryMetadata {
   ssmGroupCount?: number | null;
   hasRecurrentState: boolean;
   hasPerLayerAttention: boolean;
+}
+export type ModelRole = "primary" | "projector" | "draft" | "adapter" | "embedding" | "unknown";
+export interface ModelHeaderInspection extends ModelMemoryMetadata {
+  role?: ModelRole;
+  roleSource?: string;
+  tensorCount?: number;
+  tensorInfoComplete?: boolean;
+  compatibilityError?: string | null;
 }
 export interface SystemServiceStatus {
   supported: boolean;
@@ -181,6 +221,11 @@ export interface ScannedModel {
   architecture: string | null;
   contextLength: number | null;
   isAuxiliary: boolean;
+  role?: ModelRole;
+  roleSource?: string;
+  tensorCount?: number;
+  tensorInfoComplete?: boolean;
+  compatibilityError?: string | null;
   exposed: boolean;
   modifiedAt: string | null;
   error?: string | null;
@@ -204,6 +249,8 @@ export interface GpuStats {
   id?: string;
   memoryKind?: MemoryKind;
   memoryAvailableBytes?: number | null;
+  allocationBudgetBytes?: number | null;
+  maxAllocationBytes?: number | null;
   name: string;
   usagePercent: number | null;
   memoryUsedBytes: number | null;
@@ -234,6 +281,8 @@ export interface HubModel {
   tags: string[];
 }
 export interface HubFile {
+  splitCount?: number;
+  splitFiles?: { file: string; sizeBytes: number; sha256: string }[];
   localPath?: string | null;
   localMatch?:
     | "receipt"
@@ -242,6 +291,8 @@ export interface HubFile {
     | "destination-conflict"
     | null;
   unsupportedReason?: string | null;
+  compatibilityError?: string | null;
+  role?: ModelRole;
   name: string;
   sizeBytes: number | null;
   sha256: string | null;

@@ -1,4 +1,4 @@
-//! Optional, private inference modules. No SDK, administrator install, model load
+//! Optional, private inference modules. No SDK, administrator install, user model load
 //! or provider restart is performed by this manager.
 #[path = "acceleration_archive.rs"]
 mod archive;
@@ -148,7 +148,7 @@ impl AccelerationManager {
         let data = data_dir.to_owned();
         let resources = resources.to_owned();
         let settings = settings.clone();
-        let detected = tokio::task::spawn_blocking(move || detect(&data, &resources, &settings))
+        let detected = tokio::task::spawn_blocking(move || detect(&data, &resources, &settings, None))
             .await
             .map_err(|e| e.to_string())??;
         if !self.shared.active.load(Ordering::Acquire) {
@@ -210,7 +210,8 @@ impl AccelerationManager {
         };
         let data = data_dir.clone();
         let base = resources.clone();
-        let detected = tokio::task::spawn_blocking(move || detect(&data, &base, &settings))
+        let detection_cancel=cancel.clone();
+        let detected = tokio::task::spawn_blocking(move || detect(&data, &base, &settings, Some(&detection_cancel)))
             .await
             .map_err(|e| e.to_string());
         if cancel.load(Ordering::Relaxed) {
@@ -371,7 +372,7 @@ impl AccelerationManager {
             manifest["files"]=json!(files);manifest["hStudioAcceleration"]=json!({"baseKey":key,"candidate":plan.candidate.id});
             fs::write(runtime.join("runtime-manifest.json"),serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
             let binary=runtime.join(executable());let settings=Settings::default();let backend=plan.candidate.backend.clone();let flag=cancel.clone();
-            tokio::task::spawn_blocking(move||->Result<(),String>{archive::cancelled(&flag)?;if !backend_available(&binary,&backend,&settings)?{return Err("The downloaded acceleration could not initialize on this GPU. The current provider remains available.".into());}Ok(())}).await.map_err(|e|e.to_string())??;
+            tokio::task::spawn_blocking(move||->Result<(),String>{archive::cancelled(&flag)?;if !backend_available(&binary,&backend,&settings,&flag)?{return Err("The downloaded acceleration could not initialize on this GPU. The current provider remains available.".into());}Ok(())}).await.map_err(|e|e.to_string())??;
             archive::cancelled(cancel)?;
             let output=runtime.clone();let verify_key=key.clone();let flag=cancel.clone();
             tokio::task::spawn_blocking(move||{archive::cancelled(&flag)?;validate_runtime_cancelled(&output,&verify_key,&base_manifest,&flag)}).await.map_err(|e|e.to_string())??;
@@ -464,7 +465,8 @@ enum Detection {
     Available(Plan),
     Ready(AccelerationCandidate),
 }
-fn detect(data: &Path, resources: &Path, settings: &Settings) -> Result<Detection, String> {
+fn detect(data: &Path, resources: &Path, settings: &Settings, cancel: Option<&AtomicBool>) -> Result<Detection, String> {
+    if let Some(cancel)=cancel {archive::cancelled(cancel)?;}
     if !settings.runner_path.is_empty() || settings.device == "none" || cfg!(target_os = "macos") {
         return Ok(Detection::Unavailable);
     }
@@ -477,7 +479,8 @@ fn detect(data: &Path, resources: &Path, settings: &Settings) -> Result<Detectio
         .map(|root| root.join("runtimes"))
         .unwrap_or(base);
     let binary = active.join(executable());
-    let available = probe(&binary, settings).unwrap_or_default();
+    let available = host::probe_runtime(&binary, settings, cancel).unwrap_or_default();
+    if let Some(cancel)=cancel {archive::cancelled(cancel)?;}
     let candidate = if let Some(compatibility) = crate::cuda_compat::query() {
         cuda_plan(&lock, &compatibility)?
     } else if cfg!(windows) && host::intel_gpu_ready() {
@@ -495,6 +498,13 @@ fn detect(data: &Path, resources: &Path, settings: &Settings) -> Result<Detectio
         return Ok(Detection::Unavailable);
     };
     if output_has_backend(&available, &plan.candidate.backend) {
+        let devices=crate::runner::runtime_selection::parse_devices(&available)?;
+        let report=crate::runner::runtime_selection::verified_report(&binary,settings,devices,None,cancel);
+        if let Some(cancel)=cancel {archive::cancelled(cancel)?;}
+        // An already installed module stays installed during temporary memory
+        // pressure. Reinstalling identical files cannot resolve a busy GPU.
+        // Its device report still distinguishes inconclusive from verified.
+        let _=report.backend_verification(&plan.candidate.backend)?;
         Ok(Detection::Ready(plan.candidate))
     } else {
         Ok(Detection::Available(plan))
@@ -693,11 +703,15 @@ fn output_has_backend(output: &str, backend: &str) -> bool {
             })
         })
 }
-fn backend_available(binary: &Path, backend: &str, settings: &Settings) -> Result<bool, String> {
-    Ok(output_has_backend(&probe(binary, settings)?, backend))
-}
-fn probe(binary: &Path, settings: &Settings) -> Result<String, String> {
-    host::probe_runtime(binary, settings)
+fn backend_available(binary: &Path, backend: &str, settings: &Settings, cancel: &AtomicBool) -> Result<bool, String> {
+    let output = host::probe_runtime(binary, settings, Some(cancel))?;
+    if !output_has_backend(&output, backend) { return Ok(false); }
+    let devices = crate::runner::runtime_selection::parse_devices(&output)?;
+    let report = crate::runner::runtime_selection::verified_report(binary, settings, devices, None, Some(cancel));
+    archive::cancelled(cancel)?;
+    if report.has_verified_backend(backend) { return Ok(true); }
+    report.backend_verification(backend)?;
+    Err("The GPU workload check could not finish. Free GPU memory or wait for other GPU work to finish, then retry. The current provider remains available.".into())
 }
 
 fn acceleration_root(data: &Path) -> Result<PathBuf, String> {

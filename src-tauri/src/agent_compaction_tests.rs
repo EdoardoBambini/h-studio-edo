@@ -465,7 +465,7 @@ async fn http_and_stream_context_overflow_recovery_is_bounded() {
 
 #[tokio::test]
 async fn failed_truncated_and_cancelled_summaries_keep_prior_checkpoint_and_raw_transcript() {
-    for failure in ["http", "length", "cancel"] {
+    for failure in ["http", "length", "cancel", "event"] {
         let router = Router::new().route(
             "/v1/chat/completions",
             post(move |Json(request): Json<Value>| async move {
@@ -481,6 +481,7 @@ async fn failed_truncated_and_cancelled_summaries_keep_prior_checkpoint_and_raw_
                     )
                         .into_response(),
                     "length" => summary_response("An incomplete summary", "length"),
+                    "event" => sse(vec![json!({"choices":[{"delta":{"content":"x".repeat(8_000_001)},"finish_reason":"stop"}]})]),
                     _ => {
                         let chunk = format!(
                             "data: {}\n\n",
@@ -533,6 +534,8 @@ async fn failed_truncated_and_cancelled_summaries_keep_prior_checkpoint_and_raw_
         let error = run.await.unwrap().unwrap_err();
         if failure == "cancel" {
             assert_eq!(error, "Cancelled");
+        } else if failure == "event" {
+            assert!(error.contains("Provider stream") && error.contains("8 MB") && error.contains("limit"), "{error}");
         }
         let saved = manager.get(&session.id).unwrap();
         if failure == "cancel" {

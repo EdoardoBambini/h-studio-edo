@@ -288,7 +288,8 @@ impl Integrations {
         });
         let enabled_changed = previous.is_some_and(|previous| previous.enabled != input.enabled);
         let retained = previous.filter(|_| same_target);
-        let icon=match input.icon.as_deref() {Some("")=>None,Some(value)=>Some(crate::integration_icons::validate(value)?),None=>previous.and_then(|previous|previous.icon.clone())};
+        let icon=match input.icon.as_deref() {Some("")=>None,Some(value)=>Some(crate::integration_icons::validate(value)?),None=>previous.and_then(|previous|previous.icon.clone()),
+        };
         let mut saved = SavedIntegration {
             icon,
             catalog_id: input
@@ -371,7 +372,8 @@ impl Integrations {
             .remove(&saved.id);
         self.public(&saved)
     }
-    pub fn save_credentials(&self, input: IntegrationCredentialsInput) -> Result<Integration, String> {
+    pub fn save_credentials(&self, input: IntegrationCredentialsInput,
+    ) -> Result<Integration, String> {
         let _gate = self.store_gate.lock().map_err(|_| "Integrations storage unavailable")?;
         let mut entries = self.read()?;
         let index = entries.iter().position(|entry| entry.id == input.id)
@@ -380,13 +382,15 @@ impl Integrations {
         let mut saved = previous.clone();
         if let Some(secret) = input.secret {
             if saved.transport != "http" {
-                return Err("Supply local MCP credentials through its declared environment variables".into());
+                return Err("Supply local MCP credentials through its declared environment variables".into(),
+                );
             }
             saved.secret = secret;
         }
         if let Some(env) = input.env {
             if saved.transport != "stdio" || env.keys().any(|name| !saved.env.contains_key(name)) {
-                return Err("Only environment variables declared by this connection can be changed".into());
+                return Err("Only environment variables declared by this connection can be changed".into(),
+                );
             }
             saved.env.extend(env);
         }
@@ -410,7 +414,8 @@ impl Integrations {
             if value.len() >= 4 && (saved.command.contains(value)
                 || saved.args.iter().any(|arg| arg.contains(value))
                 || saved.url.contains(value) || saved.description.contains(value)) {
-                return Err("Keep credentials in the secret fields, not the command, URL or description".into());
+                return Err("Keep credentials in the secret fields, not the command, URL or description".into(),
+                );
             }
         }
         if saved.fingerprint()? == previous.fingerprint()? {
@@ -730,19 +735,12 @@ impl Integrations {
         active.error = error;
         Ok(())
     }
-    pub fn catalog(&self, query: &str) -> Result<Value, String> {
+    pub fn installed_catalog(&self, query: &str) -> Result<Value, String> {
         let terms = query.to_lowercase();
         let mut entries = Vec::new();
         for entry in self.list()? {
             entries.push(json!({"id":entry.id,"name":entry.name,"description":entry.description,"installed":true,"enabled":entry.enabled,"status":entry.status}));
         }
-        entries.extend(
-            self.catalog_cache
-                .lock()
-                .map_err(|_| "Integration catalog unavailable")?
-                .values()
-                .cloned(),
-        );
         entries.retain(|entry| {
             terms.is_empty()
                 || format!(
@@ -764,7 +762,9 @@ impl Integrations {
         for entry in entries.iter().take(40) {
             let Some(id) = entry["id"]
                 .as_str()
-                .filter(|id| id.starts_with("registry:") && id.len() <= 512)
+                .filter(|id| {
+                (id.starts_with("registry:") || id.starts_with("marketplace:")) && id.len() <= 512
+            })
             else {
                 continue;
             };
@@ -787,7 +787,7 @@ impl Integrations {
             .get(id)
             .cloned()
             .ok_or_else(|| {
-                "This catalog entry is no longer available. Search the MCP Registry again.".into()
+                "This catalog entry is no longer available. Search the plugin marketplaces again.".into()
             })
     }
     pub async fn wait_for_setup(
@@ -799,6 +799,50 @@ impl Integrations {
         loop {
             if *cancel.borrow() {
                 return Err("Cancelled".into());
+            }
+            if let Ok(metadata) = self.catalog_entry(id) {
+                if let Some(target) = metadata.get("marketplace") {
+                    let data = self.directory.parent().ok_or("Invalid plugin storage")?;
+                    let source_id = target["sourceId"].as_str().ok_or("Invalid plugin source")?;
+                    let entry_id = target["entryId"]
+                        .as_str()
+                        .ok_or("Invalid plugin identity")?;
+                    let revision = target["revision"]
+                        .as_str()
+                        .ok_or("Invalid plugin revision")?;
+                    let entry = match crate::marketplaces::installed_plugin_revision(
+                        data, source_id, entry_id, revision,
+                    )? {
+                        Some(entry) => entry,
+                        None => crate::marketplaces::reviewed_plugin(
+                            data, source_id, entry_id, revision,
+                        )?,
+                    };
+                    if entry.installed {
+                        let ready: Vec<_> = self
+                            .list()?
+                            .into_iter()
+                            .filter(|connection| {
+                                entry.installed_integration_ids.contains(&connection.id)
+                                    && connection.enabled
+                                    && connection.status == "ready"
+                            })
+                            .map(|connection| connection.id)
+                            .collect();
+                        let disabled = crate::integration_skills::disabled_ids(data)?;
+                        let skills: Vec<_> = entry
+                            .installed_skill_ids
+                            .into_iter()
+                            .filter(|id| !disabled.contains(id))
+                            .collect();
+                        if !ready.is_empty() || !skills.is_empty() {
+                            return Ok(
+                                json!({"status":"ready","name":entry.name,"integrationIds":ready,"skillIds":skills,
+                                "instructions":"Use list_integration_tools with the returned ready integrationIds, or load_skill with a returned skillId. Other connections may still need configuration."}),
+                            );
+                        }
+                    }
+                }
             }
             if let Some(ready) = self.list()?.into_iter().find(|entry| {
                 (entry.id == id || entry.catalog_id.as_deref() == Some(id))
@@ -818,6 +862,18 @@ impl Integrations {
     }
     pub fn setup_request(&self, id: &str) -> Result<Value, String> {
         if let Ok(entry) = self.catalog_entry(id) {
+            if let Some(target) = entry.get("marketplace") {
+                crate::marketplaces::reviewed_plugin(
+                    self.directory.parent().ok_or("Invalid plugin storage")?,
+                    target["sourceId"].as_str().ok_or("Invalid plugin source")?,
+                    target["entryId"]
+                        .as_str()
+                        .ok_or("Invalid plugin identity")?,
+                    target["revision"]
+                        .as_str()
+                        .ok_or("Invalid plugin revision")?,
+                )?;
+            }
             return Ok(
                 json!({"integration":entry,"setupRequired":true,"instructions":"Open Extensions in the desktop app to review installation or connection. Nothing has been installed or authorized."}),
             );
@@ -1051,18 +1107,23 @@ mod tests {
         let (root, manager) = temp();
         let mut source = input("https://example.com/mcp");
         source.catalog_id = Some("marketplace:fixture:reviewed".into());
-        source.headers = Some(BTreeMap::from([("X-API-Key".into(), "old-private-key".into())]));
+        source.headers = Some(BTreeMap::from([("X-API-Key".into(), "old-private-key".into(),
+        )]));
         source.enabled = false;
         let entry = manager.save(source).unwrap();
         let previous = manager.saved(&entry.id).unwrap();
         let oauth = root.join("integrations/oauth");
         fs::create_dir_all(&oauth).unwrap();
         let oauth_file = oauth.join(format!("{}.json", entry.id));
-        fs::write(&oauth_file, json!({"url":entry.url,"epoch":"fixture-epoch","credentials":null}).to_string()).unwrap();
-        let no_change = manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: None}).unwrap();
+        fs::write(&oauth_file, json!({"url":entry.url,"epoch":"fixture-epoch","credentials":null}).to_string(),
+        ).unwrap();
+        let no_change = manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: None,
+            }).unwrap();
         assert_eq!(no_change.id, entry.id);
         assert!(oauth_file.exists(), "An unchanged form must not sign the user out");
-        let patched = manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: Some(BTreeMap::from([("x-api-key".into(), "new-private-key".into())]))}).unwrap();
+        let patched = manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: Some(BTreeMap::from([("x-api-key".into(), "new-private-key".into(),
+                )])),
+            }).unwrap();
         let saved = manager.saved(&entry.id).unwrap();
         assert_eq!(saved.secret, previous.secret);
         assert_eq!(saved.headers["X-API-Key"], "new-private-key");
@@ -1079,7 +1140,8 @@ mod tests {
         assert!(manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: Some(BTreeMap::from([("X-New-Header".into(), "injected".into())]))}).is_err());
         assert_eq!(fs::read(root.join("integrations/connections.json")).unwrap(), before);
         assert!(serde_json::from_value::<IntegrationCredentialsInput>(json!({"id":entry.id,"url":"https://another.invalid/mcp"})).is_err());
-        manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: Some(String::new()), env: None, headers: Some(BTreeMap::from([("X-API-Key".into(), String::new())]))}).unwrap();
+        manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: Some(String::new()), env: None, headers: Some(BTreeMap::from([("X-API-Key".into(), String::new())])),
+            }).unwrap();
         let cleared = manager.saved(&entry.id).unwrap();
         assert!(!manager.get(&entry.id).unwrap().has_secret);
         assert_eq!(cleared.headers["X-API-Key"], "");
@@ -1094,12 +1156,14 @@ mod tests {
         source.transport = "stdio".into();
         source.command = "fixture-executable".into();
         source.args = vec!["fixture-argument".into()];
-        source.env = Some(BTreeMap::from([("API_KEY".into(), "previous-key".into()), ("REGION".into(), "eu".into())]));
+        source.env = Some(BTreeMap::from([("API_KEY".into(), "previous-key".into()), ("REGION".into(), "eu".into()),
+        ]));
         let entry = manager.save(source).unwrap();
         let before = fs::read(root.join("integrations/connections.json")).unwrap();
         assert!(manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, headers: None, env: Some(BTreeMap::from([("NODE_OPTIONS".into(), "--require injected.js".into())]))}).is_err());
         assert_eq!(fs::read(root.join("integrations/connections.json")).unwrap(), before);
-        manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, headers: None, env: Some(BTreeMap::from([("API_KEY".into(), "next-key".into())]))}).unwrap();
+        manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, headers: None, env: Some(BTreeMap::from([("API_KEY".into(), "next-key".into())])),
+            }).unwrap();
         let saved = manager.saved(&entry.id).unwrap();
         assert_eq!(saved.env["API_KEY"], "next-key");
         assert_eq!(saved.env["REGION"], "eu");
@@ -1111,7 +1175,8 @@ mod tests {
 
     #[tokio::test]
     async fn saved_credentials_authenticate_real_mcp_requests_without_changing_the_recipe() {
-        use axum::{http::{HeaderMap, StatusCode}, response::IntoResponse, routing::post, Json, Router};
+        use axum::{http::{HeaderMap, StatusCode}, response::IntoResponse, routing::post, Json, Router,
+        };
         let app = Router::new().route("/mcp", post(|headers: HeaderMap, Json(request): Json<Value>| async move {
             if headers.get("x-api-key").and_then(|header| header.to_str().ok()) != Some("fixture-private-key") {
                 return StatusCode::FORBIDDEN.into_response();
@@ -1136,7 +1201,9 @@ mod tests {
         let entry = manager.save(source).unwrap();
         let (_tx, mut cancel) = watch::channel(false);
         assert!(manager.check(&entry.id, &mut cancel).await.is_err());
-        let patched = manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: Some(BTreeMap::from([("X-API-Key".into(), "fixture-private-key".into())]))}).unwrap();
+        let patched = manager.save_credentials(IntegrationCredentialsInput {id: entry.id.clone(), secret: None, env: None, headers: Some(BTreeMap::from([("X-API-Key".into(), "fixture-private-key".into(),
+                )])),
+            }).unwrap();
         assert_eq!(patched.url, endpoint);
         assert_eq!(patched.catalog_id, entry.catalog_id);
         assert_eq!(manager.check(&entry.id, &mut cancel).await.unwrap().status, "ready");
@@ -1150,13 +1217,13 @@ mod tests {
     #[test]
     fn catalog_has_no_fixed_suggestions_and_preserves_saved_connections() {
         let (root, manager) = temp();
-        assert_eq!(manager.catalog("").unwrap(), json!([]));
+        assert_eq!(manager.installed_catalog("").unwrap(), json!([]));
         assert!(manager.catalog_entry("unconfigured-service").is_err());
         let mut config = input("https://example.com/mcp");
         config.catalog_id = Some("previous-catalog-id".into());
         let saved = manager.save(config).unwrap();
         let before = fs::read(root.join("integrations/connections.json")).unwrap();
-        let catalog = manager.catalog("").unwrap();
+        let catalog = manager.installed_catalog("").unwrap();
         assert_eq!(catalog.as_array().unwrap().len(), 1);
         assert_eq!(catalog[0]["id"], saved.id);
         assert_eq!(manager.setup_request(&saved.id).unwrap()["id"], saved.id);
@@ -1211,7 +1278,8 @@ mod tests {
         let (root, manager) = temp();
         let mut request = input("https://example.com/mcp");
         request.secret = Some("private-bearer-token".into());
-        request.headers = Some(BTreeMap::from([("X-Private".into(), "private-header".into())]));
+        request.headers = Some(BTreeMap::from([("X-Private".into(), "private-header".into(),
+        )]));
         let entry = manager.save(request).unwrap();
         let saved = manager.saved(&entry.id).unwrap();
         let _connection = manager.connection(&saved).unwrap();
@@ -1285,7 +1353,7 @@ mod tests {
             .await
             .unwrap_err()
             .contains("Enable"));
-        let catalog = manager.catalog("Fixture").unwrap();
+        let catalog = manager.installed_catalog("Fixture").unwrap();
         let entry = &catalog[0];
         assert!(entry.get("command").is_none());
         assert!(entry.get("args").is_none());
@@ -1294,7 +1362,8 @@ mod tests {
     }
     #[tokio::test]
     async fn explicit_check_reconnects_refreshes_inventory_and_recovers_after_failure() {
-        use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+        use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router,
+        };
         use std::sync::atomic::{AtomicUsize, Ordering};
         let phase=Arc::new(AtomicUsize::new(0));
         let handshakes=Arc::new(AtomicUsize::new(0));
@@ -1336,7 +1405,8 @@ mod tests {
         assert_eq!(pings.load(Ordering::SeqCst), 1);
         let connection = manager.connection(&manager.saved(&entry.id).unwrap()).unwrap();
         let guard = connection.lock().await;
-        let monitored = tokio::time::timeout(std::time::Duration::from_millis(100), manager.probe(&entry.id, &mut cancel)).await.unwrap().unwrap();
+        let monitored = tokio::time::timeout(std::time::Duration::from_millis(100), manager.probe(&entry.id, &mut cancel),
+        ).await.unwrap().unwrap();
         assert_eq!(monitored.status, "connecting");
         assert_eq!(pings.load(Ordering::SeqCst), 1, "An active tool call must not be probed or reset");
         drop(guard);

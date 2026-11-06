@@ -539,7 +539,7 @@ impl ChatRemote {
             self.manager.mark_service_owned();
             if running.is_some() {
                 self.server_epoch.fetch_add(1, Ordering::AcqRel);
-                stop_running(&mut running);
+                stop_running(&mut running).await;
                 if let Ok(mut credentials) = self.credentials.lock() {
                     credentials.pairing = None;
                     credentials.tailscale_pairing = None;
@@ -559,8 +559,8 @@ impl ChatRemote {
         {
             return Ok(());
         }
-        stop_running(&mut running);
         self.server_epoch.fetch_add(1, Ordering::AcqRel);
+        stop_running(&mut running).await;
         if let Ok(mut credentials) = self.credentials.lock() {
             credentials.pairing = None;
             credentials.tailscale_pairing = None;
@@ -671,7 +671,7 @@ impl ChatRemote {
     pub async fn shutdown(&self) {
         let _operation = self.operation.lock().await;
         self.server_epoch.fetch_add(1, Ordering::AcqRel);
-        stop_running(&mut *self.running.lock().await);
+        stop_running(&mut *self.running.lock().await).await;
         if let Ok(mut credentials) = self.credentials.lock() {
             credentials.pairing = None;
             credentials.tailscale_pairing = None;
@@ -805,13 +805,17 @@ impl ChatRemote {
         Ok(())
     }
 }
-fn stop_running(running: &mut Option<Running>) {
+async fn stop_running(running: &mut Option<Running>) {
     if let Some(mut running) = running.take() {
         if let Some(stop) = running.stop.take() {
             let _ = stop.send(());
         }
         running.task.abort();
         running.network_task.abort();
+        // abort() only requests cancellation. Joining ensures the listening
+        // socket has actually been dropped before reporting disabled or
+        // binding a replacement; do not wait for graceful SSE completion.
+        let _ = tokio::join!(running.task, running.network_task);
     }
 }
 pub(crate) fn assets_root(resources: &Path) -> Result<PathBuf, String> {
@@ -1824,6 +1828,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stopping_joins_cancelled_tasks_and_releases_listener_before_returning() {
+        struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) { self.0.store(true,Ordering::SeqCst); }
+        }
+        let listener=tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST,0)).await.unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let server_dropped=Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let network_dropped=Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_guard=Dropped(server_dropped.clone());
+        let network_guard=Dropped(network_dropped.clone());
+        let (server_ready,server_started)=oneshot::channel();
+        let (network_ready,network_started)=oneshot::channel();
+        let task=tokio::spawn(async move {
+            let _guard=server_guard;
+            let _=server_ready.send(());
+            std::future::pending::<()>().await;
+            drop(listener);
+        });
+        let network_task=tokio::spawn(async move {
+            let _guard=network_guard;
+            let _=network_ready.send(());
+            std::future::pending::<()>().await;
+        });
+        server_started.await.unwrap();
+        network_started.await.unwrap();
+        let mut running=Some(Running{port,lan_enabled:true,tailscale_enabled:true,stop:None,task,network_task});
+        tokio::time::timeout(Duration::from_secs(2),stop_running(&mut running)).await.unwrap();
+        assert!(running.is_none());
+        assert!(server_dropped.load(Ordering::SeqCst));
+        assert!(network_dropped.load(Ordering::SeqCst));
+        let rebound=tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST,port)).await.unwrap();
+        drop(rebound);
+    }
+    #[tokio::test]
     async fn sharing_is_independent_of_provider_and_busy_port_does_not_enable_it() {
         let directory = temporary();
         let resources = directory.join("resources");
@@ -1903,7 +1942,6 @@ mod tests {
         assert!(!off.enabled);
         assert!(!off.enabled && !off.running);
         assert!(owner.credentials.lock().unwrap().pairing.is_none());
-        tokio::task::yield_now().await;
         let restarted = owner.enable(true).await.unwrap();
         assert!(restarted.running);
         assert_eq!(
@@ -1924,7 +1962,6 @@ mod tests {
         .await
         .unwrap();
         owner.enable(false).await.unwrap();
-        tokio::task::yield_now().await;
         assert!(tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
             .await
             .is_err());

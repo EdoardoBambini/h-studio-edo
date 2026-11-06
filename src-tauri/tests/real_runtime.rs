@@ -1,5 +1,7 @@
 //! Explicit opt-in end-to-end test. Uses the *bundled* engine and a pinned tiny model.
 //! Does not modify the user's settings, startup entries, models, or existing runner.
+//! GPU opt-in: H_STUDIO_TEST_GPU_LAYERS=all H_STUDIO_TEST_DEVICE=<runtime ID>
+//! and LLAMA_ARG_LOG_VERBOSITY=4, so the offload assertion can inspect engine logs.
 use h_studio_lib::CoreState;
 use serde_json::{json, Value};
 use std::{
@@ -177,7 +179,10 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
         let mut settings = state.settings.lock().unwrap();
         settings.api_port = port;
         settings.context_size = 2048;
-        settings.gpu_layers = "0".into(); // CI hosts need no GPU. Desktop Metal/Vulkan availability is separate.
+        // CPU remains the portable default; explicit opt-in also exercises the
+        // actual selected GPU, rather than treating enumeration as a load test.
+        settings.gpu_layers = std::env::var("H_STUDIO_TEST_GPU_LAYERS").unwrap_or_else(|_| "0".into());
+        settings.device = std::env::var("H_STUDIO_TEST_DEVICE").unwrap_or_default();
         settings.model_directories = vec![model.parent().unwrap().to_string_lossy().to_string()];
         settings.model_profiles = vec![h_studio_lib::settings::ModelProfile {
             id: "fixture".into(), api_alias: "fixture".into(),
@@ -232,7 +237,7 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
         .timeout(Duration::from_secs(120)).send().await.unwrap();
     let status = response.status();
     let body: Value = response.json().await.unwrap();
-    assert!(status.is_success(), "Inference HTTP {status}: {body}");
+    assert!(status.is_success(), "Inference HTTP {status}: {body}; snapshot: {}", state.snapshot().await.unwrap());
     assert!(
         !body["choices"][0]["message"]["content"]
             .as_str()
@@ -242,6 +247,11 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
     );
     assert!(body["usage"]["completion_tokens"].as_u64().unwrap_or(0) > 0);
     let snapshot = state.snapshot().await.unwrap();
+    if std::env::var("H_STUDIO_TEST_GPU_LAYERS").is_ok_and(|layers| layers != "0") {
+        assert!(snapshot["logs"].as_array().into_iter().flatten().filter_map(|entry| entry["message"].as_str()).any(|message| {
+            message.split_once("offloaded ").and_then(|(_, tail)| tail.split_once('/')).and_then(|(count, _)| count.parse::<u32>().ok()).is_some_and(|count| count > 0)
+        }), "GPU smoke did not confirm any offloaded layers: {}", snapshot["logs"]);
+    }
     let current = snapshot["models"]
         .as_array()
         .unwrap()

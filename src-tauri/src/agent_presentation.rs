@@ -53,11 +53,18 @@ impl AgentManager {
                     (integration.name, integration.icon, "plug")
                 } else if call.name == "request_integration_setup" {
                     let metadata = self.integrations.catalog_entry(id).ok()?;
-                    (
-                        metadata["name"].as_str()?.to_owned(),
-                        metadata["icon"].as_str().map(str::to_owned),
-                        "plug",
-                    )
+                    let icon = metadata["icon"].as_str().map(str::to_owned).or_else(|| {
+                        let target = metadata.get("marketplace")?;
+                        crate::marketplaces::reviewed_plugin(
+                            self.data_dir(),
+                            target["sourceId"].as_str()?,
+                            target["entryId"].as_str()?,
+                            target["revision"].as_str()?,
+                        )
+                        .ok()?
+                        .icon
+                    });
+                    (metadata["name"].as_str()?.to_owned(), icon, "plug")
                 } else {
                     return None;
                 }

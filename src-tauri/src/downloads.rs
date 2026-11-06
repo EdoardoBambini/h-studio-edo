@@ -1,7 +1,9 @@
+#[path = "download_groups.rs"]
+mod groups;
 #[path = "download_removal.rs"]
 mod removal;
-pub use removal::{remove, RemovalProgress};
 use futures_util::StreamExt;
+pub use removal::{remove, RemovalProgress};
 use reqwest::{header, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,6 +47,7 @@ pub struct Downloads {
     journal: Option<PathBuf>,
     journal_gate: Mutex<Option<Instant>>,
     verified_files: Mutex<HashMap<String, FileFingerprint>>,
+    groups: Mutex<HashMap<String, groups::SplitGroup>>,
     closing: AtomicBool,
     ready: AtomicBool,
     pub restore_warning: Option<String>,
@@ -58,6 +61,7 @@ impl Default for Downloads {
             journal: None,
             journal_gate: Mutex::new(None),
             verified_files: Mutex::new(HashMap::new()),
+            groups: Mutex::new(HashMap::new()),
             closing: AtomicBool::new(false),
             ready: AtomicBool::new(true),
             restore_warning: None,
@@ -98,6 +102,8 @@ impl FileFingerprint {
 struct JournalEntry {
     job: DownloadJob,
     verified_file: Option<FileFingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<groups::SplitGroup>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,6 +132,7 @@ impl Downloads {
         *self.jobs.lock().map_err(lock_err)? = loaded.jobs.into_inner().map_err(lock_err)?;
         *self.verified_files.lock().map_err(lock_err)? =
             loaded.verified_files.into_inner().map_err(lock_err)?;
+        *self.groups.lock().map_err(lock_err)? = loaded.groups.into_inner().map_err(lock_err)?;
         *self.journal_gate.lock().map_err(lock_err)? =
             loaded.journal_gate.into_inner().map_err(lock_err)?;
         self.ready.store(true, Ordering::Release);
@@ -197,6 +204,28 @@ impl Downloads {
             for entry in journal.jobs {
                 let mut job = entry.job;
                 validate_job(&job)?;
+                if let Some(group) = entry.group {
+                    group.validate(&job)?;
+                    groups::restore_job(&group, &mut job);
+                    downloads
+                        .groups
+                        .lock()
+                        .map_err(lock_err)?
+                        .insert(job.id.clone(), group);
+                    if downloads
+                        .jobs
+                        .lock()
+                        .map_err(lock_err)?
+                        .insert(job.id.clone(), job)
+                        .is_some()
+                    {
+                        return Err("Download history contains duplicate job identifiers".into());
+                    }
+                    continue;
+                }
+                if crate::library::is_split_gguf(&job.file) {
+                    return Err("Split download history is missing its manifest".into());
+                }
                 job.bytes_per_second = 0.0;
                 let destination = Path::new(&job.destination);
                 let current = FileFingerprint::read(destination);
@@ -261,6 +290,7 @@ impl Downloads {
                 .map_err(|e| format!("{error}. Cannot preserve the invalid history: {e}"))?;
             downloads.jobs.lock().map_err(lock_err)?.clear();
             downloads.verified_files.lock().map_err(lock_err)?.clear();
+            downloads.groups.lock().map_err(lock_err)?.clear();
             downloads.restore_warning = Some(format!(
                 "{error}. The history was preserved at {}; partial model files were kept",
                 quarantine.display()
@@ -285,11 +315,13 @@ impl Downloads {
         }
         let jobs = self.jobs.lock().map_err(lock_err)?;
         let verified = self.verified_files.lock().map_err(lock_err)?;
+        let groups = self.groups.lock().map_err(lock_err)?;
         let mut entries: Vec<_> = jobs
             .values()
             .map(|job| JournalEntry {
                 job: job.clone(),
                 verified_file: verified.get(&job.id).cloned(),
+                group: groups.get(&job.id).cloned(),
             })
             .collect();
         entries.sort_by(|a, b| a.job.id.cmp(&b.job.id));
@@ -298,6 +330,7 @@ impl Downloads {
             jobs: entries,
         })
         .map_err(|e| e.to_string())?;
+        drop(groups);
         drop(verified);
         drop(jobs);
         if bytes.len() as u64 > MAX_JOURNAL_BYTES {
@@ -625,12 +658,23 @@ pub async fn repository(
     let files=m["siblings"].as_array().ok_or("Repository response has no file list")?.iter().filter_map(|f|{
         let name=f["rfilename"].as_str()?; if !name.to_lowercase().ends_with(".gguf") {return None;}
         let split=crate::library::is_split_gguf(name);
-        let auxiliary=["mmproj","dflash","draft","mtp-only","projector"].iter().any(|s|name.to_lowercase().contains(s));
-        Some(json!({"name":name,"sizeBytes":f["lfs"]["size"].as_u64().or(f["size"].as_u64()),"sha256":f["lfs"]["sha256"],"revision":revision,"isAuxiliary":auxiliary||split,"unsupportedReason":if split{Some("Import a complete split GGUF folder; individual shard downloads are disabled")}else{None}}))
+        let role=crate::gguf::filename_role(name);
+        let compatibility_error=crate::gguf::removed_quantization_error(name);
+        Some(json!({"name":name,"sizeBytes":f["lfs"]["size"].as_u64().or(f["size"].as_u64()),"sha256":f["lfs"]["sha256"],"revision":revision,"isAuxiliary":role.is_auxiliary()||split,"role":role,"compatibilityError":compatibility_error,"unsupportedReason":if split{Some("Import a complete split GGUF folder; individual shard downloads are disabled")}else{compatibility_error.as_deref()}}))
     }).collect::<Vec<_>>();
+    let files = groups::catalog(files, repo, revision);
     Ok(
         json!({"repo":repo,"revision":revision,"files":files,"license":m["cardData"]["license"],"gated":m["gated"]}),
     )
+}
+
+pub(crate) fn annotate_split_download(
+    row: &Value,
+    models: &[crate::library::LocalModel],
+    directory: &Path,
+    repo: &str,
+) -> Option<(String, &'static str)> {
+    groups::annotate(row, models, directory, repo)
 }
 
 const MAX_INSPECTION_BYTES: u64 = 32 * 1024 * 1024;
@@ -675,7 +719,21 @@ impl Drop for HeaderScratch {
     }
 }
 
+#[cfg(test)]
 async fn inspect_header(client: &Client, url: url::Url, total: u64) -> Result<Value, String> {
+    inspected_metadata(
+        inspect_header_metadata(client, url, total, MAX_INSPECTION_BYTES,1024*1024)
+            .await?
+            .0,
+    )
+}
+async fn inspect_header_metadata(
+    client: &Client,
+    url: url::Url,
+    total: u64,
+    budget: u64,
+    initial_bytes:u64,
+) -> Result<(crate::gguf::Metadata, u64), String> {
     if total < 24 {
         return Err("The file is too small to contain a GGUF header".into());
     }
@@ -689,9 +747,12 @@ async fn inspect_header(client: &Client, url: url::Url, total: u64) -> Result<Va
     options.mode(0o600);
     let mut output = options.open(&path).await.map_err(|e| e.to_string())?;
     cleanup.0 = Some(path.clone());
-    let cap = total.min(MAX_INSPECTION_BYTES);
+    let cap = total.min(MAX_INSPECTION_BYTES).min(budget);
+    if cap < 24 {
+        return Err("Split GGUF headers exceed the 32 MiB aggregate inspection budget; memory guidance remains incomplete".into());
+    }
     let mut received = 0u64;
-    let mut target = cap.min(1024 * 1024);
+    let mut target = cap.min(initial_bytes.max(24));
     loop {
         let end = target - 1;
         let response = client
@@ -736,8 +797,9 @@ async fn inspect_header(client: &Client, url: url::Url, total: u64) -> Result<Va
             .map_err(|e| e.to_string())?
         {
             Ok(metadata) => {
-                return serde_json::to_value(metadata.memory_metadata).map_err(|e| e.to_string())
-            }
+                metadata.validate_weight_span(total)?;
+                return Ok((metadata,received));
+            },
             Err(error) => {
                 let truncated = error == "Truncated GGUF header"
                     || error.contains("failed to fill whole buffer")
@@ -754,6 +816,18 @@ async fn inspect_header(client: &Client, url: url::Url, total: u64) -> Result<Va
     }
 }
 
+// Keep the existing flat memory metadata contract. Role and compatibility are
+// additive so older clients can still read memory guidance from this endpoint.
+fn inspected_metadata(metadata: crate::gguf::Metadata) -> Result<Value, String> {
+    let mut value = serde_json::to_value(metadata.memory_metadata).map_err(|e| e.to_string())?;
+    value["role"] = json!(metadata.role);
+    value["roleSource"] = json!(metadata.role_source);
+    value["tensorCount"] = json!(metadata.tensor_count);
+    value["tensorInfoComplete"] = json!(metadata.tensor_info_complete);
+    value["compatibilityError"] = json!(metadata.compatibility_error);
+    Ok(value)
+}
+
 /// Read a bounded header prefix for one immutable Hub file. This does not start
 /// a model download, validate its full SHA-256, allocate tensors or load weights.
 pub async fn inspect_repository_file(
@@ -767,29 +841,75 @@ pub async fn inspect_repository_file(
     if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Header inspection requires the immutable catalog revision".into());
     }
-    if crate::library::is_split_gguf(file) {
-        return Err(
-            "Inspect a complete downloaded split model instead of an individual shard".into(),
-        );
-    }
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let metadata = repository(client, repo, Some(revision)).await?;
-        let total = metadata["files"]
+        if metadata["revision"] != revision {
+            return Err("The repository returned a different revision".into());
+        }
+        let row = metadata["files"]
             .as_array()
             .and_then(|files| files.iter().find(|info| info["name"] == file))
-            .and_then(|info| info["sizeBytes"].as_u64())
-            .ok_or("The pinned repository file has no published size")?;
-        let mut url = url::Url::parse("https://huggingface.co/").unwrap();
-        {
-            let mut parts = url
-                .path_segments_mut()
-                .map_err(|_| "Invalid inspection URL")?;
-            parts.pop_if_empty();
-            parts.extend(repo.split('/'));
-            parts.push("resolve").push(revision);
-            parts.extend(file.split('/'));
+            .ok_or("The pinned repository file was not found")?;
+        let parts = if crate::library::is_split_gguf(file) {
+            if let Some(reason) = row["unsupportedReason"].as_str() {
+                return Err(reason.into());
+            }
+            groups::inspection_parts(row)?
+        } else {
+            vec![(
+                file.to_string(),
+                row["sizeBytes"]
+                    .as_u64()
+                    .ok_or("The pinned repository file has no published size")?,
+            )]
+        };
+        let split = parts.len() > 1;
+        let mut combined: Option<crate::gguf::Metadata> = None;
+        let mut fetched = 0u64;
+        for (index, (name, total)) in parts.iter().enumerate() {
+            let mut url = url::Url::parse("https://huggingface.co/").unwrap();
+            {
+                let mut segments = url
+                    .path_segments_mut()
+                    .map_err(|_| "Invalid inspection URL")?;
+                segments.pop_if_empty();
+                segments.extend(repo.split('/'));
+                segments.push("resolve").push(revision);
+                segments.extend(name.split('/'));
+            }
+            let (next, received) = inspect_header_metadata(
+                client,
+                url,
+                *total,
+                MAX_INSPECTION_BYTES.saturating_sub(fetched),
+                if index==0 {1024*1024}else{64*1024},
+            )
+            .await?;
+            fetched = fetched
+                .checked_add(received)
+                .ok_or("Split inspection size overflow")?;
+            if split
+                && (next.split_index != Some(index as u64)
+                    || next.split_count != Some(parts.len() as u64))
+            {
+                return Err("GGUF split.no/count do not match the repository shard set".into());
+            }
+            if let Some(metadata) = combined.as_mut() {
+                metadata
+                    .memory_metadata
+                    .merge_tensor_footprint(&next.memory_metadata);
+                metadata.tensor_count = metadata.tensor_count.saturating_add(next.tensor_count);
+                metadata.tensor_info_complete &= next.tensor_info_complete;
+                if metadata.compatibility_error.is_none() {
+                    metadata.compatibility_error = next.compatibility_error;
+                }
+            } else {
+                combined = Some(next);
+            }
         }
-        inspect_header(client, url, total).await
+        let mut metadata=combined.ok_or("No GGUF header was inspected")?;
+        if split {metadata.finalize_split_role();}
+        inspected_metadata(metadata)
     })
     .await
     .map_err(|_| {
@@ -868,7 +988,12 @@ pub async fn start_custom(
         revision,
         local_models,
         None,
-        Some(CustomDownload { url, total, sha256, source_id }),
+        Some(CustomDownload {
+            url,
+            total,
+            sha256,
+            source_id,
+        }),
     )
     .await
 }
@@ -912,6 +1037,10 @@ pub async fn resume(
         .ok_or("Download no longer exists")?;
     if active(&job.status) {
         return Err("This download is already running or still pausing".into());
+    }
+    let group = downloads.groups.lock().map_err(lock_err)?.get(&id).cloned();
+    if let Some(group) = group {
+        return groups::resume(downloads, client, job, group).await;
     }
     if let Some(url) = job.source_url.clone() {
         validate_job(&job)?;
@@ -1045,7 +1174,21 @@ async fn start_inner(
     validate_repo(&repo)?;
     validate_file(&file)?;
     if crate::library::is_split_gguf(&file) {
-        return Err("Split GGUF downloads are not supported in this version. Download all shards externally, then scan their complete folder".into());
+        if custom.is_some() {
+            return Err(
+                "Custom split downloads require a complete Hugging Face shard manifest".into(),
+            );
+        }
+        return groups::start(
+            downloads,
+            client,
+            directory,
+            repo,
+            file,
+            revision,
+            local_models,
+        )
+        .await;
     }
     if revision.len() != 40 || !revision.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("Download must use the immutable revision returned by the catalog".into());
@@ -1138,7 +1281,10 @@ async fn start_inner(
         file: file.clone(),
         revision: revision.clone(),
         source_url: custom.as_ref().map(|source| source.url.clone()),
-        marketplace_source_id: custom.as_ref().map_or_else(|| Some("huggingface".into()), |source| source.source_id.clone()),
+        marketplace_source_id: custom.as_ref().map_or_else(
+            || Some("huggingface".into()),
+            |source| source.source_id.clone(),
+        ),
         destination: destination.to_string_lossy().to_string(),
         status: "queued".into(),
         downloaded_bytes: partial_bytes,
@@ -1176,6 +1322,7 @@ async fn start_inner(
                 .map(|j| j.id.clone());
             if let Some(id) = removable {
                 jobs.remove(&id);
+                downloads.groups.lock().map_err(lock_err)?.remove(&id);
             } else {
                 return Err(
                     "Download history is full; finish an existing download before adding another"
@@ -1493,6 +1640,46 @@ async fn transfer(
     expected: &str,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    transfer_scoped(
+        downloads,
+        id,
+        client,
+        destination,
+        repo,
+        file,
+        revision,
+        source_url,
+        total,
+        expected,
+        cancel,
+        TransferProgress::default(),
+    )
+    .await
+}
+
+#[derive(Default, Clone)]
+struct TransferProgress {
+    offset: u64,
+    grouped: bool,
+    #[cfg(test)]
+    fixture_origin: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn transfer_scoped(
+    downloads: &Downloads,
+    id: &str,
+    client: &Client,
+    destination: &Path,
+    repo: &str,
+    file: &str,
+    revision: &str,
+    source_url: Option<&str>,
+    total: u64,
+    expected: &str,
+    cancel: &AtomicBool,
+    progress: TransferProgress,
+) -> Result<(), String> {
     tokio::fs::create_dir_all(destination.parent().ok_or("Invalid destination")?)
         .await
         .map_err(|e| e.to_string())?;
@@ -1538,6 +1725,15 @@ async fn transfer(
     if let Some(source) = source_url {
         url = crate::marketplaces::public_url(source)?;
     }
+    #[cfg(test)]
+    if let Some(origin) = &progress.fixture_origin {
+        let mut fixture = url::Url::parse(origin).map_err(|e| e.to_string())?;
+        if fixture.scheme() != "http" || fixture.host_str() != Some("127.0.0.1") {
+            return Err("Invalid isolated download fixture origin".into());
+        }
+        fixture.set_path(url.path());
+        url = fixture;
+    }
     let started = Instant::now();
     let initial = position;
     let mut last_space_check = Instant::now();
@@ -1579,7 +1775,7 @@ async fn transfer(
         let mut stream = response.bytes_stream();
         update(downloads, id, |j| {
             j.status = "downloading".into();
-            j.downloaded_bytes = position;
+            j.downloaded_bytes = progress.offset.saturating_add(position);
         })?;
         loop {
             let chunk = tokio::select! {
@@ -1617,7 +1813,7 @@ async fn transfer(
                 .await
                 .map_err(|e| format!("Cannot write model: {e}"))?;
             update(downloads, id, |j| {
-                j.downloaded_bytes = position;
+                j.downloaded_bytes = progress.offset.saturating_add(position);
                 j.bytes_per_second = position.saturating_sub(initial) as f64
                     / started.elapsed().as_secs_f64().max(0.01);
             })?;
@@ -1674,7 +1870,19 @@ async fn transfer(
         .await
         .map_err(|e| format!("Model verified and saved; cannot remove partial link: {e}"))?;
     drop(partial_lock);
-    let marketplace_source_id = downloads.jobs.lock().map_err(lock_err)?.get(id).and_then(|job| job.marketplace_source_id.clone());
+    if progress.grouped {
+        return update(downloads, id, |job| {
+            job.status = "verifying".into();
+            job.downloaded_bytes = progress.offset.saturating_add(total);
+            job.bytes_per_second = 0.0;
+        });
+    }
+    let marketplace_source_id = downloads
+        .jobs
+        .lock()
+        .map_err(lock_err)?
+        .get(id)
+        .and_then(|job| job.marketplace_source_id.clone());
     write_receipt(
         destination,
         repo,

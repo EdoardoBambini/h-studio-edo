@@ -24,6 +24,20 @@ pub struct GpuMemorySnapshot {
     pub power_watts: Option<f64>,
 }
 
+/// Backend allocation guidance, separate from physical VRAM capacity and the
+/// user's memory-protection policy. Missing driver limits remain unknown.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AllocationLimits {
+    pub budget_bytes: Option<u64>,
+    pub max_allocation_bytes: Option<u64>,
+}
+pub fn allocation_limits(id: &str) -> AllocationLimits {
+    #[cfg(target_os = "macos")]
+    { platform::allocation_limits(id) }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = id; AllocationLimits::default() }
+}
+
 pub fn topology(gpus: &[GpuMemorySnapshot]) -> MemoryKind {
     // A laptop with an iGPU and a discrete adapter has separate VRAM as well as
     // system memory. Do not fold the discrete adapter into the shared RAM bar.
@@ -409,16 +423,18 @@ mod platform {
             unsafe { std::mem::transmute(objc_msgSend as *const ()) };
         unsafe { send(receiver, sel_registerName(selector.as_ptr())) }
     }
-    fn inventory() -> Vec<GpuMemorySnapshot> {
+    type Inventory = (Vec<GpuMemorySnapshot>, std::collections::HashMap<String, AllocationLimits>);
+    fn inventory() -> Inventory {
         unsafe {
             let array = MTLCopyAllDevices();
             if array.is_null() {
-                return vec![];
+                return Default::default();
             }
             let count = integer(array, c"count").min(128);
             let at: unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> *mut c_void =
                 std::mem::transmute(objc_msgSend as *const ());
             let mut result = vec![];
+            let mut limits = std::collections::HashMap::new();
             for index in 0..count {
                 let device = at(array, sel_registerName(c"objectAtIndex:".as_ptr()), index);
                 if device.is_null() {
@@ -432,8 +448,13 @@ mod platform {
                     CStr::from_ptr(utf8).to_string_lossy().into_owned()
                 };
                 let unified = integer(device, c"hasUnifiedMemory") & 0xff != 0;
+                let id = format!("metal-{}", integer(device, c"registryID"));
+                limits.insert(id.clone(), AllocationLimits {
+                    budget_bytes: Some(integer(device, c"recommendedMaxWorkingSetSize")).filter(|n| *n > 0),
+                    max_allocation_bytes: Some(integer(device, c"maxBufferLength")).filter(|n| *n > 0),
+                });
                 result.push(GpuMemorySnapshot {
-                    id: format!("metal-{}", integer(device, c"registryID")),
+                    id,
                     name,
                     memory_kind: if unified {
                         MemoryKind::Unified
@@ -453,12 +474,18 @@ mod platform {
             let release: unsafe extern "C" fn(*mut c_void, *mut c_void) =
                 std::mem::transmute(objc_msgSend as *const ());
             release(array, sel_registerName(c"release".as_ptr()));
-            result
+            (result, limits)
         }
     }
+    fn cached_inventory() -> &'static Inventory {
+        static GPUS: OnceLock<Inventory> = OnceLock::new();
+        GPUS.get_or_init(inventory)
+    }
+    pub fn allocation_limits(id: &str) -> AllocationLimits {
+        cached_inventory().1.get(id).copied().unwrap_or_default()
+    }
     pub fn sample() -> Vec<GpuMemorySnapshot> {
-        static GPUS: OnceLock<Vec<GpuMemorySnapshot>> = OnceLock::new();
-        let mut gpus = GPUS.get_or_init(inventory).clone();
+        let mut gpus = cached_inventory().0.clone();
         if let Some(gpu) = gpus.first_mut() {
             let sample = crate::power_access::sample();
             let counters = mac_temperature::counters();
@@ -490,6 +517,17 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn metal_allocation_guidance_is_separate_from_physical_capacity() {
+        for device in super::sample() {
+            let limits = super::allocation_limits(&device.id);
+            assert!(limits.budget_bytes.is_some_and(|bytes| bytes > 0));
+            assert!(limits.max_allocation_bytes.is_some_and(|bytes| bytes >= 256 * 1024 * 1024));
+            assert!(device.total_bytes.is_none(), "A recommended working set is not physical VRAM");
+        }
+        assert!(super::allocation_limits("not-a-real-device").budget_bytes.is_none());
+    }
     use super::*;
     fn gpu(kind: MemoryKind) -> GpuMemorySnapshot {
         GpuMemorySnapshot {

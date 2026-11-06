@@ -71,10 +71,14 @@ fn complete(
     for device in &mut devices {
         device.backend = backend(&device.id).into();
         device.vendor = vendor(device).into();
-        let matching: Vec<_> = samples
-            .iter()
-            .filter(|sample| same_name(&device.name, &sample.name))
-            .collect();
+        let pci_samples = samples.iter().filter(|sample| device.hardware_id.as_deref().is_some_and(|id| id.strip_prefix("pci:").is_some_and(|pci| std::path::Path::new(&sample.id).file_name().is_some_and(|name|name == pci)))).collect::<Vec<_>>();
+        // Prefer direct hardware correlation. Windows sensor samples currently
+        // expose an adapter LUID instead of PCI; retain the existing cautious
+        // name/topology agreement in that case, without inventing an identity.
+        let sensor_has_pci = samples.iter().any(|sample|std::path::Path::new(&sample.id).file_name().and_then(|name|name.to_str()).is_some_and(|name|name.len()==12 && name.as_bytes()[4]==b':' && name.as_bytes()[7]==b':' && name.as_bytes()[10]==b'.'));
+        let matching: Vec<_> = if pci_samples.is_empty() && (device.hardware_id.is_none() || !sensor_has_pci) {
+            samples.iter().filter(|sample|same_name(&device.name,&sample.name)).collect()
+        } else { pci_samples };
         let kind = matching
             .first()
             .map(|sample| sample.memory_kind)
@@ -86,6 +90,19 @@ fn complete(
             _ => "unknown",
         }
         .into();
+    }
+    let metal_count = devices.iter().filter(|device|device.backend == "metal").count();
+    if metal_count == 1 {
+        if let Some(device) = devices.iter_mut().find(|device|device.backend == "metal") {
+            // Apple Silicon has one built-in unified GPU. Bind this logical
+            // target to its exact, OS-confirmed name across boots; Metal's
+            // IORegistry ID is not promised persistent. This is deliberately
+            // not a PCI/UUID/physical cross-backend hardware identity.
+            let matching = samples.iter().filter(|sample|sample.name == device.name).collect::<Vec<_>>();
+            if device.identity.is_none() && device.vendor == "apple" && matching.len() == 1 && matching[0].memory_kind == MemoryKind::Unified {
+                device.identity = Some(format!("metal:built-in:{}",device.name));
+            }
+        }
     }
     let recommended = recommend(&devices);
     let capabilities = RuntimeCapabilities {
@@ -103,10 +120,10 @@ fn complete(
 }
 
 fn recommend(devices: &[RuntimeDevice]) -> RuntimeRecommendation {
-    let dedicated = devices.iter().any(|d| d.memory_kind == "dedicated");
+    let dedicated = devices.iter().any(|d| d.memory_kind == "dedicated" && d.verification != "failed");
     // Prefer confirmed discrete VRAM on hybrid systems. An unclassified iGPU
     // must not win over a known discrete GPU solely on backend priority.
-    let eligible = |d: &&RuntimeDevice| !dedicated || d.memory_kind == "dedicated";
+    let eligible = |d: &&RuntimeDevice| d.verification != "failed" && (!dedicated || d.memory_kind == "dedicated");
     let priority = |d: &RuntimeDevice| match d.backend.as_str() {
         "metal" => 100,
         "cuda" => 90,
@@ -194,6 +211,7 @@ mod tests {
             vendor: "other".into(),
             memory_kind: "unknown".into(),
             total_memory_mib: memory,
+            ..Default::default()
         }
     }
     #[test]
@@ -232,6 +250,35 @@ mod tests {
             .backend,
             "metal"
         );
+    }
+    #[test]
+    fn temporary_pressure_keeps_device_eligible_but_wrong_kernels_do_not() {
+        let mut gpu=device("Vulkan0","AMD Radeon",24000);
+        gpu.verification="inconclusive".into();
+        assert_eq!(complete(vec![gpu.clone()],None,&[]).recommended.backend,"vulkan");
+        gpu.verification="failed".into();
+        assert_eq!(complete(vec![gpu],None,&[]).recommended.backend,"cpu");
+    }
+    #[test]
+    fn apple_builtin_key_requires_one_os_confirmed_unified_gpu_and_is_not_a_hardware_uuid() {
+        let sample = |name: &str,kind| GpuMemorySnapshot{id:"metal-transient-registry-id".into(),name:name.into(),memory_kind:kind,total_bytes:None,used_bytes:None,available_bytes:None,utilization_percent:None,temperature_celsius:None,power_watts:None};
+        let samples=[sample("Apple M1 Max",MemoryKind::Unified)];
+        let report=complete(vec![device("MTL0","Apple M1 Max",16000)],None,&samples);
+        assert_eq!(report.devices[0].identity.as_deref(),Some("metal:built-in:Apple M1 Max"));
+        assert!(report.devices[0].hardware_id.is_none());
+        assert!(complete(vec![device("MTL0","Apple M1 Max",16000)],None,&[]).devices[0].identity.is_none());
+        assert!(complete(vec![device("MTL0","Apple M1 Max",16000)],None,&[sample("Apple M1 Max",MemoryKind::Dedicated)]).devices[0].identity.is_none());
+        assert!(complete(vec![device("MTL0","Apple M1 Max",16000)],None,&[sample("Apple M1 Max (different)",MemoryKind::Unified)]).devices[0].identity.is_none());
+        assert!(complete(vec![device("MTL0","Apple M1 Max",16000),device("MTL1","Apple M1 Max",16000)],None,&samples).devices.iter().all(|device|device.identity.is_none()));
+        assert!(complete(vec![device("MTL0","Apple M1 Max",16000)],None,&[samples[0].clone(),samples[0].clone()]).devices[0].identity.is_none());
+    }
+    #[test]
+    fn pci_correlation_wins_over_names_and_never_matches_a_different_slot() {
+        let sample=GpuMemorySnapshot{id:"/sys/devices/0000:03:00.0".into(),name:"Sensor name".into(),memory_kind:MemoryKind::Dedicated,total_bytes:None,used_bytes:None,available_bytes:None,utilization_percent:None,temperature_celsius:None,power_watts:None};
+        let mut gpu=device("Vulkan0","A different backend description",16000);gpu.hardware_id=Some("pci:0000:03:00.0".into());
+        assert_eq!(complete(vec![gpu.clone()],None,std::slice::from_ref(&sample)).devices[0].memory_kind,"dedicated");
+        gpu.name=sample.name.clone();gpu.hardware_id=Some("pci:0000:04:00.0".into());
+        assert_eq!(complete(vec![gpu],None,&[sample]).devices[0].memory_kind,"unknown");
     }
     #[test]
     fn opt_in_tweaks_survive_hot_profile_edits_and_remove_inherited_switches() {

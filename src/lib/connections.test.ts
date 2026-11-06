@@ -198,6 +198,17 @@ describe("multi-model harness exports", () => {
 });
 
 describe("actual network addresses and served TLS coverage", () => {
+  it("exports private IPv6 endpoints canonically without treating overlay or public IPv6 as LAN", () => {
+    expect(connectionAddresses(["FD00:0000::1", "[fd00::1]", "192.168.1.42", "fd7a:115c:a1e0::1", "fe80::1", "2001:db8::1"])).toEqual(["192.168.1.42", "fd00::1"]);
+    expect(lanEndpoint("http://[fd00::1]:8083/v1")).toBe("http://[fd00::1]:8083/v1");
+    expect(networkEndpoint("FD00:0000::1", 8083)).toBe("http://[fd00::1]:8083/v1");
+    const config = connectionConfig(8082, [profile("coder")], 32768, "lan", "http://[fd00::1]:8083/v1");
+    expect(JSON.parse(config.opencode).provider["h-studio"].options.baseURL).toBe("http://[fd00::1]:8083/v1");
+    for (const host of ["[2001:db8::1]", "[fd7a:115c:a1e0::1]", "[fe80::1]", "[::]", "[::ffff:8.8.8.8]"]) {
+      expect(() => lanEndpoint(`http://${host}:8083/v1`)).toThrow();
+    }
+    expect(isVpnAddress("fd7a:115c:a1e0::1")).toBe(true);
+  });
   it("discovers LAN candidates separately from a configured public hostname and VPN IP", () => {
     expect(
       connectionAddresses([
