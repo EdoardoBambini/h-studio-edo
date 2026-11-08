@@ -7,7 +7,15 @@
       "icons/macos/128x128@2x.png",
       "icons/macos/icon.png",
       "icons/icon.icns"
-    ]
+    ],
+    "macOS": {
+      "dmg": {
+        "background": "bundle/dmg-background.png",
+        "windowSize": {"width": 720, "height": 460},
+        "appPosition": {"x": 180, "y": 240},
+        "applicationFolderPosition": {"x": 540, "y": 240}
+      }
+    }
   },
   "app": {
     "windows": [

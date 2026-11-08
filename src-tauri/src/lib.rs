@@ -43,6 +43,16 @@ pub mod settings;
 mod template;
 mod tray;
 mod updates;
+#[cfg(target_os = "macos")]
+mod mac_install;
+
+/// macOS completes the initial Finder/DMG install before any provider starts.
+pub fn prepare_desktop_launch(arguments: &[String]) -> bool {
+    #[cfg(target_os = "macos")]
+    { mac_install::before_desktop_launch(arguments) }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = arguments; true }
+}
 
 use downloads::{DownloadJob, Downloads};
 use library::LocalModel;

@@ -8,5 +8,7 @@ fn main() {
         }
         return;
     }
-    h_studio_lib::run();
+    if h_studio_lib::prepare_desktop_launch(&arguments) {
+        h_studio_lib::run();
+    }
 }

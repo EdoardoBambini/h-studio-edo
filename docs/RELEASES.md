@@ -101,6 +101,27 @@ The installed app can configure its Tailscale launch daemon only after an explic
 
 The native bundles appear under `src-tauri/target/release/bundle/`. Keep the entire bundle or use its installer; a lone GUI executable is not a complete installation. The application must be able to locate its resources after moving the installed app.
 
+### macOS disk image
+
+The initial installer uses Tauri's native DMG layout: a 720 × 460 Finder window,
+128-point hStudio and Applications icons, and a neutral custom background with
+a drag arrow. The source artwork and generated background are under
+`src-tauri/bundle`; regenerate them with `node scripts/generate-dmg-background.mjs`
+when changing the design. Positions in `tauri.macos.conf.json` must match the
+artwork. The release packaging step sets `TAURI_BUNDLER_DMG_IGNORE_CI=true` so
+the bundler writes the Finder layout on CI as well as on a developer Mac.
+
+Finder's drag operation does not run an installation callback. The release
+app therefore offers installer cleanup on the first manual launch of its
+Applications copy, after verifying the matching mounted image. Ejection uses
+normal disk unmounting; choosing cleanup moves only that DMG to Trash. Keeping
+the image is supported. Source launches, background provider startup and updater
+relaunches skip this flow. Updates retain the signed `.app.tar.gz` path.
+
+This layout follows the [Tauri DMG configuration](https://v2.tauri.app/distribute/dmg/)
+and the [create-dmg Finder layout](https://github.com/create-dmg/create-dmg).
+It does not alter code signing, notarization or macOS platform trust checks.
+
 For frontend-only development, `npm run dev` provides the interface. Native filesystem, process and OS operations require the Tauri desktop runtime; a browser preview does not exercise those features.
 
 ## GitHub workflows

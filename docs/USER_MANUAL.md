@@ -32,6 +32,12 @@ included in the installed app; you supply the model files.
    then choose **Start provider**.
 5. Open **hChat**, select the profile and send a message.
 
+> **Installing on macOS:** Open the downloaded disk image and drag **hStudio**
+to **Applications** in its window. Open the copy in Applications. On that first
+launch, you can eject the installer disk and move the downloaded DMG to the
+Trash. You can also keep it. In-app updates replace the installed app directly
+and do not repeat this installation step.
+
 > **When does a model load?** The first message loads the model. Starting the provider, selecting a profile
 or opening an existing chat does not load model weights. You can also use
 **Load** in the control panel. The provider can keep several profiles ready;

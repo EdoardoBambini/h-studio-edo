@@ -312,7 +312,13 @@ pub async fn install_app_update(app: tauri::AppHandle, updates: State<'_, Update
         install_with_buffer(bytes, |bytes| update.install(bytes).map_err(|error| error.to_string()))
     }).await;
     match install {
-        Ok((Ok(()), _)) => app.restart(),
+        Ok((Ok(()), _)) => {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = crate::mac_install::record_updater_restart() {
+                eprintln!("hStudio installer restart: {error}");
+            }
+            app.restart()
+        },
         result => {
             agent_commands::cancel_close(&app);
             state.downloads.cancel_close();

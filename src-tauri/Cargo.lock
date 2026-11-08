@@ -1848,6 +1848,7 @@ dependencies = [
  "minisign-verify",
  "mxc-sdk",
  "objc2-app-kit",
+ "plist",
  "process-wrap",
  "qrcode",
  "rcgen",

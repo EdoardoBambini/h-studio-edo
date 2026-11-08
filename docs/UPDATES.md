@@ -8,6 +8,11 @@ For installation, the provider's before-login service is fully stopped, includin
 
 ## Platforms and verification
 
+The macOS DMG is for initial installation: drag hStudio to Applications, then
+open the installed copy. Its first launch can offer to eject the matching
+installer disk and move that downloaded image to Trash. Automatic updates use
+the signed `.app.tar.gz` replacement path and skip the DMG cleanup prompt.
+
 `tauri-plugin-updater` is pinned to **2.14.1**. This stable version supports Debian/RPM packages as well as AppImage, macOS apps and Windows NSIS/MSI. Our release matrix supplies Debian and AppImage for Linux x64, NSIS for Windows x64, and an app archive for Apple Silicon Macs. The update manifest identifies the package variant, so a Debian installation receives a `.deb`, never an AppImage.
 
 Debian replacement uses the package manager and the OS privilege prompt when necessary. Windows uses the NSIS installer in passive mode and requests UAC if its installation scope requires it. macOS uses the native updater's app replacement and permission handling. Checking and downloading do not request administrator access.

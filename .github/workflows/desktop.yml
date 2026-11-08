@@ -214,11 +214,18 @@ jobs:
       - name: Build native installers
         if: inputs.release
         env:
+          # Hosted macOS runners have Finder; preserve the DMG installation
+          # layout instead of Tauri's default headless-CI fallback.
+          TAURI_BUNDLER_DMG_IGNORE_CI: ${{ runner.os == 'macOS' && 'true' || '' }}
           H_STUDIO_UPDATE_TOKEN: ${{ secrets.H_STUDIO_UPDATE_TOKEN }}
           H_STUDIO_UPDATE_REPOSITORY: ${{ vars.H_STUDIO_UPDATE_REPOSITORY || github.repository }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri -- build --config .runtime-build/ci-build-config.json --bundles ${{ matrix.bundles }}
+      - name: Verify macOS disk image layout
+        if: runner.os == 'macOS' && inputs.release
+        timeout-minutes: 3
+        run: node scripts/verify-macos-dmg.mjs
       - name: Compile desktop without installers
         if: ${{ !inputs.release }}
         run: npm run tauri -- build --config .runtime-build/ci-build-config.json --no-bundle
