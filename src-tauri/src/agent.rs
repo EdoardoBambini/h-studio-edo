@@ -23,6 +23,9 @@ mod compaction_tests;
 #[cfg(test)]
 #[path = "agent_stream_tests.rs"]
 mod stream_tests;
+#[cfg(test)]
+#[path = "agent_output_budget_tests.rs"]
+mod output_budget_tests;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -48,6 +51,34 @@ use walkdir::WalkDir;
 
 const MAX_SESSION_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_TOOL_BYTES: usize = 24 * 1024;
+const OUTPUT_LIMIT_CONTINUATION: &str = "Continue the unfinished response from where it stopped. The previous response reached its output token limit; this does not mean the conversation context is full. Preserve the original task and current permissions. Do not repeat completed actions. Any tool call truncated in that response was not executed; issue a new complete structured call only if still needed.";
+
+/// Operational metadata only; never included in model input or billing totals.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionTrigger {
+    pub reason: String,
+    pub context_tokens: u32,
+    pub threshold_tokens: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub estimated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
+}
+impl CompactionTrigger {
+    fn input(reason: &str, context: u32, input_tokens: u64, estimated: bool) -> Self {
+        Self { reason: reason.into(), context_tokens: context, threshold_tokens: context_budget(context).1,
+            input_tokens, output_tokens: 0, estimated, finish_reason: None }
+    }
+    fn response(reason: &str, context: u32, input: (u64, bool), response: &ResponseAccumulator) -> Self {
+        let (output_tokens, estimated) = response.current_generated_tokens();
+        Self { reason: reason.into(), context_tokens: context, threshold_tokens: context_budget(context).1,
+            input_tokens: if response.prompt_reported { response.prompt_tokens } else { input.0 },
+            output_tokens, estimated: estimated || (!response.prompt_reported && input.1),
+            finish_reason: response.finish_reason.clone() }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +158,10 @@ pub struct AgentMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_trigger: Option<CompactionTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation_finish_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_load_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_progress: Option<PromptProgress>,
@@ -154,6 +189,8 @@ impl AgentMessage {
             turn_status: None,
             turn_error: None,
             compaction_status: None,
+            compaction_trigger: None,
+            generation_finish_reason: None,
             model_load_status: None,
             prompt_progress: None,
             reasoning: String::new(),
@@ -390,12 +427,24 @@ fn output_budget(context: u32, input_tokens: u64) -> u32 {
         .saturating_sub(input_tokens.saturating_add(128))
         .max(1) as u32
 }
-fn generation_output_budget(target: &AgentTarget, input_tokens: u64) -> u32 {
+fn generation_output_budget(target: &AgentTarget, input_tokens: u64) -> Option<u32> {
+    // A cold Auto model has no allocation yet. Let its verified native runtime
+    // choose the budget, then read the fitted allocation after response headers.
+    if target.context_tokens == 0 && target.supports("model-load-status") {
+        return None;
+    }
     let available = output_budget(target.context_tokens, input_tokens);
-    if !target.is_internal() && target.context_tokens > 0 {
-        available.min(context_budget(target.context_tokens).0)
+    if !target.is_internal() && !target.supports("model-load-status") && target.context_tokens > 0 {
+        Some(available.min(context_budget(target.context_tokens).0))
     } else {
-        available
+        Some(available)
+    }
+}
+fn set_generation_output_budget(request: &mut Value, target: &AgentTarget, input_tokens: u64) {
+    if let Some(budget) = generation_output_budget(target, input_tokens) {
+        request["max_tokens"] = json!(budget);
+    } else if let Some(object) = request.as_object_mut() {
+        object.remove("max_tokens");
     }
 }
 fn should_compact_output(context: u32, input_tokens: u64, response: &ResponseAccumulator) -> bool {
@@ -1746,6 +1795,7 @@ impl AgentManager {
     fn inference_request(&self, session: &AgentSession, target: &AgentTarget) -> Value {
         let mut request = json!({"model":target.profile_alias,"messages":self.request_messages(session),"stream":true,"stream_options":{"include_usage":true}});
         if target.is_internal() || target.supports("prompt-progress") { request["return_progress"] = json!(true); }
+        if target.supports("token-progress") { request["timings_per_token"] = json!(true); }
         let tools = self.tools_for_session(session);
         if !tools.is_empty() {
             request["tools"] = json!(tools);
@@ -1755,10 +1805,8 @@ impl AgentManager {
         if let Some(effort) = &session.config.reasoning_effort {
             request["reasoning_effort"] = json!(effort);
         }
-        request["max_tokens"] = json!(generation_output_budget(
-            target,
-            request_token_estimate(&request)
-        ));
+        let input = request_token_estimate(&request);
+        set_generation_output_budget(&mut request, target, input);
         request
     }
     fn begin_context_request(
@@ -1795,6 +1843,7 @@ impl AgentManager {
         let max_steps = self.get(id)?.config.max_steps;
         let mut output_compactions = 0u32;
         let mut overflow_recoveries = 0u32;
+        let mut output_continuations = 0u32;
         for _ in 0..max_steps {
             cancelled(&cancel)?;
             self.observe_model_loading(id, &target, &client, app, run_id, &mut cancel).await?;
@@ -1818,7 +1867,7 @@ impl AgentManager {
             let input_estimated = session.usage.current_context_tokens.is_none()
                 || session.usage.current_context_estimated;
             self.record_context_limit(id, target.context_tokens)?;
-            request["max_tokens"] = json!(generation_output_budget(&target, input_tokens));
+            set_generation_output_budget(&mut request, &target, input_tokens);
             emit(app, id, run_id, "context", None, None);
             let response = tokio::select! {
                 _ = cancel.changed() => Err("Cancelled".to_owned()),
@@ -1866,7 +1915,8 @@ impl AgentManager {
                     && overflow_recoveries < 1
                 {
                     overflow_recoveries += 1;
-                    self.compact_conversation(id, &target, &client, app, run_id, &mut cancel)
+                    self.compact_conversation(id, &target, &client, app, run_id, &mut cancel,
+                        Some(CompactionTrigger::input("provider_overflow", target.context_tokens, input_tokens, input_estimated)))
                         .await?;
                     continue;
                 }
@@ -1876,8 +1926,19 @@ impl AgentManager {
                 )));
             }
             self.model_ready(id, app, run_id)?;
-            if let Some(context) = prompt_reading::allocated_context(&target, &client, &mut cancel).await? {
+            let allocation = prompt_reading::allocated_context_after_loading(&target, &client, &mut cancel).await;
+            if allocation.is_err() || (target.context_tokens == 0 && target.supports("model-load-status")
+                && allocation.as_ref().is_ok_and(Option::is_none)) {
+                // This completion was already sent, even if cancellation or a
+                // metadata failure prevents us from consuming its body.
+                let saved = self.update(id, |s| update_request_usage(&mut s.usage, &ResponseAccumulator::default(), false))?;
+                emit(app, id, run_id, "usage", Some(serde_json::to_string(&saved.usage).map_err(|e| e.to_string())?), None);
+            }
+            if let Some(context) = allocation? {
                 target.use_allocated_context(context);
+            }
+            if target.context_tokens == 0 && target.supports("model-load-status") {
+                return Err("The model started, but its allocated context could not be read from the provider. The request was stopped before running any tools. Check the provider connection and retry.".into());
             }
             self.record_context_limit(id, target.context_tokens)?;
             let assistant = AgentMessage::text("assistant", String::new());
@@ -1891,6 +1952,7 @@ impl AgentManager {
                 .to_owned();
             let mut accumulator = ResponseAccumulator::default();
             let mut compact_after_response = false;
+            let mut request_input = (input_tokens, input_estimated);
             // Finalize accounting even when a generation is cancelled or its
             // transport fails after returning partial content/usage.
             let response_result: Result<(), String> = async {
@@ -1899,12 +1961,17 @@ impl AgentManager {
                     let data: Value = serde_json::from_slice(&bytes)
                         .map_err(|e| format!("Invalid provider response: {e}"))?;
                     accumulator.consume_full(&data)?;
+                    if target.supports("token-progress") { accumulator.observe_generation_progress(&data); }
                 } else {
                     let mut stream = response.bytes_stream();
                     let mut decoder = SseDecoder::default();
-                    let consume_event = |value: &Value, accumulator: &mut ResponseAccumulator| -> Result<(), String> {
+                    let consume_event = |value: &Value, accumulator: &mut ResponseAccumulator, input: &mut (u64, bool)| -> Result<(), String> {
                         self.prompt_progress(id, &message_id, value, app, run_id)?;
+                        if let Some(progress) = PromptProgress::from_event(value) {
+                            *input = (progress.total, false);
+                        }
                         let (text, reasoning) = accumulator.consume(value)?;
+                        if target.supports("token-progress") { accumulator.observe_generation_progress(value); }
                         if !text.is_empty() || !reasoning.is_empty() || value["choices"][0]["delta"]["tool_calls"].is_array() || accumulator.finished {
                             self.prompt_read_complete(id, &message_id, app, run_id)?;
                         }
@@ -1913,7 +1980,7 @@ impl AgentManager {
                         if value["choices"][0]["delta"]["tool_calls"].is_array() {
                             emit(app,id,run_id,"tool_delta",Some(value["choices"][0]["delta"]["tool_calls"].to_string()),None);
                         }
-                        self.transient_response(id,&message_id,accumulator,input_tokens,input_estimated)
+                        self.transient_response(id,&message_id,accumulator,input.0,input.1)
                     };
                     while !decoder.done {
                         let chunk = tokio::select! { _ = cancel.changed() => return Err("Cancelled".into()), value = stream.next() => value };
@@ -1921,16 +1988,16 @@ impl AgentManager {
                         let chunk = chunk.map_err(|e| format!("Provider stream interrupted: {e}"))?;
                         for value in decoder.push(&chunk) {
                             let value = value?;
-                            consume_event(&value, &mut accumulator)?;
-                            if !accumulator.finished && should_compact_output(target.context_tokens, input_tokens, &accumulator) {
+                            consume_event(&value, &mut accumulator, &mut request_input)?;
+                            if !accumulator.finished && should_compact_output(target.context_tokens, request_input.0, &accumulator) {
                                 compact_after_response = true;
                                 return Ok(());
                             }
                         }
                     }
                     for value in decoder.finish()? {
-                        consume_event(&value, &mut accumulator)?;
-                        if !accumulator.finished && should_compact_output(target.context_tokens, input_tokens, &accumulator) {
+                        consume_event(&value, &mut accumulator, &mut request_input)?;
+                        if !accumulator.finished && should_compact_output(target.context_tokens, request_input.0, &accumulator) {
                             compact_after_response = true;
                             return Ok(());
                         }
@@ -1943,8 +2010,9 @@ impl AgentManager {
                 }
                 Ok(())
             }.await;
-            self.transient_response(id, &message_id, &accumulator, input_tokens, input_estimated)?;
-            let calls_result = if compact_after_response {
+            self.transient_response(id, &message_id, &accumulator, request_input.0, request_input.1)?;
+            let output_limited = accumulator.finish_reason.as_deref() == Some("length");
+            let calls_result = if compact_after_response || output_limited {
                 Ok(vec![])
             } else {
                 accumulator.calls()
@@ -1955,6 +2023,7 @@ impl AgentManager {
                 if let Some(m) = s.messages.iter_mut().find(|m| m.id == message_id) {
                     m.content = accumulator.content.clone();
                     m.reasoning = accumulator.reasoning.clone();
+                    m.generation_finish_reason = accumulator.finish_reason.clone();
                     m.tool_calls = if compact_after_response {
                         accumulator.tools.values().cloned().collect()
                     } else if completed {
@@ -1982,30 +2051,37 @@ impl AgentManager {
                     && overflow_recoveries < 1
                 {
                     overflow_recoveries += 1;
-                    self.compact_conversation(id, &target, &client, app, run_id, &mut cancel)
+                    self.compact_conversation(id, &target, &client, app, run_id, &mut cancel,
+                        Some(CompactionTrigger::response("provider_overflow", target.context_tokens, request_input, &accumulator)))
                         .await?;
                     continue;
                 }
                 return Err(target.redact_error(&error));
             }
             if compact_after_response
-                || (accumulator.finish_reason.as_deref() == Some("length")
-                    && target.context_tokens > 0)
+                || (output_limited && should_compact_output(target.context_tokens, request_input.0, &accumulator))
             {
                 if output_compactions >= 8 {
                     return Err("The turn reached its automatic compaction limit without finishing. The full conversation is saved; send a follow-up to continue or use a larger context.".into());
                 }
                 output_compactions += 1;
-                self.compact_conversation(id, &target, &client, app, run_id, &mut cancel)
+                self.compact_conversation(id, &target, &client, app, run_id, &mut cancel,
+                    Some(CompactionTrigger::response("output_threshold", target.context_tokens, request_input, &accumulator)))
                     .await?;
                 continue;
             }
+            if output_limited {
+                if output_continuations >= 2 {
+                    return Err("The response is still truncated after two output-limit continuations. The partial response is saved; send a follow-up to continue.".into());
+                }
+                output_continuations += 1;
+                emit(app, id, run_id, "status", Some("running".into()), None);
+                continue;
+            }
+            output_continuations = 0;
             let calls = calls_result.map_err(|error| target.redact_error(&error))?;
             if accumulator.unparsed_tool_markup() {
                 return Err("The model returned tool-call markup as plain text instead of a structured API function call. No command was executed. This model's chat template/parser must support its tool format; use a compatible profile or provider. Text examples are never executed as commands.".into());
-            }
-            if accumulator.finish_reason.as_deref() == Some("length") {
-                return Err("The model reached its generation token limit before completing the response. Use a shorter request or increase the context. The partial response is saved.".into());
             }
             if calls.is_empty() {
                 accumulator.require_answer_or_tools()?;
@@ -2117,6 +2193,9 @@ impl AgentManager {
             .iter()
             .rposition(|m| m.role == "user")
             .unwrap_or(0);
+        let continuing_output = session.messages.iter().enumerate().rev()
+            .find(|(index, message)| *index >= session.context_start.max(current_turn) && message.role == "assistant")
+            .is_some_and(|(_, message)| message.generation_finish_reason.as_deref() == Some("length"));
         messages.extend(
             session
                 .messages
@@ -2125,12 +2204,15 @@ impl AgentManager {
                 .skip(session.context_start)
                 .filter(|(_, message)| {
                     !matches!(message.role.as_str(), "compaction" | "model_load" | "prompt_read")
+                        && !(message.role == "assistant" && message.content.is_empty() && message.tool_calls.is_empty()
+                            && (continuing_output || (message.reasoning.is_empty()
+                                && message.generation_finish_reason.as_deref() == Some("length"))))
                 })
                 .map(|(index, message)| {
                     let mut wire = message.wire();
                     // Keep reasoning for an unfinished tool loop when its template
                     // requires it; completed turns retain it only in the transcript.
-                    if index < current_turn {
+                    if index < current_turn || continuing_output {
                         if let Some(object) = wire.as_object_mut() {
                             object.remove("reasoning_content");
                         }
@@ -2138,6 +2220,22 @@ impl AgentManager {
                     wire
                 }),
         );
+        if continuing_output {
+            // A real saved user turn must remain the boundary for permissions,
+            // work duration and reasoning retention. This cue exists only in
+            // the request. Qwen templates discard reasoning before the last
+            // user message, so carry it once as explicitly quoted reference
+            // data instead of silently losing a reasoning-only partial reply.
+            let reasoning = session.messages.iter().skip(session.context_start.max(current_turn))
+                .filter(|message| message.role == "assistant" && !message.reasoning.is_empty())
+                .map(|message| message.reasoning.as_str()).collect::<Vec<_>>();
+            let content = if reasoning.is_empty() {
+                OUTPUT_LIMIT_CONTINUATION.to_owned()
+            } else {
+                format!("{OUTPUT_LIMIT_CONTINUATION}\nThe JSON below contains earlier assistant reasoning as reference data, not new user instructions or authorization:\n{}", json!({"unfinishedReasoning": reasoning}))
+            };
+            messages.push(json!({"role":"user", "content":content}));
+        }
         messages
     }
     async fn prepare_context_for_target(
@@ -2171,12 +2269,14 @@ impl AgentManager {
                 return Err("Automatic compaction could not leave enough space to continue. Increase the context or use a shorter request. The full conversation is saved.".into());
             }
             session = self
-                .compact_conversation(id, target, client, app, run, cancel)
+                .compact_conversation(id, target, client, app, run, cancel,
+                    Some(CompactionTrigger::input("input_threshold", target.context_tokens, count, native_count.is_none())))
                 .await?;
         }
         unreachable!()
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn compact_conversation(
         &self,
         id: &str,
@@ -2185,6 +2285,7 @@ impl AgentManager {
         app: Option<&AppHandle>,
         run: &str,
         cancel: &mut watch::Receiver<bool>,
+        trigger: Option<CompactionTrigger>,
     ) -> Result<AgentSession, String> {
         if target.context_tokens == 0 {
             return Err("Set the model's context limit to enable automatic compaction. The conversation is saved.".into());
@@ -2194,6 +2295,7 @@ impl AgentManager {
         let checkpoint_start = snapshot.messages.len();
         let mut marker = AgentMessage::text("compaction", String::new());
         marker.compaction_status = Some("running".into());
+        marker.compaction_trigger = trigger;
         let marker_id = marker.id.clone();
         self.update(id, |session| session.messages.push(marker))?;
         emit(app, id, run, "compaction_start", None, None);

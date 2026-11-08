@@ -1,5 +1,5 @@
 use super::*;
-use axum::{body::Body, response::IntoResponse, routing::post, Json, Router};
+use axum::{body::Body, response::IntoResponse, routing::{get, post}, Json, Router};
 
 struct Temp(PathBuf);
 impl Temp {
@@ -34,7 +34,7 @@ async fn truncated_summary_retries_once_with_same_budget_without_replaying_task_
         let server=serve(router,500).await;let data=Temp::new();let manager=AgentManager::new(&data.0).unwrap();
         let session=start(&manager,"TASK_SHORT_CHECKPOINT");manager.update(&session.id,|s|s.context_summary="Prior confirmed checkpoint".into()).unwrap();
         let (_tx,mut cancel)=watch::channel(false);
-        let result=manager.compact_conversation(&session.id,&target(&server),&reqwest::Client::new(),None,"run",&mut cancel).await;
+        let result=manager.compact_conversation(&session.id,&target(&server),&reqwest::Client::new(),None,"run",&mut cancel,None).await;
         let requests=captured.lock().unwrap();assert_eq!(requests.len(),2);
         assert_eq!(requests[0]["max_tokens"],1024);assert_eq!(requests[1]["max_tokens"],1024);
         assert!(requests[0]["messages"][0]["content"].as_str().unwrap().contains("341 words"));
@@ -172,7 +172,7 @@ async fn remote_hstudio_compaction_checks_advertised_tokenizer_before_committing
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let (_tx, mut cancel) = watch::channel(false);
         let result = manager
-            .compact_conversation(&session.id, &model, &client, None, "run", &mut cancel)
+            .compact_conversation(&session.id, &model, &client, None, "run", &mut cancel, None)
             .await;
         let saved = manager.get(&session.id).unwrap();
         if verified {
@@ -228,7 +228,7 @@ async fn remote_hstudio_compaction_sizes_preserved_tasks_with_exact_tokens() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let (_tx, mut cancel) = watch::channel(false);
     let saved = manager
-        .compact_conversation(&session.id, &model, &client, None, "run", &mut cancel)
+        .compact_conversation(&session.id, &model, &client, None, "run", &mut cancel, None)
         .await
         .unwrap();
     let checkpoint: Value = serde_json::from_str(&saved.context_summary).unwrap();
@@ -364,6 +364,8 @@ async fn midstream_compaction_resumes_same_task_without_executing_partial_tool_c
         .messages
         .iter()
         .any(|message| message.compaction_status.as_deref() == Some("completed")));
+    let marker = saved.messages.iter().find(|message| message.role == "compaction").unwrap();
+    assert_eq!(serde_json::to_value(marker).unwrap()["compactionTrigger"]["reason"], "output_threshold");
     let requests = captured.lock().unwrap();
     assert_eq!(
         requests.len(),
@@ -439,6 +441,8 @@ async fn oversized_input_is_summarized_before_the_task_continues() {
         saved.messages.last().unwrap().content,
         "Completed the current task"
     );
+    let marker = saved.messages.iter().find(|message| message.role == "compaction").unwrap();
+    assert_eq!(serde_json::to_value(marker).unwrap()["compactionTrigger"]["reason"], "input_threshold");
     let requests = captured.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_tools_free_summary(&requests[0]);
@@ -479,6 +483,8 @@ async fn http_and_stream_context_overflow_recovery_is_bounded() {
         let saved = manager.get(&session.id).unwrap();
         assert_eq!(saved.messages[0].content, "TASK_OVERFLOW");
         assert!(saved.context_summary.contains("TASK_OVERFLOW"));
+        let marker = saved.messages.iter().find(|message| message.role == "compaction").unwrap();
+        assert_eq!(serde_json::to_value(marker).unwrap()["compactionTrigger"]["reason"], "provider_overflow");
         let requests = captured.lock().unwrap();
         assert_eq!(
             requests.len(),
@@ -590,4 +596,370 @@ async fn failed_truncated_and_cancelled_summaries_keep_prior_checkpoint_and_raw_
             })
         );
     }
+}
+
+#[tokio::test]
+async fn cold_auto_allocation_does_not_apply_a_provisional_output_cap() {
+    for external in [false, true] {
+        let loaded = Arc::new(AtomicBool::new(false));
+        let live = loaded.clone();
+        let activated = loaded.clone();
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let requests = captured.clone();
+        let reasoning = "Consider the remaining details. ".repeat(600);
+        let generated = reasoning.clone();
+        let router = Router::new()
+            .route("/v1/models", get(move || {
+                let live = live.clone();
+                async move {
+                    let loaded = live.load(Ordering::SeqCst);
+                    Json(json!({"data":[{"id":"test","name":"Cold Auto model","h_studio":{
+                        "schema_version":1,"runtime":{"state":if loaded {"loaded"} else {"unloaded"}},
+                        "model":{"contextTokens":if loaded {105_728} else {0}}
+                    }}]}))
+                }
+            }))
+            .route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+                let requests = requests.clone();
+                let activated = activated.clone();
+                let generated = generated.clone();
+                async move {
+                    assert!(!is_summary(&request));
+                    assert!(request.get("max_tokens").is_none(), "cold Auto must use the runtime's allocation");
+                    requests.lock().unwrap().push(request);
+                    activated.store(true, Ordering::SeqCst);
+                    sse(vec![
+                        json!({"choices":[{"delta":{"reasoning_content":generated}}]}),
+                        json!({"choices":[{"delta":{"content":"Completed beyond the old output cap."},"finish_reason":"stop"}],
+                            "usage":{"prompt_tokens":6_552,"completion_tokens":5_000,"completion_tokens_details":{"reasoning_tokens":4_999}}}),
+                    ])
+                }
+            }));
+        let server = serve(router, 6_552).await;
+        let data = Temp::new();
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let session = start(&manager, "TASK_COLD_AUTO");
+        let mut model = AgentTarget::internal(server.endpoint.clone(), "test".into(), 0);
+        if external {
+            model.endpoint = format!("{}/v1", server.endpoint);
+            model.external_model_id = Some(Uuid::new_v4().to_string());
+        }
+        let (_tx, cancel) = watch::channel(false);
+        tokio::time::timeout(Duration::from_secs(5), manager.run(None, &session.id, "cold", model, cancel))
+            .await.unwrap().unwrap();
+        let saved = manager.get(&session.id).unwrap();
+        assert_eq!(captured.lock().unwrap().len(), 1);
+        assert_eq!(saved.usage.context_limit_tokens, Some(105_728));
+        assert_eq!(saved.usage.prompt_tokens, 6_552);
+        assert_eq!(saved.usage.completion_tokens, 5_000);
+        assert_eq!(saved.messages.last().unwrap().reasoning, reasoning);
+        assert_eq!(saved.messages.last().unwrap().content, "Completed beyond the old output cap.");
+        assert!(saved.context_summary.is_empty());
+        assert!(!saved.messages.iter().any(|message| message.role == "compaction"));
+        assert!(saved.messages.iter().any(|message| message.model_load_status.as_deref() == Some("ready")));
+    }
+}
+
+#[tokio::test]
+async fn output_limit_with_spare_context_continues_without_compacting_or_replacing_the_user_task() {
+    for external in [false, true] {
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let requests = captured.clone();
+        let router = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+            let requests = requests.clone();
+            async move {
+                assert!(!is_summary(&request), "an output cap is not evidence of a full context");
+                if external {
+                    assert_eq!(request["max_tokens"], 8_192, "generic external output policy remains unchanged");
+                }
+                let attempt = {
+                    let mut all = requests.lock().unwrap();
+                    all.push(request);
+                    all.len()
+                };
+                if attempt == 1 {
+                    sse(vec![json!({"choices":[{"delta":{"reasoning_content":"Partial reasoning remains useful."},"finish_reason":"length"}],
+                        "usage":{"prompt_tokens":500,"completion_tokens":256,"completion_tokens_details":{"reasoning_tokens":256}}})])
+                } else {
+                    assert_eq!(attempt, 2);
+                    json_response("Completed after continuing the response.", "stop")
+                }
+            }
+        }));
+        let server = serve(router, 500).await;
+        let data = Temp::new();
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let session = start(&manager, "TASK_OUTPUT_CONTINUATION");
+        let mut model = AgentTarget::internal(server.endpoint.clone(), "test".into(), 105_728);
+        if external {
+            model.endpoint = format!("{}/v1", server.endpoint);
+            model.external_model_id = Some(Uuid::new_v4().to_string());
+            model.provider = None;
+        }
+        let (_tx, cancel) = watch::channel(false);
+        manager.run(None, &session.id, "run", model, cancel).await.unwrap();
+        let saved = manager.get(&session.id).unwrap();
+        assert_eq!(saved.usage.requests, 2);
+        assert!(saved.context_summary.is_empty());
+        assert_eq!(saved.messages.iter().filter(|message| message.role == "user").count(), 1);
+        let partial = saved.messages.iter().find(|message| !message.reasoning.is_empty()).unwrap();
+        assert_eq!(partial.reasoning, "Partial reasoning remains useful.");
+        assert_eq!(serde_json::to_value(partial).unwrap()["generationFinishReason"], "length");
+        assert_eq!(saved.messages.last().unwrap().content, "Completed after continuing the response.");
+        assert!(!saved.messages.iter().any(|message| message.role == "compaction"));
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].to_string().matches("Partial reasoning remains useful.").count(), 1,
+            "a Qwen-compatible continuation must carry unfinished reasoning exactly once");
+        assert!(requests[1]["messages"].as_array().unwrap().iter().any(|message|
+            message["content"].as_str().is_some_and(|content| content.contains("unfinishedReasoning"))));
+        assert!(requests[1]["messages"].as_array().unwrap().iter().any(|message|
+            message["content"] == "TASK_OUTPUT_CONTINUATION"));
+        drop(requests);
+        drop(manager);
+        let reopened = AgentManager::new(&data.0).unwrap().get(&session.id).unwrap();
+        let partial = reopened.messages.iter().find(|message| !message.reasoning.is_empty()).unwrap();
+        assert_eq!(serde_json::to_value(partial).unwrap()["generationFinishReason"], "length");
+    }
+}
+
+#[tokio::test]
+async fn repeated_output_caps_stop_after_two_continuations_without_a_summary_loop() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let router = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+        let count = count.clone();
+        async move {
+            assert!(!is_summary(&request));
+            let attempt = count.fetch_add(1, Ordering::SeqCst) + 1;
+            assert!(attempt <= 3, "output recovery must be bounded");
+            sse(vec![json!({"choices":[{"delta":{"content":format!("Partial response {attempt}.")},"finish_reason":"length"}],
+                "usage":{"prompt_tokens":500,"completion_tokens":10}})])
+        }
+    }));
+    let server = serve(router, 500).await;
+    let data = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = start(&manager, "TASK_BOUNDED_OUTPUT");
+    let (_tx, cancel) = watch::channel(false);
+    let error = manager.run(None, &session.id, "run", target(&server), cancel).await.unwrap_err();
+    assert!(error.contains("after two output-limit continuations"), "{error}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    let saved = manager.get(&session.id).unwrap();
+    assert_eq!(saved.usage.requests, 3);
+    assert_eq!(saved.messages.iter().filter(|message| message.role == "assistant").count(), 3);
+    assert_eq!(saved.messages.last().unwrap().content, "Partial response 3.");
+    assert!(saved.context_summary.is_empty());
+    assert!(!saved.messages.iter().any(|message| message.role == "compaction"));
+}
+
+#[tokio::test]
+async fn output_limit_never_executes_or_replays_an_incomplete_tool_call() {
+    let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let requests = captured.clone();
+    let router = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+        let requests = requests.clone();
+        async move {
+            assert!(!is_summary(&request));
+            let attempt = {
+                let mut all = requests.lock().unwrap();
+                all.push(request.clone());
+                all.len()
+            };
+            if attempt == 1 {
+                sse(vec![json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"truncated-write","type":"function","function":{
+                    "name":"write_file","arguments":"{\"path\":\"must-not-exist.txt\",\"content\":\"unfinished"
+                }}]},"finish_reason":"length"}],"usage":{"prompt_tokens":500,"completion_tokens":20}})])
+            } else {
+                assert_eq!(attempt, 2);
+                assert!(request["messages"].as_array().unwrap().iter().all(|message|
+                    message.get("tool_calls").is_none() && message["role"] != "tool"));
+                assert!(!request.to_string().contains("must-not-exist.txt"));
+                json_response("No incomplete operation was executed.", "stop")
+            }
+        }
+    }));
+    let server = serve(router, 500).await;
+    let data = Temp::new();
+    let project = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = start(&manager, "TASK_TRUNCATED_TOOL");
+    manager.update(&session.id, |session| {
+        session.project_directory = project.0.to_string_lossy().into_owned();
+        session.config.permission_mode = AgentPermissionMode::FullAccess;
+    }).unwrap();
+    let (_tx, cancel) = watch::channel(false);
+    manager.run(None, &session.id, "run", target(&server), cancel).await.unwrap();
+    assert!(!project.0.join("must-not-exist.txt").exists());
+    let saved = manager.get(&session.id).unwrap();
+    assert_eq!(captured.lock().unwrap().len(), 2);
+    assert!(saved.messages.iter().all(|message| message.tool_calls.is_empty() && message.role != "tool"));
+    assert!(saved.messages.iter().any(|message|
+        serde_json::to_value(message).unwrap()["generationFinishReason"] == "length"));
+    assert_eq!(saved.messages.last().unwrap().content, "No incomplete operation was executed.");
+    assert!(saved.context_summary.is_empty());
+}
+
+#[tokio::test]
+async fn output_limit_near_the_actual_context_limit_still_compacts() {
+    let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let requests = captured.clone();
+    let router = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+        let requests = requests.clone();
+        async move {
+            requests.lock().unwrap().push(request.clone());
+            if is_summary(&request) {
+                summary_response("Continue TASK_REAL_CONTEXT_PRESSURE from the saved reasoning.", "stop")
+            } else if is_continuation(&request) {
+                json_response("Completed after freeing context.", "stop")
+            } else {
+                sse(vec![json!({"choices":[{"delta":{"reasoning_content":"The current request has filled its actual context budget."},"finish_reason":"length"}],
+                    "usage":{"prompt_tokens":1_322,"completion_tokens":6_000,"completion_tokens_details":{"reasoning_tokens":6_000}}})])
+            }
+        }
+    }));
+    let server = serve(router, 1_322).await;
+    let data = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = start(&manager, "TASK_REAL_CONTEXT_PRESSURE");
+    let (_tx, cancel) = watch::channel(false);
+    manager.run(None, &session.id, "run", target(&server), cancel).await.unwrap();
+    let saved = manager.get(&session.id).unwrap();
+    assert!(saved.context_summary.contains("TASK_REAL_CONTEXT_PRESSURE"));
+    assert_eq!(saved.messages.last().unwrap().content, "Completed after freeing context.");
+    assert_eq!(saved.messages.iter().filter(|message| message.role == "compaction").count(), 1);
+    let marker = saved.messages.iter().find(|message| message.role == "compaction").unwrap();
+    assert_eq!(serde_json::to_value(marker).unwrap()["compactionTrigger"]["reason"], "output_threshold");
+    let requests = captured.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_tools_free_summary(&requests[1]);
+    assert!(is_continuation(&requests[2]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires H_STUDIO_TEST_MODEL=SmolLM2-135M and the bundled native runtime"]
+async fn real_cold_auto_generation_exceeds_4096_without_compaction() {
+    let model = PathBuf::from(std::env::var_os("H_STUDIO_TEST_MODEL").expect("H_STUDIO_TEST_MODEL is required"))
+        .canonicalize().unwrap();
+    let resources = std::env::var_os("H_STUDIO_TEST_RESOURCES").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
+    let data = Temp::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let settings = crate::settings::Settings {
+        api_port: port,
+        context_size: crate::settings::AUTO_CONTEXT,
+        gpu_layers: "auto".into(),
+        device: std::env::var("H_STUDIO_TEST_DEVICE").unwrap_or_else(|_| "none".into()),
+        max_loaded_models: 1,
+        model_profiles: vec![crate::settings::ModelProfile {
+            id: "auto".into(), api_alias: "auto".into(),
+            model_path: model.to_string_lossy().into_owned(), ..Default::default()
+        }],
+        ..Default::default()
+    };
+    crate::settings::save(&data.0.join("settings.json"), &settings).unwrap();
+    struct ProviderCleanup(crate::CoreState);
+    impl Drop for ProviderCleanup {
+        fn drop(&mut self) { let _ = self.0.stop_runner(); }
+    }
+    let provider = ProviderCleanup(crate::CoreState::new(data.0.clone(), resources).unwrap());
+    provider.0.start_runner().unwrap();
+    let endpoint = provider.0.endpoint().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if client.get(format!("{endpoint}/health")).send().await
+                .is_ok_and(|response| response.status().is_success()) { break; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    let catalog: Value = client.get(format!("{endpoint}/v1/models")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(catalog["data"][0]["h_studio"]["runtime"]["state"], "unloaded");
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let observed = attempts.clone();
+    let upstream = endpoint.clone();
+    let router = Router::new().fallback(axum::routing::any(move |request: axum::extract::Request| {
+        let upstream = upstream.clone();
+        let client = client.clone();
+        let observed = observed.clone();
+        async move {
+            let method = request.method().clone();
+            let path = request.uri().path().to_owned();
+            let uri = request.uri().path_and_query().unwrap().as_str().to_owned();
+            assert!(matches!(path.as_str(), "/v1/models" | "/v1/chat/completions/input_tokens" | "/v1/chat/completions"));
+            let incoming = axum::body::to_bytes(request.into_body(), 8 * 1024 * 1024).await.unwrap();
+            let mut forwarded = client.request(method, format!("{upstream}{uri}"));
+            if !incoming.is_empty() {
+                let mut body: Value = serde_json::from_slice(&incoming).unwrap();
+                if path == "/v1/chat/completions" {
+                    assert!(!is_summary(&body));
+                    let attempt = observed.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        assert!(body.get("max_tokens").is_none(), "the cold app must not set a provisional output cap");
+                        // Only the fixture bounds this real generation. EOS is
+                        // suppressed so reaching 5,000 is deterministic rather
+                        // than dependent on a tiny model's response length.
+                        body["ignore_eos"] = json!(true);
+                        body["max_tokens"] = json!(5_000);
+                        body["temperature"] = json!(0);
+                        assert_eq!(body["timings_per_token"], true,
+                            "native progress must keep context occupancy independent of text length");
+                    } else {
+                        assert_eq!(attempt, 1, "one bounded output continuation is sufficient");
+                        assert!(body["max_tokens"].as_u64().is_some_and(|value| value > 0));
+                        assert!(body.get("ignore_eos").is_none());
+                        // The first response exercises the native runtime. A
+                        // short final response keeps the continuation independent
+                        // of what the tiny model wrote during forced generation.
+                        return Json(json!({"choices":[{"message":{"role":"assistant","content":"Native continuation completed."},"finish_reason":"stop"}],
+                            "usage":{"prompt_tokens":5_100,"completion_tokens":1}})).into_response();
+                    }
+                }
+                forwarded = forwarded.json(&body);
+            }
+            let response = forwarded.send().await.unwrap();
+            let status = response.status();
+            let content_type = response.headers().get(reqwest::header::CONTENT_TYPE).unwrap().clone();
+            axum::response::Response::builder().status(status).header("content-type", content_type)
+                .body(Body::from_stream(response.bytes_stream())).unwrap()
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = Server {
+        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        task: tokio::spawn(async move { axum::serve(listener, router).await.unwrap(); }),
+    };
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = manager.create(String::new(), "auto".into()).unwrap();
+    manager.configure(&session.id, "auto".into(), AgentConfig {
+        project_files: false, edit_files: false, shell: false, internet: false,
+        skills: false, integrations: false, ..Default::default()
+    }).unwrap();
+    manager.update(&session.id, |session| session.messages.push(AgentMessage::start_turn(
+        "Write a detailed numbered list of practical tips for organising a home library. Keep adding items.".into()
+    ))).unwrap();
+    let (_tx, cancel) = watch::channel(false);
+    tokio::time::timeout(Duration::from_secs(300), manager.run(None, &session.id, "native-cold",
+        AgentTarget::internal(relay.endpoint.clone(), "auto".into(), 0), cancel)).await.unwrap().unwrap();
+    let saved = manager.get(&session.id).unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(saved.usage.context_limit_tokens, Some(8_192), "the native fixture uses SmolLM2-135M's actual context limit");
+    assert_eq!(saved.usage.requests, 2);
+    assert_eq!(saved.usage.reported_requests, 2);
+    assert_eq!(saved.usage.completion_tokens, 5_001, "native output must exceed the former 4,096-token cap");
+    assert_eq!(saved.usage.last_completion_tokens, 1);
+    let partial = saved.messages.iter().find(|message| message.generation_finish_reason.as_deref() == Some("length")).unwrap();
+    assert!(!partial.content.trim().is_empty());
+    assert!(saved.context_summary.is_empty());
+    assert!(!saved.messages.iter().any(|message| message.role == "compaction"));
+    assert_eq!(saved.messages.last().unwrap().content, "Native continuation completed.");
+    eprintln!("Native cold Auto: actual context=8192, 5000 native output tokens, one output continuation, no compaction");
+    drop(manager);
+    let reopened = AgentManager::new(&data.0).unwrap().get(&session.id).unwrap();
+    assert_eq!(reopened.usage.completion_tokens, 5_001);
+    assert_eq!(reopened.messages.last().unwrap().content, "Native continuation completed.");
+    assert!(reopened.messages.iter().any(|message| message.generation_finish_reason.as_deref() == Some("length")));
 }

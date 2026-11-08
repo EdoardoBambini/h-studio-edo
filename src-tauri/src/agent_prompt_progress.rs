@@ -20,22 +20,85 @@ impl PromptProgress {
         Some(Self { status: if processed == total { "completed" } else { "reading" }.into(), total, cached, processed })
     }
 }
-pub(super) async fn allocated_context(target: &AgentTarget, client: &reqwest::Client, cancel: &mut watch::Receiver<bool>) -> Result<Option<u32>, String> {
-    if !target.supports("model-load-status") { return Ok(None); }
-    let read = async {
-        let response = client.get(format!("{}/models",target.api_base())).headers(target.headers.clone()).timeout(Duration::from_secs(3)).send().await.ok()?;
-        if !response.status().is_success() { return None; }
-        let mut response=response;let mut bytes=Vec::new();
-        while let Some(chunk)=response.chunk().await.ok()? {
-            if bytes.len().saturating_add(chunk.len())>2*1024*1024 { return None; }
-            bytes.extend_from_slice(&chunk);
+enum AllocationRead {
+    Ready(u32),
+    Pending,
+    Unavailable,
+}
+
+async fn read_allocated_context(target: &AgentTarget, client: &reqwest::Client) -> AllocationRead {
+    let Ok(mut response) = client
+        .get(format!("{}/models", target.api_base()))
+        .headers(target.headers.clone())
+        .timeout(Duration::from_secs(3))
+        .send().await else { return AllocationRead::Pending; };
+    if !response.status().is_success() {
+        return if response.status().is_server_error() || response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            AllocationRead::Pending
+        } else {
+            AllocationRead::Unavailable
+        };
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > 2 * 1024 * 1024 {
+                    return AllocationRead::Unavailable;
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => return AllocationRead::Pending,
         }
-        let value:Value=serde_json::from_slice(&bytes).ok()?;
-        let row=value["data"].as_array()?.iter().find(|row|row["id"].as_str()==Some(&target.profile_alias))?;
-        if row["h_studio"]["schema_version"]!=1 || !matches!(row.pointer("/h_studio/runtime/state").and_then(Value::as_str),Some("loaded"|"running")) { return None; }
-        row.pointer("/h_studio/model/contextTokens")?.as_u64().filter(|value|*value>=512&&*value<=u32::MAX as u64).map(|value|value as u32)
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { return AllocationRead::Unavailable; };
+    let Some(rows) = value["data"].as_array() else { return AllocationRead::Unavailable; };
+    let Some(row) = rows.iter().find(|row| row["id"].as_str() == Some(&target.profile_alias)) else {
+        return AllocationRead::Pending;
     };
-    tokio::select!{_ = cancel.changed()=>Err("Cancelled".into()), value=read=>Ok(value)}
+    if row["h_studio"]["schema_version"] != 1 { return AllocationRead::Unavailable; }
+    if !matches!(row.pointer("/h_studio/runtime/state").and_then(Value::as_str), Some("loaded" | "running")) {
+        return AllocationRead::Pending;
+    }
+    match row.pointer("/h_studio/model/contextTokens").and_then(Value::as_u64)
+        .filter(|value| *value >= 512 && *value <= u32::MAX as u64) {
+        Some(context) => AllocationRead::Ready(context as u32),
+        None => AllocationRead::Pending,
+    }
+}
+
+pub(super) async fn allocated_context(target: &AgentTarget, client: &reqwest::Client, cancel: &mut watch::Receiver<bool>) -> Result<Option<u32>, String> {
+    cancelled(cancel)?;
+    if !target.supports("model-load-status") { return Ok(None); }
+    tokio::select! {
+        _ = cancel.changed() => Err("Cancelled".into()),
+        value = read_allocated_context(target, client) => Ok(match value {
+            AllocationRead::Ready(context) => Some(context),
+            AllocationRead::Pending | AllocationRead::Unavailable => None,
+        }),
+    }
+}
+
+/// The inference response can open before its allocation appears in the catalog.
+/// Wait briefly for that metadata without starting or replaying any generation.
+pub(super) async fn allocated_context_after_loading(target: &AgentTarget, client: &reqwest::Client, cancel: &mut watch::Receiver<bool>) -> Result<Option<u32>, String> {
+    cancelled(cancel)?;
+    if !target.supports("model-load-status") { return Ok(None); }
+    if target.context_tokens > 0 { return allocated_context(target, client, cancel).await; }
+    let refresh = async {
+        loop {
+            match read_allocated_context(target, client).await {
+                AllocationRead::Ready(context) => return Some(context),
+                AllocationRead::Unavailable => return None,
+                AllocationRead::Pending => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    };
+    tokio::select! {
+        _ = cancel.changed() => Err("Cancelled".into()),
+        value = tokio::time::timeout(Duration::from_millis(1500), refresh) => Ok(value.unwrap_or(None)),
+    }
 }
 
 impl AgentManager {
@@ -80,6 +143,116 @@ impl AgentManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn allocation_refresh_waits_for_the_authenticated_remote_catalog_to_catch_up() {
+        use axum::{extract::Request, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let reads = Arc::new(AtomicUsize::new(0));
+        let observed = reads.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/v1/models", get(move |request: Request| {
+                let attempt = observed.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    assert_eq!(request.headers()["authorization"], "Bearer allocation-test");
+                    assert!(request.uri().query().is_none());
+                    Json(if attempt == 0 {
+                        json!({"data":[]})
+                    } else {
+                        json!({"data":[{"id":"test","h_studio":{"schema_version":1,
+                            "runtime":{"state":if attempt < 2 {"loading"} else {"loaded"}},
+                            "model":{"contextTokens":105728}}}]})
+                    })
+                }
+            }))).await.unwrap();
+        });
+        let mut target = AgentTarget::internal(endpoint.clone(), "test".into(), 0);
+        target.external_model_id = Some("remote-test".into());
+        target.endpoint = format!("{endpoint}/v1");
+        target.headers.insert("authorization", "Bearer allocation-test".parse().unwrap());
+        let (_tx, mut cancel) = watch::channel(false);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(allocated_context_after_loading(&target, &client, &mut cancel).await.unwrap(), Some(105728));
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn allocation_refresh_is_cancellable_during_a_stalled_read() {
+        use axum::{routing::get, Json, Router};
+        let (entered, entered_wait) = tokio::sync::oneshot::channel();
+        let entered = Arc::new(Mutex::new(Some(entered)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/v1/models", get(move || {
+                let entered = entered.clone();
+                async move {
+                    let _ = entered.lock().unwrap().take().unwrap().send(());
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    Json(json!({"data":[]}))
+                }
+            }))).await.unwrap();
+        });
+        let target = AgentTarget::internal(endpoint, "test".into(), 0);
+        let (tx, mut cancel) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            allocated_context_after_loading(&target, &client, &mut cancel).await
+        });
+        entered_wait.await.unwrap();
+        tx.send(true).unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(500), task).await.unwrap().unwrap().unwrap_err(), "Cancelled");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn allocation_refresh_skips_unsupported_providers_and_unavailable_routes() {
+        use axum::{routing::get, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let reads = Arc::new(AtomicUsize::new(0));
+        let observed = reads.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/v1/models", get(move || {
+                observed.fetch_add(1, Ordering::Relaxed);
+                async { axum::http::StatusCode::NOT_FOUND }
+            }))).await.unwrap();
+        });
+        let mut target = AgentTarget::internal(endpoint, "test".into(), 0);
+        target.provider = None;
+        let (_tx, mut cancel) = watch::channel(false);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(allocated_context_after_loading(&target, &client, &mut cancel).await.unwrap(), None);
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        target.provider = Some(crate::model_api::ProviderIdentity::hstudio());
+        assert_eq!(allocated_context_after_loading(&target, &client, &mut cancel).await.unwrap(), None);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn allocation_refresh_has_a_total_deadline_and_honors_an_existing_cancellation() {
+        use axum::{routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/v1/models", get(|| async {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                Json(json!({"data":[]}))
+            }))).await.unwrap();
+        });
+        let target = AgentTarget::internal(endpoint, "test".into(), 0);
+        let (tx, mut cancel) = watch::channel(false);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), allocated_context_after_loading(&target, &client, &mut cancel)).await.unwrap().unwrap(), None);
+        tx.send(true).unwrap();
+        assert_eq!(allocated_context_after_loading(&target, &client, &mut cancel).await.unwrap_err(), "Cancelled");
+        server.abort();
+    }
+
     #[test]
     fn progress_uses_the_native_cursor_without_adding_cached_tokens_twice() {
         for event in [json!({}),json!({"prompt_progress":{"total":0,"cache":0,"processed":0}}),json!({"prompt_progress":{"total":10,"cache":5,"processed":11}}),json!({"prompt_progress":{"total":10,"cache":-1,"processed":1}})] { assert!(PromptProgress::from_event(&event).is_none()); }
@@ -91,14 +264,19 @@ mod tests {
     }
     #[tokio::test]
     async fn prompt_progress_is_visible_during_prefill_without_becoming_context_or_usage() {
-        use axum::{routing::post, Router, Json};
+        use axum::{routing::{get, post}, Router, Json};
         let (release, wait) = tokio::sync::oneshot::channel::<()>();
         let wait=Arc::new(Mutex::new(Some(wait)));
+        let loaded=Arc::new(AtomicBool::new(false));let catalog_loaded=loaded.clone();
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint=format!("http://{}",listener.local_addr().unwrap());
         let server=tokio::spawn(async move {
-            axum::serve(listener,Router::new().route("/v1/chat/completions",post(move |Json(request):Json<Value>| {
+            axum::serve(listener,Router::new().route("/v1/models",get(move || {
+                let loaded=catalog_loaded.load(Ordering::Acquire);
+                async move {Json(json!({"data":[{"id":"test","h_studio":{"schema_version":1,"runtime":{"state":if loaded {"loaded"} else {"unloaded"}},"model":{"contextTokens":if loaded {8192} else {0}}}}]}))}
+            })).route("/v1/chat/completions",post(move |Json(request):Json<Value>| {
                 let wait=wait.lock().unwrap().take().unwrap();
+                loaded.store(true,Ordering::Release);
                 async move {
                     assert_eq!(request["return_progress"],true);
                     assert!(request["messages"].as_array().unwrap().iter().all(|message|message["role"]!="prompt_read"));

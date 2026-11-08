@@ -278,8 +278,9 @@ For known model contexts, compaction is automatic before an input request gets
 large and while streamed reasoning, text or tool arguments approach the working
 budget. The current task can span multiple checkpoints without another user Send.
 A stream is paused before the hard limit; the same model writes a tools-free
-checkpoint, then the task resumes from it. A known-context length finish and one
-provider context-overflow rejection can also recover through this path. The
+checkpoint, then the task resumes from it. A length finish uses this path only
+when measured or estimated occupancy has reached the same working threshold.
+One provider context-overflow rejection can also recover through this path. The
 summary preserves objective, requirements, decisions, execution state and next
 steps. Exact latest user text and a deterministic tool-result ledger accompany
 it. Incomplete tool arguments are never executed; confirmed actions are not
@@ -295,7 +296,28 @@ internal models and verified hStudio connections advertising input-token support
 Other external providers do not receive that extension. The summary prompt sets
 a concise word target proportional to its fixed output-token allowance, while
 keeping every checkpoint section. Unknown context has no invented automatic
-budget and must be supplied for compaction.
+budget and must be supplied for compaction on generic external providers.
+
+A cold internal or verified hStudio Auto model is sent no provisional output
+cap. Once the request loads it, the agent reads its fitted context allocation
+from the authenticated catalogue, with a brief cancellable retry for delayed
+metadata. If the allocation remains unavailable, the request is stopped with a
+visible error before any tools run. Native prompt progress supplies exact input
+occupancy when available, without being treated as reported billing usage.
+The verified `token-progress` extension supplies cumulative generated-token
+counts during streaming, so native output does not depend on a character-based
+estimate. Providers without that extension keep the estimate until usage arrives.
+
+An output-token limit with spare context preserves the partial answer and can
+continue it twice, independently of compaction. The request-only continuation
+cue retains unfinished reasoning as quoted reference data, including for
+templates that discard earlier reasoning before a new user message. It adds no
+saved user turn or authorization. Truncated tool calls are never executed or
+forwarded; a new complete call is required. Generic external output-budget
+compatibility is retained. Each assistant saves its generation finish reason;
+compaction markers save the trigger, allocated context, working threshold,
+input/output occupancy and whether those counts were estimated. These
+diagnostics never enter model input.
 
 Checkpoints replace only working input, never the saved transcript. They are
 quoted user-role reference data, not system instructions or authorization. A

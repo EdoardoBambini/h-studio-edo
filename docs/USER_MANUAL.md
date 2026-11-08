@@ -450,6 +450,13 @@ take a few minutes. The full transcript remains visible; the summary replaces
 working input, not saved history. If the provider's context size is unknown,
 set it for the external model so hStudio can budget and compact it correctly.
 
+A response can also reach its own output limit while context space remains.
+hStudio keeps the partial response and tries to continue it up to twice;
+reaching that output limit alone does not trigger compaction. Internal models
+and verified hStudio connections use the actual context allocated after loading.
+If that allocation cannot be read, hStudio reports the problem rather than
+assuming a context size. Unfinished tool calls are never executed.
+
 ## Connecting a harness
 
 **API access** manages API profiles and their harness connections. It does not share the

@@ -56,7 +56,7 @@ async fn streamed_response_over_eight_mb_keeps_reasoning_text_and_reported_usage
     let manager = Arc::new(AgentManager::new(&data.0).unwrap());
     let chat = start(&manager, "Exercise many independent streaming events");
     let (_tx, cancel) = watch::channel(false);
-    manager.run(None, &chat.id, "run", AgentTarget::internal(endpoint, "fixture".into(), 0), cancel).await.unwrap();
+    manager.run(None, &chat.id, "run", AgentTarget::internal(endpoint, "fixture".into(), 32768), cancel).await.unwrap();
     let saved = manager.get(&chat.id).unwrap();
     let message = saved.messages.last().unwrap();
     assert_eq!(message.reasoning, "Consider. ".repeat(20));
@@ -107,7 +107,7 @@ async fn oversized_stream_event_keeps_partial_usage_and_never_executes_queued_to
     let (_tx, cancel) = watch::channel(false);
     let worker = manager.clone();
     let id = chat.id.clone();
-    let run = tokio::spawn(async move { worker.run(None, &id, "run", AgentTarget::internal(endpoint, "fixture".into(), 0), cancel).await });
+    let run = tokio::spawn(async move { worker.run(None, &id, "run", AgentTarget::internal(endpoint, "fixture".into(), 32768), cancel).await });
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let saved = manager.get(&chat.id).unwrap();

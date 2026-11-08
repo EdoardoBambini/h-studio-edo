@@ -76,7 +76,7 @@ metadata standard.
 ## Provider capabilities and model lifecycle
 
 hStudio publishes `h_studio.provider` with `id: "h-studio"`, `protocolVersion: 1`
-and `features: ["model-load-status", "input-tokens", "prompt-progress"]`. Clients match the selected
+and `features: ["model-load-status", "input-tokens", "prompt-progress", "token-progress"]`. Clients match the selected
 model's versioned metadata, never its display name or a user-entered provider ID.
 The identity is a capability declaration, not an authentication credential.
 Older hStudio metadata can identify the provider without declaring these features.
@@ -104,6 +104,13 @@ The `prompt-progress` capability permits `return_progress: true` on an inference
 request. Stream events can include native `prompt_progress.total`, `.cache` and
 `.processed`. Processed already includes cache; percentage is processed / total,
 not (cache + processed) / total. Clients must tolerate absent progress events.
+
+The `token-progress` capability permits `timings_per_token: true`. Native stream
+events can include `timings.predicted_n`, the cumulative generated-token count
+for this request. It includes reasoning and structured tool output. This is
+live context telemetry, not a replacement for final `usage` billing fields.
+Missing progress falls back to an explicitly estimated count; clients must not
+add successive snapshots together or add them to `usage.completion_tokens`.
 
 ## Memory recovery and streaming errors
 

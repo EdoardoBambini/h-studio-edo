@@ -56,6 +56,9 @@ pub(super) fn summary_messages(
                 if let Some(error) = &message.turn_error {
                     entry["turnError"] = json!(shorten(error, field_bytes));
                 }
+                if let Some(reason) = &message.generation_finish_reason {
+                    entry["finishReason"] = json!(reason);
+                }
                 // Tool data is consolidated separately, which avoids unpaired
                 // tool API messages and excludes all incomplete arguments.
                 entry

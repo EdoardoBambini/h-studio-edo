@@ -83,7 +83,7 @@ impl ProviderIdentity {
         Self {
             id: "h-studio".into(),
             protocol_version: 1,
-            features: vec!["model-load-status".into(), "input-tokens".into(), "prompt-progress".into()],
+            features: vec!["model-load-status".into(), "input-tokens".into(), "prompt-progress".into(), "token-progress".into()],
         }
     }
     pub fn supports(&self, feature: &str) -> bool {

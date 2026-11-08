@@ -16,6 +16,7 @@ pub(super) struct ResponseAccumulator {
     pub prompt_reported: bool,
     pub completion_reported: bool,
     completion_snapshot_bytes: usize,
+    generation_progress: Option<(u64, usize)>,
     pub finished: bool,
     pub finish_reason: Option<String>,
 }
@@ -34,9 +35,22 @@ impl ResponseAccumulator {
             },
         )
     }
+    /// Native progress counts occupancy only; it never becomes billed usage.
+    /// Call after consuming the event so its snapshot covers that event's text,
+    /// reasoning and structured tool arguments.
+    pub fn observe_generation_progress(&mut self, data: &Value) {
+        let Some(tokens) = data.pointer("/timings/predicted_n").and_then(Value::as_u64) else {
+            return;
+        };
+        if self.generation_progress.is_some_and(|(previous, _)| tokens < previous) {
+            return;
+        }
+        self.generation_progress = Some((tokens, self.generated_bytes()));
+    }
     /// Current generated occupancy and whether any part is estimated. Usage
-    /// snapshots cover output assembled in that event; later output is added
-    /// as an estimate until another completion count arrives.
+    /// and native progress snapshots cover output assembled in their event;
+    /// later output is estimated until another count arrives. Reported usage
+    /// takes precedence over progress, including the final authoritative count.
     pub fn current_generated_tokens(&self) -> (u64, bool) {
         let bytes = self.generated_bytes();
         if self.completion_reported {
@@ -44,6 +58,12 @@ impl ResponseAccumulator {
             (
                 self.completion_tokens
                     .saturating_add((unreported_bytes as u64).div_ceil(3)),
+                unreported_bytes > 0,
+            )
+        } else if let Some((tokens, snapshot_bytes)) = self.generation_progress {
+            let unreported_bytes = bytes.saturating_sub(snapshot_bytes);
+            (
+                tokens.saturating_add((unreported_bytes as u64).div_ceil(3)),
                 unreported_bytes > 0,
             )
         } else {
@@ -620,6 +640,67 @@ mod tests {
         assert_eq!(response.current_generated_tokens(), (5, true));
         assert_eq!(response.completion_tokens, 0);
         assert!(!response.usage_reported());
+    }
+    #[test]
+    fn native_generation_progress_counts_tokens_without_inventing_billed_usage() {
+        let mut response = ResponseAccumulator::default();
+        let event = json!({"choices":[{"delta":{"content":"a".repeat(300),"reasoning_content":"考える", "tool_calls":[{"index":0,"id":"call","function":{"name":"f","arguments":"{}"}}]}}],"timings":{"predicted_n":10,"prompt_n":42,"cache_n":20}});
+        response.consume(&event).unwrap();
+        response.observe_generation_progress(&event);
+        assert_eq!(response.current_generated_tokens(), (10, false));
+        assert_eq!(response.prompt_tokens, 0);
+        assert_eq!(response.completion_tokens, 0);
+        assert_eq!(response.cached_prompt_tokens, 0);
+        assert!(!response.prompt_reported);
+        assert!(!response.completion_reported);
+        assert!(!response.usage_reported());
+    }
+    #[test]
+    fn native_generation_progress_estimates_only_output_after_its_snapshot() {
+        let mut response = ResponseAccumulator::default();
+        let first = json!({"choices":[{"delta":{"content":"abcdef"}}],"timings":{"predicted_n":1}});
+        response.consume(&first).unwrap();
+        response.observe_generation_progress(&first);
+        assert_eq!(response.current_generated_tokens(), (1, false));
+        response.consume(&json!({"choices":[{"delta":{"reasoning_content":"abc"}}]})).unwrap();
+        assert_eq!(response.current_generated_tokens(), (2, true));
+        let second = json!({"choices":[{"delta":{"content":"x"}}],"timings":{"predicted_n":3}});
+        response.consume(&second).unwrap();
+        response.observe_generation_progress(&second);
+        assert_eq!(response.current_generated_tokens(), (3, false));
+    }
+    #[test]
+    fn native_generation_progress_ignores_invalid_or_regressing_counts() {
+        let mut response = ResponseAccumulator::default();
+        let first = json!({"choices":[{"delta":{"content":"abc"}}],"timings":{"predicted_n":7}});
+        response.consume(&first).unwrap();
+        response.observe_generation_progress(&first);
+        let regressing = json!({"choices":[{"delta":{"content":"def"}}],"timings":{"predicted_n":6}});
+        response.consume(&regressing).unwrap();
+        response.observe_generation_progress(&regressing);
+        assert_eq!(response.current_generated_tokens(), (8, true));
+        for invalid in [json!({}), json!({"timings":null}), json!({"timings":{"predicted_n":-1}}), json!({"timings":{"predicted_n":7.5}}), json!({"timings":{"predicted_n":"99"}})] {
+            response.observe_generation_progress(&invalid);
+            assert_eq!(response.current_generated_tokens(), (8, true));
+        }
+        // Several deltas may represent one token; an equal count is valid and
+        // covers the output present when that native snapshot arrived.
+        response.observe_generation_progress(&json!({"timings":{"predicted_n":7}}));
+        assert_eq!(response.current_generated_tokens(), (7, false));
+        assert!(!response.usage_reported());
+    }
+    #[test]
+    fn final_reported_usage_takes_precedence_over_native_generation_progress() {
+        let mut response = ResponseAccumulator::default();
+        let first = json!({"choices":[{"delta":{"content":"abc"}}],"timings":{"predicted_n":10}});
+        response.consume(&first).unwrap();
+        response.observe_generation_progress(&first);
+        let final_event = json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":42,"completion_tokens":9},"timings":{"predicted_n":12}});
+        response.consume(&final_event).unwrap();
+        response.observe_generation_progress(&final_event);
+        assert_eq!(response.current_generated_tokens(), (9, false));
+        assert_eq!(response.completion_tokens, 9);
+        assert!(response.usage_reported());
     }
     #[test]
     fn early_zero_snapshot_does_not_freeze_later_output_or_spend_estimates() {

@@ -35,6 +35,8 @@ export interface AgentMessage {
   role: string;
   content: string;
   compactionStatus?: "running" | "completed" | "failed" | "cancelled";
+  compactionTrigger?: {reason: string; contextTokens: number; thresholdTokens: number; inputTokens: number; outputTokens: number; estimated: boolean; finishReason?: string};
+  generationFinishReason?: string;
   modelLoadStatus?: "loading" | "ready" | "failed" | "cancelled";
   promptProgress?: {status: "reading" | "completed" | "failed" | "cancelled"; total: number; cached: number; processed: number};
   reasoning?: string;
