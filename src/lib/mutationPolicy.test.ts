@@ -128,22 +128,48 @@ describe("router process configuration", () => {
     expect(runtimeDraftReason(saved, {...saved, vulkanMemoryWorkaround: "on"}, engine(), true)).toMatch(/Stop the provider/);
     expect(runtimeDraftReason(saved, {...saved, cudaLargerLaunchQueues: !saved.cudaLargerLaunchQueues}, engine(), true)).toMatch(/Stop the provider/);
     expect(runtimeDraftReason(saved, {...saved, memoryReserveMib: 1024, runnerMemoryLimitMib: 8192, runnerVramLimitMib: 8192}, runner, true)).toBeUndefined();
-    expect(runtimeDraftReason(saved, {...saved, vramReserveMib: 2048}, runner, true, undefined, devices)).toMatch(/processing a request/);
+    expect(runtimeDraftReason(saved, {...saved, vramReserveMib: 2048}, runner, true, undefined, devices)).toBeUndefined();
+    expect(runtimeDraftReason(saved, {...saved, memoryProtectionMode:"custom", vramReserveMib: 2048}, runner, true, undefined, devices)).toMatch(/processing a request/);
     expect(runtimeDraftReason(saved, {...saved, appAutostart: true, downloadDirectory: "/another"}, runner, true)).toBeUndefined();
     expect(runtimeDraftReason(saved, {...saved, apiPort: 19000}, {...runner, pid: null}, true)).toBeUndefined();
   });
 });
 
 
-describe("memory protection switch", () => {
+describe("memory protection modes", () => {
+  it("blocks only mode changes that alter the active pool's fitted policy", () => {
+    const busy = engine({busyAliases:["a"], activeRequests:1});
+    const cpu = {...DEFAULT_SETTINGS, device:"none", modelProfiles:[profile("a")]};
+    expect(runtimeDraftReason(cpu, {...cpu, memoryProtectionMode:"strict"}, busy, true, undefined, devices, 16 * 1024 ** 3)).toMatch(/processing/);
+    expect(runtimeDraftReason(cpu, {...cpu, memoryProtectionMode:"custom"}, busy, true, undefined, devices, 16 * 1024 ** 3)).toBeUndefined();
+    expect(runtimeDraftReason(cpu, {...cpu, memoryProtectionMode:"custom"}, busy, true, undefined, devices, 64 * 1024 ** 3)).toMatch(/processing/);
+    const dedicated = {...cpu, device:"Vulkan0"};
+    expect(runtimeDraftReason(dedicated, {...dedicated, memoryProtectionMode:"custom"}, busy, true, undefined, devices, 64 * 1024 ** 3)).toBeUndefined();
+    expect(runtimeDraftReason(dedicated, {...dedicated, memoryProtectionMode:"relaxed"}, busy, true, undefined, devices, 64 * 1024 ** 3)).toMatch(/processing/);
+    expect(runtimeDraftReason(dedicated, {...dedicated, memoryProtectionMode:"off"}, busy, true, undefined, devices, 64 * 1024 ** 3)).toMatch(/processing/);
+  });
+  it("ignores retained Custom fields under presets and Off", () => {
+    const saved = {...DEFAULT_SETTINGS, device:"Vulkan0", modelProfiles:[profile("a")]};
+    const busy = engine({busyAliases:["a"], activeRequests:1});
+    const manual = {memoryReserveMib:8192, runnerMemoryLimitMib:8192, vramReserveMib:4096, runnerVramLimitMib:8192};
+    expect(runtimeDraftReason(saved, {...saved, ...manual}, busy, true, undefined, devices, 64 * 1024 ** 3)).toBeUndefined();
+    const off = {...saved, memoryProtectionMode:"off" as const};
+    expect(runtimeDraftReason(off, {...off, ...manual}, busy, true, undefined, devices, 64 * 1024 ** 3)).toBeUndefined();
+  });
+  it("uses the Metal mode margin without applying hidden dedicated-VRAM Custom values", () => {
+    const saved = {...DEFAULT_SETTINGS, device:"MTL0", modelProfiles:[profile("a")]};
+    const busy = engine({busyAliases:["a"], activeRequests:1});
+    expect(runtimeDraftReason(saved, {...saved, memoryProtectionMode:"custom"}, busy, true, undefined, devices, 16 * 1024 ** 3)).toBeUndefined();
+    expect(runtimeDraftReason(saved, {...saved, memoryProtectionMode:"custom", vramReserveMib:4096}, busy, true, undefined, devices, 16 * 1024 ** 3)).toBeUndefined();
+  });
   it("defers unknown hardware to the owner's exact preset check", () => {
     const saved = {...DEFAULT_SETTINGS, modelProfiles:[profile("a")]};
-    expect(runtimeDraftReason(saved, {...saved,memoryProtectionEnabled:false}, engine({busyAliases:["a"],activeRequests:1}),true)).toBeUndefined();
+    expect(runtimeDraftReason(saved, {...saved,memoryProtectionMode:"off" as const}, engine({busyAliases:["a"],activeRequests:1}),true)).toBeUndefined();
   });
   it("protects affected work when disabling resets a custom fit margin", () => {
-    const saved = {...DEFAULT_SETTINGS,vramReserveMib:2048,modelProfiles:[profile("a")]};
-    expect(runtimeDraftReason(saved,{...saved,memoryProtectionEnabled:false},engine({busyAliases:["a"],activeRequests:1}),true,undefined,devices)).toMatch(/processing/);
-    const off = {...saved,memoryProtectionEnabled:false};
+    const saved = {...DEFAULT_SETTINGS,memoryProtectionMode:"custom" as const,vramReserveMib:2048,modelProfiles:[profile("a")]};
+    expect(runtimeDraftReason(saved,{...saved,memoryProtectionMode:"off" as const},engine({busyAliases:["a"],activeRequests:1}),true,undefined,devices)).toMatch(/processing/);
+    const off = {...saved,memoryProtectionMode:"off" as const};
     expect(runtimeDraftReason(off,{...off,vramReserveMib:4096},engine({busyAliases:["a"],activeRequests:1}),true)).toBeUndefined();
   });
   it("protects only automatic fits on the affected pool and keeps fixed profiles editable", () => {
@@ -151,7 +177,7 @@ describe("memory protection switch", () => {
     const cpu={...DEFAULT_SETTINGS,device:"none",modelProfiles:[profile("a")]};
     expect(memoryFitUpdateReason(cpu,busy,devices,"ram")).toMatch(/processing/);
     expect(memoryFitUpdateReason(cpu,busy,devices,"vram")).toBeUndefined();
-    const metal={...cpu,device:"MTL0"};
+    const metal={...cpu,device:"MTL0",memoryProtectionMode:"custom" as const};
     expect(memoryFitUpdateReason(metal,busy,devices,"ram")).toMatch(/processing/);
     expect(runtimeDraftReason(metal,{...metal,runnerMemoryLimitMib:8192},busy,true,undefined,devices)).toMatch(/processing/);
     const dedicated={...cpu,device:"Vulkan0"};
@@ -163,6 +189,6 @@ describe("memory protection switch", () => {
     const fixed={...metal,modelProfiles:[{...profile("a"),contextSize:4096,gpuLayers:"all",fit:"on" as const}]};
     expect(memoryFitUpdateReason(fixed,busy,devices,"all")).toBeUndefined();
     expect(memoryFitUpdateReason({...metal,modelProfiles:[{...profile("a"),fit:"off"}]},busy,devices,"all")).toBeUndefined();
-    expect(memoryFitUpdateReason({...metal,memoryProtectionEnabled:false},busy,devices,"all")).toBeUndefined();
+    expect(memoryFitUpdateReason({...metal,memoryProtectionMode:"off" as const},busy,devices,"all")).toBeUndefined();
   });
 });

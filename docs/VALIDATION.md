@@ -516,12 +516,15 @@ A passing CPU fixture does not certify GPU drivers or a particular large model.
 
 ## Automatic checks and resource charts
 
-The Memory protection header switch is tested for persistence, both RAM/VRAM
-policies, ignored thresholds while disabled and live re-enabling validation.
-Real-runtime fixtures start an engine with disabled protection and otherwise
-impossible reserves, and switch protection off/on without replacing the running
-process. Chromium/WebKit checks cover disabled content, retained threshold
-values, Save/Cancel, and both appearance themes.
+Memory protection tests cover persistence and effective RAM/VRAM budgets for
+Off, Relaxed, Balanced, Strict and Custom, including actual zero reserves in
+Relaxed, stored Custom values ignored by presets, small-memory caps, shared-memory
+attribution and live re-enabling validation. Compatibility checks import existing
+file settings without allowing an older owner to acknowledge an unsupported mode.
+Real-runtime fixtures exercise disabled protection with otherwise impossible
+stored reserves, and apply profile changes through the active owner's settings
+transaction. Frontend checks cover the mode selector, read-only preset budgets,
+Custom controls, retained values and per-profile mutation restrictions.
 
 
 Catalog metadata recovery is exercised in Chromium and WebKit, including a

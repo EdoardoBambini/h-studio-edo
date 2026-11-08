@@ -2428,6 +2428,7 @@ mod core_tests {
             let pid = state.runner.lock().unwrap().child.as_ref().unwrap().id();
             for setting in ["ram-reserve", "ram-limit", "vram-limit"] {
                 let mut changed = previous.clone();
+                changed.memory_protection_mode = crate::settings::MemoryProtectionMode::Custom;
                 match setting {
                     "ram-reserve" => changed.memory_reserve_mib = 512,
                     "ram-limit" => changed.runner_memory_limit_mib = 8192,

@@ -161,7 +161,7 @@ export const DEFAULT_SETTINGS: Settings = {
   contextSize: AUTO_CONTEXT,
   maxLoadedModels: 2,
   modelIdleTimeoutSeconds: 60,
-  memoryProtectionEnabled: true,
+  memoryProtectionMode: "balanced",
   memoryReserveMib: 0,
   runnerMemoryLimitMib: 0,
   vramReserveMib: 0,

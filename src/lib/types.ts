@@ -79,6 +79,7 @@ export interface RemoteChatBootstrap {
   hostName: string;
 }
 export type StartPage = "overview" | "agent" | "library" | "discover" | "sessions" | "connections" | "integrations";
+export type MemoryProtectionMode = "off" | "relaxed" | "balanced" | "strict" | "custom";
 export interface Settings {
   theme: import("./theme").ThemePreference;
   startPage: StartPage;
@@ -93,7 +94,7 @@ export interface Settings {
   contextSize: number;
   maxLoadedModels: number;
   modelIdleTimeoutSeconds: number;
-  memoryProtectionEnabled: boolean;
+  memoryProtectionMode: MemoryProtectionMode;
   memoryReserveMib: number;
   runnerMemoryLimitMib: number;
   vramReserveMib: number;

@@ -55,6 +55,7 @@ import {
   runnerControlState,
 } from "./lib/runnerControls";
 import { memoryPresentation } from "./lib/memory";
+import { MEMORY_PROTECTION_MODES } from "./lib/memoryProtection";
 import { gpuMemoryAttributionDescription, memoryAttributionDescription, memoryPercent } from "./lib/resourceUsage";
 import { ResourceBar } from "./ResourceBar";
 import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, memoryFitUpdateReason, type HotRuntimeField } from "./lib/mutationPolicy";
@@ -474,10 +475,13 @@ export default function App() {
   const inferenceReason = (field: HotRuntimeField) => !native ? nativeReason
     : configReason || inferenceDefaultReason(field, settings.modelProfiles, runner, ownerUnavailableReason);
   const memoryFitReason = (kind: "ram" | "vram" | "all") => memoryFitUpdateReason(
-    settings.memoryProtectionEnabled === false ? settingsDraft : settings,
+    settings.memoryProtectionMode === "off" ? settingsDraft : settings,
     runner, runtimeDevices.report, kind, ownerUnavailableReason,
   );
-  const settingsApplyReason = !native ? nativeReason : configReason || runtimeDraftReason(settings, settingsDraft, runner, running, ownerUnavailableReason, runtimeDevices.report);
+  const settingsApplyReason = !native ? nativeReason : configReason || runtimeDraftReason(settings, settingsDraft, runner, running, ownerUnavailableReason, runtimeDevices.report, snapshot?.system.memoryTotalBytes);
+  const memoryModeBlockedReasons = Object.fromEntries(MEMORY_PROTECTION_MODES.map(mode => [mode,
+    runtimeDraftReason(settings, {...settingsDraft, memoryProtectionMode: mode}, runner, running, ownerUnavailableReason, runtimeDevices.report, snapshot?.system.memoryTotalBytes),
+  ]));
   const downloadHistoryReason = snapshot?.downloadQueueError
     ? `Download history could not be loaded: ${snapshot.downloadQueueError}`
     : snapshot?.downloadQueueReady === false
@@ -1730,7 +1734,7 @@ export default function App() {
                 <MemoryProtectionSettings settings={settingsDraft} system={snapshot?.system} onChange={setSettingsDraft}
                   disabledReason={!native ? nativeReason : configReason}
                   ramFitBlockedReason={memoryFitReason("ram")} vramFitBlockedReason={memoryFitReason("vram")}
-                  protectionBlockedReason={memoryFitReason("all")} />
+                  modeBlockedReasons={memoryModeBlockedReasons} />
                 <Panel title="Model downloads" icon="download">
                   <div className="panel-body">
                     <Field

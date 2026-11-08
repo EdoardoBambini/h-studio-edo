@@ -418,7 +418,7 @@ for an unsaved chat or stopped/unloaded runner. The tooltip marks it Estimated;
 known current usage takes precedence. No model/tokenizer endpoint is contacted.
 
 The provider has independent sampled RAM/VRAM protection, which can be disabled
-from the Memory protection header switch in Settings; see [memory protection](PROFILES.md#memory-protection).
+by selecting Off in Settings → Memory protection; see [memory protection](PROFILES.md#memory-protection).
 Auto planning leaves operating headroom below the protection threshold. A small,
 persistent excursion first attempts a model release; an interrupted request
 receives a memory-protection error without replay. Critical or unresolved

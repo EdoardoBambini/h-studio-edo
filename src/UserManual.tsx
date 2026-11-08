@@ -157,9 +157,14 @@ export function UserManual({sidebarOpen = true, appVersion, selectedSection, onN
           {render(chapter.markdown)}
           <nav className="manual-topic-next" aria-label="Other manual topics">
             {document.chapters.slice(Math.max(0, document.chapters.indexOf(chapter) - 1), document.chapters.indexOf(chapter) + 2)
-              .filter(item => item.id !== chapter.id).map(item => <button type="button" key={item.id} onClick={() => selectSection(item.id)}>
-                <Icon name={topics[item.title]?.icon || "file"}/><span>{item.title}</span><Icon name="arrowRight"/>
-              </button>)}
+              .filter(item => item.id !== chapter.id).map(item => {
+                const previous = document.chapters.indexOf(item) < document.chapters.indexOf(chapter);
+                return <button type="button" key={item.id} className={previous ? "is-previous" : "is-next"}
+                  aria-label={`${previous ? "Previous" : "Next"} topic: ${item.title}`} onClick={() => selectSection(item.id)}>
+                  <Icon name={previous ? "arrowLeft" : topics[item.title]?.icon || "file"}/><span>{item.title}</span>
+                  <Icon name={previous ? topics[item.title]?.icon || "file" : "arrowRight"}/>
+                </button>;
+              })}
           </nav>
         </> : <>
           <div id="manual-overview">{render(document.introduction)}</div>

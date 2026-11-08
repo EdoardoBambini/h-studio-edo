@@ -671,7 +671,7 @@ mod tests {
             device: "none".into(),
             max_loaded_models: 2,
             model_idle_timeout_seconds: 0,
-            memory_protection_enabled: false,
+            memory_protection_mode: crate::settings::MemoryProtectionMode::Off,
             download_directory: data.join("downloads").to_string_lossy().into(),
             model_directories: vec![model.parent().unwrap().to_string_lossy().into()],
             model_profiles: ["first", "second"]

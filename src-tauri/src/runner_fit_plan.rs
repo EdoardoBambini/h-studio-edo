@@ -90,17 +90,7 @@ impl FitMemoryPlan {
                 .map(|device| {
                     let native_total = device.total?;
                     let total = device.physical_total.unwrap_or(native_total);
-                    let reserve = if settings.vram_reserve_mib == 0 {
-                        (1024 * MIB).min(total / 4)
-                    } else {
-                        u64::from(settings.vram_reserve_mib) * MIB
-                    };
-                    let maximum = total.saturating_sub(reserve);
-                    let limit = if settings.runner_vram_limit_mib == 0 {
-                        maximum
-                    } else {
-                        maximum.min(u64::from(settings.runner_vram_limit_mib) * MIB)
-                    };
+                    let (_, limit) = memory_guard::fit_vram_budget(settings, total)?;
                     Some(native_total.saturating_sub(limit.saturating_sub(memory_guard::operating_headroom(total))).div_ceil(MIB))
                 })
                 .collect();
@@ -117,11 +107,7 @@ impl FitMemoryPlan {
         // initial allowance against the independently measured RAM headroom.
         let usable = self.available.saturating_sub(reserve).min(limit).saturating_sub(memory_guard::operating_headroom(self.total));
         let target = device.free?.saturating_sub(usable);
-        let gpu_margin = if settings.vram_reserve_mib == 0 {
-            1024
-        } else {
-            u64::from(settings.vram_reserve_mib)
-        };
+        let gpu_margin = u64::from(settings.memory_unified_device_margin_mib()).min(self.total.div_ceil(MIB) / 4);
         Some(vec![target.div_ceil(MIB).max(gpu_margin)])
     }
     pub(crate) fn apply(
@@ -130,7 +116,7 @@ impl FitMemoryPlan {
         auto_device: Option<&str>,
         ini: String,
     ) -> String {
-        if !settings.memory_protection_enabled {
+        if !settings.memory_protection_enabled() {
             return ini;
         }
         let inherited = if settings.device.is_empty() {
@@ -352,7 +338,7 @@ mod tests {
         assert_eq!(plan.target(&settings, "missing"), None);
         assert_eq!(plan.target(&settings, "MTL0,MTL1"), None);
         let disabled = Settings {
-            memory_protection_enabled: false,
+            memory_protection_mode: crate::settings::MemoryProtectionMode::Off,
             ..settings
         };
         assert_eq!(plan.target(&disabled, "MTL0"), None);
@@ -374,10 +360,11 @@ mod tests {
             .apply(&cpu_placement, Some("MTL0"), ini.clone())
             .contains("[auto]\nfit-target = 10568\n"));
         let mut altered = settings.clone();
+        altered.memory_protection_mode = crate::settings::MemoryProtectionMode::Custom;
         altered.runner_memory_limit_mib = 4096;
         assert_eq!(plan.target(&altered, "MTL0"), Some(vec![8520]));
         let disabled = Settings {
-            memory_protection_enabled: false,
+            memory_protection_mode: crate::settings::MemoryProtectionMode::Off,
             ..settings
         };
         assert_eq!(plan.apply(&disabled, Some("MTL0"), ini.clone()), ini);
@@ -386,12 +373,14 @@ mod tests {
     fn dedicated_margins_honor_manual_device_limits_and_device_order() {
         let plan = FitMemoryPlan::from_capacity(64 * GIB, 50 * GIB, Some(&report()));
         let mut settings = configuration();
+        settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Custom;
         settings.runner_vram_limit_mib = 12 * 1024;
         assert_eq!(plan.target(&settings, "Vulkan0"), Some(vec![12 * 1024 + 492]));
         assert_eq!(
             plan.target(&settings, "CUDA0,Vulkan0"),
             Some(vec![4 * 1024 + 328, 12 * 1024 + 492])
         );
+        settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Custom;
         settings.vram_reserve_mib = 8 * 1024;
         assert_eq!(
             plan.target(&settings, "CUDA0,Vulkan0"),
@@ -399,6 +388,37 @@ mod tests {
         );
         assert_eq!(plan.target(&settings, "MTL0,Vulkan0"), None);
         assert_eq!(plan.target(&settings, "Vulkan0,missing"), None);
+    }
+
+    #[test]
+    fn dedicated_fit_uses_preset_margins_including_relaxed_zero() {
+        let plan = FitMemoryPlan::from_capacity(64 * GIB, 50 * GIB, Some(&report()));
+        for (mode, margin) in [(crate::settings::MemoryProtectionMode::Strict, 2048),
+            (crate::settings::MemoryProtectionMode::Balanced, 1024), (crate::settings::MemoryProtectionMode::Relaxed, 0)] {
+            let settings = Settings {memory_protection_mode:mode, vram_reserve_mib:8192, runner_vram_limit_mib:4096, ..configuration()};
+            assert_eq!(plan.target(&settings, "Vulkan0"), Some(vec![margin + 492]));
+        }
+    }
+    #[test]
+    fn unified_custom_fitting_does_not_use_hidden_dedicated_vram_controls() {
+        let plan = FitMemoryPlan::from_capacity(16 * GIB, 8 * GIB, Some(&report()));
+        let settings = Settings {memory_protection_mode:crate::settings::MemoryProtectionMode::Custom, ..configuration()};
+        let mut hidden = settings.clone();
+        hidden.vram_reserve_mib = 8192;
+        hidden.runner_vram_limit_mib = 4096;
+        assert_eq!(plan.target(&settings, "MTL0"), plan.target(&hidden, "MTL0"));
+        assert_eq!(plan.target(&settings, "none"), plan.target(&hidden, "none"));
+        assert_ne!(plan.target(&settings, "Vulkan0"), plan.target(&hidden, "Vulkan0"));
+    }
+    #[test]
+    fn unified_strict_margin_uses_physical_ram_instead_of_metal_working_set() {
+        let mut devices = report();
+        let metal = devices.devices.iter_mut().find(|device| device.id == "MTL0").unwrap();
+        metal.total_memory_mib = 6 * 1024;
+        metal.free_memory_mib = Some(6 * 1024);
+        let plan = FitMemoryPlan::from_capacity(8 * GIB, 8 * GIB, Some(&devices));
+        let settings = Settings {memory_protection_mode:crate::settings::MemoryProtectionMode::Strict, ..configuration()};
+        assert_eq!(plan.target(&settings,"MTL0"),Some(vec![2048]));
     }
 }
 

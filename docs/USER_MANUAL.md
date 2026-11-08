@@ -588,17 +588,23 @@ A model's disk size is not its runtime allocation.
 
 ### Memory protection
 
-**Settings → Memory protection** provides reserves and limits. Its header switch
-turns all RAM and VRAM protection off or on. Apply it with Save changes. Disabled
-protection retains the saved thresholds but does not block provider startup or
-stop it based on RAM/VRAM usage. Resource monitoring continues; OS and GPU-driver
-limits still apply.
+Choose a profile in **Settings → Memory protection**, then Save changes:
 
-While protection is enabled, a reserve keeps a free-memory margin and a limit
-sets the usage budget. **Auto** calculates both from detected capacity. GPU VRAM
-thresholds use the whole graphics card, including the desktop and other apps;
-RAM process limits track the provider and its models. Unified memory is not
-counted twice.
+| Profile | When to use it |
+| --- | --- |
+| **Balanced** | The default balance between model capacity and room for other work |
+| **Strict** | Keep more memory free for the desktop and other applications |
+| **Relaxed** | Give models more room with smaller free-memory margins |
+| **Custom** | Set RAM and VRAM reserves and limits yourself, or use Auto for individual values |
+| **Off** | Disable protection budgets, memory recovery and protective stops |
+
+The preset budgets are calculated from this computer's detected memory and shown
+in the card. Only Custom exposes editable reserves and limits. Its values remain
+saved when switching to another profile. A reserve preserves a free-memory
+margin; a limit sets the usage budget. GPU VRAM limits cover the whole graphics
+card, including other apps; RAM limits track the provider and its models.
+Unified memory is counted once. Monitoring, idle unloading and OS/driver limits
+still apply with protection Off.
 
 Automatic fitting leaves extra operating room inside these budgets rather than
 trying to load exactly up to the emergency threshold. A new load refreshes its
@@ -612,16 +618,14 @@ error in the chat. Critical pressure, or pressure that does not recover, stops
 the inference engine and all its models. The app and its chat controls remain
 available; external-model conversations can continue.
 
-If protection stops the provider, use a lighter model, reduce context or adjust
-the thresholds, then explicitly start the provider again. Dismissing the notice
+If protection stops the provider, use a lighter model, reduce context or choose
+a less restrictive protection profile, then explicitly start the provider again. Dismissing the notice
 does not restart it. Recovery never repeats a message or tool action automatically.
 Protection samples usage; it is not a hard OS allocation cap, and Auto cannot
 prevent every driver allocation failure or change in another app's memory use.
 
-The Auto RAM process budget allows 75% of the first 16 GiB and 85% of additional
-RAM, capped at total RAM minus the system reserve. Explicit limits keep their
-chosen values. This planning budget and the sampled guard reduce pressure;
-changes in other applications' memory use can still exhaust available memory.
+For exact preset formulas and Custom's Auto values, see
+[Memory protection details](PROFILES.md#memory-protection).
 
 ### Optional GPU acceleration
 

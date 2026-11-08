@@ -52,7 +52,7 @@ backend, GPU driver, operating system configuration or model has been tested.
 | GGUF roles and compatibility | Ollama GGUF layers/projector/draft handling; LM Studio file resolver, GGUF domain classifier, draft metadata/compatibility modules; real Qwen header prefixes | Hybrid recognition and explicit compatibility checks added. LM Studio's Qwen domain classifier alone still treats the MTP head as an LLM. |
 | Model loading, swapping, idle expiry | Ollama scheduler reference counts/load ownership; pinned llama.cpp router; hStudio admission/catalog transactions | Native multi-model LRU with configurable capacity; on-send chat loading, explicit panel controls and request-aware expiry. CPU/Metal admission checks reported max/effective footprints because native CPU scheduling assumes unlimited host memory and Metal's count is process-local. |
 | Model errors | Ollama retained startup diagnostics; hStudio router and gateway | Safe cause preservation and one bounded pre-inference Auto load retry after correlated OOM and idle-peer release. No blanket inference or tool replay; fixed context is preserved. |
-| RAM, dedicated VRAM and unified memory | Ollama fit/retry paths; LM Studio shipped guardrail module; hStudio memory guard and platform counters | Auto process RAM budget adopts LM Studio's Balanced layered 75%/85% formula, clamped by system reserve. Explicit user limits and protection Off remain. Unified allocations are not counted twice. Fresh cold-load targets leave an operating cushion below emergency thresholds; small noncritical excursions can settle, persistent pressure first releases model memory while retaining the API, and critical/unresolved pressure stops the engine tree. These sampled safeguards are not an OS-enforced allocation cap. |
+| RAM, dedicated VRAM and unified memory | Ollama fit/retry paths; LM Studio shipped guardrail module; hStudio memory guard and platform counters | Off/Relaxed/Balanced/Strict/Custom configure effective budgets. Layered RAM preset formulas and Apple AutoFit reserves were verified in LM Studio 0.4.28+2; applying device margins to dedicated VRAM is hStudio's extension. Custom retains independent limits and Auto calculations. Unified allocations are not counted twice. Fresh cold-load targets leave an operating cushion below emergency thresholds; small noncritical excursions can settle, persistent pressure first releases model memory while retaining the API, and critical/unresolved pressure stops the engine tree. These sampled safeguards are not an OS-enforced allocation cap. |
 | Backend detection and selection | Ollama GPU discovery/driver compatibility; hStudio runtime selection and device policy | Windows initialization budget corrected. Existing hardware-scoped controls and CPU fallback retained. Enumeration does not prove all model kernels work. |
 | Component installation | hStudio archive verification, staged runtime generations, cancellation and runtime probes; Ollama package/discovery structure | Preserve checksum-pinned optional per-user modules, private loading paths and atomic activation. No SDK installation or large system-wide bundle is introduced. |
 | Local and remote inference | Ollama routes/Host/Origin handling; hStudio API allowlist, LAN keys, SSH loopback and Tailscale setup | Preserve inference-only exposed endpoints, authentication and browser-origin checks. Ollama's broader local management API is not a reason to expose ours. |
@@ -68,9 +68,15 @@ backend, GPU driver, operating system configuration or model has been tested.
 
 The 8 November follow-up adds native multi-model residency, Auto context/GPU
 fitting, actual prompt progress and a shared model control panel. Automatic RAM
-planning uses the Balanced formula verified in LM Studio's shipped guardrail
-module: 75% of the first 16 GiB plus 85% of the remainder. It does not overwrite
-an explicit limit or disable the existing reserve and protection switch.
+planning now supports all three layered formulas verified in LM Studio's shipped
+guardrail module: Strict 65%/85%, Balanced 75%/85%, Relaxed 85%/90%, with the
+first coefficient applied to the first 16 GiB. Presets ignore saved Custom
+thresholds, retaining those values for later use. Off disables protection;
+Custom exposes independent reserve/limit settings. The preset formulas and
+reserve functions were checked through the inert guardrail factories and
+controlled numeric replay (20 cases), using retained REA Evidence
+`ev_329a5f1d1cab1681722b1894876cfd6fa70b3df83ad740bbf54d7f518e952dcc`.
+This verifies those functions, not LM Studio's complete runtime policy.
 
 Initial Auto fitting can reduce context to available memory. A retry does not
 rewrite an explicit context choice or replay a possibly accepted inference POST.

@@ -506,7 +506,7 @@ impl Runner {
         } else {
             preset(previous)?
         };
-        let next_ini = super::fit_plan::preserve_live_targets(&old_ini, self.auto_preset(next, preset(next)?)?, next.memory_protection_enabled);
+        let next_ini = super::fit_plan::preserve_live_targets(&old_ini, self.auto_preset(next, preset(next)?)?, next.memory_protection_enabled());
         let affected = affected_aliases(&old_ini, &next_ini);
         Ok(CatalogPlan {
             path,
@@ -867,6 +867,7 @@ mod tests {
             second.id = "two".into();
             second.api_alias = "two".into();
             next.model_profiles.push(second);
+            next.memory_protection_mode = crate::settings::MemoryProtectionMode::Custom;
             next.memory_reserve_mib = 2048;
             let blocked_callback = || {
                 let body = if fail_memory {

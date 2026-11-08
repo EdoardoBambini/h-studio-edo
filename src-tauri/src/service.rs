@@ -232,8 +232,9 @@ async fn shutdown_owner_with_policy(state: CoreState, require_idle: bool) -> Res
     Ok(())
 }
 
-/// Mutations require the current complete IPC schema; missing transport fields
-/// must not silently reset an unrelated listener.
+/// Mutations require the current complete IPC schema. Missing transport fields
+/// must not reset a listener; an older owner must not silently ignore a new
+/// memory-protection mode and acknowledge an Off choice it never applied.
 pub(crate) fn settings_for_write(value: Value) -> Result<crate::settings::Settings, String> {
     let complete_lan_settings = value
         .get("lanAccess")
@@ -250,7 +251,45 @@ pub(crate) fn settings_for_write(value: Value) -> Result<crate::settings::Settin
         .is_some_and(|ssh| ssh.contains_key("enabled") && ssh.contains_key("port")) {
         return Err("Update and restart the desktop app and background service from matching builds before saving settings (missing current remote connection settings).".into());
     }
+    if !value.get("memoryProtectionMode").is_some_and(|mode| {
+        serde_json::from_value::<crate::settings::MemoryProtectionMode>(mode.clone()).is_ok()
+    }) {
+        return Err("Update and restart the desktop app and background provider from matching builds before saving settings (missing or unsupported memory protection mode).".into());
+    }
     serde_json::from_value(value).map_err(|error| format!("Invalid settings: {error}"))
+}
+
+#[cfg(test)]
+mod settings_write_tests {
+    use super::*;
+
+    #[test]
+    fn settings_write_requires_an_explicit_memory_mode() {
+        let settings = crate::settings::Settings::default();
+        let current = serde_json::to_value(settings).unwrap();
+        for legacy_enabled in [false, true] {
+            let mut old_owner = current.clone();
+            old_owner.as_object_mut().unwrap().remove("memoryProtectionMode");
+            old_owner["memoryProtectionEnabled"] = serde_json::json!(legacy_enabled);
+            let error = settings_for_write(old_owner).unwrap_err();
+            assert!(error.contains("matching builds") && error.contains("memory protection mode"), "{error}");
+        }
+        for invalid in [Value::Null, serde_json::json!(false), serde_json::json!(7), serde_json::json!("auto")] {
+            let mut payload = current.clone();
+            payload["memoryProtectionMode"] = invalid;
+            assert!(settings_for_write(payload).unwrap_err().contains("matching builds"));
+        }
+        for mode in ["off", "relaxed", "balanced", "strict", "custom"] {
+            let mut payload = current.clone();
+            payload["memoryProtectionMode"] = serde_json::json!(mode);
+            // The explicit current mode remains authoritative even when an
+            // obsolete field is present in an otherwise current payload.
+            payload["memoryProtectionEnabled"] = serde_json::json!(mode == "off");
+            let saved = settings_for_write(payload).unwrap();
+            assert_eq!(saved.memory_protection_mode.as_str(), mode);
+            assert!(serde_json::to_value(saved).unwrap().get("memoryProtectionEnabled").is_none());
+        }
+    }
 }
 
 /// Dispatches before any Tauri builder or GTK/WebView initialization.
@@ -1151,7 +1190,7 @@ mod unix {
                 let owner = bind(&root).unwrap();
                 let worker = state.clone();
                 let server = tokio::spawn(async move {
-                    for _ in 0..4 {
+                    for _ in 0..5 {
                         let (stream, _) = owner.listener.accept().await.unwrap();
                         serve_client(stream, ControlState::new(worker.clone(), false))
                             .await
@@ -1167,7 +1206,10 @@ mod unix {
                     .as_object_mut()
                     .unwrap()
                     .remove("port");
-                for payload in [legacy, incomplete] {
+                let mut missing_mode = serde_json::to_value(&settings).unwrap();
+                missing_mode.as_object_mut().unwrap().remove("memoryProtectionMode");
+                missing_mode["memoryProtectionEnabled"] = json!(false);
+                for payload in [legacy, incomplete, missing_mode] {
                     // An older desktop does not have the new writer-side probe.
                     let error = forward_transport::<Value>(
                         &root,
@@ -1196,45 +1238,49 @@ mod unix {
         #[test]
         fn incomplete_owner_settings_are_rejected_before_a_write() {
             tauri::async_runtime::block_on(async {
-                let root = directory();
-                let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
-                let settings = state.settings_snapshot().unwrap();
-                let mut legacy = serde_json::to_value(&settings).unwrap();
-                legacy.as_object_mut().unwrap().remove("lanAccess");
-                let owner = bind(&root).unwrap();
-                let server = tokio::spawn(async move {
-                    let (mut stream, _) = owner.listener.accept().await.unwrap();
-                    authorize_peer(&stream).unwrap();
-                    let bytes = read_frame(&mut stream, REQUEST_LIMIT).await.unwrap();
-                    let request: Request = serde_json::from_slice(&bytes).unwrap();
-                    assert_eq!(request.method, "get_settings");
-                    let reply = Reply {
-                        version: IPC_VERSION,
-                        result: Some(legacy),
-                        error: None,
-                    };
-                    write_frame(
-                        &mut stream,
-                        &serde_json::to_vec(&reply).unwrap(),
-                        RESPONSE_LIMIT,
-                    )
-                    .await
-                    .unwrap();
-                    owner
-                });
-                let error = forward::<Value>(&root, "save_settings", json!({"settings":settings}))
-                    .await
-                    .unwrap()
-                    .unwrap_err();
-                assert!(error.contains("matching builds"), "{error}");
-                let owner = server.await.unwrap();
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(25), owner.listener.accept())
+                for missing_field in ["lanAccess", "memoryProtectionMode"] {
+                    let root = directory();
+                    let state = CoreState::new(root.clone(), root.join("resources")).unwrap();
+                    let mut settings = state.settings_snapshot().unwrap();
+                    settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Off;
+                    let mut legacy = serde_json::to_value(&settings).unwrap();
+                    legacy.as_object_mut().unwrap().remove(missing_field);
+                    legacy["memoryProtectionEnabled"] = json!(true);
+                    let owner = bind(&root).unwrap();
+                    let server = tokio::spawn(async move {
+                        let (mut stream, _) = owner.listener.accept().await.unwrap();
+                        authorize_peer(&stream).unwrap();
+                        let bytes = read_frame(&mut stream, REQUEST_LIMIT).await.unwrap();
+                        let request: Request = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(request.method, "get_settings");
+                        let reply = Reply {
+                            version: IPC_VERSION,
+                            result: Some(legacy),
+                            error: None,
+                        };
+                        write_frame(
+                            &mut stream,
+                            &serde_json::to_vec(&reply).unwrap(),
+                            RESPONSE_LIMIT,
+                        )
                         .await
-                        .is_err()
-                );
-                drop(owner);
-                fs::remove_dir_all(root).unwrap();
+                        .unwrap();
+                        owner
+                    });
+                    let error = forward::<Value>(&root, "save_settings", json!({"settings":settings}))
+                        .await
+                        .unwrap()
+                        .unwrap_err();
+                    assert!(error.contains("matching builds"), "{error}");
+                    let owner = server.await.unwrap();
+                    assert!(
+                        tokio::time::timeout(Duration::from_millis(25), owner.listener.accept())
+                            .await
+                            .is_err()
+                    );
+                    drop(owner);
+                    fs::remove_dir_all(root).unwrap();
+                }
             });
         }
         #[test]

@@ -4,6 +4,22 @@ use std::path::{Path, PathBuf};
 /// Reserved policy value; explicit contexts start at 512 tokens. Zero remains Model limit.
 pub const AUTO_CONTEXT: u32 = 1;
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryProtectionMode {
+    Off,
+    Relaxed,
+    #[default]
+    Balanced,
+    Strict,
+    Custom,
+}
+impl MemoryProtectionMode {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Off => "off", Self::Relaxed => "relaxed", Self::Balanced => "balanced", Self::Strict => "strict", Self::Custom => "custom" }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum VulkanMemoryWorkaround {
@@ -49,14 +65,14 @@ pub struct Settings {
     pub context_size: u32,
     pub max_loaded_models: u32,
     pub model_idle_timeout_seconds: u32,
-    pub memory_protection_enabled: bool,
-    /// Zero selects the automatic OS headroom policy, not disabled protection.
+    pub memory_protection_mode: MemoryProtectionMode,
+    /// Custom only: zero selects the automatic OS headroom policy.
     pub memory_reserve_mib: u32,
-    /// Zero selects total physical RAM minus the OS reserve.
+    /// Custom only: zero selects the layered automatic process RAM budget.
     pub runner_memory_limit_mib: u32,
-    /// Zero keeps automatic headroom on each dedicated GPU used by the runner.
+    /// Custom only: zero keeps automatic headroom on dedicated GPUs.
     pub vram_reserve_mib: u32,
-    /// Zero allows total dedicated VRAM minus the configured GPU reserve.
+    /// Custom only: zero allows dedicated VRAM minus its effective reserve.
     pub runner_vram_limit_mib: u32,
     pub gpu_layers: String,
     pub device: String,
@@ -263,7 +279,7 @@ impl Default for Settings {
             context_size: AUTO_CONTEXT,
             max_loaded_models: 2,
             model_idle_timeout_seconds: 60,
-            memory_protection_enabled: true,
+            memory_protection_mode: MemoryProtectionMode::Balanced,
             memory_reserve_mib: 0,
             runner_memory_limit_mib: 0,
             vram_reserve_mib: 0,
@@ -284,6 +300,39 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn memory_protection_enabled(&self) -> bool {
+        self.memory_protection_mode != MemoryProtectionMode::Off
+    }
+    /// Presets keep custom values saved, but never apply those hidden values.
+    pub(crate) fn custom_memory_parameters(&self) -> [u32; 4] {
+        if self.memory_protection_mode == MemoryProtectionMode::Custom {
+            [self.memory_reserve_mib, self.runner_memory_limit_mib, self.vram_reserve_mib, self.runner_vram_limit_mib]
+        } else {
+            [0; 4]
+        }
+    }
+    pub(crate) fn memory_policy_key(&self) -> (MemoryProtectionMode, [u32; 4]) {
+        (self.memory_protection_mode, self.custom_memory_parameters())
+    }
+    /// Initial native fit margin before a capacity-aware plan is available.
+    /// Relaxed's zero is an explicit margin, not the Custom Auto sentinel.
+    pub(crate) fn memory_gpu_fit_margin_mib(&self) -> u32 {
+        match self.memory_protection_mode {
+            MemoryProtectionMode::Strict => 2048,
+            MemoryProtectionMode::Relaxed => 0,
+            MemoryProtectionMode::Custom if self.vram_reserve_mib != 0 => self.vram_reserve_mib,
+            _ => 1024,
+        }
+    }
+    /// Unified memory has no independent user VRAM reserve. Saved dedicated
+    /// GPU custom values must not constrain the same RAM pool a second time.
+    pub(crate) fn memory_unified_device_margin_mib(&self) -> u32 {
+        match self.memory_protection_mode {
+            MemoryProtectionMode::Strict => 2048,
+            MemoryProtectionMode::Relaxed => 0,
+            _ => 1024,
+        }
+    }
     pub fn effective_profiles(&self) -> Vec<ModelProfile> { self.model_profiles.clone() }
     pub fn validate(&self) -> Result<(), String> {
         validate(self)
@@ -298,8 +347,25 @@ pub fn load(path: &Path) -> Result<Settings, String> {
         return Err("Settings file exceeds the 2 MiB limit".into());
     }
     let content = std::fs::read(path).map_err(|e| e.to_string())?;
-    let settings: Settings =
-        serde_json::from_slice(&content).map_err(|e| format!("Settings file is invalid: {e}"))?;
+    let mut value: serde_json::Value = serde_json::from_slice(&content)
+        .map_err(|e| format!("Settings file is invalid: {e}"))?;
+    if let Some(fields) = value.as_object_mut() {
+        if !fields.contains_key("memoryProtectionMode") {
+            let legacy_enabled = fields.get("memoryProtectionEnabled").map(|value| value.as_bool()
+                .ok_or("Settings file is invalid: memoryProtectionEnabled must be a boolean")).transpose()?;
+            let mode = if legacy_enabled == Some(false) {
+                "off"
+            } else if ["memoryReserveMib", "runnerMemoryLimitMib", "vramReserveMib", "runnerVramLimitMib"]
+                .iter().any(|field| fields.get(*field).and_then(serde_json::Value::as_u64).is_some_and(|value| value != 0)) {
+                "custom"
+            } else {
+                "balanced"
+            };
+            fields.insert("memoryProtectionMode".into(), serde_json::Value::String(mode.into()));
+        }
+    }
+    let settings: Settings = serde_json::from_value(value)
+        .map_err(|e| format!("Settings file is invalid: {e}"))?;
     settings.validate()?;
     Ok(settings)
 }
@@ -652,7 +718,7 @@ mod tests {
         let old: Settings =
             serde_json::from_value(serde_json::json!({"contextSize": 8192})).unwrap();
         assert_eq!(old.context_size, 8192);
-        assert!(old.memory_protection_enabled);
+        assert!(old.memory_protection_enabled());
         assert_eq!(old.memory_reserve_mib, 0);
         assert_eq!(old.runner_memory_limit_mib, 0);
         assert_eq!(old.vram_reserve_mib, 0);
@@ -685,12 +751,49 @@ mod tests {
         let saved = serde_json::to_value(&settings).unwrap();
         assert_eq!(saved["vramReserveMib"], 1024);
         assert_eq!(saved["runnerVramLimitMib"], 6 * 1024);
-        settings.memory_protection_enabled = false;
+        settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Off;
         let saved = serde_json::to_value(&settings).unwrap();
-        assert_eq!(saved["memoryProtectionEnabled"], false);
+        assert_eq!(saved["memoryProtectionMode"], "off");
+        assert!(saved.get("memoryProtectionEnabled").is_none());
         let restored: Settings = serde_json::from_value(saved).unwrap();
-        assert!(!restored.memory_protection_enabled);
+        assert!(!restored.memory_protection_enabled());
         assert_eq!(restored.vram_reserve_mib, 1024);
+    }
+
+    #[test]
+    fn memory_protection_modes_preserve_saved_custom_values_and_existing_choices() {
+        let directory = std::env::temp_dir().join(format!("hstudio-memory-modes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("settings.json");
+        let cases = [
+            (serde_json::json!({}), MemoryProtectionMode::Balanced),
+            (serde_json::json!({"memoryProtectionEnabled":true}), MemoryProtectionMode::Balanced),
+            (serde_json::json!({"memoryProtectionEnabled":false,"memoryReserveMib":2048}), MemoryProtectionMode::Off),
+            (serde_json::json!({"memoryProtectionEnabled":true,"runnerVramLimitMib":4096}), MemoryProtectionMode::Custom),
+            (serde_json::json!({"memoryReserveMib":2048}), MemoryProtectionMode::Custom),
+            (serde_json::json!({"memoryProtectionMode":"strict","memoryProtectionEnabled":false,"runnerVramLimitMib":4096}), MemoryProtectionMode::Strict),
+        ];
+        for (value, expected) in cases {
+            std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+            let parsed = load(&path).unwrap();
+            assert_eq!(parsed.memory_protection_mode, expected);
+            save(&path, &parsed).unwrap();
+            assert_eq!(load(&path).unwrap(), parsed);
+            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(saved.get("memoryProtectionEnabled").is_none());
+            if let Some(limit) = value.get("runnerVramLimitMib") {
+                assert_eq!(&saved["runnerVramLimitMib"], limit);
+            }
+        }
+        for mode in ["off", "relaxed", "balanced", "strict", "custom"] {
+            let parsed: Settings = serde_json::from_value(serde_json::json!({"memoryProtectionMode":mode})).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap()["memoryProtectionMode"], mode);
+        }
+        std::fs::write(&path, br#"{"memoryProtectionEnabled":"false"}"#).unwrap();
+        assert!(load(&path).is_err());
+        std::fs::write(&path, br#"{"memoryProtectionMode":"unknown"}"#).unwrap();
+        assert!(load(&path).is_err());
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

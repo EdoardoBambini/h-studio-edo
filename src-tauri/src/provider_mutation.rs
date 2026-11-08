@@ -17,11 +17,7 @@ pub(crate) fn runtime_process_settings_changed(previous: &Settings, next: &Setti
 
 /// Memory protection can be updated in the existing owner's guard.
 pub(crate) fn memory_settings_changed(previous: &Settings, next: &Settings) -> bool {
-    previous.memory_protection_enabled != next.memory_protection_enabled
-        || previous.memory_reserve_mib != next.memory_reserve_mib
-        || previous.runner_memory_limit_mib != next.runner_memory_limit_mib
-        || previous.vram_reserve_mib != next.vram_reserve_mib
-        || previous.runner_vram_limit_mib != next.runner_vram_limit_mib
+    previous.memory_policy_key() != next.memory_policy_key()
 }
 
 /// Options resolved into the router catalogue/presets and hot-reloaded together.
@@ -37,15 +33,11 @@ pub(crate) fn catalog_settings_changed(previous: &Settings, next: &Settings) -> 
         // budget; dedicated-device plans honor an explicit VRAM limit.
         // The subsequent exact preset diff leaves fixed and unaffected
         // aliases resident, so this predicate must not filter them out early.
-        || ((previous.memory_protection_enabled || next.memory_protection_enabled)
-            && (previous.memory_protection_enabled != next.memory_protection_enabled
-                || previous.memory_reserve_mib != next.memory_reserve_mib
-                || previous.runner_memory_limit_mib != next.runner_memory_limit_mib
-                || previous.runner_vram_limit_mib != next.runner_vram_limit_mib))
+        || previous.memory_policy_key() != next.memory_policy_key()
 }
 
 fn fit_headroom(settings: &Settings) -> u32 {
-    if settings.memory_protection_enabled && settings.vram_reserve_mib != 0 {settings.vram_reserve_mib} else {1024}
+    settings.memory_gpu_fit_margin_mib()
 }
 
 /// Disabled profiles and table ordering do not change the exposed catalogue.
@@ -197,7 +189,7 @@ mod tests {
 
     #[test]
     fn memory_limits_can_change_without_restarting_the_process() {
-        let previous = Settings::default();
+        let previous = Settings {memory_protection_mode: crate::settings::MemoryProtectionMode::Custom, ..Default::default()};
         let changes: [SettingsChange; 4] = [
             ("ram reserve", |s| s.memory_reserve_mib = 2048),
             ("ram budget", |s| s.runner_memory_limit_mib = 8192),
@@ -220,19 +212,38 @@ mod tests {
     #[test]
     fn disabling_protection_is_hot_and_rechecks_automatic_native_fit_margins() {
         let previous = Settings::default();
-        let mut disabled = previous.clone();disabled.memory_protection_enabled = false;
+        let mut disabled = previous.clone();disabled.memory_protection_mode = crate::settings::MemoryProtectionMode::Off;
         assert!(memory_settings_changed(&previous, &disabled));
         assert!(!runtime_process_settings_changed(&previous, &disabled));
         assert!(catalog_settings_changed(&previous, &disabled));
-        let custom = Settings {vram_reserve_mib: 2048, ..previous};
-        let off = Settings {memory_protection_enabled: false, ..custom.clone()};
+        let custom = Settings {memory_protection_mode: crate::settings::MemoryProtectionMode::Custom, vram_reserve_mib: 2048, ..previous};
+        let off = Settings {memory_protection_mode: crate::settings::MemoryProtectionMode::Off, ..custom.clone()};
         assert!(catalog_settings_changed(&custom, &off));
         assert!(!catalog_settings_changed(&off, &Settings {vram_reserve_mib: 4096, ..off.clone()}));
     }
 
     #[test]
-    fn catalogue_defaults_can_change_without_restarting_the_process() {
+    fn presets_ignore_saved_custom_edits_and_changes_remain_hot() {
         let previous = Settings::default();
+        let mut hidden_custom = previous.clone();
+        hidden_custom.memory_reserve_mib = 8192;
+        hidden_custom.runner_memory_limit_mib = 4096;
+        hidden_custom.vram_reserve_mib = 4096;
+        hidden_custom.runner_vram_limit_mib = 8192;
+        assert!(!memory_settings_changed(&previous, &hidden_custom));
+        assert!(!catalog_settings_changed(&previous, &hidden_custom));
+        for mode in [crate::settings::MemoryProtectionMode::Off, crate::settings::MemoryProtectionMode::Relaxed,
+            crate::settings::MemoryProtectionMode::Strict, crate::settings::MemoryProtectionMode::Custom] {
+            let next = Settings {memory_protection_mode:mode, ..hidden_custom.clone()};
+            assert!(memory_settings_changed(&previous, &next));
+            assert!(catalog_settings_changed(&previous, &next));
+            assert!(!runtime_process_settings_changed(&previous, &next));
+        }
+    }
+
+    #[test]
+    fn catalogue_defaults_can_change_without_restarting_the_process() {
+        let previous = Settings {memory_protection_mode: crate::settings::MemoryProtectionMode::Custom, ..Default::default()};
         let changes: [SettingsChange; 5] = [
             ("context", |s| s.context_size = 4096),
             ("layers", |s| s.gpu_layers = "0".into()),

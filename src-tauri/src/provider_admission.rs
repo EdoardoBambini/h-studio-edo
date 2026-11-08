@@ -58,7 +58,7 @@ impl Policy {
             if !cpu && !unified { result.dedicated.insert(profile.api_alias.clone()); }
             // Dedicated placement can spill host allocations too. Every model
             // participates in fresh RAM admission; only Metal adds GPU bytes.
-            if cpu || unified || settings.memory_protection_enabled {
+            if cpu || unified || settings.memory_protection_enabled() {
                 result.shared.insert(profile.api_alias.clone());
                 if unified {
                     result.metal.insert(profile.api_alias.clone());
@@ -106,6 +106,7 @@ fn measured_sharing_fits(
     available: u64,
     process_limit: u64,
     metal_aliases: &BTreeSet<String>,
+    gpu_margin: u64,
 ) -> bool {
     let Some(target) = rows.iter().find(|row| row["id"] == alias) else {
         return false;
@@ -186,12 +187,12 @@ fn measured_sharing_fits(
         if total == 0 {
             return false;
         }
-        // Metal reports per-process free capacity; subtract held children as
-        // well as the native scheduler's 1 GiB margin before accepting a pair.
+        // Metal reports per-process free capacity; subtract held children and
+        // the same mode-aware margin used by native fitting for this pool.
         let capacity = free
             .min(total)
             .saturating_sub(held_devices.get(name).copied().unwrap_or(0))
-            .saturating_sub(1024 * 1024 * 1024);
+            .saturating_sub(gpu_margin);
         if used > capacity {
             return false;
         }
@@ -199,20 +200,21 @@ fn measured_sharing_fits(
     }
     checked
 }
-fn unrestricted_headroom(total: u64, available: u64) -> Option<(u64, u64)> {
-    (total > 0).then_some((available.min(total), total))
+fn unrestricted_headroom(total: u64, available: u64) -> Option<(u64, u64, u64)> {
+    (total > 0).then_some((available.min(total), total, total))
 }
 fn can_share(policy: &Policy, rows: &[Value], alias: &str) -> bool {
     let Some(settings) = policy.settings.as_ref() else {
         return false;
     };
-    let capacity = if settings.memory_protection_enabled {
+    let capacity = if settings.memory_protection_enabled() {
         crate::runner::admission_ram_budget(settings).map(|budget| {
             (
                 budget
                     .available_after_reserve_mib
                     .saturating_mul(1024 * 1024),
                 budget.process_limit_mib.saturating_mul(1024 * 1024),
+                budget.physical_total_mib.saturating_mul(1024 * 1024),
             )
         })
     } else {
@@ -225,7 +227,7 @@ fn can_share(policy: &Policy, rows: &[Value], alias: &str) -> bool {
             crate::runner::system_available_memory(&system),
         )
     };
-    let Some((available, limit)) = capacity else {
+    let Some((available, limit, physical_total)) = capacity else {
         return false;
     };
     // A first-time GPU profile may not have a native host-allocation report
@@ -235,7 +237,8 @@ fn can_share(policy: &Policy, rows: &[Value], alias: &str) -> bool {
         let field = if row["id"] == alias { "max" } else { "effective" };
         footprint(&row["memory"][field],false).is_none()
     }) { return true; }
-    measured_sharing_fits(rows, alias, available, limit, &policy.metal)
+    let gpu_margin = (u64::from(settings.memory_unified_device_margin_mib()) * 1024 * 1024).min(physical_total / 4);
+    measured_sharing_fits(rows, alias, available, limit, &policy.metal, gpu_margin)
 }
 async fn get(client: &reqwest::Client, backend: &str, path: &str) -> Result<Value, String> {
     let mut response = client
@@ -381,7 +384,7 @@ async fn refresh_cold_fit(live_policy: Arc<std::sync::RwLock<Policy>>, client: &
         // Read settings after acquiring the same exclusion as hot updates.
         let policy = live_policy.read().map_err(|_| "Model allocation settings are unavailable")?.clone();
         let (Some(fit), Some(settings)) = (&policy.fit, &policy.settings) else { return Ok(true); };
-        if !settings.memory_protection_enabled { return Ok(true); }
+        if !settings.memory_protection_enabled() { return Ok(true); }
         let catalog=runtime.block_on(get(&client,&backend,"/models"))?;
         let rows=catalog.get("data").or_else(||catalog.get("models")).and_then(Value::as_array).ok_or("Invalid loaded model catalog")?;
         // A cancelled earlier request can still be completing native teardown.
@@ -415,7 +418,7 @@ async fn refresh_cold_fit(live_policy: Arc<std::sync::RwLock<Policy>>, client: &
 /// request is forwarded. Host admission additionally checks
 /// the minimum host footprint so GPU spill cannot bypass physical RAM safety.
 fn minimum_host_fits(policy: &Policy, rows: &[Value], alias: &str) -> bool {
-    let Some(settings) = policy.settings.as_ref().filter(|s| s.memory_protection_enabled) else { return true; };
+    let Some(settings) = policy.settings.as_ref().filter(|s| s.memory_protection_enabled()) else { return true; };
     let Some(budget) = crate::runner::admission_ram_budget(settings) else { return false; };
     let Some(row) = rows.iter().find(|r| r["id"] == alias) else { return false; };
     let memory = row.pointer("/memory/min").or_else(|| row.pointer("/memory/max"));
@@ -691,11 +694,11 @@ mod tests {
     fn protection_off_placement_uses_physical_headroom_without_balanced_or_user_limits() {
         assert_eq!(
             unrestricted_headroom(16 * GIB, 10 * GIB),
-            Some((10 * GIB, 16 * GIB))
+            Some((10 * GIB, 16 * GIB, 16 * GIB))
         );
         assert_eq!(
             unrestricted_headroom(16 * GIB, 20 * GIB),
-            Some((16 * GIB, 16 * GIB))
+            Some((16 * GIB, 16 * GIB, 16 * GIB))
         );
         assert_eq!(unrestricted_headroom(0, 10 * GIB), None);
         let rows = vec![
@@ -707,15 +710,53 @@ mod tests {
             "second",
             10 * GIB,
             16 * GIB,
-            &["first".into(), "second".into()].into_iter().collect()
+            &["first".into(), "second".into()].into_iter().collect(),
+            GIB,
         ));
         assert!(!measured_sharing_fits(
             &rows,
             "second",
             2 * GIB,
             16 * GIB,
-            &["first".into(), "second".into()].into_iter().collect()
+            &["first".into(), "second".into()].into_iter().collect(),
+            GIB,
         ));
+    }
+    #[test]
+    fn metal_co_residence_uses_profile_margin_and_ignores_custom_dedicated_reserves() {
+        let rows = vec![
+            json!({"id":"first","status":{"value":"loaded"},"memory":{"effective":memory(GIB)}}),
+            json!({"id":"second","status":{"value":"unloaded"},"memory":{"max":memory(7*GIB)}}),
+        ];
+        let aliases = ["first".into(), "second".into()].into_iter().collect();
+        let margin = |mode| u64::from(Settings {memory_protection_mode:mode, vram_reserve_mib:8192, ..Default::default()}.memory_unified_device_margin_mib()) * 1024 * 1024;
+        assert!(measured_sharing_fits(&rows, "second", 16*GIB, 16*GIB, &aliases, margin(crate::settings::MemoryProtectionMode::Relaxed)));
+        for mode in [crate::settings::MemoryProtectionMode::Balanced, crate::settings::MemoryProtectionMode::Strict,
+            crate::settings::MemoryProtectionMode::Custom, crate::settings::MemoryProtectionMode::Off] {
+            assert!(!measured_sharing_fits(&rows, "second", 16*GIB, 16*GIB, &aliases, margin(mode)));
+        }
+        assert_eq!(margin(crate::settings::MemoryProtectionMode::Custom), GIB);
+    }
+    #[test]
+    fn metal_admission_caps_strict_margin_against_physical_ram_not_working_set() {
+        let physical_total = 8 * GIB;
+        let settings = Settings {memory_protection_mode:crate::settings::MemoryProtectionMode::Strict, ..Default::default()};
+        let margin = (u64::from(settings.memory_unified_device_margin_mib()) * 1024 * 1024).min(physical_total / 4);
+        assert_eq!(margin, 2 * GIB);
+        let mut candidate = memory(3 * GIB + GIB / 4);
+        candidate["devices"][0]["total"] = json!(6 * GIB);
+        candidate["devices"][0]["free"] = json!(6 * GIB);
+        let mut held = memory(GIB);
+        held["devices"][0]["total"] = json!(6 * GIB);
+        held["devices"][0]["free"] = json!(6 * GIB);
+        let rows = vec![
+            json!({"id":"first","status":{"value":"loaded"},"memory":{"effective":held}}),
+            json!({"id":"second","status":{"value":"unloaded"},"memory":{"max":candidate}}),
+        ];
+        let aliases = ["first".into(),"second".into()].into_iter().collect();
+        assert!(!measured_sharing_fits(&rows,"second",8*GIB,8*GIB,&aliases,margin));
+        assert!(measured_sharing_fits(&rows,"second",8*GIB,8*GIB,&aliases,6*GIB/4),
+            "Recapping to Metal's working-set quarter would admit the wrong model pair");
     }
     #[test]
     fn co_residence_requires_maximum_new_allocation_effective_peers_and_real_headroom() {
@@ -728,21 +769,24 @@ mod tests {
             "second",
             4 * GIB,
             4 * GIB,
-            &["first".into(), "second".into()].into_iter().collect()
+            &["first".into(), "second".into()].into_iter().collect(),
+            GIB,
         ));
         assert!(!measured_sharing_fits(
             &rows,
             "second",
             GIB - 1,
             4 * GIB,
-            &["first".into(), "second".into()].into_iter().collect()
+            &["first".into(), "second".into()].into_iter().collect(),
+            GIB,
         ));
         assert!(!measured_sharing_fits(
             &rows,
             "second",
             4 * GIB,
             2 * GIB - 1,
-            &["first".into(), "second".into()].into_iter().collect()
+            &["first".into(), "second".into()].into_iter().collect(),
+            GIB,
         ));
         rows[1]["memory"]["max"] = memory(7 * GIB);
         assert!(!measured_sharing_fits(
@@ -750,7 +794,8 @@ mod tests {
             "second",
             8 * GIB,
             8 * GIB,
-            &["first".into(), "second".into()].into_iter().collect()
+            &["first".into(), "second".into()].into_iter().collect(),
+            GIB,
         ));
         rows[1]["memory"]["max"] = memory(GIB);
         rows[0]["memory"]["effective"] = Value::Null;
@@ -759,7 +804,8 @@ mod tests {
             "second",
             8 * GIB,
             8 * GIB,
-            &["first".into(), "second".into()].into_iter().collect()
+            &["first".into(), "second".into()].into_iter().collect(),
+            GIB,
         ));
     }
     #[test]
@@ -776,14 +822,16 @@ mod tests {
             "second",
             2 * GIB,
             3 * GIB,
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            GIB,
         ));
         assert!(!measured_sharing_fits(
             &rows,
             "second",
             GIB - 1,
             3 * GIB,
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            GIB,
         ));
         rows[0]["memory"]["effective"] = memory(GIB);
         assert!(!measured_sharing_fits(
@@ -791,7 +839,8 @@ mod tests {
             "second",
             3 * GIB,
             2 * GIB - 1,
-            &["first".into()].into_iter().collect()
+            &["first".into()].into_iter().collect(),
+            GIB,
         ));
         let mut dedicated = memory(32 * GIB);
         dedicated["devices"].as_array_mut().unwrap().push(host(GIB));
@@ -801,7 +850,8 @@ mod tests {
             "second",
             2 * GIB,
             3 * GIB,
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            GIB,
         ));
         let settings = Settings {
             model_profiles: vec![
@@ -924,7 +974,7 @@ mod tests {
             let backend = format!("http://{}", listener.local_addr().unwrap());
             let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let settings = Settings {
-                memory_protection_enabled: false,
+                memory_protection_mode: crate::settings::MemoryProtectionMode::Off,
                 context_size: if automatic { AUTO_CONTEXT } else { 4096 },
                 model_profiles: ["first", "second"]
                     .into_iter()
@@ -988,10 +1038,11 @@ mod tests {
             {"id":"first","status":{"value":if resident.load(Ordering::SeqCst){"loaded"}else{"unloaded"}},"memory":{"effective":host()}},
             {"id":"second","status":{"value":"unloaded"},"memory":{"min":host(),"max":host()}}
         ]}))}})).route("/metrics",get(||async{"llamacpp:requests_processing 0\nllamacpp:requests_deferred 0"})).route("/models/unload",post(move||{let resident=released.clone();async move{resident.store(false,Ordering::SeqCst);Json(json!({"success":true}))}}))).await.unwrap()});
-        let mut settings=Settings {runner_memory_limit_mib:1024,model_profiles:["first","second"].into_iter().map(|alias|crate::settings::ModelProfile{api_alias:alias.into(),..Default::default()}).collect(),..Default::default()};
+        let mut settings=Settings {memory_protection_mode: crate::settings::MemoryProtectionMode::Custom, runner_memory_limit_mib:1024,model_profiles:["first","second"].into_iter().map(|alias|crate::settings::ModelProfile{api_alias:alias.into(),..Default::default()}).collect(),..Default::default()};
         let policy=Arc::new(std::sync::RwLock::new(Policy::from_settings(&settings,"cpu")));let gate=Arc::new(tokio::sync::Mutex::new(()));let held=gate.clone().lock_owned().await;let admission=Arc::new(Mutex::new(Admission::default()));let working=admit(&admission,"first".into()).unwrap();let client=reqwest::Client::new();
         let pending=acquire(gate,policy.clone(),admission,&client,&backend,"second",false);tokio::pin!(pending);
         assert!(tokio::time::timeout(Duration::from_millis(20),&mut pending).await.is_err());
+        settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Custom;
         settings.runner_memory_limit_mib=1;*policy.write().unwrap()=Policy::from_settings(&settings,"cpu");drop(held);
         assert!(tokio::time::timeout(Duration::from_millis(150),&mut pending).await.is_err(),"The old loose policy must not admit two children under the new limit");
         drop(working);drop(tokio::time::timeout(Duration::from_secs(3),pending).await.unwrap().unwrap());assert!(!resident.load(Ordering::SeqCst));native.abort();
@@ -1206,7 +1257,7 @@ mod tests {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let api = ApiServer::start(listener, backend, json!({"data":[]})).unwrap();
         let settings = Settings {
-            memory_protection_enabled: false,
+            memory_protection_mode: crate::settings::MemoryProtectionMode::Off,
             context_size: 4096,
             model_profiles: ["first", "second"]
                 .into_iter()

@@ -616,11 +616,12 @@ pub(crate) fn generate_preset_with_auto_device(settings: &Settings, auto_device:
     // explicit context/layer choices remain explicit. The runner's independent
     // memory guard also applies when enabled, even if a profile disables fit.
     // Disabled protection restores the engine's ordinary fit margin.
-    let fit_headroom = if !settings.memory_protection_enabled || settings.vram_reserve_mib == 0 {
-        1024
-    } else {
-        settings.vram_reserve_mib
-    };
+    let unified_backend = |device: &str| device.split(',').any(|id| {
+        let id = id.trim().to_ascii_lowercase();
+        id.starts_with("mtl") || id.starts_with("metal")
+    });
+    let global_device = if settings.device.is_empty() { auto_device.unwrap_or("") } else { &settings.device };
+    let fit_headroom = if unified_backend(global_device) { settings.memory_unified_device_margin_mib() } else { settings.memory_gpu_fit_margin_mib() };
     let global_context = if settings.context_size == AUTO_CONTEXT { 0 } else { settings.context_size };
     let global_fit = if settings.context_size == AUTO_CONTEXT || settings.gpu_layers == "auto" { "on" } else { "off" };
     let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = {}\nfit-target = {}\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\nskip-chat-parsing = false\n",global_context,settings.gpu_layers,global_fit,fit_headroom);
@@ -645,6 +646,8 @@ pub(crate) fn generate_preset_with_auto_device(settings: &Settings, auto_device:
             "\n[{}]\nmodel = {}\nreasoning = {}\n",
             p.api_alias, p.model_path, p.reasoning
         ));
+        let profile_margin = if unified_backend(&original_device) { settings.memory_unified_device_margin_mib() } else { settings.memory_gpu_fit_margin_mib() };
+        if profile_margin != fit_headroom { ini.push_str(&format!("fit-target = {profile_margin}\n")); }
         // Resolve each profile independently. Zero asks the engine to derive
         // its maximum if a usable limit is absent from our header inspection.
         let context =
@@ -1363,11 +1366,12 @@ mod tests {
         assert!(ini.contains("batch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = on\nfit-target = 1024\nflash-attn = auto"));
         assert!(ini.contains("sleep-idle-seconds = 60"));
         let mut more_gpu_headroom = settings.clone();
+        more_gpu_headroom.memory_protection_mode = crate::settings::MemoryProtectionMode::Custom;
         more_gpu_headroom.vram_reserve_mib = 2048;
         assert!(generate_preset(&more_gpu_headroom)
             .unwrap()
             .contains("fit-target = 2048\n"));
-        more_gpu_headroom.memory_protection_enabled = false;
+        more_gpu_headroom.memory_protection_mode = crate::settings::MemoryProtectionMode::Off;
         assert!(generate_preset(&more_gpu_headroom)
             .unwrap()
             .contains("fit-target = 1024\n"));

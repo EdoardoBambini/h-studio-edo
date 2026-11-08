@@ -219,7 +219,7 @@ See [connections](CONNECTIONS.md) and [secure access](REMOTE_ACCESS.md).
 
 Filesystem scans and process transitions run on blocking workers. Brief state locks and independent frontend busy states keep navigation and unrelated operations responsive. Changing a running router's catalog requires stopping it, because llama.cpp reads its profile INI at startup. The app preserves profile configuration when a model directory is temporarily unavailable.
 
-Per-profile INI sections use llama.cpp's native router options, including `ctx-size`, sampling, `model-draft`, `spec-type` and speculative draft settings. Baseline allocations use batch 512, micro-batch 256, f16 KV caches and native fit with a 1 GiB device margin by default, or the configured VRAM reserve. Fitting can adapt automatic GPU allocation; explicit context and layer counts stay fixed. Profiles can override flash attention and fit; DFlash defaults to flash attention enabled. These are operational defaults, not a guarantee that every model/context fits a device.
+Per-profile INI sections use llama.cpp's native router options, including `ctx-size`, sampling, `model-draft`, `spec-type` and speculative draft settings. Baseline allocations use batch 512, micro-batch 256, f16 KV caches and native fit with the selected memory-protection profile's device margin (1 GiB for Balanced), or Custom's configured VRAM reserve. Fitting can adapt automatic GPU allocation; explicit context and layer counts stay fixed. Profiles can override flash attention and fit; DFlash defaults to flash attention enabled. These are operational defaults, not a guarantee that every model/context fits a device.
 
 
 The Settings page keeps a separate draft. Its save bar remains visible while
@@ -294,7 +294,11 @@ attribution falls back to a total-only bar. An attached desktop app outside the
 headless owner's process tree is not included in that owner's attribution.
 Process sampling reuses the existing snapshot cycle with a two-second cache.
 
-Memory protection can be disabled with `memoryProtectionEnabled`. The disabled
+Memory protection uses `memoryProtectionMode` with Off, Relaxed, Balanced,
+Strict and Custom. Presets resolve effective RAM/VRAM policies centrally for
+planning, admission and the watchdog. Stored Custom values do not affect another
+mode. Existing settings are normalized when loaded: disabled becomes Off,
+manual thresholds become Custom, and otherwise Balanced is selected. Off's
 policy skips budget resolution/startup checks and never reports a RAM/VRAM
 violation. The process-tree guardian and Stop cleanup remain owned and active;
 monitoring continues so live re-enabling can validate a current sample. The

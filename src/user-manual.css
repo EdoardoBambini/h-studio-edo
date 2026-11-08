@@ -135,10 +135,11 @@
 .user-manual .chat-markdown-table th { color: var(--text-secondary); font-size: var(--font-support); font-weight: 600; }
 .manual-topic-next { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--line); }
 .manual-topic-next > button { padding: 14px; font-size: var(--font-support); }
+.manual-topic-next > button.is-next { grid-column: 2; }
 .manual-topic-next > button > svg { width: 16px; height: 16px; flex-shrink: 0; }
 .manual-topic-next > button > svg:last-child { margin-left: auto; }
 @media (max-width: 1050px) { .manual-quick-topics, .manual-topic-grid { grid-template-columns: minmax(0,1fr); } }
-@media (max-width: 780px) { .manual-scroll { padding: 24px 20px 0; } .manual-model-flow { grid-template-columns: minmax(0,1fr); } .manual-model-flow > svg { transform: rotate(90deg); justify-self: center; } .manual-model-flow > :is(button,div) { min-height: 0; } .manual-topic-next { grid-template-columns: minmax(0,1fr); } }
+@media (max-width: 780px) { .manual-scroll { padding: 24px 20px 0; } .manual-model-flow { grid-template-columns: minmax(0,1fr); } .manual-model-flow > svg { transform: rotate(90deg); justify-self: center; } .manual-model-flow > :is(button,div) { min-height: 0; } .manual-topic-next { grid-template-columns: minmax(0,1fr); } .manual-topic-next > button.is-next { grid-column: auto; } }
 @media (pointer: coarse) { .manual-search input { font-size: var(--font-mobile-input); } }
 @media (prefers-reduced-motion: reduce) { .user-manual :is(button,a) { transition: none; } .manual-quick-topics > button:active, .manual-topic-grid > button:active { transform: none; } }
 .manual-client-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; }

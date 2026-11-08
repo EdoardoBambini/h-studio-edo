@@ -188,10 +188,14 @@ without changing the saved policy. The local API port, runtime executable and
 Vulkan environment require stopping a running engine. These process settings
 remain editable while only the empty API is online.
 
-`memoryProtectionEnabled` is a persisted host setting (enabled by default). Turning
-it off removes reserve-based startup checks and all sampled RAM/VRAM safety
+`memoryProtectionMode` is a persisted host setting: `off`, `relaxed`, `balanced`
+(default), `strict` or `custom`. Presets ignore stored Custom thresholds. Off
+removes reserve-based startup checks and all sampled RAM/VRAM safety
 stops while retaining process-tree cleanup and normal Stop behavior. Updates
 reach the active owner, including before-login mode, through the existing settings
 transaction. A custom protection fit margin returns to the engine baseline when
 disabled; affected active/loading models must finish before changing that margin.
-Re-enabling protection validates the current memory usage before committing.
+Enabling protection or changing its effective budgets validates current memory
+usage before committing. Stored Custom values can be edited under a preset
+without changing active budgets. See [memory protection](PROFILES.md#memory-protection)
+for the formulas and limits.

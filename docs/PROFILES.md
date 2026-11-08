@@ -189,32 +189,49 @@ Provider defaults includes **Unload idle models**, set to one minute by default;
 
 ## Memory protection
 
-Settings → Memory protection keeps separate safeguards for dedicated video memory
-and system RAM. The header switch turns both safeguards off or on together;
-apply it with Save changes. Disabled protection keeps the saved thresholds but
-does not block startup or stop the provider based on RAM/VRAM. Resource monitoring
-continues, and OS/driver limits remain in effect. The native engine keeps its
-ordinary fitting behavior without applying a custom protection reserve.
+Settings → Memory protection uses one selector: **Off**, **Relaxed**,
+**Balanced** (default), **Strict** and **Custom**. Apply the choice with Save
+changes. Presets configure both system RAM and dedicated video-memory safeguards.
+Their resolved budgets are shown without editable thresholds; Custom exposes the
+four reserve/limit controls. Changing presets keeps saved Custom values intact
+and ignores them until Custom is selected again.
+
+Off removes the profile's load budgets, memory recovery and protective stops.
+Physical placement checks, resource monitoring, idle unloading, ordinary native
+fitting and OS/driver limits continue.
 
 The following thresholds apply while protection is enabled. A detected unified-memory device uses the physical RAM pool once;
 the app does not display or count a second VRAM capacity for the same memory.
 The Home cards and resource bars follow the detected device topology.
 
-For a dedicated GPU, **VRAM reserve** is the free video-memory margin. Automatic
-leaves 1 GiB, capped at a quarter of capacity on small GPUs. **GPU memory limit**
-is an adapter-wide usage ceiling, including other applications on the adapter
-used by the runner. Automatic is physical VRAM capacity minus the reserve;
-explicit ceilings cannot exceed that amount. Other, unused adapters cannot
-trigger a stop. Missing or invalid driver counters remain unavailable.
+| Preset | Provider RAM budget: first 16 GiB / remaining RAM | Free system RAM reserve | Free device-memory reserve |
+| --- | --- | --- | --- |
+| Relaxed | 85% / 90% | 0 | 0 |
+| Balanced | 75% / 85% | 2 GiB | 1 GiB |
+| Strict | 65% / 85% | 4 GiB | 2 GiB |
 
-**System RAM reserve** applies independently, including during GPU inference.
-Automatic leaves 10% of physical RAM, with a minimum 2 GiB capped at a quarter
-on small systems. **Provider RAM limit** covers the owned router/model processes;
-Auto uses a layered tracked-process budget: 75% of the first 16 GiB of physical
-RAM and 85% of the remainder, capped at physical RAM minus the system reserve.
-Manual nonzero process limits retain their configured value, capped only by the
-system reserve. On unified-memory devices these
-controls are labelled as shared memory. They do not add GPU allocations again.
+Reserves are capped at a quarter of the relevant pool on small devices. The RAM
+budget never exceeds total RAM minus its reserve. Dedicated GPU usage is capped
+at physical VRAM minus its device reserve. The layered RAM formulas and Apple
+AutoFit reserve values were verified in LM Studio 0.4.28+2's shipped guardrail
+module. Applying the device margins to dedicated VRAM and retaining hStudio's
+sampled recovery policy are hStudio design choices.
+
+Custom supports Auto or a manual value for each control. Auto system reserve is
+10% of physical RAM with a minimum 2 GiB, capped at a quarter. Auto provider RAM
+limit uses the Balanced layered formula within the reserve. Auto VRAM reserve
+is 1 GiB, capped at a quarter; Auto GPU memory limit is VRAM minus the reserve.
+Manual limits are also capped by their pool's reserve. Preset Relaxed reserves
+of zero are actual zero margins, not Custom's Auto sentinel.
+On unified Metal devices, Custom uses a 1 GiB device-fitting margin independently
+of any stored dedicated-VRAM settings; the editable RAM/shared-memory controls
+govern that pool. Presets use their selected device margins there.
+
+GPU limits cover all usage on adapters used by the provider, including the
+desktop and other applications; unused adapters cannot trigger a stop. Missing
+or invalid driver counters remain unavailable. The provider RAM limit covers
+owned router/model processes. On unified-memory devices controls use the shared
+pool without adding GPU allocations again.
 
 Each process is counted once: Linux thread entries are excluded before tracking
 children, and PSS from owned `/proc/PID/smaps_rollup` apportions shared pages.
