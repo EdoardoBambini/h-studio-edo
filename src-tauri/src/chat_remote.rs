@@ -1409,6 +1409,16 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
         ),
         // Paired devices can start/stop inference, never install services,
         // authorize elevation or change startup.
+        "provider_models" => {
+            if let Some(result)=owner.forward("provider_models",json!({})).await { return result; }
+            crate::provider_control::models(&owner.core).await
+        }
+        "load_provider_model" | "unload_provider_model" => {
+            let alias:String=field(&args,"alias")?;
+            if let Some(result)=owner.forward::<()>(command,json!({"alias":alias})).await { result?; }
+            else {crate::provider_control::change(owner.core.clone(),alias,command=="load_provider_model").await?;}
+            Ok(Value::Null)
+        }
         "start_runner" => {
             crate::change_runner(owner.core.clone(), true).await?;
             Ok(Value::Null)

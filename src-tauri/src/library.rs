@@ -1,6 +1,6 @@
 use crate::{
     gguf,
-    settings::{ModelProfile, Settings},
+    settings::{ModelProfile, Settings, AUTO_CONTEXT},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -539,14 +539,15 @@ fn split_size(path: &Path) -> Result<u64, String> {
     Ok(size)
 }
 
-/// Resolve the allocation policy without inventing a model limit. A zero app
-/// or profile value means llama.cpp's model-derived maximum, never zero tokens.
+/// Resolve an explicit allocation without inventing a model limit. Auto is
+/// unknown until the engine reports its fitted context; zero means Model limit.
 pub fn profile_context_size(
     profile: &ModelProfile,
     default_context: u32,
     model_context: Option<u64>,
 ) -> Option<u32> {
     let configured = profile.context_size.unwrap_or(default_context);
+    if configured == AUTO_CONTEXT { return None; }
     if configured != 0 {
         // App defaults fit the selected model; an explicit profile override is
         // preserved for users deliberately configuring extended context.
@@ -562,6 +563,15 @@ pub fn profile_context_size(
     model_context
         .filter(|value| *value > 0 && *value <= i32::MAX as u64)
         .map(|value| value as u32)
+}
+
+pub fn profile_context_is_auto(profile: &ModelProfile, default_context: u32) -> bool {
+    profile.context_size.unwrap_or(default_context) == AUTO_CONTEXT
+}
+
+pub fn profile_memory_fit_enabled(profile: &ModelProfile, settings: &Settings) -> bool {
+    profile.fit.as_deref() != Some("off") &&
+        (profile_context_is_auto(profile, settings.context_size) || profile.gpu_layers.as_deref().unwrap_or(&settings.gpu_layers) == "auto")
 }
 
 pub fn read_profile_context_size(profile: &ModelProfile, default_context: u32) -> Option<u32> {
@@ -590,7 +600,16 @@ pub fn enabled_profiles(settings: &Settings) -> Result<Vec<ModelProfile>, String
     }
 }
 
+pub(crate) fn profile_uses_cpu_auto_context(profile: &ModelProfile, settings: &Settings) -> bool {
+    profile_context_is_auto(profile, settings.context_size)
+        && profile.gpu_layers.as_deref().unwrap_or(&settings.gpu_layers) == "0"
+}
+
 pub fn generate_preset(settings: &Settings) -> Result<String, String> {
+    generate_preset_with_auto_device(settings, None)
+}
+
+pub(crate) fn generate_preset_with_auto_device(settings: &Settings, auto_device: Option<&str>) -> Result<String, String> {
     settings.validate()?;
     let profiles = enabled_profiles(settings)?;
     // Native fit leaves a GPU margin where allocation parameters are automatic;
@@ -602,7 +621,9 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     } else {
         settings.vram_reserve_mib
     };
-    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = on\nfit-target = {}\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\nskip-chat-parsing = false\n",settings.context_size,settings.gpu_layers,fit_headroom);
+    let global_context = if settings.context_size == AUTO_CONTEXT { 0 } else { settings.context_size };
+    let global_fit = if settings.context_size == AUTO_CONTEXT || settings.gpu_layers == "auto" { "on" } else { "off" };
+    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = {}\nfit-target = {}\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\nskip-chat-parsing = false\n",global_context,settings.gpu_layers,global_fit,fit_headroom);
     let timeout = if settings.model_idle_timeout_seconds == 0 {
         -1
     } else {
@@ -615,6 +636,9 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     // Only configured profiles are inspected. Starting the API never traverses
     // library folders or silently promotes a drafter to a standalone model.
     for p in profiles {
+        let cpu_auto_context = profile_uses_cpu_auto_context(&p, settings);
+        let original_device = p.device.as_deref().filter(|value| !value.is_empty())
+            .unwrap_or_else(|| if settings.device.is_empty() {auto_device.unwrap_or("")} else {&settings.device}).to_owned();
         let primary = validated_profile_metadata(&p.model_path, false)
             .map_err(|e| format!("Profile {}: {e}", p.api_alias))?;
         ini.push_str(&format!(
@@ -626,6 +650,12 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
         let context =
             profile_context_size(&p, settings.context_size, primary.context_length).unwrap_or(0);
         ini.push_str(&format!("ctx-size = {context}\n"));
+        // Explicit --ctx-size 0 disables reduction in llama.cpp. Restore its
+        // ordinary fit floor only for our distinct Auto policy; Model limit
+        // stays fixed even when its header could not provide a numeric limit.
+        let context_floor = if profile_context_is_auto(&p, settings.context_size) { 4096 } else { i32::MAX as u32 };
+        let fit = if profile_memory_fit_enabled(&p, settings) { "on" } else { "off" };
+        ini.push_str(&format!("fit-ctx = {context_floor}\nfit = {fit}\n"));
         if let Some(value) = p.reasoning_budget {
             ini.push_str(&format!("reasoning-budget = {value}\n"));
         }
@@ -651,14 +681,15 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
         if let Some(value) = p.gpu_layers {
             ini.push_str(&format!("n-gpu-layers = {value}\n"));
         }
-        if let Some(value) = p.device {
+        if cpu_auto_context {
+            // Zero offloaded layers is CPU placement. Explicitly select CPU so
+            // native fit measures host context instead of an unused GPU pool.
+            ini.push_str("device = none\n");
+        } else if let Some(value) = p.device {
             ini.push_str(&format!("device = {value}\n"));
         }
         if let Some(value) = &p.flash_attention {
             ini.push_str(&format!("flash-attn = {value}\n"));
-        }
-        if let Some(value) = p.fit {
-            ini.push_str(&format!("fit = {value}\n"));
         }
         if let Some(d) = p.draft {
             let draft = validated_profile_metadata(&d.model_path, true)
@@ -677,8 +708,12 @@ pub fn generate_preset(settings: &Settings) -> Result<String, String> {
             if let Some(value) = d.gpu_layers {
                 ini.push_str(&format!("spec-draft-ngl = {value}\n"));
             }
-            if let Some(value) = d.device {
+            if let Some(value) = d.device.filter(|value| !value.is_empty()) {
                 ini.push_str(&format!("spec-draft-device = {value}\n"));
+            } else if cpu_auto_context && !original_device.is_empty() {
+                // Preserve the draft's previous inheritance before pinning
+                // only the main model to CPU. Saved choices remain unchanged.
+                ini.push_str(&format!("spec-draft-device = {original_device}\n"));
             }
         } else {
             ini.push_str("spec-type = none\n");
@@ -1149,6 +1184,7 @@ mod tests {
             });
         }
         let settings = Settings {
+            context_size: 32768,
             model_profiles: profiles,
             ..Settings::default()
         };
@@ -1171,6 +1207,19 @@ mod tests {
             .nth(1)
             .unwrap()
             .contains("ctx-size = 32768\n"));
+        let mut automatic = settings.clone();
+        automatic.context_size = AUTO_CONTEXT;
+        automatic.gpu_layers = "all".into();
+        let fitted = generate_preset(&automatic).unwrap();
+        for alias in ["small", "large", "unknown"] {
+            let section = fitted.split(&format!("[{alias}]")).nth(1).unwrap().split("\n[").next().unwrap();
+            assert!(section.contains("ctx-size = 0\nfit-ctx = 4096\nfit = on\n"));
+            assert!(!section.contains("ctx-size = 1\n"));
+        }
+        automatic.model_profiles[1].context_size = Some(0);
+        let fitted = generate_preset(&automatic).unwrap();
+        let fixed = fitted.split("[large]").nth(1).unwrap().split("\n[").next().unwrap();
+        assert!(fixed.contains("ctx-size = 262144\nfit-ctx = 2147483647\nfit = off\n"));
         let mut model_limit = settings.clone();
         model_limit.context_size = 0;
         let unlimited = generate_preset(&model_limit).unwrap();
@@ -1217,6 +1266,50 @@ mod tests {
             read_profile_context_size(&custom.model_profiles[0], 32768),
             Some(16384)
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fitting_requires_an_automatic_allocation_dimension_and_never_overrides_explicit_off() {
+        for (context, layers, expected) in [(AUTO_CONTEXT,"auto",true),(AUTO_CONTEXT,"all",true),(32768,"auto",true),(32768,"all",false),(0,"all",false),(0,"auto",true),(32768,"12",false)] {
+            let settings = Settings { context_size: context, gpu_layers: layers.into(), ..Settings::default() };
+            let mut profile = ModelProfile::default();
+            assert_eq!(profile_memory_fit_enabled(&profile, &settings), expected);
+            profile.fit = Some("on".into());
+            assert_eq!(profile_memory_fit_enabled(&profile, &settings), expected);
+            profile.fit = Some("off".into());
+            assert!(!profile_memory_fit_enabled(&profile, &settings));
+        }
+        let settings = Settings::default();
+        let profile = ModelProfile { context_size: Some(0), gpu_layers: Some("all".into()), ..Default::default() };
+        assert!(!profile_context_is_auto(&profile, settings.context_size));
+        assert!(!profile_memory_fit_enabled(&profile, &settings));
+        assert_eq!(profile_context_size(&ModelProfile::default(), AUTO_CONTEXT, Some(262144)), None);
+        assert_eq!(profile_context_size(&profile, AUTO_CONTEXT, Some(262144)), Some(262144));
+        assert_eq!(profile_context_size(&ModelProfile { context_size: Some(AUTO_CONTEXT), ..Default::default() }, 32768, Some(262144)), None);
+    }
+
+    #[test]
+    fn zero_layers_auto_context_fits_cpu_without_moving_the_draft_or_saved_selection() {
+        let root=std::env::temp_dir().join(format!("hstudio-cpu-fit-draft-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let main=root.join("main.gguf");let draft=root.join("draft.gguf");
+        let mut header=b"GGUF".to_vec();header.extend(3u32.to_le_bytes());header.extend(0u64.to_le_bytes());header.extend(0u64.to_le_bytes());
+        std::fs::write(&main,&header).unwrap();std::fs::write(&draft,&header).unwrap();
+        let mut settings=Settings {model_profiles:vec![ModelProfile {id:"cpu".into(),api_alias:"cpu".into(),model_path:main.to_string_lossy().into(),gpu_layers:Some("0".into()),draft:Some(crate::settings::DraftProfile {model_path:draft.to_string_lossy().into(),..Default::default()}),..Default::default()}],..Default::default()};
+        let saved=settings.clone();
+        let automatic=generate_preset_with_auto_device(&settings,Some("MTL0")).unwrap();
+        let cpu=automatic.split("[cpu]\n").nth(1).unwrap();
+        assert!(cpu.contains("device = none\n"));assert!(cpu.contains("spec-draft-device = MTL0\n"));assert_eq!(settings,saved);
+        settings.device="Vulkan0".into();
+        let inherited=generate_preset(&settings).unwrap();
+        assert!(inherited.contains("spec-draft-device = Vulkan0\n"));
+        settings.model_profiles[0].draft.as_mut().unwrap().device=Some("CUDA0".into());
+        let explicit=generate_preset(&settings).unwrap();
+        assert!(explicit.contains("spec-draft-device = CUDA0\n"));assert_eq!(settings.device,"Vulkan0");
+        settings.model_profiles[0].context_size=Some(4096);
+        let fixed=generate_preset(&settings).unwrap();
+        assert!(!fixed.split("[cpu]\n").nth(1).unwrap().lines().any(|line|line=="device = none"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -4,9 +4,15 @@ Release installers include the hStudio interface, Rust core and pinned llama.cpp
 
 Generated binaries, runtime build directories, downloaded dependencies and release installers are ignored by git. Source, lockfiles, build scripts and license notices belong in the repository. Distribute binaries as GitHub Release assets, not source commits.
 
+The audited Vulkan module adds per-device ReBAR detection and genuine Auto/On/Off
+allocation overrides. Windows/Linux package builds require that verified module;
+it is built once and reused by the release pipeline. See
+[runtime policy and component distribution](RUNTIME_POLICY.md) for the engine
+pin, source-launch fallback, receipts and verification boundaries.
+
 ## Build prerequisites
 
-Use Node.js 22 LTS, npm, a current Rust stable toolchain (at least 1.90), Git and the native Tauri build prerequisites. Engine preparation downloads pinned packages by default; CMake and GPU SDKs are needed only for explicit engine compilation. The lockfiles capture package versions; the host SDK and compiler also affect the result.
+Use Node.js 22 LTS, npm, a current Rust stable toolchain (at least 1.90), Git and the native Tauri build prerequisites. Engine preparation downloads pinned packages by default; CMake and GPU SDKs are needed for native engine/module compilation, including the Windows/Linux release builders; end-user source launches can acquire verified packages instead. The lockfiles capture package versions; the host SDK and compiler also affect the result.
 
 | Platform | Native requirements | Bundled inference backend |
 |---|---|---|

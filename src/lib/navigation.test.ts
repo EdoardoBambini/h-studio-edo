@@ -18,7 +18,7 @@ describe("workspace navigation", () => {
     expect(visitLocation(plugins, 1, {page: "integrations", section: "skills", itemId: "a-skill"})).toEqual({history: [...plugins, {page: "integrations", section: "skills"}], index: 2});
     expect(pageLocation({page: "help", section: "models"})).toEqual({page: "help", section: "models"});
     expect(pageLocation({page: "agent", chatId: "one"})).toEqual({page: "agent", chatId: "one"});
-    expect(visitLocation([{page: "connections"}], 0, {page: "connections", section: "guide", itemId: "ssh"})).toEqual({history: [{page: "connections"}], index: 0});
+    expect(visitLocation([{page: "connections", section: "profiles"}], 0, {page: "connections", section: "guide", itemId: "ssh"})).toEqual({history: [{page: "connections", section: "profiles"}, {page: "connections", section: "guide"}], index: 1});
   });
   it("records chat and sidebar subpage visits without duplicating the same route", () => {
     let history: AppLocation[] = [{ page: "overview" }];

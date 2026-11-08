@@ -4,6 +4,9 @@
 mod compaction;
 #[path = "agent_model_loading.rs"]
 mod model_loading;
+#[path = "agent_prompt_progress.rs"]
+mod prompt_reading;
+use prompt_reading::PromptProgress;
 #[path = "agent_plugin_discovery.rs"]
 mod plugin_discovery;
 #[path = "agent_presentation.rs"]
@@ -124,6 +127,8 @@ pub struct AgentMessage {
     pub compaction_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_load_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_progress: Option<PromptProgress>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +154,7 @@ impl AgentMessage {
             turn_error: None,
             compaction_status: None,
             model_load_status: None,
+            prompt_progress: None,
             reasoning: String::new(),
             tool_name: None,
             tool_call_id: None,
@@ -192,6 +198,8 @@ pub struct AgentUsage {
     pub context_usage_current: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_context_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_limit_tokens: Option<u32>,
     pub current_context_estimated: bool,
     pub last_completion_tokens: u64,
     /// A subset of completion_tokens, never added again to the total.
@@ -444,6 +452,8 @@ pub struct AgentTarget {
     pub chat_url: String,
     pub profile_alias: String,
     pub context_tokens: u32,
+    /// An external user's smaller working limit remains a cap on observed allocation.
+    pub context_limit_override: Option<u32>,
     pub external_model_id: Option<String>,
     pub headers: reqwest::header::HeaderMap,
 }
@@ -455,6 +465,7 @@ impl AgentTarget {
             endpoint,
             profile_alias,
             context_tokens,
+            context_limit_override: None,
             external_model_id: None,
             headers: reqwest::header::HeaderMap::new(),
         }
@@ -464,6 +475,12 @@ impl AgentTarget {
     }
     pub fn supports(&self, feature: &str) -> bool {
         self.provider.as_ref().is_some_and(|provider| provider.supports(feature))
+    }
+    fn use_allocated_context(&mut self, actual: u32) -> bool {
+        let next = self.context_limit_override.map_or(actual, |limit| limit.min(actual));
+        let changed = self.context_tokens != next;
+        self.context_tokens = next;
+        changed
     }
     pub fn api_base(&self) -> String {
         if self.is_internal() { format!("{}/v1", self.endpoint.trim_end_matches('/')) } else { self.endpoint.trim_end_matches('/').to_owned() }
@@ -564,11 +581,15 @@ impl AgentManager {
                     if message.model_load_status.as_deref() == Some("loading") {
                         message.model_load_status = Some("cancelled".into());
                     }
+                    if let Some(progress) = message.prompt_progress.as_mut().filter(|progress| progress.status == "reading") {
+                        progress.status = "cancelled".into();
+                    }
                     if message.compaction_status.as_deref() == Some("running") {
                         message.compaction_status = Some("cancelled".into());
                     }
                 }
                 session.usage.current_context_tokens = None;
+                session.usage.context_limit_tokens = None;
                 session.usage.context_usage_current = false;
                 if let Some(user) = session.messages.iter_mut().rev().find(|m| m.role == "user") {
                     user.turn_status = Some("interrupted".into());
@@ -823,6 +844,7 @@ impl AgentManager {
             if s.profile_alias != profile_alias || s.external_model_id != external_model_id {
                 s.usage.context_usage_current = false;
                 s.usage.current_context_tokens = None;
+                s.usage.context_limit_tokens = None;
             }
             s.config = config;
             s.profile_alias = profile_alias;
@@ -1260,6 +1282,9 @@ impl AgentManager {
                     if message.model_load_status.as_deref() == Some("loading") {
                         message.model_load_status = Some(if cancelled { "cancelled" } else { "failed" }.into());
                     }
+                    if let Some(progress) = message.prompt_progress.as_mut().filter(|progress| progress.status == "reading") {
+                        progress.status = if cancelled { "cancelled" } else if error.is_some() { "failed" } else { "completed" }.into();
+                    }
                 }
                 close_unresolved_tools(&mut s.messages, if cancelled { "Cancelled. The operation may have started; inspect its state before retrying." } else { "No confirmed result was received. Inspect state before retrying." });
                 s.status = if cancelled { "cancelled" } else if error.is_some() { "error" } else { "idle" }.into();
@@ -1474,6 +1499,26 @@ fn close_unresolved_tools(messages: &mut Vec<AgentMessage>, explanation: &str) {
 
 fn function(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}})
+}
+
+/// hStudio's verified input-token protocol also identifies its native chat
+/// template endpoint. Summaries need a checkpoint, not a hidden reasoning turn
+/// that can consume the entire bounded output allowance.
+fn summary_inference_request(target: &AgentTarget, messages: Vec<Value>, output: u32) -> Value {
+    summary_inference_request_budget(target,messages,output,false)
+}
+fn summary_inference_request_budget(target: &AgentTarget, mut messages: Vec<Value>, output: u32, retry: bool) -> Value {
+    let words=(output / if retry {5} else {3}).max(1);
+    if let Some(system)=messages.first_mut().filter(|message|message["role"]=="system") {
+        if let Some(content)=system["content"].as_str() {
+            system["content"]=json!(format!("{content}\n\nCheckpoint size target: at most {words} words, within {output} output tokens. Keep every required section brief and complete. State the objective once; do not quote the latest user message, file contents or complete tool records because they are preserved separately. Keep only consequential decisions, confirmed changes, unresolved blockers and next actions.{}",if retry {" The previous checkpoint attempt exhausted its output budget. Produce a substantially shorter checkpoint from the same reference data; do not continue the task or repeat any tool operation."}else{""}));
+        }
+    }
+    let mut request=json!({"model":target.profile_alias,"messages":messages,"stream":true,"stream_options":{"include_usage":true},"max_tokens":output});
+    if target.is_internal() || target.supports("input-tokens") {
+        request["chat_template_kwargs"]=json!({"enable_thinking":false});
+    }
+    request
 }
 fn tool_schemas(config: &AgentConfig, _has_project: bool) -> Vec<Value> {
     let path = json!({"type":"string","description":"Absolute path, or relative to the current project; without a project relative paths start at your home folder"});
@@ -1699,6 +1744,7 @@ impl AgentManager {
     }
     fn inference_request(&self, session: &AgentSession, target: &AgentTarget) -> Value {
         let mut request = json!({"model":target.profile_alias,"messages":self.request_messages(session),"stream":true,"stream_options":{"include_usage":true}});
+        if target.is_internal() || target.supports("prompt-progress") { request["return_progress"] = json!(true); }
         let tools = self.tools_for_session(session);
         if !tools.is_empty() {
             request["tools"] = json!(tools);
@@ -1731,7 +1777,7 @@ impl AgentManager {
         app: Option<&AppHandle>,
         id: &str,
         run_id: &str,
-        target: AgentTarget,
+        mut target: AgentTarget,
         mut cancel: watch::Receiver<bool>,
     ) -> Result<(), String> {
         let client = reqwest::Client::builder()
@@ -1742,7 +1788,7 @@ impl AgentManager {
             .build()
             .map_err(|e| e.to_string())?;
         emit(app, id, run_id, "status", Some("running".into()), None);
-        if target.context_tokens == 0 {
+        if target.context_tokens == 0 && !target.supports("model-load-status") {
             emit(app, id, run_id, "notice", Some("Context limit is unknown. Automatic context compaction is unavailable; the provider will enforce its actual limit.".into()), None);
         }
         let max_steps = self.get(id)?.config.max_steps;
@@ -1751,9 +1797,17 @@ impl AgentManager {
         for _ in 0..max_steps {
             cancelled(&cancel)?;
             self.observe_model_loading(id, &target, &client, app, run_id, &mut cancel).await?;
-            let session = self
+            if let Some(context) = prompt_reading::allocated_context(&target, &client, &mut cancel).await? {
+                target.use_allocated_context(context);
+            }
+            let mut session = self
                 .prepare_context_for_target(id, &target, &client, app, run_id, &mut cancel)
                 .await?;
+            if let Some(context) = prompt_reading::allocated_context(&target, &client, &mut cancel).await? {
+                if target.use_allocated_context(context) {
+                    session = self.prepare_context_for_target(id, &target, &client, app, run_id, &mut cancel).await?;
+                }
+            }
             let tools = self.tools_for_session(&session);
             let mut request = self.inference_request(&session, &target);
             let input_tokens = session
@@ -1762,6 +1816,7 @@ impl AgentManager {
                 .unwrap_or_else(|| request_token_estimate(&request));
             let input_estimated = session.usage.current_context_tokens.is_none()
                 || session.usage.current_context_estimated;
+            self.record_context_limit(id, target.context_tokens)?;
             request["max_tokens"] = json!(generation_output_budget(&target, input_tokens));
             emit(app, id, run_id, "context", None, None);
             let response = tokio::select! {
@@ -1802,6 +1857,9 @@ impl AgentManager {
                 let status = response.status();
                 let body = read_bounded_response(response, 4096, &mut cancel).await?;
                 let body_text = String::from_utf8_lossy(&body);
+                if context_overflow_error(&body_text) {
+                    if let Some(context) = prompt_reading::allocated_context(&target, &client, &mut cancel).await? { target.use_allocated_context(context); }
+                }
                 if target.context_tokens > 0
                     && context_overflow_error(&body_text)
                     && overflow_recoveries < 1
@@ -1817,6 +1875,10 @@ impl AgentManager {
                 )));
             }
             self.model_ready(id, app, run_id)?;
+            if let Some(context) = prompt_reading::allocated_context(&target, &client, &mut cancel).await? {
+                target.use_allocated_context(context);
+            }
+            self.record_context_limit(id, target.context_tokens)?;
             let assistant = AgentMessage::text("assistant", String::new());
             let message_id = assistant.id.clone();
             self.update(id, |s| s.messages.push(assistant))?;
@@ -1839,19 +1901,26 @@ impl AgentManager {
                 } else {
                     let mut stream = response.bytes_stream();
                     let mut decoder = SseDecoder::default();
+                    let consume_event = |value: &Value, accumulator: &mut ResponseAccumulator| -> Result<(), String> {
+                        self.prompt_progress(id, &message_id, value, app, run_id)?;
+                        let (text, reasoning) = accumulator.consume(value)?;
+                        if !text.is_empty() || !reasoning.is_empty() || value["choices"][0]["delta"]["tool_calls"].is_array() || accumulator.finished {
+                            self.prompt_read_complete(id, &message_id, app, run_id)?;
+                        }
+                        if !text.is_empty() { emit(app,id,run_id,"delta",Some(text),None); }
+                        if !reasoning.is_empty() { emit(app,id,run_id,"reasoning",Some(reasoning),None); }
+                        if value["choices"][0]["delta"]["tool_calls"].is_array() {
+                            emit(app,id,run_id,"tool_delta",Some(value["choices"][0]["delta"]["tool_calls"].to_string()),None);
+                        }
+                        self.transient_response(id,&message_id,accumulator,input_tokens,input_estimated)
+                    };
                     while !decoder.done {
                         let chunk = tokio::select! { _ = cancel.changed() => return Err("Cancelled".into()), value = stream.next() => value };
                         let Some(chunk) = chunk else { break };
                         let chunk = chunk.map_err(|e| format!("Provider stream interrupted: {e}"))?;
                         for value in decoder.push(&chunk) {
                             let value = value?;
-                            let (text, reasoning) = accumulator.consume(&value)?;
-                            if !text.is_empty() { emit(app,id,run_id,"delta",Some(text),None); }
-                            if !reasoning.is_empty() { emit(app,id,run_id,"reasoning",Some(reasoning),None); }
-                            if value["choices"][0]["delta"]["tool_calls"].is_array() {
-                                emit(app,id,run_id,"tool_delta",Some(value["choices"][0]["delta"]["tool_calls"].to_string()),None);
-                            }
-                            self.transient_response(id,&message_id,&accumulator,input_tokens,input_estimated)?;
+                            consume_event(&value, &mut accumulator)?;
                             if !accumulator.finished && should_compact_output(target.context_tokens, input_tokens, &accumulator) {
                                 compact_after_response = true;
                                 return Ok(());
@@ -1859,10 +1928,11 @@ impl AgentManager {
                         }
                     }
                     for value in decoder.finish()? {
-                        let (text,reasoning) = accumulator.consume(&value)?;
-                        if !text.is_empty() { emit(app,id,run_id,"delta",Some(text),None); }
-                        if !reasoning.is_empty() { emit(app,id,run_id,"reasoning",Some(reasoning),None); }
-                        self.transient_response(id,&message_id,&accumulator,input_tokens,input_estimated)?;
+                        consume_event(&value, &mut accumulator)?;
+                        if !accumulator.finished && should_compact_output(target.context_tokens, input_tokens, &accumulator) {
+                            compact_after_response = true;
+                            return Ok(());
+                        }
                     }
                     // [DONE] is a transport marker, not proof that a truncated
                     // tool call was completed. Require a generation finish.
@@ -2053,7 +2123,7 @@ impl AgentManager {
                 .enumerate()
                 .skip(session.context_start)
                 .filter(|(_, message)| {
-                    !matches!(message.role.as_str(), "compaction" | "model_load")
+                    !matches!(message.role.as_str(), "compaction" | "model_load" | "prompt_read")
                 })
                 .map(|(index, message)| {
                     let mut wire = message.wire();
@@ -2136,13 +2206,13 @@ impl AgentManager {
         let mut response = ResponseAccumulator::default();
         let mut sent = false;
         let result: Result<(String, u64, bool), String> = async {
+          let mut summary_attempt=0;
+          loop {
+            cancelled(cancel)?;
             let mut prepared = None;
             for _ in 0..4 {
                 let messages = compaction::summary_messages(&snapshot, max_bytes)?;
-                let mut request = json!({"model":target.profile_alias,"messages":messages,"stream":true,"stream_options":{"include_usage":true},"max_tokens":summary_output});
-                if target.is_internal() {
-                    request["chat_template_kwargs"] = json!({"enable_thinking":false});
-                }
+                let request = if summary_attempt==0 {summary_inference_request(target,messages,summary_output)} else {summary_inference_request_budget(target,messages,summary_output,true)};
                 let exact = if target.supports("input-tokens") {
                     tokio::select! {
                         _=cancel.changed()=>return Err("Cancelled".into()),
@@ -2189,7 +2259,16 @@ impl AgentManager {
                 for value in decoder.finish()? { response.consume(&value)?; }
                 if !response.finished { return Err("The compaction stream ended before a confirmed finish. The previous context is kept.".into()); }
             }
-            if response.finish_reason.as_deref() == Some("length") { return Err("The compaction summary reached its output limit. Increase the context; the full conversation is saved.".into()); }
+            if response.finish_reason.as_deref() == Some("length") && summary_attempt==0 {
+                // A summary has no side effects. Retry only this tools-free
+                // checkpoint once, never the original task or its tool calls.
+                self.update(id,|session| update_request_usage(&mut session.usage,&response,response.finished))?;
+                sent=false;
+                response=ResponseAccumulator::default();
+                summary_attempt=1;
+                continue;
+            }
+            if response.finish_reason.as_deref() == Some("length") { return Err("The compaction summary reached its output limit after a shorter retry. Increase the context; the full conversation is saved.".into()); }
             if response.finish_reason.as_deref() == Some("content_filter") || !response.tools.is_empty() { return Err("The model did not return a usable compaction summary. No summary tool calls were executed.".into()); }
             let checkpoint = compaction::validated_checkpoint(&response.content, &snapshot)?;
             let mut candidate = snapshot.clone();
@@ -2207,7 +2286,8 @@ impl AgentManager {
             if count > u64::from(context_budget(target.context_tokens).1).saturating_sub(continuation_room) {
                 return Err("Automatic compaction did not free enough context to continue. Increase the context; the previous checkpoint and full conversation are kept.".into());
             }
-            Ok((checkpoint, count, exact.is_none()))
+            return Ok((checkpoint, count, exact.is_none()));
+          }
         }.await;
         if sent {
             self.update(id, |session| {
@@ -6365,6 +6445,19 @@ for line in sys.stdin:
         assert_eq!(unknown.context_tokens, None);
         assert_eq!(unknown.input_budget_tokens, None);
         assert_eq!(context_budget(32768), (8192, 24448));
+    }
+
+    #[test]
+    fn external_verified_hstudio_summaries_disable_thinking_without_touching_other_providers() {
+        let mut target=AgentTarget::internal("http://127.0.0.1:8082".into(),"test".into(),8192);
+        target.external_model_id=Some("remote".into());
+        let request=summary_inference_request(&target,vec![json!({"role":"user","content":"checkpoint"})],1024);
+        assert!(!target.is_internal());assert_eq!(request["chat_template_kwargs"]["enable_thinking"],false);assert_eq!(request["max_tokens"],1024);
+        target.provider=None;assert!(summary_inference_request(&target,vec![],1024).get("chat_template_kwargs").is_none());
+        target.provider=Some(crate::model_api::ProviderIdentity {id:"another-provider".into(),protocol_version:1,features:vec!["input-tokens".into()]});
+        assert!(summary_inference_request(&target,vec![],1024).get("chat_template_kwargs").is_none());
+        target.provider=Some(crate::model_api::ProviderIdentity {id:"h-studio".into(),protocol_version:99,features:vec!["input-tokens".into()]});
+        assert!(summary_inference_request(&target,vec![],1024).get("chat_template_kwargs").is_none());
     }
 
     #[test]

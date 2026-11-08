@@ -1,8 +1,8 @@
 {
   "repository": "https://github.com/ggml-org/llama.cpp.git",
-  "tag": "b11889",
-  "commit": "d854d98bae598388ecea1ed84396587e5edc326d",
+  "tag": "b12167",
+  "commit": "240d68fcfe0c2a1f298c8e18ca181368b1914259",
   "license": "MIT",
-  "reason": "Pinned inference engine with router and DFlash2 support; built and shipped inside desktop releases.",
-  "recipeVersion": 3
+  "reason": "Pinned provider engine with DFlash2, plus audited per-device ReBAR and Auto/On/Off Vulkan allocation patch.",
+  "recipeVersion": 4
 }

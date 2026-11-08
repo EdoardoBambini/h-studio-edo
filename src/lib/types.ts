@@ -91,6 +91,7 @@ export interface Settings {
   startMinimized: boolean;
   closeToTray: boolean;
   contextSize: number;
+  maxLoadedModels: number;
   modelIdleTimeoutSeconds: number;
   memoryProtectionEnabled: boolean;
   memoryReserveMib: number;
@@ -100,7 +101,7 @@ export interface Settings {
   gpuLayers: string;
   device: string;
   deviceIdentities?: string[];
-  amdVulkanWorkaround: boolean;
+  vulkanMemoryWorkaround: "auto" | "on" | "off";
   cudaLargerLaunchQueues: boolean;
   modelProfiles: ModelProfile[];
   lanAccess: LanAccessSettings;

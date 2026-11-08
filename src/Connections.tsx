@@ -95,7 +95,6 @@ export function Connections({
   onCopy,
   onOpenLibrary,
   onError,
-  profilesPanel,
   connectionMode,
   onConnectionModeChange,
 }: {
@@ -116,7 +115,6 @@ export function Connections({
   onCopy: (text: string) => void;
   onOpenLibrary: () => void;
   onError?: (message: string) => void;
-  profilesPanel?: ReactNode;
   connectionMode?: "local" | "lan" | "ssh";
   onConnectionModeChange?: (mode:"local"|"lan"|"ssh")=>void;
 }) {
@@ -345,10 +343,9 @@ export function Connections({
   return (
     <>
       <PageHeading
-        title="API access"
-        description="Manage API profiles and connect a harness"
+        title="How to connect"
+        description="Connect a harness on this computer, your network or over Tailscale"
       />
-      {profilesPanel}
       <div className="connections-layout api-connection-guide">
         <div className="stack">
           <Panel
@@ -666,12 +663,8 @@ export function Connections({
                         icon="layers"
                         title="No API profiles are exposed"
                         action={
-                          <Button onClick={() => {
-                            const panel = document.getElementById("api-profiles");
-                            if (profilesPanel && panel) panel.scrollIntoView({block: "start", behavior: "smooth"});
-                            else onOpenLibrary();
-                          }}>
-                            {profilesPanel ? "Manage API profiles" : "Open models"}
+                          <Button onClick={onOpenLibrary}>
+                            Manage API profiles
                           </Button>
                         }
                       >

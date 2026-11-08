@@ -149,7 +149,7 @@ pub(crate) async fn start_with_status(
     }
 }
 
-/// Stop inference; boot mode keeps its one chat/control owner available.
+/// Stop inference while retaining the shared hChat/control owner in either mode.
 pub async fn stop(state: CoreState) -> Result<(), String> {
     // Desktop ownership is explicit. Stopping it must never stop an unrelated
     // installed unit (for example one using another data directory).
@@ -165,12 +165,10 @@ pub async fn stop(state: CoreState) -> Result<(), String> {
     }
     if let Some(result) = forward::<()>(&state.data_dir, "stop_runner", serde_json::json!({})).await
     {
-        result?;
-        if state.settings_snapshot()?.runner_before_login { return Ok(()); }
-        #[cfg(unix)]
-        unix::wait_for_shutdown(&state.data_dir).await?;
-        #[cfg(windows)]
-        windows::wait_for_shutdown(&state.data_dir).await?;
+        // Engine Stop is not owner shutdown: external-model chats and paired
+        // clients remain usable. Quit/update/mode changes explicitly shut down
+        // and wait for the owner through shutdown_owner instead.
+        return result;
     } else {
         let status = system_status(&state.data_dir).await;
         if status.installed && status.active {
@@ -959,7 +957,7 @@ mod unix {
             });
         }
         #[test]
-        fn stop_delivers_its_reply_and_requests_whole_service_exit() {
+        fn explicit_owner_shutdown_delivers_its_reply_and_requests_service_exit() {
             tauri::async_runtime::block_on(async {
                 let _isolation = crate::remote::TEST_GATEWAY_LOCK.lock().await;
                 let root = directory();
@@ -972,7 +970,7 @@ mod unix {
                     serve_client(stream, worker).await.unwrap();
                     owner
                 });
-                forward::<()>(&root, "stop_runner", json!({}))
+                forward::<()>(&root, "shutdown_owner", json!({}))
                     .await
                     .unwrap()
                     .unwrap();
@@ -993,13 +991,20 @@ mod unix {
         }
         #[test]
         fn boot_mode_stop_keeps_the_one_control_owner_until_explicit_shutdown() {
+            mode_stop_keeps_the_one_control_owner_until_explicit_shutdown(true);
+        }
+        #[test]
+        fn ordinary_stop_keeps_the_one_control_owner_until_explicit_shutdown() {
+            mode_stop_keeps_the_one_control_owner_until_explicit_shutdown(false);
+        }
+        fn mode_stop_keeps_the_one_control_owner_until_explicit_shutdown(before_login: bool) {
             tauri::async_runtime::block_on(async {
                 let _isolation = crate::remote::TEST_GATEWAY_LOCK.lock().await;
                 let root = directory();
                 let core = CoreState::new(root.clone(), root.join("runtime")).unwrap();
                 let mut settings = core.settings_snapshot().unwrap();
                 settings.api_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-                settings.runner_before_login = true;
+                settings.runner_before_login = before_login;
                 core.persist_settings(settings).unwrap();
                 // Desktop and daemon share persisted data, not a Runner object.
                 let desktop = CoreState::new(root.clone(), root.join("runtime")).unwrap();

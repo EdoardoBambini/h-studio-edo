@@ -5,7 +5,7 @@ import { DeviceSelect, GpuLayersSelect } from "./InferenceControls";
 import { draftCandidates } from "./lib/draftModels";
 import { ProfileMemoryPreview } from "./ProfileMemoryPreview";
 import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
-import { contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
+import { AUTO_CONTEXT, contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
 import type {
   ModelDefaults,
   ModelProfile,
@@ -58,7 +58,7 @@ export function samplingProfileForSave(
 }
 export function newProfile(
   model: ScannedModel,
-  _appContext = 32768,
+  _appContext = AUTO_CONTEXT,
 ): ModelProfile {
   return {
     id: crypto.randomUUID(),
@@ -314,8 +314,9 @@ export function ProfileEditor({
               }
             >
               <option value="">
-                Provider default · {settings.contextSize === 0 ? "Model limit · " : ""}{inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
+                Provider default · {settings.contextSize === AUTO_CONTEXT ? "Auto · " : settings.contextSize === 0 ? "Model limit · " : ""}{inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
               </option>
+              <option value={AUTO_CONTEXT}>Auto · Fit to available memory</option>
               <option value="0">Model limit · {modelMaximum === null ? "determined when loaded" : contextLabel(modelMaximum)}</option>
               {contextChoices.map((value) => (
                 <option key={value} value={value}>
@@ -334,10 +335,10 @@ export function ProfileEditor({
               </p>
             )}
           <p className="profile-context-note">
-            Provider default follows Settings, capped at this model's limit. Model limit uses
-            the GGUF's full declared context. Larger contexts
-            reserve more memory; they do not improve short answers and may not
-            fit your hardware. Choose a smaller allocation if loading fails.
+            Auto lets the provider fit the context to available memory when loading.
+            Provider default follows Settings. Model limit requests the full GGUF
+            context. A larger fixed context reserves more memory; it does not
+            improve short answers.
           </p>
           <Setting
             title="Expose through API"
@@ -572,7 +573,7 @@ export function ProfileEditor({
             </Field>
             <Field
               label="Memory fitting"
-              help="Adapts automatic GPU allocation to leave memory headroom. Explicit context and layer counts stay fixed."
+              help="Auto fits whichever allocation is automatic: context, GPU layers, or both. Fully fixed allocations disable fitting. Off preserves the requested allocation without fitting."
             >
               <Select
                 id="memory-fitting"
@@ -581,8 +582,8 @@ export function ProfileEditor({
                   set("fit", (e.target.value as ModelProfile["fit"]) || null)
                 }
               >
-                <option value="">Inherit default</option>
-                <option value="on">On</option>
+                <option value="">Auto · Follow allocation settings</option>
+                <option value="on">On · Automatic allocations only</option>
                 <option value="off">Off</option>
               </Select>
             </Field>
@@ -604,7 +605,7 @@ export function ProfileEditor({
           >
             <DeviceSelect
               id="device"
-              configurationKey={JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround, settings.cudaLargerLaunchQueues])}
+              configurationKey={JSON.stringify([settings.runnerPath, settings.vulkanMemoryWorkaround, settings.cudaLargerLaunchQueues])}
               value={draft.device ?? ""}
               identities={draft.deviceIdentities}
               inherit={settings.device}
@@ -761,7 +762,7 @@ export function ProfileEditor({
                 <Field label="Draft device">
                   <DeviceSelect
                     id="draft-device"
-                    configurationKey={JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround, settings.cudaLargerLaunchQueues])}
+                    configurationKey={JSON.stringify([settings.runnerPath, settings.vulkanMemoryWorkaround, settings.cudaLargerLaunchQueues])}
                     value={draft.draft.device ?? ""}
                     identities={draft.draft.deviceIdentities}
                     inherit={draft.device || settings.device}

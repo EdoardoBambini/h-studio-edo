@@ -1011,6 +1011,9 @@ fn validate_runtime_cancelled(
     }
     let manifest = read_manifest(root)?;
     if manifest["commit"] != base["commit"]
+        || manifest["recipeVersion"] != base["recipeVersion"]
+        || manifest["features"] != base["features"]
+        || manifest["vulkanPolicy"] != base["vulkanPolicy"]
         || manifest["platform"] != base["platform"]
         || manifest["arch"] != base["arch"]
         || manifest["hStudioAcceleration"]["baseKey"] != key
@@ -1137,7 +1140,7 @@ mod tests {
             b"trusted core",
         )
         .unwrap();
-        let manifest = json!({"commit":asset_lock().unwrap().commit,"recipeVersion":3,"platform":"fixture","arch":"fixture","backend":"dynamic","version":"probe output path A","backends":["cpu","vulkan"],"files":inventory(&resources.join("runtimes")).unwrap()});
+        let manifest = json!({"commit":asset_lock().unwrap().commit,"recipeVersion":4,"platform":"fixture","arch":"fixture","backend":"dynamic","version":"probe output path A","backends":["cpu","vulkan"],"files":inventory(&resources.join("runtimes")).unwrap()});
         fs::write(
             resources.join("runtimes/runtime-manifest.json"),
             serde_json::to_vec(&manifest).unwrap(),
@@ -1172,6 +1175,24 @@ mod tests {
         .unwrap();
         directory
     }
+    #[test]
+    fn expanded_cache_preserves_native_policy_features_and_recipe() {
+        let (root, _resources, mut base, key) = fixture();
+        base["features"] = json!({"vulkanMemoryPolicy":"auto-on-off-v1"});
+        base["vulkanPolicy"] = json!({"feature":"auto-on-off-v1","engineCommit":base["commit"]});
+        let directory = publish_fixture(&root, &base, &key).join("runtimes");
+        assert!(validate_runtime(&directory,&key,&base).is_ok());
+        for field in ["features","vulkanPolicy","recipeVersion"] {
+            let mut changed = read_manifest(&directory).unwrap();
+            changed[field] = Value::Null;
+            fs::write(directory.join("runtime-manifest.json"),serde_json::to_vec(&changed).unwrap()).unwrap();
+            assert!(validate_runtime(&directory,&key,&base).unwrap_err().contains("does not match"));
+            changed[field] = base[field].clone();
+            fs::write(directory.join("runtime-manifest.json"),serde_json::to_vec(&changed).unwrap()).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn cache_key_ignores_probe_paths_but_invalidates_changed_core() {
         let (root, resources, mut base, key) = fixture();

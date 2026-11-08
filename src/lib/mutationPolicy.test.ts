@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppSnapshot, ModelProfile } from "./types";
-import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, profilesUsingModel, runtimeConfigurationLocked, runtimeDraftReason } from "./mutationPolicy";
+import { inferenceDefaultReason, memoryFitUpdateReason, modelDeletionReason, profileMutationReason, profileUpdateReason, profilesUsingModel, runtimeConfigurationLocked, runtimeDraftReason } from "./mutationPolicy";
+import type { RuntimeDeviceReport } from "./runtimeDevices";
 import { DEFAULT_SETTINGS } from "./bridge";
 
 const profile = (id: string, modelPath = `/${id}.gguf`, enabled = true): ModelProfile => ({
@@ -14,6 +15,10 @@ const engine = (overrides: Partial<NonNullable<AppSnapshot["runner"]["mutation"]
   version: null, latencyMs: null, error: null, runtimePath: null,
   mutation: { busyAliases: [], transitioningAliases: [], activeRequests: 0, catalogUpdating: false, unknownActivity: false, ...overrides },
 });
+const devices: RuntimeDeviceReport = {devices: [
+  {id:"Vulkan0",name:"Dedicated GPU",backend:"vulkan",vendor:"amd",memoryKind:"dedicated",totalMemoryMib:24576},
+  {id:"MTL0",name:"Unified GPU",backend:"metal",vendor:"apple",memoryKind:"unified",totalMemoryMib:16384},
+],warning:null,recommended:{backend:"vulkan",deviceIds:["Vulkan0"]}};
 
 describe("model mutation policy", () => {
   it("permits new and disabled profiles while a different alias generates", () => {
@@ -120,10 +125,10 @@ describe("router process configuration", () => {
     const runner = engine({busyAliases: ["a"]});
     expect(runtimeDraftReason(saved, {...saved, contextSize: 4096}, runner, true)).toMatch(/processing a request/);
     expect(runtimeDraftReason(saved, {...saved, contextSize: 4096}, engine(), true)).toBeUndefined();
-    expect(runtimeDraftReason(saved, {...saved, amdVulkanWorkaround: !saved.amdVulkanWorkaround}, engine(), true)).toMatch(/Stop the provider/);
+    expect(runtimeDraftReason(saved, {...saved, vulkanMemoryWorkaround: "on"}, engine(), true)).toMatch(/Stop the provider/);
     expect(runtimeDraftReason(saved, {...saved, cudaLargerLaunchQueues: !saved.cudaLargerLaunchQueues}, engine(), true)).toMatch(/Stop the provider/);
     expect(runtimeDraftReason(saved, {...saved, memoryReserveMib: 1024, runnerMemoryLimitMib: 8192, runnerVramLimitMib: 8192}, runner, true)).toBeUndefined();
-    expect(runtimeDraftReason(saved, {...saved, vramReserveMib: 2048}, runner, true)).toMatch(/processing a request/);
+    expect(runtimeDraftReason(saved, {...saved, vramReserveMib: 2048}, runner, true, undefined, devices)).toMatch(/processing a request/);
     expect(runtimeDraftReason(saved, {...saved, appAutostart: true, downloadDirectory: "/another"}, runner, true)).toBeUndefined();
     expect(runtimeDraftReason(saved, {...saved, apiPort: 19000}, {...runner, pid: null}, true)).toBeUndefined();
   });
@@ -131,14 +136,33 @@ describe("router process configuration", () => {
 
 
 describe("memory protection switch", () => {
-  it("can change during inference when the native fit margin stays unchanged", () => {
+  it("defers unknown hardware to the owner's exact preset check", () => {
     const saved = {...DEFAULT_SETTINGS, modelProfiles:[profile("a")]};
     expect(runtimeDraftReason(saved, {...saved,memoryProtectionEnabled:false}, engine({busyAliases:["a"],activeRequests:1}),true)).toBeUndefined();
   });
   it("protects affected work when disabling resets a custom fit margin", () => {
     const saved = {...DEFAULT_SETTINGS,vramReserveMib:2048,modelProfiles:[profile("a")]};
-    expect(runtimeDraftReason(saved,{...saved,memoryProtectionEnabled:false},engine({busyAliases:["a"],activeRequests:1}),true)).toMatch(/processing/);
+    expect(runtimeDraftReason(saved,{...saved,memoryProtectionEnabled:false},engine({busyAliases:["a"],activeRequests:1}),true,undefined,devices)).toMatch(/processing/);
     const off = {...saved,memoryProtectionEnabled:false};
     expect(runtimeDraftReason(off,{...off,vramReserveMib:4096},engine({busyAliases:["a"],activeRequests:1}),true)).toBeUndefined();
+  });
+  it("protects only automatic fits on the affected pool and keeps fixed profiles editable", () => {
+    const busy=engine({busyAliases:["a"],activeRequests:1});
+    const cpu={...DEFAULT_SETTINGS,device:"none",modelProfiles:[profile("a")]};
+    expect(memoryFitUpdateReason(cpu,busy,devices,"ram")).toMatch(/processing/);
+    expect(memoryFitUpdateReason(cpu,busy,devices,"vram")).toBeUndefined();
+    const metal={...cpu,device:"MTL0"};
+    expect(memoryFitUpdateReason(metal,busy,devices,"ram")).toMatch(/processing/);
+    expect(runtimeDraftReason(metal,{...metal,runnerMemoryLimitMib:8192},busy,true,undefined,devices)).toMatch(/processing/);
+    const dedicated={...cpu,device:"Vulkan0"};
+    expect(memoryFitUpdateReason(dedicated,busy,devices,"ram")).toBeUndefined();
+    expect(memoryFitUpdateReason(dedicated,busy,devices,"vram")).toMatch(/processing/);
+    expect(memoryFitUpdateReason({...dedicated,gpuLayers:"0"},busy,devices,"ram")).toMatch(/processing/);
+    expect(memoryFitUpdateReason({...dedicated,gpuLayers:"0"},busy,devices,"vram")).toBeUndefined();
+    expect(runtimeDraftReason(dedicated,{...dedicated,runnerMemoryLimitMib:8192},busy,true,undefined,devices)).toBeUndefined();
+    const fixed={...metal,modelProfiles:[{...profile("a"),contextSize:4096,gpuLayers:"all",fit:"on" as const}]};
+    expect(memoryFitUpdateReason(fixed,busy,devices,"all")).toBeUndefined();
+    expect(memoryFitUpdateReason({...metal,modelProfiles:[{...profile("a"),fit:"off"}]},busy,devices,"all")).toBeUndefined();
+    expect(memoryFitUpdateReason({...metal,memoryProtectionEnabled:false},busy,devices,"all")).toBeUndefined();
   });
 });

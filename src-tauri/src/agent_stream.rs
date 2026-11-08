@@ -98,7 +98,7 @@ impl ResponseAccumulator {
         Self::check_error(data)?;
         let choices = data["choices"].as_array();
         let Some(choice) = choices.and_then(|values| values.first()) else {
-            if data.get("usage").is_some() {
+            if data.get("usage").is_some() || super::prompt_reading::PromptProgress::from_event(data).is_some() {
                 return Ok((String::new(), String::new()));
             }
             return Err("The provider returned an unsupported chat stream event".into());

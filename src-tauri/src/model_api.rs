@@ -1,5 +1,8 @@
 //! Public model descriptions are built from profile settings and GGUF headers,
 //! never from tensor loading or a request to a model child.
+#[path = "provider_admission.rs"]
+mod load_admission;
+pub(crate) use load_admission::wait_until_unloaded;
 use crate::{gguf, library, settings::Settings};
 use axum::{
     body::{to_bytes, Body},
@@ -78,7 +81,7 @@ impl ProviderIdentity {
         Self {
             id: "h-studio".into(),
             protocol_version: 1,
-            features: vec!["model-load-status".into(), "input-tokens".into()],
+            features: vec!["model-load-status".into(), "input-tokens".into(), "prompt-progress".into()],
         }
     }
     pub fn supports(&self, feature: &str) -> bool {
@@ -143,6 +146,8 @@ pub struct ApiServer {
     route: Arc<std::sync::RwLock<Arc<GatewayRoute>>>,
     admission: Arc<Mutex<Admission>>,
     runtime_logs: RuntimeLogs,
+    load_gate: Arc<tokio::sync::Mutex<()>>,
+    load_policy: Arc<std::sync::RwLock<load_admission::Policy>>,
 }
 struct ApiLifetime {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -154,11 +159,16 @@ struct Gateway {
     client: reqwest::Client,
     admission: Arc<Mutex<Admission>>,
     runtime_logs: RuntimeLogs,
+    load_gate: Arc<tokio::sync::Mutex<()>>,
+    load_policy: Arc<std::sync::RwLock<load_admission::Policy>>,
 }
 #[derive(Default)]
 struct Admission {
     updating: bool,
     active: BTreeMap<String, usize>,
+    transitions: BTreeSet<String>,
+    waiting_load: BTreeMap<String, usize>,
+    last_finished: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
 }
 /// Kept until the response body is consumed or dropped, including SSE streams.
 struct RequestAdmission {
@@ -167,6 +177,17 @@ struct RequestAdmission {
     started: chrono::DateTime<chrono::Utc>,
     diagnostic_id: String,
 }
+fn record_finished(state: &mut Admission, alias: &str) {
+    if alias == "*" { return; }
+    // Invalid external model IDs must not grow an owner's activity ledger
+    // forever. This history is advisory, never used to grant permissions.
+    if !state.last_finished.contains_key(alias) && state.last_finished.len() >= 1024 {
+        if let Some(oldest)=state.last_finished.iter().min_by_key(|(_,time)|*time).map(|(alias,_)|alias.clone()) {
+            state.last_finished.remove(&oldest);
+        }
+    }
+    state.last_finished.insert(alias.into(), chrono::Utc::now());
+}
 impl Drop for RequestAdmission {
     fn drop(&mut self) {
         if let Ok(mut admission) = self.admission.lock() {
@@ -174,10 +195,31 @@ impl Drop for RequestAdmission {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
                     admission.active.remove(&self.alias);
+                    record_finished(&mut admission,&self.alias);
                 }
             }
         }
     }
+}
+/// Blocks new work for one profile while its explicit load/unload is checked.
+/// Other profiles keep accepting requests and existing streams are untouched.
+pub(crate) struct ModelActionGuard {
+    admission: Arc<Mutex<Admission>>,
+    alias: String,
+}
+impl Drop for ModelActionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.admission.lock() {
+            state.transitions.remove(&self.alias);
+        }
+    }
+}
+fn begin_model_action(admission:&Arc<Mutex<Admission>>,alias:&str)->Result<ModelActionGuard,String>{
+    let mut state=admission.lock().map_err(|_|"Provider request activity unavailable")?;
+    if state.updating || state.transitions.contains(alias){return Err("Wait for the provider's current model operation to finish".into());}
+    if state.active.contains_key("*") || state.active.get(alias).copied().unwrap_or(0)>0{return Err("Wait for this model's current requests to finish before unloading it".into());}
+    state.transitions.insert(alias.into());
+    Ok(ModelActionGuard{admission:admission.clone(),alias:alias.into()})
 }
 pub struct CatalogUpdateGuard {
     admission: Arc<Mutex<Admission>>,
@@ -196,6 +238,9 @@ fn admit(admission: &Arc<Mutex<Admission>>, alias: String) -> Result<RequestAdmi
         .map_err(|_| "Provider request activity unavailable")?;
     if state.updating {
         return Err("Model profiles are being updated. Retry the request shortly.".into());
+    }
+    if state.transitions.contains(&alias) || alias == "*" && !state.transitions.is_empty() {
+        return Err("This model is being loaded or unloaded. Retry the request shortly.".into());
     }
     *state.active.entry(alias.clone()).or_default() += 1;
     Ok(RequestAdmission {
@@ -224,13 +269,41 @@ impl ApiServer {
             *slot = Some(Arc::downgrade(&logs));
         }
     }
+    pub(crate) fn set_load_policy(&self,settings:&Settings,default_backend:&str){
+        if let Ok(mut policy)=self.load_policy.write(){*policy=load_admission::Policy::from_settings(settings,default_backend);}
+    }
+    pub(crate) fn shared_memory_scheduling(&self)->bool{self.load_policy.read().is_ok_and(|policy|policy.shared_memory_scheduling())}
+    pub(crate) async fn acquire_model_load(&self,backend:&str,alias:&str)->Result<Option<load_admission::LoadGuard>,String>{
+        let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(|error|error.to_string())?;
+        load_admission::acquire(self.load_gate.clone(),self.load_policy.clone(),self.admission.clone(),&client,backend,alias,false).await
+    }
+    pub(crate) fn begin_model_action(&self, alias: &str) -> Result<ModelActionGuard, String> {
+        begin_model_action(&self.admission,alias)
+    }
+    pub(crate) fn model_load_failure(&self, alias: &str, since: chrono::DateTime<chrono::Utc>) -> Option<crate::runner::failure::FailureReason> {
+        let logs=self.runtime_logs.read().ok()?.as_ref()?.upgrade()?;
+        let logs=logs.lock().ok()?;
+        crate::runner::failure::model_diagnosis(&logs,alias,since)
+    }
+    pub(crate) fn record_model_control(&self, message: String) {
+        let Some(logs)=self.runtime_logs.read().ok().and_then(|slot|slot.as_ref().and_then(std::sync::Weak::upgrade)) else{return;};
+        if let Ok(mut logs)=logs.lock(){
+            if logs.len()>=1000{logs.pop_front();}
+            logs.push_back(crate::runner::LogEntry{timestamp:chrono::Utc::now().to_rfc3339(),level:"info".into(),message});
+        };
+    }
+    pub(crate) fn mark_model_ready(&self, alias: &str) {
+        if let Ok(mut state) = self.admission.lock() {
+            record_finished(&mut state,alias);
+        }
+    }
     pub fn begin_update(&self, affected: &BTreeSet<String>) -> Result<CatalogUpdateGuard, String> {
         let mut state = self
             .admission
             .lock()
             .map_err(|_| "Provider request activity unavailable")?;
-        if state.updating {
-            return Err("Model profiles are already being updated".into());
+        if state.updating || !state.transitions.is_empty() {
+            return Err("Wait for the provider's current model operation to finish".into());
         }
         if !affected.is_empty()
             && state
@@ -270,7 +343,7 @@ impl ApiServer {
         match self.admission.lock() {
             Ok(state) => {
                 json!({"busyAliases":state.active.keys().filter(|alias| alias.as_str() != "*").collect::<Vec<_>>(),
-                "transitioningAliases":[], "activeRequests":state.active.values().sum::<usize>(),
+                "transitioningAliases":state.transitions.iter().collect::<Vec<_>>(), "lastRequestFinishedAt":state.last_finished,"activeByAlias":state.active,"waitingByAlias":state.waiting_load, "activeRequests":state.active.values().sum::<usize>(),
                 "catalogUpdating":state.updating,"unknownActivity":state.active.contains_key("*")})
             }
             Err(_) => {
@@ -307,6 +380,10 @@ impl ApiServer {
         let serving_admission = admission.clone();
         let runtime_logs = RuntimeLogs::default();
         let serving_logs = runtime_logs.clone();
+        let load_gate=Arc::new(tokio::sync::Mutex::new(()));
+        let serving_load_gate=load_gate.clone();
+        let load_policy=Arc::new(std::sync::RwLock::new(load_admission::Policy::default()));
+        let serving_load_policy=load_policy.clone();
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -331,6 +408,8 @@ impl ApiServer {
                         client,
                         admission: serving_admission,
                         runtime_logs: serving_logs,
+                        load_gate:serving_load_gate,
+                        load_policy:serving_load_policy,
                     });
                     tokio::select! { _ = axum::serve(listener, app) => {}, _ = stopped => {} }
                 });
@@ -344,6 +423,8 @@ impl ApiServer {
             route,
             admission,
             runtime_logs,
+            load_gate,
+            load_policy,
         })
     }
 }
@@ -478,16 +559,28 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
     if route.backend.is_empty() {
         return error(StatusCode::NOT_FOUND, "No model profiles are exposed. Expose a profile in Models before requesting inference.");
     }
+    let mut load_guard=if let Some(request)=request_admission.as_ref(){
+        match load_admission::acquire(state.load_gate.clone(),state.load_policy.clone(),state.admission.clone(),&state.client,&route.backend,&request.alias,true).await{
+            Ok(guard)=>guard,
+            Err(message)=>return error(StatusCode::SERVICE_UNAVAILABLE,&message),
+        }
+    }else{None};
     let target = format!("{}{path_and_query}", route.backend);
-    match state
-        .client
-        .request(method, target)
-        .headers(headers)
-        .body(body)
-        .send()
-        .await
-    {
+    let upstream=state.client.request(method,target).headers(headers).body(body).send();
+    tokio::pin!(upstream);
+    let result=if load_guard.is_some(){
+        let ready=load_admission::wait_until_loaded(&state.client,&route.backend,&request_admission.as_ref().unwrap().alias);
+        tokio::pin!(ready);
+        tokio::select!{
+            result=&mut upstream=>result,
+            _=&mut ready=>{drop(load_guard.take());upstream.await}
+        }
+    }else{upstream.await};
+    match result {
         Ok(mut upstream) => {
+            // The native router finishes loading before forwarding to a child.
+            // Release admission serialization before streaming its generation.
+            drop(load_guard);
             let mut response = Response::builder().status(upstream.status());
             for (name, value) in upstream.headers() {
                 if !matches!(
@@ -723,6 +816,23 @@ async fn live_catalog(state: &Gateway, route: &GatewayRoute) -> Value {
     .await
     .ok()
     .flatten();
+    // Only loaded children have an allocated context. Native training limits
+    // and unloaded presets must never masquerade as an Auto-fit allocation.
+    let aliases=result.as_ref().and_then(|value|value.get("data").or_else(||value.get("models"))).and_then(Value::as_array)
+        .into_iter().flatten().filter(|model|matches!(model.pointer("/status/value").and_then(Value::as_str),Some("loaded"|"sleeping")))
+        .filter_map(|model|model["id"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let contexts=futures_util::future::join_all(aliases.into_iter().map(|alias|async move {
+        let query=url::form_urlencoded::Serializer::new(String::new()).append_pair("model",&alias).append_pair("autoload","false").finish();
+        let context=tokio::time::timeout(Duration::from_millis(750),async {
+            let mut response=state.client.get(format!("{}/props?{query}",route.backend)).send().await.ok()?;
+            if !response.status().is_success(){return None;}
+            let mut bytes=Vec::new();
+            while let Some(chunk)=response.chunk().await.ok()? {if bytes.len().saturating_add(chunk.len())>512*1024{return None;}bytes.extend_from_slice(&chunk);}
+            let props:Value=serde_json::from_slice(&bytes).ok()?;
+            props["default_generation_settings"]["n_ctx"].as_u64().filter(|value|*value>0&&*value<=u64::from(u32::MAX))
+        }).await.ok().flatten();
+        (alias,context)
+    })).await.into_iter().collect::<BTreeMap<_,_>>();
     if let (Some(entries), Some(upstream)) = (
         catalog["data"].as_array_mut(),
         result
@@ -740,6 +850,11 @@ async fn live_catalog(state: &Gateway, route: &GatewayRoute) -> Value {
                     })
                 {
                     entry["h_studio"]["runtime"] = json!({"state":status});
+                    if let Some(Some(context))=entry["id"].as_str().and_then(|alias|contexts.get(alias)) {
+                        entry["h_studio"]["model"]["contextTokens"]=json!(context);
+                        entry["meta"]["n_ctx"]=json!(context);
+                        entry["context_length"]=json!(context);
+                    }
                 }
             }
         }
@@ -1012,6 +1127,53 @@ mod admission_tests {
         assert!(server.begin_update(&BTreeSet::from(["b".into()])).is_err());
         drop(wildcard);
         assert!(server.begin_update(&BTreeSet::from(["b".into()])).is_ok());
+    }
+    #[test]
+    fn manual_model_controls_preserve_other_streams_and_reject_busy_unload() {
+        let server=ApiServer::start_empty(TcpListener::bind("127.0.0.1:0").unwrap()).unwrap();
+        let running=admit(&server.admission,"one".into()).unwrap();
+        assert!(server.begin_model_action("one").is_err());
+        let action=server.begin_model_action("two").unwrap();
+        assert!(admit(&server.admission,"two".into()).is_err());
+        assert!(admit(&server.admission,"*".into()).is_err());
+        let other=admit(&server.admission,"one".into()).unwrap();
+        assert!(server.begin_update(&BTreeSet::new()).is_err());
+        assert_eq!(server.activity_snapshot()["transitioningAliases"],json!(["two"]));
+        drop(other);drop(running);
+        assert!(server.activity_snapshot()["lastRequestFinishedAt"]["one"].is_string());
+        drop(action);
+        assert!(admit(&server.admission,"two".into()).is_ok());
+        let unknown=admit(&server.admission,"*".into()).unwrap();
+        assert!(server.begin_model_action("one").is_err());
+        drop(unknown);
+    }
+
+    #[tokio::test]
+    async fn public_model_catalog_reports_allocated_context_without_waking_unloaded_models() {
+        use axum::{routing::get,extract::Query};
+        use std::sync::atomic::{AtomicBool,AtomicUsize,Ordering};
+        let loaded=Arc::new(AtomicBool::new(false));let visible=loaded.clone();
+        let props_calls=Arc::new(AtomicUsize::new(0));let calls=props_calls.clone();
+        let app=Router::new().route("/models",get(move||{let visible=visible.clone();async move{Json(json!({"data":[{"id":"one","context_length":262144,"status":{"value":if visible.load(Ordering::SeqCst){"loaded"}else{"unloaded"}}}]}))}}))
+            .route("/props",get(move|Query(query):Query<BTreeMap<String,String>>|{let calls=calls.clone();async move{
+                assert_eq!(query.get("autoload").map(String::as_str),Some("false"));assert_eq!(query.get("model").map(String::as_str),Some("one"));
+                calls.fetch_add(1,Ordering::SeqCst);Json(json!({"default_generation_settings":{"n_ctx":4096}}))
+            }}));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let backend=format!("http://{}",listener.local_addr().unwrap());
+        let native=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let endpoint=format!("http://{}",listener.local_addr().unwrap());
+        let catalog=json!({"object":"list","data":[{"id":"one","h_studio":{"provider":ProviderIdentity::hstudio(),"model":{"contextTokens":null,"modelContextTokens":262144}},"meta":{"n_ctx_train":262144}}]});
+        let server=ApiServer::start(listener,backend,catalog).unwrap();let client=reqwest::Client::new();
+        let first:Value=client.get(format!("{endpoint}/v1/models")).send().await.unwrap().json().await.unwrap();
+        assert!(first["data"][0]["h_studio"]["model"]["contextTokens"].is_null());assert_eq!(props_calls.load(Ordering::SeqCst),0);
+        loaded.store(true,Ordering::SeqCst);
+        let second:Value=client.get(format!("{endpoint}/v1/models")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(second["data"][0]["context_length"],4096);
+        assert_eq!(second["data"][0]["meta"]["n_ctx"],4096);
+        assert_eq!(second["data"][0]["h_studio"]["model"]["contextTokens"],4096);
+        assert_eq!(second["data"][0]["h_studio"]["model"]["modelContextTokens"],262144);
+        assert_eq!(props_calls.load(Ordering::SeqCst),1);
+        drop(server);native.abort();let _=native.await;
     }
     #[test]
     fn harness_cannot_reach_model_management_or_encoded_paths() {

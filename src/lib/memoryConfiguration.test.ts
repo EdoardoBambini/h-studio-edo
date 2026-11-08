@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { AUTO_CONTEXT } from "./modelContext";
 import { DEFAULT_SETTINGS } from "./bridge";
 import { memoryConfiguration, profileMemoryConfiguration } from "./memoryConfiguration";
 import type { AppSnapshot, ModelProfile, ScannedModel } from "./types";
@@ -61,6 +62,11 @@ describe("profile preview matches generated presets", () => {
     expect(preview({...base, contextSize: 32768}).contextTokens).toBe(32768);
     expect(preview({...base, contextSize: 0}).contextTokens).toBe(8192);
     expect(profileMemoryConfiguration({...settings, contextSize: 0}, base, report, system, {...model, contextLength: null}, [model]).contextTokens).toBe(0);
+  });
+  it("keeps automatic primary and draft context unresolved until the engine fits it", () => {
+    const automatic = preview({...base, contextSize: AUTO_CONTEXT, draft}, settings);
+    expect(automatic.contextTokens).toBe(AUTO_CONTEXT);
+    expect(automatic.options.draft?.contextTokens).toBeUndefined();
   });
   it("uses DFlash's implicit attention default without overriding explicit choices", () => {
     const profile: ModelProfile = {...base, draft: {...draft, specType: "draft-dflash"}};

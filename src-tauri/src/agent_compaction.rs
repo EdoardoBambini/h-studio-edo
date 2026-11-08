@@ -43,7 +43,7 @@ pub(super) fn summary_messages(
             "format": "h-studio-compaction-input-v1",
             "latestUserTask": {"id": latest.id, "content": latest.content},
             "previousCheckpoint": session.context_summary,
-            "transcript": transcript.iter().filter(|message| !matches!(message.role.as_str(), "compaction" | "model_load")).map(|message| {
+            "transcript": transcript.iter().filter(|message| !matches!(message.role.as_str(), "compaction" | "model_load" | "prompt_read")).map(|message| {
                 let mut entry = json!({"id": message.id, "role": message.role});
                 if message.id == latest.id {
                     entry["content"] = json!({"reference": "latestUserTask.content"});
@@ -194,7 +194,7 @@ fn tool_states(messages: &[AgentMessage], field_bytes: usize) -> Vec<Value> {
     let calls = messages
         .iter()
         .enumerate()
-        .filter(|(_, message)| !matches!(message.role.as_str(), "compaction" | "model_load"))
+        .filter(|(_, message)| !matches!(message.role.as_str(), "compaction" | "model_load" | "prompt_read"))
         .flat_map(|(index, message)| message.tool_calls.iter().map(move |call| (index, call)))
         .collect::<Vec<_>>();
     for (index, call) in &calls {

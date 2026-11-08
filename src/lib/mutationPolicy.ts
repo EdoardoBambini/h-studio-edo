@@ -1,10 +1,12 @@
 import type { AppSnapshot, ModelProfile, ScannedModel, Settings } from "./types";
+import { AUTO_CONTEXT } from "./modelContext";
+import { effectiveRuntimeDevices, resolveRuntimeSelection, type RuntimeDeviceReport } from "./runtimeDevices";
 
 type Runner = AppSnapshot["runner"] | null | undefined;
 
 /** These settings configure the router process itself, not an individual alias. */
 export const PROCESS_RUNTIME_FIELDS = [
-  "apiPort", "runnerPath", "amdVulkanWorkaround", "cudaLargerLaunchQueues",
+  "apiPort", "runnerPath", "maxLoadedModels", "vulkanMemoryWorkaround", "cudaLargerLaunchQueues",
 ] as const;
 export const HOT_RUNTIME_FIELDS = ["contextSize", "modelIdleTimeoutSeconds", "gpuLayers", "device", "vramReserveMib", "memoryProtectionEnabled"] as const;
 export type HotRuntimeField = (typeof HOT_RUNTIME_FIELDS)[number];
@@ -58,18 +60,52 @@ export function inferenceDefaultReason(field: HotRuntimeField, profiles: ModelPr
   return undefined;
 }
 
-export const memoryFitHeadroom = (settings: Pick<Settings, "memoryProtectionEnabled" | "vramReserveMib">) =>
-  settings.memoryProtectionEnabled !== false && settings.vramReserveMib ? settings.vramReserveMib : 1024;
+/** Memory-policy edits only reallocate profiles whose automatic native fit
+ * actually uses that memory pool. Unknown hardware stays a native Save check. */
+export function memoryFitUpdateReason(settings: Settings, runner: Runner, report: RuntimeDeviceReport | null | undefined,
+  kind: "ram" | "vram" | "all", ownerUnavailableReason?: string): string | undefined {
+  if (settings.memoryProtectionEnabled === false) return undefined;
+  for (const profile of settings.modelProfiles) {
+    if (!profile.enabled || profile.fit === "off" ||
+      ((profile.contextSize ?? settings.contextSize) !== AUTO_CONTEXT && (profile.gpuLayers ?? settings.gpuLayers) !== "auto")) continue;
+    const selected = resolveRuntimeSelection(report || null, profile.device ?? settings.device,
+      profile.device ? profile.deviceIdentities : settings.deviceIdentities);
+    const devices = effectiveRuntimeDevices(report || null, profile.device || "", settings.device, profile.deviceIdentities, settings.deviceIdentities);
+    const cpu = selected === "none" || (selected === "" && report?.recommended?.backend === "cpu") ||
+      ((profile.gpuLayers ?? settings.gpuLayers) === "0" && (profile.contextSize ?? settings.contextSize) === AUTO_CONTEXT);
+    const ram = cpu || (devices.length === 1 && devices[0].backend === "metal" && devices[0].memoryKind === "unified");
+    const vram = !cpu && devices.length > 0 && devices.every(device => device.memoryKind === "dedicated" && (device.totalMemoryMib || 0) > 0);
+    if ((kind === "ram" && !ram) || (kind === "vram" && !vram) || (kind === "all" && !ram && !vram)) continue;
+    const reason = profileMutationReason(profile, runner, ownerUnavailableReason);
+    if (reason) return reason;
+  }
+  return undefined;
+}
 
 /** Recheck at Save too: the provider can start or accept work while a settings draft is open. */
-export function runtimeDraftReason(saved: Settings, draft: Settings, runner: Runner, running: boolean, ownerUnavailableReason?: string): string | undefined {
+export function runtimeDraftReason(saved: Settings, draft: Settings, runner: Runner, running: boolean, ownerUnavailableReason?: string,
+  report?: RuntimeDeviceReport | null): string | undefined {
   if (runtimeConfigurationLocked(runner, running) && PROCESS_RUNTIME_FIELDS.some(field => saved[field] !== draft[field]))
     return "Stop the provider before applying runtime changes.";
   for (const field of HOT_RUNTIME_FIELDS) {
     if (saved[field] === draft[field]) continue;
-    if ((field === "vramReserveMib" || field === "memoryProtectionEnabled") && memoryFitHeadroom(saved) === memoryFitHeadroom(draft)) continue;
+    if (field === "vramReserveMib" || field === "memoryProtectionEnabled") continue;
     const reason = inferenceDefaultReason(field, saved.modelProfiles, runner, ownerUnavailableReason);
     if (reason) return reason;
+  }
+  const memorySettings = saved.memoryProtectionEnabled === false ? draft : saved;
+  if (saved.memoryProtectionEnabled !== draft.memoryProtectionEnabled) {
+    const reason = memoryFitUpdateReason(memorySettings, runner, report, "all", ownerUnavailableReason);
+    if (reason) return reason;
+  }
+  for (const [fields, kind] of [
+    [["memoryReserveMib", "runnerMemoryLimitMib"], "ram"],
+    [["vramReserveMib", "runnerVramLimitMib"], "vram"],
+  ] as const) {
+    if (fields.some(field => saved[field] !== draft[field])) {
+      const reason = memoryFitUpdateReason(memorySettings, runner, report, kind, ownerUnavailableReason);
+      if (reason) return reason;
+    }
   }
   return undefined;
 }

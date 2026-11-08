@@ -13,6 +13,10 @@ on:
         description: Previously validated runtime/frontend run; caller must verify exact source and successful checks
         type: string
         default: ''
+      vulkan_modules_run_id:
+        description: Native Vulkan modules built by the gated runtime-module workflow
+        type: string
+        default: ''
       package_matrix:
         type: string
         default: '[{"id":"linux-x64","os":"ubuntu-24.04","bundles":"deb,appimage"},{"id":"windows-x64","os":"windows-2022","bundles":"nsis"},{"id":"macos-arm64","os":"macos-15","bundles":"app,dmg"}]'
@@ -78,9 +82,35 @@ jobs:
       - name: Verify restored runtime before using the cache
         if: inputs.runtime_run_id == '' && steps.runtime-cache.outputs.cache-hit == 'true'
         run: npm run runtime:verify
-      - name: Acquire and verify pinned provider runtimes without GPU SDKs
+      - name: Reuse an immutable Vulkan module before installing its build tools
+        if: inputs.runtime_run_id == '' && inputs.vulkan_modules_run_id == '' && runner.os != 'macOS'
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          H_STUDIO_RUNTIME_REPOSITORY: ${{ github.repository }}
+        run: node scripts/build-vulkan-policy.mjs --reuse-published=artifacts/runtime-policy
+      - uses: ./.github/actions/setup-vulkan-policy
+        if: inputs.runtime_run_id == '' && inputs.vulkan_modules_run_id == '' && steps.published.outputs.reused != 'true' && runner.os != 'macOS'
+      - name: Acquire pinned provider and build its audited Vulkan allocation module
         if: inputs.runtime_run_id == ''
+        env:
+          H_STUDIO_REQUIRE_VULKAN_POLICY: ${{ inputs.vulkan_modules_run_id == '' && steps.published.outputs.reused != 'true' && '1' || '0' }}
         run: node scripts/prepare-runtime.mjs --baseline && npm run tailscale:prepare && npm run runtime:verify
+      - uses: actions/download-artifact@v8
+        if: inputs.runtime_run_id == '' && inputs.vulkan_modules_run_id != '' && runner.os != 'macOS'
+        with:
+          name: vulkan-policy-${{ runner.os }}
+          path: artifacts/runtime-policy
+          run-id: ${{ inputs.vulkan_modules_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install checked native Vulkan module without rebuilding it
+        if: inputs.runtime_run_id == '' && (inputs.vulkan_modules_run_id != '' || steps.published.outputs.reused == 'true') && runner.os != 'macOS'
+        shell: bash
+        run: |
+          archive=$(find artifacts/runtime-policy -maxdepth 1 -name 'hstudio-vulkan-policy-*.tar.gz' -print -quit)
+          test -n "$archive"
+          node scripts/build-vulkan-policy.mjs --archive="$archive"
+          npm run runtime:verify
       - name: Save bundled runtime cache
         if: inputs.runtime_run_id == '' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5

@@ -10,6 +10,7 @@ import {
   applyModelInspection,
   type FitHardware,
 } from "./discovery";
+import { AUTO_CONTEXT } from "./modelContext";
 import type { HubModel, HubFile, ModelMemoryMetadata } from "./types";
 const G = 1024 ** 3;
 const file = (size: number) => ({ sizeBytes: size * G, isAuxiliary: false });
@@ -35,6 +36,14 @@ const llama: ModelMemoryMetadata = {
   hasPerLayerAttention: false,
 };
 describe("metadata-based memory guidance", () => {
+  it("does not calculate a one-token or full-model KV budget for automatic context", () => {
+    const automatic = modelFit({sizeBytes: 1024 * 1024, isAuxiliary: false}, null, AUTO_CONTEXT, "auto", null);
+    expect(automatic.contextTokens).toBeNull();
+    expect(automatic.kvCacheBytes).toBeNull();
+    expect(automatic.estimatedBytes).toBeNull();
+    expect(automatic.reason).toContain("Auto context is fitted when the model loads");
+  });
+
   it("does not confuse zero GPU weight layers with an explicitly disabled accelerator", () => {
     for (const backend of ["vulkan", "metal", "cuda", "unknown"] as const) {
       const fit=modelFit(file(2), desktop, 8192, "0", llama, {backend});
@@ -180,7 +189,7 @@ describe("metadata-based memory guidance", () => {
     expect(busy.vramCapacityBytes).toBe(free.vramCapacityBytes);
     expect(free.currentHeadroomInsufficient).toBe(false);
     expect(busy.currentHeadroomInsufficient).toBe(true);
-    expect(busy.reason).toContain("router unloads its previous primary model");
+    expect(busy.reason).toContain("Loaded profiles and other applications may still need to release memory");
     expect(busy.vramAvailableBytes).toBe(0);
   });
   it("does not manufacture KV estimates for hybrid, MLA, sliding-window or per-layer layouts", () => {

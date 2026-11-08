@@ -30,6 +30,11 @@ needed for this default runtime setup; Rust and the native desktop prerequisites
 are still required. The launcher does not install OS development tools or
 request administrator access.
 
+Vulkan Auto/On/Off uses a small hStudio-specific module. Source launches acquire
+it when publicly available, or build it when the SDK is already present. Until
+then, source launches retain the upstream Vulkan default and cannot force Off.
+Installed packages include the module. See [runtime policy](docs/RUNTIME_POLICY.md).
+
 Compiling llama.cpp itself is optional. On Windows/Linux,
 `npm start -- --build-runtime --runtime-backend=vulkan` uses the source-build path
 and requires CMake plus that backend's development dependencies.
@@ -72,8 +77,10 @@ retained. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
    to scan files you already have.
 2. In **API access**, create and enable an **API profile** for that model. A profile holds its API
    alias and inference options; several profiles can share the same file.
-3. Start the provider. Model weights load only when a message or inference
-   request uses a profile. Selecting a model or opening a chat does not load it.
+3. Click the provider status in the top bar and choose **Start provider** in its
+   control panel. Model weights load when a message or inference request uses a
+   profile, or when you explicitly choose **Load** in the panel. Selecting a
+   model or opening a chat does not load it.
 4. Open **hChat** to chat, or **API access** to connect an external harness.
 
 The [user manual](docs/USER_MANUAL.md) is also available from the **?** button in
@@ -86,7 +93,7 @@ the desktop app. It covers models, chat, remote access, startup and troubleshoot
 - Folder scanning, including existing LM Studio model folders, without copying weights.
 - API profiles with context, sampling, supported reasoning defaults and optional draft models.
 - Hugging Face search, per-file memory guidance and resumable, verified downloads.
-- On-demand model switching and an adjustable inactivity timeout.
+- On-demand loading, configurable model residency, manual Load/Unload and an adjustable inactivity timeout.
 - RAM/VRAM monitoring, memory protection, inference activity and runtime logs.
 - Chat with internal or external OpenAI-compatible models, project tools,
   approval modes, skills and automatic conversation compaction.
@@ -136,7 +143,8 @@ npm run test:runtime
 Use `npm run icons:generate` after editing the shared SVG; see
 [application icons](docs/APP_ICONS.md). Keep generated models, binaries and
 installers outside Git. [Validation](docs/VALIDATION.md) records exercised
-behavior and remaining platform limits.
+behavior and remaining platform limits. The [functional audit](docs/reports/2026-11-08-functional-audit.md)
+separates real application workflows from automated suites and simulated UI fixtures.
 
 ## Limitations
 

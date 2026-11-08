@@ -36,6 +36,7 @@ export interface AgentMessage {
   content: string;
   compactionStatus?: "running" | "completed" | "failed" | "cancelled";
   modelLoadStatus?: "loading" | "ready" | "failed" | "cancelled";
+  promptProgress?: {status: "reading" | "completed" | "failed" | "cancelled"; total: number; cached: number; processed: number};
   reasoning?: string;
   toolName?: string;
   toolCallId?: string;
@@ -51,6 +52,7 @@ export interface AgentUsage {
   lastUsageReported?: boolean;
   contextUsageCurrent?: boolean;
   currentContextTokens?: number;
+  contextLimitTokens?: number;
   currentContextEstimated?: boolean;
   lastCompletionTokens?: number;
   reasoningTokens?: number;

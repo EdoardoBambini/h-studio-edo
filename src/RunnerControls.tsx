@@ -2,11 +2,15 @@ import type {
   AppSnapshot,
   SystemServiceStatus,
   RunnerModel,
+  Settings,
+  ScannedModel,
 } from "./lib/types";
 import { runnerControlState } from "./lib/runnerControls";
 import { useId, useState } from "react";
 import { createPortal } from "react-dom";
-import { Button, ControlHint, Modal } from "./ui";
+import { ControlHint } from "./ui";
+import { api } from "./lib/bridge";
+import { ProviderControlPanel } from "./ProviderControlPanel";
 
 /** One control surface for the runner, regardless of its process owner. */
 export function RunnerControls({
@@ -17,8 +21,8 @@ export function RunnerControls({
   busy = false,
   operation,
   blockedReason,
-  onToggle,
   remoteDeviceName,
+  settings, library = [], onNotify = () => {}, onRefresh, onManageProfiles,
 }: {
   runner: AppSnapshot["runner"] | null | undefined;
   service: Pick<SystemServiceStatus, "active"> | null | undefined;
@@ -27,32 +31,46 @@ export function RunnerControls({
   busy?: boolean;
   operation?: "starting" | "stopping" | null;
   blockedReason?: string;
-  onToggle: () => void;
   remoteDeviceName?: string;
+  settings?: Settings;
+  library?: AppSnapshot["library"];
+  onNotify?: (message: string, error?: boolean) => void;
+  onRefresh?: () => void | Promise<void>;
+  onManageProfiles?: (model?: ScannedModel) => void;
 }) {
-  const [confirmStop, setConfirmStop] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelOperation, setPanelOperation] = useState<"starting" | "stopping" | null>(null);
+  const controlProvider = async (action: "starting" | "stopping") => {
+    if (panelOperation) return;
+    setPanelOperation(action);
+    try {
+      await (action === "starting" ? api.startRunner() : api.stopRunner());
+      await onRefresh?.();
+    } catch (error) { onNotify(String(error), true); }
+    finally { setPanelOperation(null); }
+  };
   const statusId = useId();
   const { running, runnerReady, transitioning } = runnerControlState(
     runner,
     service
   );
   const state = runner?.state || "checking";
-  const isStopping = operation
-    ? operation === "stopping"
+  const effectiveOperation = panelOperation || operation;
+  const isStopping = effectiveOperation
+    ? effectiveOperation === "stopping"
     : state === "stopping" ||
       (busy && running && !["starting", "loading"].includes(state));
-  const changing = busy || transitioning;
+  const changing = busy || transitioning || !!panelOperation;
   const modelTransition =
     models.find((model) => model.state === "unloading") ||
     models.find((model) => model.state === "loading");
-  const loaded = models.find((model) =>
-    ["loaded", "running"].includes(model.state)
-  );
+  const loadedModels = models.filter(model => ["loaded", "running"].includes(model.state));
+  const loaded = loadedModels[0];
   const modelStatus = modelTransition
     ? `${modelTransition.state === "unloading" ? "Unloading" : "Loading"} ${
         modelTransition.name || modelTransition.id
       }`
-    : loaded
+    : loadedModels.length > 1 ? `${loadedModels.length} models ready` : loaded
     ? `${loaded.name || loaded.id} ready`
     : "Provider online";
   const status = !native
@@ -61,7 +79,7 @@ export function RunnerControls({
     ? isStopping
       ? "Stopping"
       : state === "loading"
-      ? "Loading"
+      ? modelTransition ? modelStatus : "Loading"
       : "Starting"
     : runnerReady
     ? modelStatus
@@ -71,18 +89,10 @@ export function RunnerControls({
     ? "Running"
     : state === "checking"
     ? "Checking"
-    : "Start provider";
-  const reason = !native
-    ? "Open the desktop app to control the provider."
-    : changing
-    ? "The provider is changing state."
-    : blockedReason;
-  const action = changing
-    ? `${status} provider`
-    : running
-    ? "Stop provider"
-    : "Start provider";
-  const canRoll = status !== (changing ? status : action);
+    : "Provider stopped";
+  const reason = !native ? "Open the desktop app to control the provider." : undefined;
+  const action = "Control panel";
+  const canRoll = true;
   const control = (
     <button
       type="button"
@@ -92,12 +102,9 @@ export function RunnerControls({
       } ${changing || modelTransition ? "is-transitioning" : ""} ${
         state === "error" ? "is-error" : ""
       }`}
-      onClick={() => {
-        if (running && loaded && !changing) setConfirmStop(true);
-        else onToggle();
-      }}
+      onClick={() => setPanelOpen(true)}
       disabled={!!reason}
-      aria-label={action}
+      aria-label="Open provider control panel"
       aria-describedby={statusId}
       aria-busy={changing || !!modelTransition}
     >
@@ -109,7 +116,7 @@ export function RunnerControls({
       />
       <span className="runner-tag-text" aria-hidden="true">
         <span className="runner-tag-state">{status}</span>
-        <span className="runner-tag-action">{changing ? status : action}</span>
+        <span className="runner-tag-action">{action}</span>
       </span>
 
     </button>
@@ -117,11 +124,13 @@ export function RunnerControls({
   return (
     <div className="runner-controls" role="group" aria-label="Provider controls">
       {reason ? <ControlHint reason={reason}>{control}</ControlHint> : control}
-      {confirmStop && createPortal(<Modal title={remoteDeviceName ? `Stop the provider on ${remoteDeviceName}?` : "Stop the provider?"}
-        onClose={() => setConfirmStop(false)}
-        footer={<><Button onClick={() => setConfirmStop(false)}>Cancel</Button><Button variant="danger" disabled={!running || changing || !!blockedReason} onClick={() => { setConfirmStop(false); onToggle(); }}>Stop provider</Button></>}>
-        <p className="form-help">{loaded ? `${loaded.name || loaded.id} is currently running. ` : ""}Stopping the provider will interrupt any generations in progress.</p>
-      </Modal>, document.body)}
+      {panelOpen && createPortal(<ProviderControlPanel
+        snapshot={runner ? {runner, library} : null} settings={settings} deviceName={remoteDeviceName}
+        busy={busy || transitioning || !!panelOperation || !!blockedReason}
+        onStart={() => controlProvider("starting")} onStop={() => controlProvider("stopping")}
+        onRefresh={onRefresh} onNotify={onNotify} onClose={() => setPanelOpen(false)}
+        onManageProfiles={onManageProfiles ? model => { setPanelOpen(false); onManageProfiles(model); } : undefined}
+      />, document.body)}
       <span
         id={statusId}
         className="runner-status-announcement"

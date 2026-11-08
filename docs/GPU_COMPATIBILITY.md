@@ -113,7 +113,7 @@ an app-managed runtime directory instead.
 ## Device and GPU-layer selection
 
 Settings, API profiles and auxiliary-model controls use the same selectors.
-**GPU layers** offers All, Auto and a custom non-negative maximum. Zero keeps
+**GPU layers** defaults to Auto and offers All and a custom non-negative maximum. Zero keeps
 model layers on the CPU, but the upstream runtime can still accelerate other
 operations; choose **CPU only** in the device selector to disable device offload.
 **Default device** offers Auto, CPU only and the IDs/names reported by the selected
@@ -215,24 +215,36 @@ stability. Also check Flash Attention, KV-cache formats and draft/DFlash support
 workloads (`pg`). A single token/s number or the GPU vendor name cannot establish
 the best backend for every workload.
 
-The optional AMD Vulkan allocation workaround is off by default. It is relevant
-to discrete-memory placement problems, not a universal AMD speed improvement.
-The environment flag affects all discrete Vulkan devices in that provider
-process, including non-AMD devices; Vulkan's unified-memory path bypasses it.
-Optional larger CUDA launch queues target multi-GPU prompt-processing stalls.
-Both flags are captured at provider startup and inherited by later workers, so
-changing them requires stopping the engine. Ordinary device/profile changes keep
-their existing catalog-update behavior.
+**Vulkan memory workaround** defaults to **Auto**. The patched runtime checks
+the memory heaps exposed by each Vulkan device and avoids the problematic
+host-visible VRAM path when the full device heap is not CPU-visible. It does
+not infer this from the GPU vendor. **On** forces the workaround; **Off** really
+bypasses the automatic workaround and uses the ordinary host-visible preference.
+UMA devices retain their separate allocation path. Off requires a verified
+runtime with the `auto-on-off-v1` feature; an unsupported custom engine cannot
+silently accept Off. A small **Auto recommended** tag accompanies manual modes.
+
+Windows/Linux release builds include the native patch and verify its feature
+receipt. Source launches without an SDK can acquire a separately published
+module; until that module is published, forced Off is unavailable with the
+unpatched upstream package. See [runtime policy](RUNTIME_POLICY.md) for exact
+engine and patch versions, distribution and test boundaries.
+
+Optional larger CUDA launch queues remain manual and target multi-GPU
+prompt-processing stalls. Hardware availability alone is not evidence of a
+performance gain. Both preferences are captured at provider startup and inherited
+by later workers, so changing them requires stopping the engine. Ordinary
+device/profile changes keep their existing catalog-update behavior.
 
 Primary references for the assessment:
 
-- [Pinned llama.cpp build options and combined backends](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/docs/build.md)
+- [Pinned llama.cpp build options and combined backends](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/docs/build.md)
 - [NVIDIA CUDA driver compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
-- [Pinned llama.cpp SYCL support](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/docs/backend/SYCL.md)
+- [Pinned llama.cpp SYCL support](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/docs/backend/SYCL.md)
 - [AMD's llama.cpp/ROCm deployment guide](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/inference/llamacpp.html)
 - [Khronos platform support, including macOS portability](https://docs.vulkan.org/guide/latest/platforms.html)
 - [NVIDIA Vulkan driver support](https://developer.nvidia.com/vulkan-driver)
-- [Pinned llama-bench methodology](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/tools/llama-bench/README.md)
+- [Pinned llama-bench methodology](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/tools/llama-bench/README.md)
 
 ## Driver and fallback sources
 
@@ -241,10 +253,10 @@ Primary references for the assessment:
 - [Intel supported graphics APIs](https://www.intel.com/content/www/us/en/support/articles/000005524/graphics.html)
 - [Mesa platforms and drivers](https://docs.mesa3d.org/systems.html)
 - [Mesa RADV](https://docs.mesa3d.org/drivers/radv.html)
-- [Pinned Vulkan initialization and device filtering](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/ggml/src/ggml-vulkan/ggml-vulkan.cpp)
-- [Pinned GGML device identity contract](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/ggml/include/ggml-backend.h#L163)
-- [Pinned engine device identity records](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/src/llama.cpp#L302)
-- [Pinned managed-instance EOF handling](https://github.com/ggml-org/llama.cpp/blob/d854d98bae598388ecea1ed84396587e5edc326d/tools/server/server-common.cpp#L2241)
+- [Pinned Vulkan initialization and device filtering](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/ggml/src/ggml-vulkan/ggml-vulkan.cpp)
+- [Pinned GGML device identity contract](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/ggml/include/ggml-backend.h#L163)
+- [Pinned engine device identity records](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/src/llama.cpp#L302)
+- [Pinned managed-instance EOF handling](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/tools/server/server-common.cpp#L2241)
 
 ## Validation scope
 

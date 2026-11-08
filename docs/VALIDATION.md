@@ -4,6 +4,82 @@ Checks are run locally unless a GitHub Actions run is explicitly requested.
 CI and release workflows use manual dispatch; source checks gate native builds,
 and matrix jobs cancel their siblings after a failure.
 
+## Functional application follow-up — 8 November 2026
+
+The follow-up exercised the actual macOS Tauri app, Linux WebKitGTK app and a
+browser paired with the Mac's real chat-sharing server. It covered provider and
+model controls, profile changes, downloads, settings, native folder dialogs,
+LAN key creation/rotation/revocation, chat persistence and device revocation.
+Separately, 16 current React hChat/Extensions workflows passed against each OS's
+native backend using real Qwen inference, files and MCP servers. Those React
+tests rendered in Chrome on Mac; they are not 16 additional Linux GTK runs.
+Four final native plugin/compaction/persistence workflows passed on each host.
+
+Actual use found and corrected external hStudio checkpoint reasoning and
+summary exhaustion. A bounded, tools-free summary retry preserves both the
+conversation and usage accounting without replaying the task. Three opt-in
+lifecycle scripts were aligned with inference Stop retaining the control owner.
+The inactive sharing dialog now says **Enable chat sharing**.
+
+The final macOS library suite passed **622 tests** with 25 opt-in exclusions;
+Linux passed **605** with 26 exclusions. Both hosts passed **349 frontend tests**,
+**63 script tests**, TypeScript, production builds, runtime verification and
+all-target Clippy with warnings denied. See the
+[functional audit](reports/2026-11-08-functional-audit.md) for exact native/browser
+boundaries, cleanup and remaining
+OS, hardware and release-only cases. No push, release or Actions run was started.
+
+## Auto fitting and provider controls — 8 November 2026
+
+The final complete native suites passed **620 tests on macOS** and **603 on
+Linux**, with 25 macOS and 26 Linux opt-in cases excluded from the default
+library runs. Both hosts
+passed warning-denied Clippy on all targets, **349 frontend tests**, **63 build
+script tests**, TypeScript, desktop/remote-chat production builds and bundled
+inference-runtime verification. The macOS Tailscale bundle also passed its
+manifest check; Linux uses the system daemon and has no bundled Tailscale to
+verify. The remaining Vite messages concern chunk size.
+
+Separate real-runtime tests cover Auto context, fixed context, zero GPU layers,
+capacity one/two, actual public allocation metadata, cold/warm prompt progress,
+manual load/unload, two-model dashboard counters, idle/wake, hot catalog edits,
+empty catalogs, LAN/tunnel authentication and headless ownership/restart. Native
+GPU checks passed on Metal and Vulkan. All three Vulkan
+memory-policy modes generated successfully; Off also overrode an inherited
+legacy force-On flag. Qwen 27B + DFlash2 completed real Linux GPU inference.
+
+The Linux dynamic bundle also generated on CPU with its Vulkan dependency made
+unavailable in a disposable copy. The standalone-CPU fallback fixture expects
+a different, explicit CPU binary layout and is not applicable to this bundle.
+
+Six additional live tests passed on each host: three public catalog/package
+tests (including the complete Cloudflare package), official MCP Registry search,
+private Node/npm with an actual MCP call, and public web/Exa access. These use
+disposable data and do not install integrations into the user's app.
+
+Sixteen browser fixture combinations cover Chromium/WebKit, light/dark,
+desktop/mobile, passive panel opening, model controls and stop confirmation,
+standalone prompt progress, determinate/indeterminate download progress, scroll
+boundaries and immediate remote-chat bootstrap refresh after Start/Stop.
+Fixtures simulate the native bridge; native core/process execution is separate.
+
+Independent review and real Linux execution found and corrected asynchronous
+unload acknowledgement, shared CPU/Metal memory accounting, queued-load ownership
+and nonstream concurrency, Fit Off retry exclusion, CPU Auto with zero layers,
+stale external hStudio context, cached prompt-progress accounting, final SSE
+events, and multi-resident metric aggregation. Component publication now reuses
+verified original archives before rebuilding and recovers interrupted drafts.
+
+The engine is b12167, recipe4, with the documented Vulkan policy backport. No
+Windows machine, physical pre-login reboot or intentional OOM was exercised in
+this block. Windows checks are static/fixture-based; native module build jobs
+were not dispatched. SDK-free source acquisition of the policy requires its
+component release to be publicly readable; packaged builds include the module.
+No app/component release, push or GitHub Actions run was started.
+
+See the [detailed report](reports/2026-11-08-auto-fit-provider-controls.md),
+[runtime policy](RUNTIME_POLICY.md) and [profile semantics](PROFILES.md).
+
 ## Per-event streaming budget — 6 November 2026
 
 The follow-up replaces the removed cumulative 2 MiB response cap with an

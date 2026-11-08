@@ -455,6 +455,7 @@ impl Runner {
             }
             return Err(error);
         }
+        api.set_load_policy(next,self.device_report.as_ref().map(|report|report.recommended.backend.as_str()).unwrap_or("cpu"));
         Ok(())
     }
     fn fail_reconfiguration(
@@ -487,6 +488,9 @@ impl Runner {
         next: &Settings,
         data_dir: &Path,
     ) -> Result<CatalogPlan, String> {
+        if let Some(binary)=self.runtime_path.as_ref() {
+            runtime_selection::ensure_vulkan_policy(binary,next,self.device_report.as_ref())?;
+        }
         let path = data_dir.join("models.ini");
         let saved_preset = fs::read(&path).ok();
         let old_ini = if self.child.is_some() {

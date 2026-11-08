@@ -370,3 +370,20 @@ describe("consecutive work groups", () => {
     expect(done).toContain('class="agent-reasoning-title">Reasoned</span>');
   });
 });
+
+
+describe("prompt evaluation steps", () => {
+  it("shows real progress as a standalone non-expandable step and keeps the answer final", () => {
+    const chat = session("running");
+    chat.status = "running";
+    chat.messages.splice(1, 0, {id: "prompt", role: "prompt_read", content: "", promptProgress: {status: "reading", total: 100, cached: 20, processed: 50}});
+    let html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Reading prompt", onCopy: () => {}}));
+    expect(html).toContain("Reading prompt (50%)");
+    expect(html).not.toContain("<summary>Reading prompt");
+    chat.status = "idle";
+    chat.messages[1].promptProgress!.status = "completed";
+    html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Working", onCopy: () => {}}));
+    expect(html).toContain("Read prompt");
+    expect(html).not.toContain("Reading prompt (");
+  });
+});

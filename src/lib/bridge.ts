@@ -1,3 +1,4 @@
+import { AUTO_CONTEXT } from "./modelContext";
 import type {AccelerationStatus} from "./acceleration";
 import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput, AgentEvent } from "./agent";
 import type { RuntimeDeviceReport } from "./runtimeDevices";
@@ -116,6 +117,9 @@ export const api = {
         expectedModifiedAt: model.modifiedAt,
       },
     ),
+  providerModels: () => call<import("./providerControl").ProviderModels>("provider_models"),
+  loadProviderModel: (alias:string) => call<void>("load_provider_model", {alias}),
+  unloadProviderModel: (alias:string) => call<void>("unload_provider_model", {alias}),
   startRunner: () => call<void>("start_runner"),
   stopRunner: () => call<void>("stop_runner"),
   searchModels: (query: string, cursor: string | null = null) =>
@@ -154,16 +158,17 @@ export const DEFAULT_SETTINGS: Settings = {
   appAutostart: false,
   startMinimized: false,
   closeToTray: false,
-  contextSize: 32768,
+  contextSize: AUTO_CONTEXT,
+  maxLoadedModels: 2,
   modelIdleTimeoutSeconds: 60,
   memoryProtectionEnabled: true,
   memoryReserveMib: 0,
   runnerMemoryLimitMib: 0,
   vramReserveMib: 0,
   runnerVramLimitMib: 0,
-  gpuLayers: "all",
+  gpuLayers: "auto",
   device: "",
-  amdVulkanWorkaround: false,
+  vulkanMemoryWorkaround: "auto",
   cudaLargerLaunchQueues: false,
   modelProfiles: [],
   lanAccess: {

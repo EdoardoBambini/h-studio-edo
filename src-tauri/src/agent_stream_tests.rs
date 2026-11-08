@@ -726,7 +726,7 @@ async fn native_context_budget_uses_exact_tokens_and_summarizes_working_context(
             |uri: axum::http::Uri, Json(request): Json<Value>| async move {
                 let summary = request["messages"][0]["content"]
                     .as_str()
-                    .is_some_and(|text| text == compaction::SUMMARY_SYSTEM_PROMPT);
+                    .is_some_and(|text| text.starts_with(compaction::SUMMARY_SYSTEM_PROMPT));
                 let checkpoint = request["messages"].as_array().is_some_and(|messages| messages.iter().any(|message|
                     message["content"].as_str().is_some_and(|text| text.starts_with("Continue the user's original unfinished task now from the checkpoint below."))));
                 if summary {

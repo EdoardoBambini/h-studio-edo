@@ -19,6 +19,33 @@ struct Server {
     endpoint: String,
     task: tokio::task::JoinHandle<()>,
 }
+
+#[tokio::test]
+async fn truncated_summary_retries_once_with_same_budget_without_replaying_task_or_tools() {
+    for always_truncated in [false,true] {
+        let captured=Arc::new(Mutex::new(Vec::<Value>::new()));let calls=captured.clone();
+        let router=Router::new().route("/v1/chat/completions",post(move|Json(request):Json<Value>|{
+            let calls=calls.clone();async move {
+                assert_tools_free_summary(&request);
+                let attempt={let mut calls=calls.lock().unwrap();calls.push(request);calls.len()};
+                if attempt==1 || always_truncated {summary_response("An unfinished checkpoint","length")} else {summary_response("Preserve TASK_SHORT_CHECKPOINT and continue.","stop")}
+            }
+        }));
+        let server=serve(router,500).await;let data=Temp::new();let manager=AgentManager::new(&data.0).unwrap();
+        let session=start(&manager,"TASK_SHORT_CHECKPOINT");manager.update(&session.id,|s|s.context_summary="Prior confirmed checkpoint".into()).unwrap();
+        let (_tx,mut cancel)=watch::channel(false);
+        let result=manager.compact_conversation(&session.id,&target(&server),&reqwest::Client::new(),None,"run",&mut cancel).await;
+        let requests=captured.lock().unwrap();assert_eq!(requests.len(),2);
+        assert_eq!(requests[0]["max_tokens"],1024);assert_eq!(requests[1]["max_tokens"],1024);
+        assert!(requests[0]["messages"][0]["content"].as_str().unwrap().contains("341 words"));
+        assert!(requests[1]["messages"][0]["content"].as_str().unwrap().contains("204 words"));
+        let saved=manager.get(&session.id).unwrap();assert_eq!(saved.usage.requests,2);assert_eq!(saved.usage.reported_requests,2);
+        assert_eq!(saved.messages[0].content,"TASK_SHORT_CHECKPOINT");
+        if always_truncated {
+            assert!(result.unwrap_err().contains("after a shorter retry"));assert_eq!(saved.context_summary,"Prior confirmed checkpoint");assert_eq!(saved.context_start,0);assert_eq!(saved.messages.last().unwrap().compaction_status.as_deref(),Some("failed"));
+        } else {assert!(result.is_ok());assert!(saved.context_summary.contains("TASK_SHORT_CHECKPOINT"));assert_eq!(saved.messages.last().unwrap().compaction_status.as_deref(),Some("completed"));}
+    }
+}
 impl Drop for Server {
     fn drop(&mut self) {
         self.task.abort();

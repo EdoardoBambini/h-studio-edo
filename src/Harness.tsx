@@ -79,7 +79,7 @@ export function Harness({
   library,
   running,
   runnerBusy,
-  onStartRunner,
+  onRefreshRunner,
   runner,
   runnerService,
   runnerOperation,
@@ -124,7 +124,7 @@ export function Harness({
   library: ScannedModel[];
   running: boolean;
   runnerBusy: boolean;
-  onStartRunner: () => void;
+  onRefreshRunner?: () => void | Promise<void>;
   runner?: import("./lib/types").AppSnapshot["runner"] | null;
   runnerService?: import("./lib/types").SystemServiceStatus | null;
   runnerOperation?: "starting" | "stopping" | null;
@@ -243,11 +243,14 @@ export function Harness({
     : profiles.find((item) => item.apiAlias === session?.profileAlias);
   const showStartProvider = remote && !!profile;
   const model = library.find((item) => item.path === profile?.modelPath);
-  const context = usesExternal
+  const configuredContext = usesExternal
     ? externalModel?.contextTokens || null
     : profile
     ? resolveModelContext(profile, settings.contextSize, model)
     : null;
+  const allocatedContext = session?.usage.contextUsageCurrent !== false ? session?.usage.contextLimitTokens : undefined;
+  const residentContext = !usesExternal ? runnerModels?.find(item => item.id === profile?.apiAlias && ["loaded", "running"].includes(item.state))?.contextSize : null;
+  const context = (typeof allocatedContext === "number" && allocatedContext >= 512 ? allocatedContext : null) ?? (typeof residentContext === "number" && residentContext >= 512 ? residentContext : null) ?? configuredContext;
   const modelAvailable = usesExternal ? !!externalModel : !!profile;
   const nativeToolsReady =
     !!session &&
@@ -430,7 +433,7 @@ export function Harness({
         event.kind === "delta" ||
         event.kind === "reasoning" ||
         event.kind === "tool_delta" ||
-        event.kind === "context"
+        event.kind === "context" || event.kind === "prompt_progress"
       ) {
         if (!streamTimer)
           streamTimer = setTimeout(() => {
@@ -440,6 +443,7 @@ export function Harness({
         // Occupancy arrives independently of content or reasoning; preserve
         // the current work indicator while sharing the stream refresh batch.
         if (event.kind === "context") return;
+        if (event.kind === "prompt_progress") { setWorkingLabel("Reading prompt"); setActiveWork({kind: "idle"}); return; }
         setActiveWork({kind: event.kind === "reasoning" ? "reasoning" : event.kind === "tool_delta" ? "tool" : "response"});
         setWorkingLabel(
           event.kind === "reasoning"
@@ -485,7 +489,7 @@ export function Harness({
           }
           if (event.kind === "compaction") setWorkingLabel("Working");
           if (event.kind === "model_loading") { setWorkingLabel("Loading model"); setActiveWork({kind: "idle"}); }
-          if (event.kind === "model_ready") setWorkingLabel("Working");
+          if (event.kind === "model_ready") { setWorkingLabel("Working"); void refreshModels().catch(report); }
           const finished =
             event.kind === "status" &&
             ["finished", "cancelled"].includes(event.text || "");
@@ -997,7 +1001,8 @@ export function Harness({
                                 native={native}
                                 busy={runnerBusy}
                                 operation={runnerOperation}
-                                onToggle={onStartRunner}
+                                onRefresh={onRefreshRunner}
+                                settings={remote ? undefined : settings} library={library} onNotify={onNotify}
                               />}
                             </div>
                           )}

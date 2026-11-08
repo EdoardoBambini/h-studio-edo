@@ -5,11 +5,12 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {runtimePackagingEnvironment} from './runtime-packaging.mjs';
 import {ensureBuildBaseline} from './runtime-packages.mjs';
+import {ensureVulkanPolicy} from './build-vulkan-policy.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 try {
   const args=process.argv.slice(2);
   const building=args[0]==='build'&&!args.some(argument=>['--help','-h','--version','-V'].includes(argument));
-  if(building)await ensureBuildBaseline(root);
+  if(building){await ensureBuildBaseline(root);await ensureVulkanPolicy(root,{required:true});}
   const env=building?await runtimePackagingEnvironment(root):process.env;
   const child=spawn(process.execPath,[path.join(root,'node_modules/@tauri-apps/cli/tauri.js'),...args],{cwd:root,env,stdio:'inherit'});
   for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>child.kill(signal));

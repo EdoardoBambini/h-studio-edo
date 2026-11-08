@@ -1498,8 +1498,11 @@ select {
   display: flex;
   flex-direction: column;
   gap: 0;
+  width: min(440px, calc(100vw - 52px));
   max-width: 440px;
 }
+.toast-stack .motion-presence,
+.toast-stack .motion-presence-content { min-width: 0; max-width: 100%; }
 .toast {
   display: flex;
   align-items: flex-start;
@@ -1514,6 +1517,18 @@ select {
   line-height: 1.7;
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
+  min-width: 0;
+  max-width: 100%;
+}
+.toast > span {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
 }
 .toast svg {
   height: 15px;
@@ -1527,9 +1542,14 @@ select {
   color: var(--text);
 }
 .toast button {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
   padding: 2px;
-  margin-left: 9px;
-  align-self: center;
+  margin-left: 0;
+  align-self: flex-start;
   color: inherit;
   opacity: 0.6;
 }
@@ -1807,6 +1827,7 @@ select {
     right: 15px;
     top: var(--toast-top, calc(var(--titlebar-height, 52px) + 12px + var(--window-gutter, 0px)));
     left: 75px;
+    width: auto;
     max-width: none;
   }
   .toast {

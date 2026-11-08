@@ -3,6 +3,8 @@ use crate::{library, settings::Settings};
 mod catalog_updates;
 #[path = "memory_guard.rs"]
 mod memory_guard;
+#[path = "runner_fit_plan.rs"]
+mod fit_plan;
 #[path = "runner_failure.rs"]
 pub(crate) mod failure;
 #[path = "runtime_selection.rs"]
@@ -11,6 +13,7 @@ pub(crate) mod runtime_selection;
 mod runtime_device_policy;
 pub(crate) use memory_guard::available_memory as system_available_memory;
 pub(crate) use memory_guard::attributed_process_memory;
+pub(crate) use memory_guard::admission_ram_budget;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -73,6 +76,7 @@ pub struct Runner {
     backend_endpoint: Option<String>,
     auto_device: Option<String>,
     device_report: Option<runtime_selection::RuntimeDevices>,
+    fit_memory_plan: Option<fit_plan::FitMemoryPlan>,
     runtime_started: Option<chrono::DateTime<chrono::Utc>>,
 }
 impl Default for Runner {
@@ -90,6 +94,7 @@ impl Default for Runner {
             backend_endpoint: None,
             auto_device: None,
             device_report: None,
+            fit_memory_plan: None,
             runtime_started: None,
         }
     }
@@ -99,16 +104,23 @@ impl Runner {
         self.child.as_ref().and(self.device_report.clone())
     }
     fn auto_preset(&self, settings: &Settings, ini: String) -> Result<String, String> {
-        let ini = if let Some(report) = &self.device_report {
-            let resolved = runtime_selection::resolve_settings_devices(settings,report)?;
-            if resolved.device != settings.device || resolved.model_profiles != settings.model_profiles {
-                library::generate_preset(&resolved)?
-            } else { ini }
+        let resolved = if let Some(report) = &self.device_report {
+            runtime_selection::resolve_settings_devices(settings, report)?
+        } else { settings.clone() };
+        let needs_auto_draft_device = self.auto_device.is_some() && resolved.device.is_empty()
+            && resolved.effective_profiles().iter().any(|profile| library::profile_uses_cpu_auto_context(profile, &resolved)
+                && profile.device.as_deref().is_none_or(str::is_empty)
+                && profile.draft.as_ref().is_some_and(|draft| draft.device.as_deref().is_none_or(str::is_empty)));
+        let mut ini = if resolved.device != settings.device || resolved.model_profiles != settings.model_profiles || needs_auto_draft_device {
+            library::generate_preset_with_auto_device(&resolved,self.auto_device.as_deref())?
         } else { ini };
         if settings.device.is_empty() {
             if let Some(device) = &self.auto_device {
-                return Ok(ini.replacen("[*]\n", &format!("[*]\ndevice = {device}\n"), 1));
+                ini = ini.replacen("[*]\n", &format!("[*]\ndevice = {device}\n"), 1);
             }
+        }
+        if let Some(plan) = &self.fit_memory_plan {
+            ini = plan.apply(&resolved, self.auto_device.as_deref(), ini);
         }
         Ok(ini)
     }
@@ -314,6 +326,7 @@ impl Runner {
             self.endpoint = Some(format!("http://127.0.0.1:{}", settings.api_port));
             self.runtime_path = None;
             self.device_report = None;
+            self.fit_memory_plan = None;
             self.runtime_started = None;
             self.backend_endpoint = None;
             self.last_error = None;
@@ -330,6 +343,7 @@ impl Runner {
             .map(|ids| if ids.is_empty() {"none".into()} else {ids});
         self.device_report = selected.report.clone();
         let runtime_devices = selected.report;
+        runtime_selection::ensure_vulkan_policy(&selected.binary, settings, runtime_devices.as_ref())?;
         if let Some(warning) = selected.warning {
             self.push("warning", warning);
         }
@@ -342,6 +356,7 @@ impl Runner {
             .port();
         let catalog = crate::model_api::catalog(settings);
         let memory_policy = memory_guard::MemoryPolicy::for_current_system(settings)?;
+        self.fit_memory_plan = Some(fit_plan::FitMemoryPlan::capture(self.device_report.as_ref()));
         let ini = self.auto_preset(settings, library::generate_preset(settings)?)?;
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
         let preset = data_dir.join("models.ini");
@@ -360,7 +375,7 @@ impl Runner {
             .arg(&preset)
             .args([
                 "--models-max",
-                "1",
+                &settings.max_loaded_models.to_string(),
                 "--cors-origins",
                 "localhost",
                 "--models-autoload",
@@ -388,6 +403,7 @@ impl Runner {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000 | 0x00000200);
         }
+        if settings.runner_path.is_empty(){command.args(["--models-memory-margin","1024"]);}
         // Use the same isolated libraries during probing and actual inference.
         runtime_selection::configure_environment(&mut command, &binary, settings)?;
         runtime_device_policy::launch_tweaks(&mut command, settings, runtime_devices.as_ref());
@@ -402,6 +418,7 @@ impl Runner {
             None => crate::model_api::ApiServer::start_empty(listener.unwrap())?,
         };
         api_server.set_runtime_logs(self.logs.clone());
+        api_server.set_load_policy(settings,runtime_devices.as_ref().map(|report|report.recommended.backend.as_str()).unwrap_or("cpu"));
         self.runtime_started = Some(chrono::Utc::now());
         drop(backend_listener);
         let mut child = command
@@ -464,6 +481,12 @@ impl Runner {
                 .configure(backend, catalog)?;
         }
         Ok(())
+    }
+    pub(crate) fn model_control(&mut self) -> Result<(crate::model_api::ApiServer, String), String> {
+        if !self.running() {
+            return Err("Start the provider before managing loaded models".into());
+        }
+        Ok((self.api_server.clone().ok_or("Provider API is unavailable")?, self.backend_endpoint.clone().unwrap_or_default()))
     }
     pub fn stop(&mut self) -> Result<(), String> {
         let lifecycle = self

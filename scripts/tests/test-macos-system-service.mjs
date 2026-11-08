@@ -115,9 +115,13 @@ try {
       if(!response.ok)return false;assert.deepEqual((await response.json()).data,[]);return true;
     },'The system provider did not start with an empty catalog');
     await request('stop_runner');
-    await until(()=>!pid(),'The system provider did not stop after its authenticated request');
+    assert.equal((await request('get_runner_status')).active,false,'Stop must disable inference');
+    assert.equal((await request('ping')).pid,owner.pid,'Stop must retain the same system chat/control owner');
+    assert.equal(pid(),owner.pid,'Inference Stop must not replace the system launchd owner');
+    await request('shutdown_owner');
+    await until(()=>!pid(),'The system provider owner did not exit after explicit shutdown');
   }
-  console.log('PASS: actual system installer, private UID-owned logs, signed bundled boot check, empty-catalog start and repeated stop/start through system launchd.');
+  console.log('PASS: actual system installer, private UID-owned logs, signed bundled boot check, empty-catalog start, inference Stop retaining the same owner, and repeated explicit shutdown/start through system launchd.');
 } catch(error) {
   console.error(description().split('\n').filter(line=>/state =|pid =|last exit|program =/.test(line)).join('\n'));
   throw error;

@@ -18,7 +18,7 @@ Known fields additionally include:
 | Field | Meaning |
 | --- | --- |
 | `name` | Profile display name, falling back to its API alias. |
-| `context_length`, `meta.n_ctx` | Profile context, resolved against the app default and model limit. |
+| `context_length`, `meta.n_ctx` | Known allocation for the selected profile. Auto is omitted until the loaded allocation is reported. |
 | `meta.n_ctx_train` | The GGUF training context maximum, separate from profile allocation. |
 | `meta.n_params`, `meta.n_embd`, `meta.architecture` | Header values when present. |
 | `reasoning_effort_levels`, `reasoning_effort_default` | Verified chat-template domain and verified profile/model default. |
@@ -67,15 +67,15 @@ Sampling metadata is retained, while generation continues to use the provider's
 own defaults. Reasoning effort is sent only when explicitly selected and listed
 as supported. Provider metadata contains no copied secrets.
 
-Compatibility references: [llama.cpp model-list API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#get-v1models-openai-compatible-model-info-api)
-and the repository's pinned `b11889` server documentation. The versioned
+Compatibility reference: the pinned [llama.cpp b12167 model-list API](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/tools/server/README.md#get-v1models-openai-compatible-model-info-api).
+The versioned
 `h_studio` extension is specific to this app, rather than a universal reasoning
 metadata standard.
 
 ## Provider capabilities and model lifecycle
 
 hStudio publishes `h_studio.provider` with `id: "h-studio"`, `protocolVersion: 1`
-and `features: ["model-load-status", "input-tokens"]`. Clients match the selected
+and `features: ["model-load-status", "input-tokens", "prompt-progress"]`. Clients match the selected
 model's versioned metadata, never its display name or a user-entered provider ID.
 The identity is a capability declaration, not an authentication credential.
 Older hStudio metadata can identify the provider without declaring these features.
@@ -89,6 +89,25 @@ The chat observes this state only to display a standalone loading/ready step
 when an actual submitted turn wakes a model. Selecting a model, opening a chat
 or editing an external connection does not activate it. These display-only steps
 are excluded from model requests and compaction summaries.
+
+For Auto context, loaded children contribute their actual `/props` allocation to
+`context_length`, `meta.n_ctx` and `h_studio.model.contextTokens`. The separate
+training maximum remains `modelContextTokens` / `meta.n_ctx_train`. Reading the
+catalog uses `autoload: false` and never wakes an unloaded model.
+An active hChat turn refreshes this allocation for a verified hStudio model,
+including after a reload changes it. Provider-derived values follow the current
+allocation; a manual client limit is capped at that allocation and remains in
+effect when smaller.
+
+The `prompt-progress` capability permits `return_progress: true` on an inference
+request. Stream events can include native `prompt_progress.total`, `.cache` and
+`.processed`. Processed already includes cache; percentage is processed / total,
+not (cache + processed) / total. Clients must tolerate absent progress events.
+This extension is advertised only by hStudio's bundled compatible provider.
+
+Model management stays on authenticated desktop/service or paired-chat control
+channels. Neither `/models/load` nor `/models/unload` is exposed as an inference
+endpoint on LAN or through the harness tunnel.
 
 The input-tokens feature supports `POST /v1/chat/completions/input_tokens` on
 loopback and authenticated inference endpoints. Passive estimates use

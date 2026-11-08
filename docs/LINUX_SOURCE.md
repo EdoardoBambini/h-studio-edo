@@ -72,14 +72,17 @@ main model. It must remain readable at its configured path.
 
 An ordinary Qwen profile and a DFlash profile can refer to the same Qwen GGUF with
 different API aliases and context/draft settings. The external harness selects the
-alias. Only one main profile is resident at a time; switching aliases can unload
-and reload weights.
+alias. The provider keeps up to its configured loaded-model capacity (two by
+default). It can release an idle profile when memory is needed; selecting an
+alias in chat loads it only when a message is submitted. The provider control
+panel also offers explicit manual Load/Unload.
 
 ## Runner lifecycle and startup before graphical login
 
 The app opens directly without installing a service or requesting administrator
 approval. **Start provider**, the tray and **Start provider with app** launch the
-bundled engine as your user. Stop and Quit terminate that managed process.
+bundled engine as your user. Stop releases inference while keeping the hChat
+owner available; explicit Quit also closes the ordinary background owner.
 Closing into the tray keeps it running.
 
 **Provider before login** is the first Desktop startup option and is off by default.

@@ -1,4 +1,4 @@
-# Provider implementation review — 6 November 2026
+# Provider implementation review — updated 8 November 2026
 
 This review compares hStudio's source with Ollama commit
 `6362e0a30887bdd4f69e07a94e8a513383576204`, the bundled llama.cpp revision in
@@ -50,9 +50,9 @@ backend, GPU driver, operating system configuration or model has been tested.
 | Area | Evidence examined | Result |
 | --- | --- | --- |
 | GGUF roles and compatibility | Ollama GGUF layers/projector/draft handling; LM Studio file resolver, GGUF domain classifier, draft metadata/compatibility modules; real Qwen header prefixes | Hybrid recognition and explicit compatibility checks added. LM Studio's Qwen domain classifier alone still treats the MTP head as an LLM. |
-| Model loading, swapping, idle expiry | Ollama scheduler reference counts/load ownership; pinned llama.cpp router; hStudio admission/catalog transactions | Existing one-resident-profile policy, request-aware expiry and on-send loading retained. No second scheduler. |
-| Model errors | Ollama retained startup diagnostics; hStudio router and gateway | Safe cause preservation added. No blanket retry or automatic context reduction. |
-| RAM, dedicated VRAM and unified memory | Ollama fit/retry paths; LM Studio shipped guardrail module; hStudio memory guard and platform counters | Keep explicit user reserves, fit settings and sampled safety stop. Do not add GPU allocations to unified RAM a second time. A sampled stop is not an OS-enforced allocation cap. |
+| Model loading, swapping, idle expiry | Ollama scheduler reference counts/load ownership; pinned llama.cpp router; hStudio admission/catalog transactions | Native multi-model LRU with configurable capacity; on-send chat loading, explicit panel controls and request-aware expiry. CPU/Metal admission checks reported max/effective footprints because native CPU scheduling assumes unlimited host memory and Metal's count is process-local. |
+| Model errors | Ollama retained startup diagnostics; hStudio router and gateway | Safe cause preservation and one bounded pre-inference Auto load retry after correlated OOM and idle-peer release. No blanket inference or tool replay; fixed context is preserved. |
+| RAM, dedicated VRAM and unified memory | Ollama fit/retry paths; LM Studio shipped guardrail module; hStudio memory guard and platform counters | Auto process RAM budget adopts LM Studio's Balanced layered 75%/85% formula, clamped by system reserve. Explicit user limits and protection Off remain. Unified allocations are not counted twice. Fitting and a sampled stop are not an OS-enforced allocation cap. |
 | Backend detection and selection | Ollama GPU discovery/driver compatibility; hStudio runtime selection and device policy | Windows initialization budget corrected. Existing hardware-scoped controls and CPU fallback retained. Enumeration does not prove all model kernels work. |
 | Component installation | hStudio archive verification, staged runtime generations, cancellation and runtime probes; Ollama package/discovery structure | Preserve checksum-pinned optional per-user modules, private loading paths and atomic activation. No SDK installation or large system-wide bundle is introduced. |
 | Local and remote inference | Ollama routes/Host/Origin handling; hStudio API allowlist, LAN keys, SSH loopback and Tailscale setup | Preserve inference-only exposed endpoints, authentication and browser-origin checks. Ollama's broader local management API is not a reason to expose ours. |
@@ -66,11 +66,19 @@ backend, GPU driver, operating system configuration or model has been tested.
 
 ## Useful differences not adopted blindly
 
-Ollama can keep several models resident, reduce context on some retry paths and
-uses different system-service identities. These are product policies, not general
-correctness improvements over hStudio's chosen one-model residency, explicit
-context and same-user tools. LM Studio's guardrail percentages likewise are not
-more correct than a reserve the user chose explicitly.
+The 8 November follow-up adds native multi-model residency, Auto context/GPU
+fitting, actual prompt progress and a shared model control panel. Automatic RAM
+planning uses the Balanced formula verified in LM Studio's shipped guardrail
+module: 75% of the first 16 GiB plus 85% of the remainder. It does not overwrite
+an explicit limit or disable the existing reserve and protection switch.
+
+Initial Auto fitting can reduce context to available memory. A retry does not
+rewrite an explicit context choice or replay a possibly accepted inference POST.
+The native model-load API accepts an alias, not a fresh context override; an
+Auto load retry frees idle peers and refits through the same configured preset.
+Service identities remain OS-specific and preserve hChat's same-user tool
+semantics, rather than adopting Ollama's dedicated Linux inference account or
+running Windows inference and tools as LocalSystem.
 
 The follow-up implementation adds backend-scoped PCI selections where the
 engine establishes them, and an OS-confirmed logical key for a sole built-in

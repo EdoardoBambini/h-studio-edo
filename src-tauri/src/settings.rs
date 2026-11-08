@@ -1,6 +1,38 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Reserved policy value; explicit contexts start at 512 tokens. Zero remains Model limit.
+pub const AUTO_CONTEXT: u32 = 1;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum VulkanMemoryWorkaround {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+impl VulkanMemoryWorkaround {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Auto => "auto", Self::On => "on", Self::Off => "off" }
+    }
+}
+impl<'de> Deserialize<'de> for VulkanMemoryWorkaround {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Value { Legacy(bool), Mode(String) }
+        match Value::deserialize(deserializer)? {
+            Value::Legacy(true) => Ok(Self::On),
+            Value::Legacy(false) => Ok(Self::Auto),
+            Value::Mode(mode) => match mode.as_str() {
+                "auto" => Ok(Self::Auto), "on" => Ok(Self::On), "off" => Ok(Self::Off),
+                _ => Err(serde::de::Error::custom("Vulkan memory workaround must be auto, on or off")),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -15,6 +47,7 @@ pub struct Settings {
     pub app_autostart: bool,
     pub start_minimized: bool,
     pub context_size: u32,
+    pub max_loaded_models: u32,
     pub model_idle_timeout_seconds: u32,
     pub memory_protection_enabled: bool,
     /// Zero selects the automatic OS headroom policy, not disabled protection.
@@ -28,7 +61,8 @@ pub struct Settings {
     pub gpu_layers: String,
     pub device: String,
     pub device_identities: Vec<String>,
-    pub amd_vulkan_workaround: bool,
+    #[serde(alias = "amdVulkanWorkaround")]
+    pub vulkan_memory_workaround: VulkanMemoryWorkaround,
     pub cuda_larger_launch_queues: bool,
     pub model_profiles: Vec<ModelProfile>,
     pub lan_access: LanAccessSettings,
@@ -226,17 +260,18 @@ impl Default for Settings {
             app_autostart: false,
             start_minimized: false,
             // Profiles inherit this allocation unless explicitly overridden.
-            context_size: 32768,
+            context_size: AUTO_CONTEXT,
+            max_loaded_models: 2,
             model_idle_timeout_seconds: 60,
             memory_protection_enabled: true,
             memory_reserve_mib: 0,
             runner_memory_limit_mib: 0,
             vram_reserve_mib: 0,
             runner_vram_limit_mib: 0,
-            gpu_layers: "all".into(),
+            gpu_layers: "auto".into(),
             device: String::new(),
             device_identities: vec![],
-            amd_vulkan_workaround: false,
+            vulkan_memory_workaround: VulkanMemoryWorkaround::Auto,
             cuda_larger_launch_queues: false,
             model_profiles: vec![],
             lan_access: LanAccessSettings::default(),
@@ -311,8 +346,11 @@ fn validate(settings: &Settings) -> Result<(), String> {
     if settings.api_port < 1024 {
         return Err("Use an API port between 1024 and 65535".into());
     }
-    if settings.context_size != 0 && !(512..=2_097_152).contains(&settings.context_size) {
-        return Err("Context must be model maximum (0) or between 512 and 2,097,152 tokens".into());
+    if !(1..=16).contains(&settings.max_loaded_models) {
+        return Err("Keep between 1 and 16 models loaded".into());
+    }
+    if settings.context_size != 0 && settings.context_size != AUTO_CONTEXT && !(512..=2_097_152).contains(&settings.context_size) {
+        return Err("Context must be Auto, Model limit, or between 512 and 2,097,152 tokens".into());
     }
     if settings.gpu_layers != "all"
         && settings.gpu_layers != "auto"
@@ -363,7 +401,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
         }
         validate_model_path(&p.model_path)?;
         if let Some(context) = p.context_size {
-            if context != 0 && !(512..=2_097_152).contains(&context) {
+            if context != 0 && context != AUTO_CONTEXT && !(512..=2_097_152).contains(&context) {
                 return Err(format!(
                     "Profile {} has an invalid context size",
                     p.api_alias
@@ -562,8 +600,8 @@ mod tests {
     }
 
     #[test]
-    fn app_context_defaults_to_32k_and_explicit_model_limit_survives_reload() {
-        assert_eq!(Settings::default().context_size, 32768);
+    fn app_context_defaults_to_auto_and_explicit_model_limit_survives_reload() {
+        assert_eq!(Settings::default().context_size, AUTO_CONTEXT);
         let root =
             std::env::temp_dir().join(format!("h-studio-context-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -581,6 +619,32 @@ mod tests {
         save(&config, &settings).unwrap();
         assert_eq!(load(&config).unwrap().context_size, 0);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn automatic_defaults_and_legacy_vulkan_preferences_are_preserved() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.gpu_layers, "auto");
+        assert_eq!(defaults.vulkan_memory_workaround, VulkanMemoryWorkaround::Auto);
+        assert_eq!(defaults.max_loaded_models, 2);
+        for (value, expected) in [(true, VulkanMemoryWorkaround::On), (false, VulkanMemoryWorkaround::Auto)] {
+            let parsed: Settings = serde_json::from_value(serde_json::json!({"amdVulkanWorkaround":value,"contextSize":32768,"gpuLayers":"all"})).unwrap();
+            assert_eq!(parsed.vulkan_memory_workaround, expected);
+            assert_eq!(parsed.context_size, 32768);
+            assert_eq!(parsed.gpu_layers, "all");
+            let saved = serde_json::to_value(parsed).unwrap();
+            assert!(saved.get("amdVulkanWorkaround").is_none());
+            assert_eq!(saved["vulkanMemoryWorkaround"], expected.as_str());
+        }
+        for mode in ["auto", "on", "off"] {
+            let parsed: Settings = serde_json::from_value(serde_json::json!({"vulkanMemoryWorkaround":mode})).unwrap();
+            assert_eq!(parsed.vulkan_memory_workaround.as_str(), mode);
+            assert!(parsed.validate().is_ok());
+        }
+        assert!(serde_json::from_value::<Settings>(serde_json::json!({"vulkanMemoryWorkaround":"invalid"})).is_err());
+        for count in [0, 17] {
+            assert!(Settings { max_loaded_models: count, ..defaults.clone() }.validate().is_err());
+        }
     }
 
     #[test]

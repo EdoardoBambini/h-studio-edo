@@ -39,6 +39,12 @@ components are offered inside the app only after checking the installed hardware
 and driver; source startup does not download them automatically. Without a
 working GPU backend, the dynamic core uses CPU.
 
+The additional hStudio Vulkan allocation module is downloaded separately when
+published, or built if the SDK is already present. Before it has been published,
+a source checkout without that SDK uses the upstream runtime and cannot force
+the Vulkan workaround Off. Packaged apps contain the patched module already;
+see [runtime policy](RUNTIME_POLICY.md).
+
 To compile the engine yourself, install CMake and the selected backend's SDK, then use:
 
 ```powershell
@@ -74,4 +80,4 @@ An npm warning about the user configuration key `python` is separate from a CMak
 
 The nested Vulkan shader build can exceed the path length supported by MSBuild's file tracker. The underlying `FTK1011` error can be followed by `MSB8066` and a missing batch label `VCEnd`.
 
-The runtime preparation script uses a short build directory under `%LOCALAPPDATA%\h-studio-build`, separated by checkout, architecture and backend. Runtime sources stay in `.runtime-build/llama.cpp`. Both are generated caches, not source files.
+The runtime preparation script uses a short build directory under `%LOCALAPPDATA%\h-studio-build`, separated by checkout, architecture and backend. Runtime sources stay in `.runtime-build/policy-source-<commit>`. Both are generated caches, not source files.

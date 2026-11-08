@@ -2,7 +2,7 @@ import type { AppSnapshot, ModelProfile, ScannedModel, Settings } from "./types"
 import type { FitHardware } from "./discovery";
 import type { MemoryOptions } from "./modelMemory";
 import { effectiveRuntimeDevices, resolveRuntimeSelection, type RuntimeDeviceReport } from "./runtimeDevices";
-import { resolveModelContext } from "./modelContext";
+import { AUTO_CONTEXT, isAutoContext, resolveModelContext } from "./modelContext";
 
 /** Use the selected accelerator's capacity, rather than silently estimating
  * against whichever GPU happens to be the largest Home telemetry card. */
@@ -48,7 +48,7 @@ export function profileMemoryConfiguration(
   system: AppSnapshot["system"] | null, model: ScannedModel, library: ScannedModel[],
 ) {
   const config = memoryConfiguration(settings, profile, report, system);
-  const contextTokens = resolveModelContext(profile, settings.contextSize, model) ?? 0;
+  const contextTokens = isAutoContext(profile, settings.contextSize) ? AUTO_CONTEXT : resolveModelContext(profile, settings.contextSize, model) ?? 0;
   if (!profile.draft) return {...config, contextTokens};
   const primaryValue = profile.device ?? settings.device;
   const primaryIdentities = profile.device == null ? settings.deviceIdentities : profile.deviceIdentities;
@@ -62,7 +62,7 @@ export function profileMemoryConfiguration(
   const cpu = draft === "none" || (draft === "" && report?.recommended?.backend === "cpu");
   const options: MemoryOptions = {...config.options, draft: {
     metadata: library.find(file => file.path === profile.draft!.modelPath)?.memoryMetadata ?? null,
-    contextTokens: contextTokens || undefined,
+    contextTokens: contextTokens > AUTO_CONTEXT ? contextTokens : undefined,
     gpuLayers: cpu ? "0" : sameGpu ? profile.draft.gpuLayers ?? "auto" : "auto",
     backend: cpu ? "cpu" : sameGpu ? config.options.backend : "unknown",
     mode: profile.draft.specType,

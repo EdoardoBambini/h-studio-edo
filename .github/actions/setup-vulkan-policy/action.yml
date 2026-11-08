@@ -1,0 +1,28 @@
+name: Set up Vulkan policy builder
+description: Native build-only prerequisites for the audited Vulkan allocation module; never required on an end-user machine.
+runs:
+  using: composite
+  steps:
+    - name: Install Linux Vulkan module build prerequisites
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        test "$GITHUB_ACTIONS" = true
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends cmake ninja-build libvulkan-dev glslc
+    - name: Install Windows Vulkan module build prerequisites
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Hosted build prerequisite step only' }
+        $sdk = 'C:\VulkanSDK\1.4.341.0'
+        $installer = Join-Path $env:RUNNER_TEMP 'vulkansdk-windows-X64-1.4.341.0.exe'
+        Invoke-WebRequest 'https://sdk.lunarg.com/sdk/download/1.4.341.0/windows/vulkansdk-windows-X64-1.4.341.0.exe' -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -OutFile $installer
+        $expected = '5072AC63F0B00BC8C132BC0052BAC0456F61983BD9D5DD50F614E190472DB875'
+        if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expected) { throw 'The Vulkan SDK installer did not match its integrity pin' }
+        $installed = Start-Process -FilePath $installer -ArgumentList @('install', '--accept-licenses', '--confirm-command', '--accept-messages', "--root=$sdk") -Wait -PassThru
+        if ($installed.ExitCode -ne 0) { throw 'Vulkan SDK installation failed' }
+        Remove-Item -LiteralPath $installer
+        if (-not (Test-Path "$sdk\Bin\glslc.exe") -or -not (Test-Path "$sdk\Lib\vulkan-1.lib")) { throw 'The Vulkan build SDK is incomplete' }
+        "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "$sdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8

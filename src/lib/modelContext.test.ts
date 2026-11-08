@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+  AUTO_CONTEXT,
   declaredModelContext,
   resolveContextSize,
   resolveModelContext,
 } from "./modelContext";
 
 describe("model-derived context policy", () => {
+  it("keeps Auto distinct from fixed model maximum and never reports its sentinel as a token budget", () => {
+    expect(resolveContextSize(AUTO_CONTEXT, 262144)).toBeNull();
+    expect(resolveModelContext({contextSize:null}, AUTO_CONTEXT, {contextLength:262144})).toBeNull();
+    expect(resolveModelContext({contextSize:AUTO_CONTEXT}, 32768, {contextLength:262144})).toBeNull();
+    expect(resolveModelContext({contextSize:0}, AUTO_CONTEXT, {contextLength:262144})).toBe(262144);
+    expect(resolveModelContext({contextSize:8192}, AUTO_CONTEXT, {contextLength:262144})).toBe(8192);
+  });
+
   it("resolves independently for every model without imposing a global cap", () => {
     expect(
       resolveModelContext({ contextSize: null }, 0, { contextLength: 4096 })

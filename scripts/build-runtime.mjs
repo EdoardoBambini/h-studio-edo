@@ -7,6 +7,7 @@ import { access, chmod, copyFile, mkdir, readFile, readdir, writeFile } from 'no
 import { availableParallelism, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {patchedRuntimeSource,VULKAN_POLICY_FEATURE} from './runtime-policy.mjs';
 try {
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const lock=JSON.parse(await readFile(path.join(root,'runtime.lock.json'),'utf8'));
@@ -15,7 +16,7 @@ if(!['metal','vulkan','cpu'].includes(backend))throw new Error('Backend must be 
 if(backend==='metal'&&process.platform!=='darwin')throw new Error('Metal requires macOS');
 const target=path.join(root,'src-tauri/resources/runtimes');
 const cache=path.join(root,'.runtime-build');
-const source=path.join(cache,'llama.cpp');
+let source;
 const generator=process.platform==='win32'?null:(spawnSync('ninja',['--version'],{stdio:'ignore'}).status===0?'Ninja':'Unix Makefiles');
 // MSBuild's file tracker still hits MAX_PATH in Vulkan's nested ExternalProject
 // compiler checks. Keep Windows build trees short and separate per checkout.
@@ -47,12 +48,7 @@ if(cmakeCheck.error?.code==='ENOENT')throw new Error(process.platform==='win32'
 if(cmakeCheck.error)throw cmakeCheck.error;
 if(cmakeCheck.status!==0)throw new Error('CMake could not run. Check cmake --version in this terminal before preparing the runtime.');
 await mkdir(cache,{recursive:true});
-if(!await exists(path.join(source,'.git'))){
- await run('git',['clone','--depth','1','--branch',lock.tag,'--recurse-submodules',lock.repository,source]);
-}
-const commit=await run('git',['-C',source,'rev-parse','HEAD'],{capture:true});
-if(commit!==lock.commit)throw new Error(`Runtime source is ${commit}, expected ${lock.commit}. Refusing to replace existing source.`);
-await run('git',['-C',source,'submodule','update','--init','--recursive']);
+source=await patchedRuntimeSource(root,lock);
 async function buildRuntime(selectedBackend,destination) {
  const build=buildDirectory(selectedBackend);
  console.log(`Runtime build directory (${selectedBackend}): ${build}`);
@@ -107,7 +103,7 @@ async function inventory(directory,relative=''){
  }
 }
 await inventory(target);
-await writeFile(manifestPath,JSON.stringify({schema:1,recipeVersion:lock.recipeVersion,repository:lock.repository,tag:lock.tag,commit:lock.commit,platform:process.platform,arch:process.arch,backend,...(needsCpuFallback?{fallback:{backend:'cpu',executable:fallbackRelative}}:{}),version,files},null,2)+'\n');
+await writeFile(manifestPath,JSON.stringify({schema:1,recipeVersion:lock.recipeVersion,repository:lock.repository,tag:lock.tag,commit:lock.commit,platform:process.platform,arch:process.arch,backend,...(backend==='vulkan'?{features:{vulkanMemoryPolicy:VULKAN_POLICY_FEATURE}}:{}),...(needsCpuFallback?{fallback:{backend:'cpu',executable:fallbackRelative}}:{}),version,files},null,2)+'\n');
 console.log(`Bundled ${exe}, ${backend}, SHA256 ${files[exe]}. Runtime files are excluded from Git.`);
 
 } catch (error) {

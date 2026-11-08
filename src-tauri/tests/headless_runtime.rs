@@ -132,6 +132,9 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
     let configuration = Settings {
         api_port: port,
         context_size: 2048,
+        // This test exercises single-resident eviction; the separate model
+        // control test covers the new multi-resident default.
+        max_loaded_models: 1,
         gpu_layers: "0".into(),
         download_directory: data.join("downloads").to_string_lossy().into(),
         model_directories: vec![model.parent().unwrap().to_string_lossy().into()],

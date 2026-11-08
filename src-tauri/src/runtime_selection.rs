@@ -3,6 +3,9 @@
 //! opens a user's model, adopts a provider, or changes the exposed catalog.
 #[path = "runtime_workload_probe.rs"]
 mod workload;
+#[path = "runtime_vulkan_policy.rs"]
+mod vulkan_policy;
+pub(crate) use vulkan_policy::ensure_vulkan_policy;
 use crate::settings::Settings;
 use std::{
     fs,
@@ -28,6 +31,7 @@ pub(crate) struct RuntimeDevice {
     pub(super) vendor: String,
     pub(super) memory_kind: String,
     pub(super) total_memory_mib: u64,
+    pub(super) free_memory_mib: Option<u64>,
     /// Backend-scoped identity; never an enumeration ordinal.
     pub(super) identity: Option<String>,
     /// Same PCI identity correlates one physical GPU across different backends.
@@ -68,7 +72,7 @@ pub(super) struct RuntimeRecommendation {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RuntimeCapabilities {
-    pub amd_vulkan_workaround: bool,
+    pub vulkan_memory_workaround: bool,
     pub cuda_larger_launch_queues: bool,
 }
 
@@ -117,7 +121,7 @@ pub(crate) fn parse_devices(output: &str) -> Result<Vec<RuntimeDevice>, String> 
         let name = name.trim();
         if !name.is_empty() && !devices.iter().any(|device| device.id == id) {
             devices.push(RuntimeDevice {id: id.into(), name: name.chars().take(256).collect(),
-                backend: "other".into(), vendor: "other".into(), memory_kind: "unknown".into(), total_memory_mib: total.parse().unwrap_or(0),
+                backend: "other".into(), vendor: "other".into(), memory_kind: "unknown".into(), total_memory_mib: total.parse().unwrap_or(0), free_memory_mib: free.parse().ok(),
                 ..Default::default()
             });
         }
@@ -137,6 +141,7 @@ mod device_tests {
         let devices = parse_devices(output).unwrap();
         assert_eq!(devices.len(), 6);
         assert_eq!(devices[0].id, "MTL0");
+        assert_eq!(devices[0].free_memory_mib, Some(12000));
         assert_eq!(devices[0].name, "Apple M1 Max");
         assert_eq!(devices[2].name, "AMD Radeon RX 6800 XT (RADV NAVI21)");
         assert_eq!(devices[5].id, "SYCL0");
@@ -522,12 +527,7 @@ pub(crate) fn configure_environment(
     binary: &Path,
     settings: &Settings,
 ) -> Result<(), String> {
-    if settings.amd_vulkan_workaround {
-        command.env("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", "1");
-    } else {
-        // This option is enabled by presence, so even an inherited "0" is on.
-        command.env_remove("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM");
-    }
+    super::runtime_device_policy::configure_vulkan_workaround(command, settings.vulkan_memory_workaround);
     command.env_remove("CUDA_SCALE_LAUNCH_QUEUES");
     command.env_remove("GGML_BACKEND_PATH");
     let Some(directory) = binary.parent() else {
@@ -737,6 +737,60 @@ mod tests {
             .contains("CPU runtime also failed"));
         fs::remove_dir_all(directory).unwrap();
     }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "Requires H_STUDIO_TEST_MODEL and the bundled dynamic Linux runtime"]
+    async fn real_dynamic_runtime_keeps_cpu_when_vulkan_dependency_is_missing() {
+        use sha2::{Digest,Sha256};
+        let model=PathBuf::from(std::env::var_os("H_STUDIO_TEST_MODEL").expect("Model required")).canonicalize().unwrap();
+        let resources=std::env::var_os("H_STUDIO_TEST_RESOURCES").map(PathBuf::from)
+            .unwrap_or_else(||PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
+        let source=resources.join("runtimes");
+        let mut manifest:serde_json::Value=serde_json::from_slice(&fs::read(source.join("runtime-manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["backend"],"dynamic");
+        let directory=std::env::temp_dir().join(format!("hstudio-dynamic-cpu-{}",uuid::Uuid::new_v4()));
+        let copied_resources=directory.join("resources");let copied=copied_resources.join("runtimes");
+        for name in manifest["files"].as_object().unwrap().keys() {
+            let relative=Path::new(name);
+            assert!(!relative.is_absolute()&&!relative.components().any(|part|matches!(part,std::path::Component::ParentDir)));
+            let destination=copied.join(relative);fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            fs::copy(source.join(relative),destination).unwrap();
+        }
+        // Change only this disposable module's DT_NEEDED string. The host GPU,
+        // driver and original runtime remain untouched, but dlopen now fails.
+        let module=copied.join("libggml-vulkan.so");let mut bytes=fs::read(&module).unwrap();
+        let needle=b"libvulkan.so.1";let missing=b"libhsfail.so.1";assert_eq!(needle.len(),missing.len());
+        let offsets:Vec<_>=bytes.windows(needle.len()).enumerate().filter_map(|(offset,window)|(window==needle).then_some(offset)).collect();
+        assert!(!offsets.is_empty(),"Vulkan module must link its loader dynamically");
+        for offset in offsets {bytes[offset..offset+needle.len()].copy_from_slice(missing);}
+        fs::write(&module,&bytes).unwrap();let digest=format!("{:x}",Sha256::digest(&bytes));
+        manifest["files"]["libggml-vulkan.so"]=serde_json::json!(digest);
+        manifest["vulkanPolicy"]["sha256"]=serde_json::json!(digest);
+        fs::write(copied.join("runtime-manifest.json"),serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let port=listener.local_addr().unwrap().port();drop(listener);
+        let settings=Settings {api_port:port,context_size:512,gpu_layers:"auto".into(),
+            download_directory:directory.join("downloads").to_string_lossy().into_owned(),
+            model_directories:vec![model.parent().unwrap().to_string_lossy().into_owned()],
+            model_profiles:vec![crate::settings::ModelProfile {id:"cpu".into(),api_alias:"cpu".into(),model_path:model.to_string_lossy().into_owned(),..Default::default()}],..Default::default()};
+        let selected=select(copied.join("llama-server"),&settings).unwrap();
+        assert_eq!(selected.report.unwrap().recommended.backend,"cpu");
+        let data=directory.join("data");fs::create_dir_all(&data).unwrap();crate::settings::save(&data.join("settings.json"),&settings).unwrap();
+        struct Fixture {core:crate::CoreState,directory:PathBuf}
+        impl Drop for Fixture {fn drop(&mut self){let _=self.core.stop_runner();let _=fs::remove_dir_all(&self.directory);}}
+        let fixture=Fixture{core:crate::CoreState::new(data,copied_resources).unwrap(),directory};
+        fixture.core.start_runner().unwrap();let endpoint=fixture.core.endpoint().unwrap();
+        let client=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(30)).build().unwrap();
+        tokio::time::timeout(Duration::from_secs(30),async {loop {
+            if client.get(format!("{endpoint}/health")).send().await.is_ok_and(|response|response.status().is_success()){break;}
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }}).await.unwrap();
+        let response=client.post(format!("{endpoint}/v1/chat/completions"))
+            .json(&serde_json::json!({"model":"cpu","messages":[{"role":"user","content":"Hello"}],"max_tokens":2,"stream":false})).send().await.unwrap();
+        let status=response.status();let output:serde_json::Value=response.json().await.unwrap();
+        assert!(status.is_success(),"{status}: {output}");assert!(output["usage"]["completion_tokens"].as_u64().unwrap()>0);
+        eprintln!("Dynamic CPU inference succeeded with an unavailable Vulkan loader: {}",output["usage"]);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     #[ignore = "Requires H_STUDIO_CPU_SMOKE_RUNTIME and H_STUDIO_TEST_MODEL"]

@@ -54,6 +54,7 @@
   overflow-wrap: anywhere;
 }
 .user-manual > h1 { font-size: var(--font-page-title); letter-spacing: -.6px; margin-bottom: 24px; }
+.user-manual.chat-markdown p { white-space: normal; }
 .user-manual > h2 {
   margin-top: 36px;
   padding-top: 22px;

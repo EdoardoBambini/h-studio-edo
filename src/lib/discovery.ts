@@ -5,7 +5,7 @@ import type {
   ModelMemoryMetadata,
   ModelHeaderInspection,
 } from "./types";
-import { resolveContextSize } from "./modelContext";
+import { AUTO_CONTEXT, resolveContextSize } from "./modelContext";
 import {
   estimateCache,
   weightPlacement,
@@ -192,11 +192,13 @@ export function modelFit(
     metadata?.contextLength,
   );
   const kv =
-    contextSize === 0 && contextTokens === null
+    contextTokens === null && (contextSize === 0 || contextSize === AUTO_CONTEXT)
       ? {
           bytes: null,
           reason:
-            "The model maximum is not available until its GGUF header is inspected.",
+            contextSize === AUTO_CONTEXT
+              ? "Auto context is fitted when the model loads; its KV allocation is not known yet."
+              : "The model maximum is not available until its GGUF header is inspected.",
           paddedTokens: null,
         }
       : estimateKvCache(metadata, contextTokens ?? 0, options);
@@ -601,7 +603,7 @@ export function modelFit(
     ramAvailable === null ? " is unavailable" : `: ${gib(ramAvailable)} RAM`
   }${
     vramAvailable === null ? "" : `; ${gib(vramAvailable)} dedicated VRAM`
-  }. Current usage includes loaded models. The router unloads its previous primary model before loading another; other applications may still need to release memory. `;
+  }. Current usage includes loaded models. Loaded profiles and other applications may still need to release memory. `;
   const reason =
     components +
     budgets +

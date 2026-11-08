@@ -48,7 +48,15 @@ async function request(method){return await new Promise((resolve,reject)=>{
 let port;
 async function apiReady(){const response=await fetch(`http://127.0.0.1:${port}/v1/models`,{signal:AbortSignal.timeout(1000)});assert.equal(response.status,200);const result=await response.json();assert.deepEqual(result.data,[]);return true;}
 async function start(){await until(()=>{const result=command('/usr/bin/systemctl',['--no-ask-password','start',unit],5000);if(result.status!==0)throw Error((result.stderr||result.stdout||result.error?.message||'Scoped start permission unavailable').slice(-2000));return true;},'The scoped nonroot systemd start permission was not available');const owner=await until(()=>request('ping'),'The real systemd owner did not open IPC');await request('start_runner');await until(apiReady,'The empty API catalog never became ready');assert.equal(Number(property('MainPID')),owner.pid);return owner;}
-async function stopOwner(){await request('stop_runner');await until(()=>Number(property('MainPID'))===0,'The stopped owner did not exit');assert.notEqual(systemctl('is-active','--quiet',unit).status,0);}
+async function stopInference(){
+  const owner=await request('ping');await request('stop_runner');
+  assert.equal((await request('get_runner_status')).active,false,'Stop disables inference');
+  await delay(400);
+  assert.equal((await request('ping')).pid,owner.pid,'Inference Stop must retain the chat/control owner');
+  assert.equal(Number(property('MainPID')),owner.pid,'Inference Stop must not replace the systemd owner');
+  return owner;
+}
+async function stopOwner(){await stopInference();await request('shutdown_owner');await until(()=>Number(property('MainPID'))===0,'The explicitly stopped owner did not exit');assert.notEqual(systemctl('is-active','--quiet',unit).status,0);}
 try{
   await copyFile(source,executable);await chmod(executable,0o700);
   await mkdir(data,{mode:0o700});await mkdir(path.join(data,'models'),{mode:0o700});
@@ -79,13 +87,13 @@ try{
   assert.equal(systemctl('is-enabled','--quiet',unit).status,0);
   assert.equal(Number(property('MainPID')),0,'Enabling boot startup must not start inference implicitly');
   const bootOwner=await start();
-  await request('stop_runner');assert.equal((await request('ping')).pid,bootOwner.pid,'Before-login Stop must retain the chat owner');
+  assert.equal((await stopInference()).pid,bootOwner.pid,'Before-login Stop must retain the chat owner');
   await request('start_runner');await until(apiReady,'Restarting inference on the same owner failed');
   run('/usr/bin/pkexec',['--disable-internal-agent',boot,'disable']);
   assert.notEqual(systemctl('is-enabled','--quiet',unit).status,0);
   const journal=run('/usr/bin/sudo',['-n','/usr/bin/journalctl','--unit',unit,'--no-pager','-o','cat','-n','40']);
   assert.ok(journal.includes('hStudio headless control ready'),'The service stdout must reach journald');
-  console.log('PASS: real systemd install, scoped unprivileged controls, empty API readiness, repeat Start/Stop, EXEC failure repair, boot enable/disable, same-owner inference restart and journald output.');
+  console.log('PASS: real systemd install, scoped unprivileged controls, empty API readiness, inference Stop retaining one owner, repeat explicit owner shutdown, EXEC failure repair, boot enable/disable, same-owner inference restart and journald output.');
 }catch(error){failure=error;console.error(systemctl('status','--no-pager',unit).stdout);console.error(command('/usr/bin/sudo',['-n','/usr/bin/journalctl','--unit',unit,'--no-pager','-n','40']).stdout);
 }finally{
   try{

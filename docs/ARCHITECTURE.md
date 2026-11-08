@@ -22,9 +22,9 @@ service identities and code identifiers retain their existing `runner` names.
 An online provider without loaded weights uses a blue accent; green denotes a
 loaded model. The tray applies the same distinction using passive model status.
 
-hStudio owns one runner lifecycle and starts its bundled inference process with structured arguments, not a shell command assembled from model names. The GUI's Start and Stop actions control that complete runner; a headless process is not kept idle after an explicit Stop. It binds to `127.0.0.1:8082` by default. External coding harnesses connect to this endpoint. hStudio does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
+hStudio owns one provider lifecycle and starts its bundled inference process with structured arguments. Start and Stop control inference; Stop preserves the chat/control owner so external-model conversations can continue. Explicit Quit shuts down the ordinary owner, while Provider before login retains its registered owner. The local inference API binds to `127.0.0.1:8082` by default. hStudio does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
 
-The router starts without preloading weights. Enabled API profile aliases are its catalog; inference requests select and load a profile, with one main profile resident at a time. There is no manual GUI load/unload action. Start, stop and state are explicit; an HTTP health result alone cannot prove that model weights are loaded or that inference is using the GPU.
+The router starts without preloading weights. Enabled API profile aliases form its catalog; submitted inference requests load profiles, with up to two resident by default and configurable capacity. The provider control panel also exposes explicit Load/Unload through the existing authenticated owner/paired-chat controls, never through public inference management routes. Native LRU handles idle eviction; CPU/Metal shared-memory admission uses verified footprints before allowing co-residence. An HTTP health result alone cannot prove that weights are loaded or inference is using the GPU.
 
 The integration boundary is llama.cpp's [server API](https://github.com/ggml-org/llama.cpp/tree/master/tools/server). Endpoint availability and response shapes vary by runner revision. Unavailable statistics are displayed as unavailable, rather than converted to zero or fabricated. Router health, model readiness, request activity and process ownership are separate facts.
 
@@ -232,11 +232,12 @@ pretending unsaved changes have already reached the listener.
 Sampling defaults are read from GGUF `general.sampling.*` metadata when available.
 Unknown values are not described as model recommendations. Null profile fields
 leave native model/runtime inheritance intact; a client request overrides profile
-fallbacks. The app's default context is 32,768; new profiles inherit it and are
-capped at a smaller declared model limit. `contextSize: 0` remains the explicit
-Model limit policy, resolved per GGUF and emitted per router preset. Explicit
-saved allocations remain unchanged. Unknown model limits are delegated to native
-`ctx-size = 0` resolution and stay unknown in harness exports.
+fallbacks. Provider context and GPU layers default to Auto; new profiles inherit
+them. Auto context uses internal `contextSize: 1`, native `ctx-size = 0` and an
+explicit fit floor, distinct from fixed Model limit (`contextSize: 0`). Fitting
+may change automatic dimensions only. Loaded allocations are read from the child
+and published as actual limits; unknown Auto allocations are omitted from
+harness exports. Explicit saved allocations remain unchanged.
 Sampling, output budgets, reasoning effort and speculative draft counts are not
 maximized: increasing them is not a general quality or performance improvement.
 The maximum context can require substantially more memory than a short allocation.

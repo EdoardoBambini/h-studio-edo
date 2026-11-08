@@ -155,6 +155,15 @@ function Turn({
     </Disclosure>);
   };
   for (const message of turn.messages) {
+    if (message.role === "prompt_read") {
+      flushSteps(true);
+      const progress = message.promptProgress;
+      const reading = progress?.status === "reading" && active;
+      const percent = progress && progress.total > 0 ? Math.min(100, Math.floor(100 * progress.processed / progress.total)) : null;
+      const label = progress?.status === "completed" ? "Read prompt" : reading ? `Reading prompt${percent === null ? "" : ` (${percent}%)`}` : "Reading prompt interrupted";
+      flow.push(<div key={message.id} className={`agent-model-load-step${reading ? " is-loading" : ""}`} role="status"><Icon name={progress?.status === "completed" ? "check" : "file"}/><span>{label}</span></div>);
+      continue;
+    }
     if (message.role === "model_load") {
       flushSteps(true);
       const loading = message.modelLoadStatus === "loading" && active;

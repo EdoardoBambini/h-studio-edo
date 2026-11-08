@@ -53,7 +53,8 @@ fn cache_key(binary: &Path, device: &str, settings: &Settings) -> Result<String,
     let mut hash = Sha256::new();
     hash.update(binary.to_string_lossy().as_bytes());
     hash.update(device.as_bytes());
-    hash.update([u8::from(settings.amd_vulkan_workaround), u8::from(settings.cuda_larger_launch_queues)]);
+    hash.update(settings.vulkan_memory_workaround.as_str().as_bytes());
+    hash.update([u8::from(settings.cuda_larger_launch_queues)]);
     let directory = binary.parent().ok_or("Runtime directory unavailable")?;
     if let Ok(manifest) = fs::read(directory.join("runtime-manifest.json")) { hash.update(manifest); }
     let mut files = vec![binary.to_path_buf()];

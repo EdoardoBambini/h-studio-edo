@@ -118,19 +118,30 @@ jobs:
     uses: ./.github/workflows/validate.yml
     with:
       ref: ${{ needs.preflight.outputs.commit }}
-  desktop:
+  runtime_modules:
     if: inputs.artifacts_run_id == ''
     needs: [preflight, validate]
+    uses: ./.github/workflows/runtime-modules.yml
+    permissions:
+      contents: write
+    with:
+      ref: ${{ needs.preflight.outputs.commit }}
+      publish: ${{ !inputs.build_only }}
+
+  desktop:
+    if: inputs.artifacts_run_id == ''
+    needs: [preflight, validate, runtime_modules]
     uses: ./.github/workflows/desktop.yml
     with:
       ref: ${{ needs.preflight.outputs.commit }}
       release: true
+      vulkan_modules_run_id: ${{ github.run_id }}
     secrets: inherit
 
   draft:
     name: Assemble draft release
-    if: always() && !inputs.build_only && needs.preflight.result == 'success' && (needs.desktop.result == 'success' || inputs.artifacts_run_id != '')
-    needs: [preflight, desktop]
+    if: always() && !inputs.build_only && needs.preflight.result == 'success' && (needs.desktop.result == 'success' || inputs.artifacts_run_id != '') && (needs.runtime_modules.result == 'success' || inputs.artifacts_run_id != '')
+    needs: [preflight, desktop, runtime_modules]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

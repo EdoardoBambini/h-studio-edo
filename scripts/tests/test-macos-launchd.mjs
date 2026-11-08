@@ -87,11 +87,21 @@ function bootout() {
   assert.equal(result.status, 0, result.stderr);
   loaded = false;
 }
-async function stop() {
+async function stopInference() {
+  const owner = await request('ping');
   await request('stop_runner');
-  await until(async () => !pid(), 'launchd to reap the stopped service');
+  assert.equal((await request('get_runner_status')).active, false, 'Stop disables inference');
   await sleep(restartWindowMs);
-  assert.equal(pid(), null, 'Successful Stop must not restart after the KeepAlive throttle or queued activation');
+  assert.equal((await request('ping')).pid, owner.pid, 'Stop retains the same chat/control owner');
+  assert.equal(pid(), owner.pid, 'Inference Stop must not replace the registered owner');
+  return owner;
+}
+async function stop() {
+  await stopInference();
+  await request('shutdown_owner');
+  await until(async () => !pid(), 'launchd to reap the explicitly stopped owner');
+  await sleep(restartWindowMs);
+  assert.equal(pid(), null, 'Successful owner shutdown must not restart after the KeepAlive throttle or queued activation');
 }
 try {
   // Desktop/Documents source checkouts are protected by macOS TCC. A temporary
@@ -166,15 +176,13 @@ try {
     return running.pid === replacement ? running : null;
   }, 'failed owner to restart without desktop or socket activation');
   assert.notEqual(recovered.pid, boot.pid, 'A failed owner must be replaced automatically');
-  await request('stop_runner');
-  assert.equal((await request('get_runner_status')).active, false, 'Stop disables inference');
-  await sleep(400);
-  assert.equal((await request('ping')).pid, recovered.pid, 'Before-login Stop retains the same chat/control owner');
+  const stoppedBootOwner = await stopInference();
+  assert.equal(stoppedBootOwner.pid, recovered.pid, 'Before-login Stop retains the recovered chat/control owner');
   await request('shutdown_owner');
   await until(async () => !pid(), 'explicit shutdown to release the boot owner');
   await sleep(restartWindowMs);
   assert.equal(pid(), null, 'Successful explicit shutdown must stay stopped even with the boot marker enabled');
-  console.log('PASS: boot disabled, explicit Start, graceful Stop stays stopped, whole-owner crash recovery without desktop activation, boot inference Stop retaining one owner, and explicit shutdown through real launchd.');
+  console.log('PASS: boot disabled, explicit activation, inference Stop retains its owner, explicit owner shutdown stays stopped, whole-owner crash recovery without desktop activation, and boot inference Stop through real launchd.');
 } catch (error) {
   const errors = await readFile(path.join(temporary, 'err.log'), 'utf8').catch(() => '');
   console.error(errors);

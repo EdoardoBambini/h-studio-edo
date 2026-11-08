@@ -1,0 +1,47 @@
+export interface ProviderModelControl {
+  id: string;
+  name: string;
+  enabled: boolean;
+  state: string;
+  activeRequests: number;
+  contextSize: number | null;
+  idleRemainingSeconds: number | null;
+  idleCountdownEstimated: boolean;
+  error: string | null;
+}
+export interface ProviderModels {
+  providerRunning: boolean;
+  maxLoadedModels: number;
+  idleTimeoutSeconds: number;
+  sharedMemoryScheduling?: boolean;
+  models: ProviderModelControl[];
+}
+export function modelControlState(model:ProviderModelControl):string {
+  if (!model.enabled) return "Not exposed";
+  if (model.state === "queued") return "Waiting to load";
+  if (model.activeRequests > 0) return model.activeRequests === 1 ? "Working" : `${model.activeRequests} active requests`;
+  switch(model.state) {
+    case "loaded": return "Ready";
+    case "sleeping": return "Released";
+    case "loading": return "Loading";
+    case "unloading": return "Unloading";
+    case "transitioning": return "Updating";
+    case "failed": return "Failed to load";
+    default:return "Not loaded";
+  }
+}
+export function modelAction(model:ProviderModelControl):"load"|"unload" {
+  return model.state === "loaded" ? "unload" : "load";
+}
+export function modelActionBlocked(model:ProviderModelControl,running:boolean):string|null {
+  if (!running) return "Start the provider before loading a model.";
+  if (!model.enabled) return "Enable this API profile before loading its model.";
+  if (model.state === "queued") return "Waiting to load";
+  if (model.activeRequests > 0) return "Wait for this model's current requests to finish.";
+  if (["loading","unloading","transitioning"].includes(model.state)) return "Wait for this model's current operation to finish.";
+  return null;
+}
+export function idleLabel(seconds:number):string {
+  const remaining=Math.max(0,Math.ceil(seconds));
+  return remaining < 60 ? `≈${remaining}s until release` : `≈${Math.floor(remaining/60)}m ${remaining%60}s until release`;
+}

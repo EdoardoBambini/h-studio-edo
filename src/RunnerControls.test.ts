@@ -27,7 +27,6 @@ const controls = (state: string, active = false, busy = false) =>
       service: null,
       native: true,
       busy,
-      onToggle: () => {},
     })
   );
 
@@ -35,30 +34,31 @@ describe("provider header", () => {
   it("keeps the app accessible without any installed service", () => {
     const html = renderToStaticMarkup(createElement(App));
     expect(html).toContain('aria-label="Main navigation"');
-    expect(html).toContain('aria-label="Start provider"');
+    expect(html).toContain('aria-label="Open provider control panel"');
     expect(html).not.toContain("Set up your provider");
     expect(html).not.toContain("Install provider service");
   });
 
-  it("uses the status itself as the only provider action", () => {
+  it("opens the control panel from the status without starting or stopping directly", () => {
     const html = controls("stopped");
     expect(html).toContain('aria-label="Provider controls"');
-    expect(html).toContain('aria-label="Start provider"');
+    expect(html).toContain('aria-label="Open provider control panel"');
     expect(html).not.toContain('aria-label="Refresh provider status"');
     expect(html).not.toContain("Stopped");
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(html).toContain("runner-tag-action");
-    expect(html).toContain("Start provider");
+    expect(html).toContain("Provider stopped");
+    expect(html).toContain("Control panel");
     expect(html).not.toContain("disabled");
-    expect(controls("running", true)).toContain('aria-label="Stop provider"');
+    expect(controls("running", true)).toContain('aria-label="Open provider control panel"');
     expect(controls("running", true)).toContain("Provider online");
     expect(controls("running", true)).toContain("is-online");
     expect(controls("stopped")).not.toContain("is-online");
-    expect(controls("stopped")).not.toContain("has-action-roll");
+    expect(controls("stopped")).toContain("has-action-roll");
     expect(controls("running", true)).toContain("has-action-roll");
   });
 
-  it("reports model lifecycle without disabling stop or treating sleeping as loaded", () => {
+  it("reports model lifecycle while keeping the panel accessible", () => {
     for (const [state, label] of [
       ["loaded", "Qwen Coder ready"],
       ["loading", "Loading Qwen Coder"],
@@ -68,7 +68,7 @@ describe("provider header", () => {
     ]) {
       const html = renderToStaticMarkup(
         createElement(RunnerControls, {
-          runner: runner("ready", true),
+          runner: runner(state === "loading" ? "loading" : "ready", true),
           service: null,
           native: true,
           models: [
@@ -81,17 +81,16 @@ describe("provider header", () => {
               sizeBytes: null,
             },
           ],
-          onToggle: () => {},
         })
       );
       expect(html).toContain(label);
-      expect(html).toContain('aria-label="Stop provider"');
+      expect(html).toContain('aria-label="Open provider control panel"');
       expect(html).not.toContain('disabled=""');
       expect(html.includes("is-model-loaded")).toBe(state === "loaded");
     }
   });
 
-  it("shows unavailable transition actions instead of another start", () => {
+  it("keeps the control panel accessible during provider transitions", () => {
     for (const [state, active, label] of [
       ["starting", false, "Starting"],
       ["starting", true, "Starting"],
@@ -99,8 +98,8 @@ describe("provider header", () => {
       ["stopping", true, "Stopping"],
     ] as const) {
       const html = controls(state, active);
-      expect(html).toContain(`aria-label="${label} provider"`);
-      expect(html).toMatch(/disabled=""[^>]*aria-label=/);
+      expect(html).toContain('aria-label="Open provider control panel"');
+      expect(html).not.toContain('disabled=""');
       expect(html).toContain('aria-busy="true"');
       expect(html).toContain(label);
     }
@@ -112,7 +111,6 @@ describe("provider header", () => {
           native: true,
           busy: true,
           operation: "starting",
-          onToggle: () => {},
         })
       )
     ).toContain("Starting");

@@ -29,3 +29,6 @@
 .catalog-section-heading > span { color:var(--muted); font-size:var(--font-caption); }
 @media(prefers-reduced-motion:reduce) { .workspace-sidebar { transition:none; } }
 @media(max-width:700px) { .workspace-sidebar { width:var(--workspace-sidebar-width); flex-basis:var(--workspace-sidebar-width); } .workspace-heading-actions { width:100%; } }
+
+.runtime-policy-control { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
+.runtime-policy-control .select-control { min-width:110px; }

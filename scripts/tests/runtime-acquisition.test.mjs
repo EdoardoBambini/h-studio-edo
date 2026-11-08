@@ -92,7 +92,7 @@ test('Windows runtime errors retain bounded native PowerShell diagnostics',async
 
 test('download pins size and SHA before caching and never sends repository credentials',()=>scratch(async directory=>{
   const bytes=Buffer.from('pinned archive'),asset={sha256:digest(bytes),size:bytes.length};let requests=0;
-  const fetcher=async(url,options)=>{requests++;assert.match(url,/^https:\/\/github.com\/ggml-org\/llama.cpp\/releases\/download\/b11889\//);assert.equal(options.headers,undefined);return new Response(bytes);};
+  const fetcher=async(url,options)=>{requests++;assert.match(url,/^https:\/\/github.com\/ggml-org\/llama.cpp\/releases\/download\/b12167\//);assert.equal(options.headers,undefined);return new Response(bytes);};
   const file=await downloadAsset('tiny.zip',asset,directory,{fetcher,log:quiet});assert.equal(await fileHash(file),asset.sha256);
   await downloadAsset('tiny.zip',asset,directory,{fetcher,log:quiet});assert.equal(requests,1);
   await assert.rejects(downloadAsset('wrong.zip',{...asset,sha256:'0'.repeat(64)},directory,{fetcher,log:quiet}),/checksum/);

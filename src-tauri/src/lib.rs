@@ -33,6 +33,7 @@ mod monitor;
 mod native_security;
 mod power_access;
 mod provider_health;
+mod provider_control;
 mod provider_mutation;
 pub mod remote;
 mod runner;
@@ -812,6 +813,7 @@ impl CoreState {
                         error = Some("Bundled provider did not return its model catalog".into());
                     }
                 }
+                let mut model_metric_samples = Vec::new();
                 for m in &mut models {
                     if m["state"] != "loaded" && m["state"] != "sleeping" {
                         continue;
@@ -819,6 +821,7 @@ impl CoreState {
                     let model_id = m["id"].as_str().unwrap_or_default().to_string();
                     let id = model_id.as_str();
                     let mut sleeping = m["state"] == "sleeping";
+                    let mut model_metric_text = String::new();
                     let (metric_response, props_response) = tokio::join!(
                         self.client
                             .get(format!("{endpoint}/metrics"))
@@ -834,10 +837,12 @@ impl CoreState {
                     if let Ok(r) = metric_response {
                         if r.status().is_success() {
                             if let Ok(text) = r.text().await {
-                                metrics = parse_metrics(&text);
+                                model_metric_text = text;
                             }
                         }
                     }
+                    let model_metrics = parse_metrics(&model_metric_text);
+                    model_metric_samples.push(model_metric_text);
                     if let Ok(r) = props_response {
                         if r.status().is_success() {
                             if let Ok(v) = r.json::<Value>().await {
@@ -856,8 +861,8 @@ impl CoreState {
                     // its idle timer. Only sample it while work is actually active;
                     // passive dashboard polling must allow the model to sleep.
                     if !sleeping
-                        && (metrics["requestsProcessing"].as_f64().unwrap_or(0.0) > 0.0
-                            || metrics["requestsDeferred"].as_f64().unwrap_or(0.0) > 0.0)
+                        && (model_metrics["requestsProcessing"].as_f64().unwrap_or(0.0) > 0.0
+                            || model_metrics["requestsDeferred"].as_f64().unwrap_or(0.0) > 0.0)
                     {
                         let slot_response = self
                             .client
@@ -879,6 +884,7 @@ impl CoreState {
                         }
                     }
                 }
+                metrics = aggregate_model_metrics(&model_metric_samples);
             }
         }
         let system_state = self.system.clone();
@@ -1109,7 +1115,15 @@ fn finish_app_quit(app: tauri::AppHandle, state: CoreState) {
             agent_commands::prepare_close(&app).await?;
             state.downloads.prepare_close().await?;
             state.acceleration.prepare_close().await?;
-            stop_owned_runner(state.clone()).await?;
+            if state.settings_snapshot()?.runner_before_login {
+                // Preserve the registered boot owner, as before; inference is
+                // stopped and its next explicit Start uses that same owner.
+                stop_owned_runner(state.clone()).await?;
+            } else {
+                // Ordinary Stop keeps hChat alive. Explicit Quit must still
+                // drain/release the headless owner instead of leaking it.
+                service::shutdown_owner(state.clone()).await?;
+            }
             if let Some(remote) = app.try_state::<Arc<chat_remote::ChatRemote>>() {
                 remote.shutdown().await;
             }
@@ -1155,7 +1169,7 @@ fn login_startup_change(
     }
     Ok(Some(new.app_autostart))
 }
-fn parse_metrics(text: &str) -> Value {
+fn metric_values(text: &str) -> std::collections::HashMap<&str, f64> {
     let mut values = std::collections::HashMap::new();
     for line in text.lines().filter(|l| !l.starts_with('#')) {
         let mut parts = line.split_whitespace();
@@ -1169,7 +1183,33 @@ fn parse_metrics(text: &str) -> Value {
             }
         }
     }
+    values
+}
+fn parse_metrics(text: &str) -> Value {
+    let values = metric_values(text);
     json!({"generationTokensPerSecond":values.get("llamacpp:predicted_tokens_seconds"),"promptTokensPerSecond":values.get("llamacpp:prompt_tokens_seconds"),"requestsProcessing":values.get("llamacpp:requests_processing"),"requestsDeferred":values.get("llamacpp:requests_deferred"),"totalGeneratedTokens":values.get("llamacpp:tokens_predicted_total"),"source":if values.is_empty(){None}else{Some("llama.cpp /metrics; cumulative averages")}})
+}
+fn aggregate_model_metrics(samples: &[String]) -> Value {
+    if samples.len() <= 1 { return parse_metrics(samples.first().map(String::as_str).unwrap_or("")); }
+    let values: Vec<_> = samples.iter().map(|text| metric_values(text)).collect();
+    let sum = |key: &str| -> Option<f64> {
+        values.iter().try_fold(0.0, |total, sample| {
+            let value = *sample.get(key)?;
+            let next = total + value;
+            (value >= 0.0 && next.is_finite()).then_some(next)
+        })
+    };
+    // Combine counters and elapsed compute time, rather than overwriting the
+    // previous child or adding unrelated cumulative per-model average rates.
+    let rate = |tokens, seconds| sum(tokens).zip(sum(seconds))
+        .filter(|(_, elapsed)| *elapsed > 0.0)
+        .map(|(tokens, elapsed)| tokens / elapsed)
+        .filter(|value| value.is_finite());
+    json!({"generationTokensPerSecond":rate("llamacpp:tokens_predicted_total","llamacpp:tokens_predicted_seconds_total"),
+        "promptTokensPerSecond":rate("llamacpp:prompt_tokens_total","llamacpp:prompt_seconds_total"),
+        "requestsProcessing":sum("llamacpp:requests_processing"),"requestsDeferred":sum("llamacpp:requests_deferred"),
+        "totalGeneratedTokens":sum("llamacpp:tokens_predicted_total"),
+        "source":if values.iter().any(|sample|!sample.is_empty()){Some("llama.cpp /metrics; combined cumulative averages")}else{None}})
 }
 
 #[tauri::command]
@@ -2090,6 +2130,9 @@ pub fn run() {
             choose_gguf_file,
             start_runner,
             stop_runner,
+            provider_control::provider_models,
+            provider_control::load_provider_model,
+            provider_control::unload_provider_model,
             dismiss_runner_error,
             search_models,
             list_repository_files,
@@ -2195,6 +2238,24 @@ mod empty_provider_tests;
 #[cfg(test)]
 mod core_tests {
     use super::*;
+
+    #[test]
+    fn resident_model_metrics_combine_counters_and_compute_time_without_losing_a_child() {
+        let first = "llamacpp:tokens_predicted_total 100\nllamacpp:tokens_predicted_seconds_total 10\nllamacpp:predicted_tokens_seconds 10\nllamacpp:prompt_tokens_total 200\nllamacpp:prompt_seconds_total 2\nllamacpp:requests_processing 1\nllamacpp:requests_deferred 0\n".to_owned();
+        let second = "llamacpp:tokens_predicted_total 100\nllamacpp:tokens_predicted_seconds_total 2\nllamacpp:predicted_tokens_seconds 50\nllamacpp:prompt_tokens_total 100\nllamacpp:prompt_seconds_total 2\nllamacpp:requests_processing 0\nllamacpp:requests_deferred 2\n".to_owned();
+        let combined = aggregate_model_metrics(&[first.clone(),second]);
+        assert_eq!(combined["totalGeneratedTokens"],200.0);
+        assert_eq!(combined["requestsProcessing"],1.0);
+        assert_eq!(combined["requestsDeferred"],2.0);
+        assert!((combined["generationTokensPerSecond"].as_f64().unwrap()-200.0/12.0).abs()<0.0001);
+        assert_eq!(combined["promptTokensPerSecond"],75.0);
+        let missing = aggregate_model_metrics(&[first.clone(),String::new()]);
+        assert!(missing["generationTokensPerSecond"].is_null());
+        assert!(missing["requestsProcessing"].is_null());
+        assert!(missing["totalGeneratedTokens"].is_null());
+        assert_eq!(aggregate_model_metrics(std::slice::from_ref(&first)),parse_metrics(&first));
+        assert!(aggregate_model_metrics(&[])["generationTokensPerSecond"].is_null());
+    }
 
     #[tokio::test]
     async fn desktop_snapshots_keep_local_ownership_without_a_boot_service() {
@@ -2353,7 +2414,7 @@ mod core_tests {
                 match setting {
                     "port" => changed.api_port += 1,
                     "runtime" => changed.runner_path = "different-provider".into(),
-                    _ => changed.amd_vulkan_workaround = !previous.amd_vulkan_workaround,
+                    _ => changed.vulkan_memory_workaround = settings::VulkanMemoryWorkaround::On,
                 }
                 let error = state.persist_settings(changed).unwrap_err();
                 assert!(error.contains("Stop the provider"));

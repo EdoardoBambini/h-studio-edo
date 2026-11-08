@@ -27,14 +27,15 @@ included in the installed app; you supply the model files.
    to your computer. If you already have GGUF files, add their folder in **Models**.
 3. In **API access → API profiles**, create a profile, choose the downloaded model
    and enable the profile. Give it an alias you can recognize.
-4. Start the provider using its status button in the top bar.
+4. Click the provider status in the top bar to open **Provider control panel**,
+   then choose **Start provider**.
 5. Open **hChat**, select the profile and send a message.
 
 The first message loads the model. Starting the provider, selecting a profile
-or opening an existing chat does not load model weights. The status shows model
-loading and the loaded model's name. A later request using another profile can
-unload the current model and load the requested one. Selecting a model or opening
-a conversation does not load it. When a sent message wakes a model, the chat
+or opening an existing chat does not load model weights. You can also use
+**Load** in the control panel. The provider can keep several profiles ready;
+when it needs room, it releases an idle profile before loading another.
+When a sent message wakes a model, the chat
 shows **Loading model name**, then **model name ready**. The same status is
 available for external hStudio providers that advertise model-loading support.
 
@@ -134,6 +135,9 @@ check retains the previous results. These checks do not install or update items.
 
 ## API profiles and inference settings
 
+In **API access**, use the sidebar to switch between **API profiles** and
+**How to connect**. The top-bar sidebar button hides or shows this navigation.
+
 A **model** is a file. An **API profile** gives that model an API alias and a set
 of inference settings. Enabled profiles are the entries shown to harnesses and
 the internal chat. One file can have several profiles without duplicating weights.
@@ -147,14 +151,17 @@ profile unloads it; it loads again when a message uses it. Changes affecting an
 active generation or a model loading/unloading remain disabled until it finishes.
 Profile names, disabled profiles and unrelated files remain manageable.
 
-- **Context:** the app starts with a 32,768-token default. New profiles use
-  **Provider default**, capped at a known smaller model limit. **Model limit** uses
+- **Context:** the provider starts with **Auto**. The engine chooses an allocation
+  based on available memory when loading; the actual value appears once the model
+  is ready and can differ after a later load.
+  New profiles use **Provider default**. Explicit token sizes remain available,
+  capped at a known smaller model limit. **Model limit** uses
   that model's declared maximum. A larger context requires more memory; it does
   not automatically improve short answers.
 - **Sampling:** **Model default** keeps available model defaults and engine
   fallbacks. Turn it off to customize values. Higher randomness is not always
   better; follow the publisher's recommendations when supplied.
-- **GPU layers and device:** choose All, Auto or a custom layer maximum and a
+- **GPU layers and device:** **Auto** is the default. Choose All, Auto or a custom layer maximum and a
   device detected by the provider. **Auto** shows its recommended backend, such
   as **Auto — CUDA**. Only devices enumerated by the inference runtime are offered;
   an installed display adapter alone does not establish support. Profiles can
@@ -179,11 +186,31 @@ the known components and remaining limitations. Incomplete layouts or unknown
 device allocations are not presented as a confirmed fit. Metal's recommended
 working-set budget is guidance; it does not change your protection settings.
 
-The app keeps one main profile resident at a time. After inactivity, it unloads
+The provider keeps up to two profiles resident by default. **Settings → Provider
+defaults → Maximum loaded models** changes this capacity. Memory availability
+can require an idle model to be released sooner. When it needs room, the provider
+releases an idle profile; active work is allowed to finish. The configured capacity
+does not guarantee that every combination fits. After inactivity, it unloads
 model weights while leaving the provider online. **Settings → Provider defaults
 → Unload idle models** changes that timeout; **Never** disables it. Prompt
 processing, reasoning and generation count as active work, even without visible
 output.
+
+Click the provider status in the top bar to open its control panel. It shows
+local profiles, their state, allocated context, active requests and an approximate
+idle-release countdown when available. Start or stop the provider there, or
+load/unload an individual profile. Unload is available only when that model is
+idle. Stopping a provider with models loaded asks for confirmation and interrupts
+current generations. Simply opening or polling the panel does not load a model
+or postpone its idle release.
+
+Native memory fitting is enabled when context, GPU layers, or both are **Auto**.
+It can adjust only the automatic choices; fixed context sizes and layer counts
+are preserved. If both are fixed, fitting is disabled. A profile's **Fit Off**
+also disables it. A manual **Load** can retry once after confirmed memory
+exhaustion, only when both settings are Auto and idle peers can be released.
+This retry never repeats an inference request or a tool action. An allocation
+that still cannot fit is reported as a load failure.
 
 Provider defaults follow the same rules for profiles that inherit them. Memory
 limits update without restarting the provider; settings that would immediately
@@ -211,6 +238,8 @@ weights. Named reasoning levels are shown only when explicitly advertised;
 an on/off thinking capability alone does not establish Low/Medium/High levels.
 The training context limit and the currently allocated context are different:
 if the allocation is unavailable, set the external model's context explicitly.
+For another hStudio provider, hChat refreshes the loaded allocation automatically.
+A smaller manual client limit remains in effect.
 
 Internal models need the provider running. External models work while the local
 provider is stopped. Changing to an external model sends the conversation's
@@ -226,6 +255,11 @@ Responses render Markdown and highlighted code. Expand work, reasoning and tool
 rows to inspect the steps and results. **Stop** interrupts the active turn;
 interruptions and errors appear in its work flow. Right-click a conversation in
 the sidebar to rename it or permanently delete it. Delete has no undo.
+
+Compatible hStudio models also show **Reading prompt (X%)**, followed by
+**Read prompt**, while processing input before generation. This is a separate,
+non-expandable step. Models that do not report this progress do not show a
+fabricated percentage.
 
 ## Tools, permissions and skills
 
@@ -473,10 +507,10 @@ use the dependency setup offered by the app. Encrypted disks still need their
 normal boot unlock, and model files must be accessible to the background provider.
 Detected startup limitations appear under the before-login switch. See
 [startup and resource access](STARTUP_ACCESS.md) for the OS-specific cases.
-With **Provider before login**, the system service keeps the chat available
-even when internal inference is stopped or the desktop app is closed. **Stop
-provider** unloads internal inference; remote chat can still use external
-models. Turning off Chat sharing closes sharing. Disabling before-login mode,
+**Stop provider** unloads internal inference while keeping chat and its controls
+available. External-model conversations can continue. With **Provider before
+login**, the system service also keeps chat available after the desktop app is
+closed. Turning off Chat sharing closes sharing. Disabling before-login mode,
 uninstalling its service or installing an app update stops that service owner.
 Without before-login mode, quitting the desktop app closes its chat sharing.
 
@@ -514,6 +548,11 @@ usage; it is not a hard OS allocation cap. If it stops the provider, use a
 lighter model, reduce context or adjust the thresholds, then explicitly start
 the provider again. Dismissing the notice does not restart it.
 
+The Auto RAM process budget allows 75% of the first 16 GiB and 85% of additional
+RAM, capped at total RAM minus the system reserve. Explicit limits keep their
+chosen values. This planning budget and the sampled guard reduce pressure;
+changes in other applications' memory use can still exhaust available memory.
+
 ### Optional GPU acceleration
 
 The installed app is ready with CPU/Vulkan on Windows/Linux or Metal on macOS.
@@ -542,12 +581,14 @@ enumerated. A recommendation is not a performance benchmark. The app does not
 install GPU drivers; a smaller model or context can help when the working set
 exceeds available fast memory.
 
-Hardware-specific tweaks appear only for relevant configurations. The AMD Vulkan
-memory workaround is off by default and changes allocation for all discrete
-Vulkan workers in the provider process, including other vendors; unified-memory
-devices use a separate path. Larger CUDA launch queues are an optional multi-GPU
-prompt-processing tweak, not a general speed setting. Both are inherited when
-the provider starts, so stop it before changing them.
+Hardware-specific tweaks appear only for relevant configurations. The **Vulkan
+memory workaround** defaults to **Auto**, using each device's native memory
+layout. **On** forces it; **Off** restores the ordinary allocation path and
+requires a compatible hStudio module. A small **Auto recommended** tag identifies
+manual overrides. Unified-memory devices use their separate native path. Larger
+CUDA launch queues remain an optional manual multi-GPU prompt-processing tweak.
+These controls take effect when the provider starts, so stop it before changing
+them. See [runtime policy](RUNTIME_POLICY.md) for source-build requirements.
 
 ## Updates and data
 

@@ -207,13 +207,6 @@ export function Models({
         inert={!sidebarOpen}
       >
         <h2>Models</h2>
-        <button
-          aria-current={!selectedId ? "page" : undefined}
-          onClick={() => onNavigate()}
-        >
-          <Icon name="model" />
-          <span>All models</span>
-        </button>
         <h3>On this computer</h3>
         {models.length ? (
           orderedModels.map((model) => (

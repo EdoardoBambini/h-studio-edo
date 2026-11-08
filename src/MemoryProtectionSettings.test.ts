@@ -15,6 +15,12 @@ describe("memory protection settings", () => {
     expect(html).toContain("System RAM reserve");
     expect(html).toContain("Provider RAM limit");
   });
+  it("explains the layered automatic process budget separately from the system reserve", () => {
+    const html = render();
+    expect(html).toContain("75% of the first 16 GiB of RAM and 85% of the rest");
+    expect(html).toContain("capped at total RAM minus the reserve");
+    expect(html).toContain("Auto leaves 10% with a 2 GiB minimum");
+  });
   it("uses a single physical pool for detected unified memory", () => {
     const html = render({...system, memoryTopology:"unified", gpu:{...system.gpu!, memoryKind:"unified", memoryUsedBytes:null, memoryTotalBytes:null}});
     expect(html).toContain("Unified memory reserve");

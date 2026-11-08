@@ -1,0 +1,25 @@
+import { describe,expect,it } from "vitest";
+import {idleLabel,modelAction,modelActionBlocked,modelControlState,type ProviderModelControl} from "./providerControl";
+const model=(patch:Partial<ProviderModelControl>={}):ProviderModelControl=>({id:"one",name:"One",enabled:true,state:"unloaded",activeRequests:0,contextSize:null,idleRemainingSeconds:null,idleCountdownEstimated:true,error:null,...patch});
+describe("provider model controls",()=>{
+  it("never offers a destructive action on an active or transitioning model",()=>{
+    for(const state of ["loading","unloading","transitioning"]) expect(modelActionBlocked(model({state}),true)).toMatch(/operation/);
+    expect(modelActionBlocked(model({state:"loaded",activeRequests:1}),true)).toMatch(/requests/);
+    expect(modelControlState(model({state:"loaded",activeRequests:2}))).toBe("2 active requests");
+  });
+  it("distinguishes a released model from a resident model",()=>{
+    expect(modelAction(model({state:"sleeping"}))).toBe("load");
+    expect(modelControlState(model({state:"sleeping"}))).toBe("Released");
+    expect(modelAction(model({state:"loaded"}))).toBe("unload");
+    expect(modelActionBlocked(model({state:"loaded"}),true)).toBeNull();
+  });
+  it("requires an online provider and an exposed profile",()=>{
+    expect(modelActionBlocked(model(),false)).toMatch(/Start the provider/);
+    expect(modelActionBlocked(model({enabled:false}),true)).toMatch(/Enable this API profile/);
+  });
+  it("labels the idle countdown as estimated and never negative",()=>{
+    expect(idleLabel(65)).toBe("≈1m 5s until release");
+    expect(idleLabel(-3)).toBe("≈0s until release");
+    expect(idleLabel(2.4)).toBe("≈3s until release");
+  });
+});

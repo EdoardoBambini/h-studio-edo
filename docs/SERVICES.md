@@ -46,11 +46,12 @@ that fixture does not establish domain behavior.
 
 ## Inference and chat ownership
 
-In before-login mode, Stop unloads inference while the background owner keeps
-chat and local controls available. Remote chat can still use external models.
-Quitting the desktop leaves that owner running. Disabling Chat sharing closes
-its listener. Disabling before-login mode, removing the service or installing an
-app update shuts down the owner when necessary.
+Stop unloads inference while the background owner keeps chat and local controls
+available in either mode. External-model conversations can continue, including
+through Chat sharing. **Quit hStudio** shuts down the ordinary desktop owner.
+In before-login mode, quitting the desktop leaves the registered owner running.
+Disabling Chat sharing closes its listener. Disabling before-login mode, removing
+the service or installing an app update shuts down the owner when necessary.
 
 While before-login mode is enabled, the desktop startup options are on and
 locked. hStudio retains the previous choices and restores them when the switch

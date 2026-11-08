@@ -260,7 +260,7 @@ export function RemoteChatDialog({
       ) : !enabled ? (
         <div className="remote-chat-enable">
           <Button variant="primary" icon="globe" busy={busy} onClick={enable}>
-            Enable remote session
+            Enable chat sharing
           </Button>
         </div>
       ) : (

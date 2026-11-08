@@ -14,15 +14,20 @@ chat model in a coding client.
 
 ## Context allocation
 
-The provider default is **32,768 tokens**. New profiles use **Provider default**, capped at
-that model's declared limit when it is smaller. A profile's `null` context means
-inherit the app setting; a positive profile value is an explicit allocation.
+The provider default is **Auto**. New profiles use **Provider default**. Auto
+lets the native engine fit the context to available memory at model loading;
+it is not a fixed token allocation or a request for the model maximum. The
+fitted allocation is reported after loading and must be used by clients.
 
-**Model limit** uses the full context declared by that model. In Settings it is
-stored as `contextSize: 0` and resolves separately for every model; the same
-option is available in profiles. The selector has one Model limit option, not a
-second fixed-number duplicate. Saved explicit allocations, including an explicit
-Model limit policy, remain unchanged.
+A profile's `null` context inherits Settings. The reserved `contextSize: 1`
+represents Auto internally and is never advertised as a one-token context.
+A fixed numeric allocation starts at 512 tokens and remains explicit; inherited
+fixed defaults are capped at smaller declared model limits.
+
+**Model limit** requests the full context declared by that model. It is stored
+as `contextSize: 0` and resolves separately for every model. It remains fixed
+when fitting is enabled for automatic GPU-layer placement. Saved explicit
+allocations, including Model limit, remain unchanged.
 
 The editor and model-file memory estimates use the same resolved context.
 Harness exports advertise that profile allocation, not a fabricated number.
@@ -32,8 +37,47 @@ at load time and exports omit an unknown numeric context until it is known.
 Larger context increases working memory and KV-cache requirements; the maximum
 does not improve short answers or guarantee that the model fits this computer.
 Select a smaller profile allocation if needed. Use the actual
-allocated context in the client, not the maximum advertised by the model. The app
-uses one main profile resident at a time; a request for another alias can evict it.
+allocated context in the client, not the maximum advertised by the model. The provider may retain multiple profiles within its configured loaded-model
+limit; a request can evict an idle profile when space is needed.
+
+## Residency and provider controls
+
+The provider status opens **Provider control panel**. Start/Stop controls inference;
+stopping it does not cancel hChat work using a remote provider. Explicit Quit
+still closes its ordinary background owner; closing to the tray leaves the app
+running. Provider before login retains its registered owner.
+The panel lists API profiles, model states, active requests, actual allocated
+context and an approximate idle countdown when the last request completion is
+known. Polling these details never wakes a model or resets its idle timer.
+
+Home represents multiple ready profiles together. Its cumulative throughput
+combines their token counters and compute time; request counts are summed.
+Missing measurements remain unknown, rather than being treated as zero. Slot
+activity is still checked for each model separately.
+
+**Maximum loaded models** is an upper capacity, initially two profiles. The bundled native
+router uses LRU eviction of idle models to make room, with a 1024 MiB per-device
+memory margin. This margin guides native placement; it is separate from the
+app's configurable sampled RAM/VRAM protection and is not an OS memory cap.
+A custom engine is not assumed to support the bundled router's new flags.
+
+Metal reports a per-process working-set allowance, and native CPU scheduling
+assumes unlimited host memory. For CPU/Metal profiles,
+co-residence additionally requires native maximum/effective measurements to fit
+within the current shared-memory headroom and process budget. When that cannot
+be established, an idle peer is released first; an active peer is allowed to
+finish. Explicit context values stay fixed; dedicated GPU placement retains native
+scheduling. Capacity therefore does not guarantee that two models fit at once.
+
+**Load** and **Unload** are optional explicit controls. Selecting a model or opening
+a chat still does not load it. Unload never interrupts an active generation;
+Stop provider asks for confirmation when models or generations are present.
+A manual load can retry once only after a correlated, current allocation failure
+with automatic context and layers, fitting enabled, and only after releasing
+confirmed idle peers.
+Inference requests are never replayed by this retry, including requests that
+could run tools. Unknown load failures and fixed allocations are not rewritten
+or silently reduced.
 
 ## Device placement and persistent selections
 
@@ -166,7 +210,10 @@ trigger a stop. Missing or invalid driver counters remain unavailable.
 **System RAM reserve** applies independently, including during GPU inference.
 Automatic leaves 10% of physical RAM, with a minimum 2 GiB capped at a quarter
 on small systems. **Runner RAM limit** covers the owned router/model processes;
-Automatic is physical RAM minus that reserve. On unified-memory devices these
+Auto uses a layered tracked-process budget: 75% of the first 16 GiB of physical
+RAM and 85% of the remainder, capped at physical RAM minus the system reserve.
+Manual nonzero process limits retain their configured value, capped only by the
+system reserve. On unified-memory devices these
 controls are labelled as shared memory. They do not add GPU allocations again.
 
 Each process is counted once: Linux thread entries are excluded before tracking
@@ -186,9 +233,23 @@ Start provider. This is sampled protection: brief overshoots remain possible,
 and it is not an OS allocation cap or a physical memory reservation.
 
 Native fit uses the chosen VRAM reserve as its device margin, or 1024 MiB when
-Automatic is selected, where automatic allocation parameters permit fitting.
-Explicit context and layer counts stay fixed. A model can still fail to load
-when its explicit allocation cannot fit.
+Auto is selected, capped at a quarter of a small device's capacity when known.
+An explicit VRAM limit also increases that margin when the runtime reports the
+device capacity. CPU and Metal unified-memory fitting use the RAM reserve and
+process budget instead; Metal's own working-set estimate is checked against
+available system RAM. The planning snapshot is captured at provider startup:
+ordinary profile edits do not resample available RAM or reload unrelated models.
+Changing memory settings recalculates the affected automatic presets from that
+same snapshot and leaves fully fixed allocations unchanged.
+Fitting is enabled when context, GPU layers, or both are Auto;
+fully fixed allocations disable it. An explicit profile fitting Off also disables
+it. Auto context uses a normal fit floor of 4096 tokens without expanding a model
+whose declared context is smaller. Fixed context and layer counts remain fixed.
+A model can still fail to load when its requested allocation cannot fit.
+
+With Auto context and zero GPU layers, the main model is placed explicitly on
+CPU so native fitting measures its host allocations. The saved device selection
+and the draft's previous device placement are preserved.
 
 Telemetry uses Metal `hasUnifiedMemory` on macOS, AMD's kernel Fusion capability
 and global VRAM counters on Linux, and D3D12 UMA capability plus global WDDM
@@ -305,4 +366,4 @@ Sources: [macmon sensor implementation](https://github.com/vladkens/macmon),
 [Level Zero Sysman](https://oneapi-src.github.io/level-zero-spec/level-zero/latest/sysman/api.html),
 [NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html).
 
-Numeric context, idle timeout and memory selectors include **Custom…**. The custom input stays inside the selector, with units and prefixes outside the input. Custom values obey the same numeric limits as presets; Automatic, App default and Model limit retain their original meanings. Categorical selections such as permissions, model identities and supported reasoning modes remain restricted to valid choices.
+Numeric context, idle timeout and memory selectors include **Custom…**. The custom input stays inside the selector, with units and prefixes outside the input. Custom values obey the same numeric limits as presets; Auto, Provider default and Model limit retain their respective meanings. Categorical selections such as permissions, model identities and supported reasoning modes remain restricted to valid choices.

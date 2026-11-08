@@ -38,7 +38,8 @@ unknown, rather than being inferred from a model's display name.
 Add model and Save model query the provider's model catalogue using the configured
 credentials and import metadata only for the exact Model ID. This fills the
 context and verified reasoning choices when exposed. A manual context override
-wins. Other listed models are never added. The edit form exposes the detected
+sets the client's limit; for a verified hStudio provider it cannot exceed the
+currently loaded allocation. Other listed models are never added. The edit form exposes the detected
 reasoning levels for that chat. Providers without metadata remain usable manually;
 discovery never calls a completion, props or model-load endpoint. See
 [model metadata](MODEL_API.md) for the field contract.
@@ -286,16 +287,22 @@ Input/stream thresholds reserve a quarter of context (256–8192 tokens) plus a
 model's response: generation can use remaining context while live compaction
 monitors it. Input, summary and checkpoint validation use the model's tokenizer
 when the local or verified remote hStudio provider advertises input-token counting.
-Summary generation may disable thinking through the local runtime's template
-switch; external providers retain their existing request-output cap. Unknown
-context has no invented automatic budget and must be supplied for compaction.
+Summary generation disables thinking through the native template switch for
+internal models and verified hStudio connections advertising input-token support.
+Other external providers do not receive that extension. The summary prompt sets
+a concise word target proportional to its fixed output-token allowance, while
+keeping every checkpoint section. Unknown context has no invented automatic
+budget and must be supplied for compaction.
 
 Checkpoints replace only working input, never the saved transcript. They are
 quoted user-role reference data, not system instructions or authorization. A
 checkpoint is committed only after its four sections are complete and its next
 request leaves room to continue; failure/cancellation keeps the prior checkpoint.
-Summary requests and known usage count toward cumulative spend; estimated tokens
-do not. The workflow has bounded retries/output compactions and the existing
+If a summary reaches its output limit, only that tools-free summary is retried
+once with a shorter word target and the same token budget. The original task and
+its tools are not replayed. If the retry also fails, the prior checkpoint and full
+history remain intact. Both attempts' reported usage count toward cumulative
+spend; estimated tokens do not. The workflow has bounded output compactions and the existing
 step limit. Compaction appears as an expandable work row with a shine while it
 runs. Oversized exact user tasks or unusable summaries produce a visible saved
 turn error instead of silently dropping instructions.
@@ -358,10 +365,15 @@ without assuming when it stopped or replaying its tools.
 
 ## Model activation and memory
 
-Selecting a model or opening a chat only changes desktop session state. Actual
-loading/switching is initiated by Send. The idle timeout, sleep policy and
-one-model limit remain unchanged. Runtime model states feed the status control:
-loaded models show their profile name; loading/unloading phases show their names;
+Selecting a model or opening a chat only changes desktop session state. Chat
+loading/switching is initiated by Send. The provider control panel also permits
+explicit manual loading and unloading without sending an inference prompt.
+The native router keeps up to the configured maximum loaded models (two by
+default), with request-aware eviction and the existing idle timeout. CPU/Metal
+allocations share memory only when the reported footprints fit; otherwise an
+idle peer is released, or new work waits for an active peer.
+Runtime model states feed the status control:
+ready models show their profile name; loading/unloading phases show their names;
 sleeping/unloaded models leave the control at Provider online. Matching router stop
 logs supplement the pinned catalog, which has no unloading state of its own.
 
@@ -380,11 +392,20 @@ known current usage takes precedence. No model/tokenizer endpoint is contacted.
 
 The runner has independent sampled RAM/VRAM protection, which can be disabled
 from the Memory protection header switch in Settings; see [memory protection](PROFILES.md#memory-protection).
-App context defaults to 32k and new profiles inherit it. The explicit Model limit
-policy remains available, and is not a guarantee that a model fits the host.
+Provider context defaults to Auto and new profiles inherit it. Its actual fitted
+allocation is read after loading; the internal Auto sentinel is never published
+as a token limit. Explicit context sizes and Model limit remain available.
+They are not a guarantee that a model fits the host.
+
+Internal models and external hStudio models advertising `prompt-progress` can
+show a standalone `Reading prompt (X%)` → `Read prompt` step. The native processed
+cursor already includes cache hits. This telemetry is excluded from token
+accounting, model input and compaction summaries. Missing telemetry does not
+invent a percentage. The current loaded allocation is refreshed for verified
+hStudio connections after reloading, preserving a smaller manual client limit.
 
 Message creation timestamps are persisted separately from model-visible content.
-Date and time appear beside Copy on message hover/focus, using the user's locale.
+Date and time appear beside Copy, using the user's locale.
 Old messages without a reliable timestamp do not receive a fabricated date.
 
 

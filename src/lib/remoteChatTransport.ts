@@ -26,6 +26,7 @@ export const CHAT_COMMANDS = new Set([
   "agent_save_external_model", "agent_delete_external_model", "agent_delete",
   "agent_estimate", "agent_skills", "agent_pending_approval", "agent_send",
   "agent_cancel", "agent_approve", "start_runner",
+  "provider_models", "load_provider_model", "unload_provider_model",
 ]);
 
 export async function chatResponse<T>(response: Response, requestEpoch = sessionEpoch): Promise<T> {

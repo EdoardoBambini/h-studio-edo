@@ -16,7 +16,7 @@ const devices: RuntimeDevice[] = [
 ];
 const report = (backend: RuntimeBackend = "cuda", ids = ["CUDA0", "CUDA1"]): RuntimeDeviceReport => ({
   devices, warning: null, recommended: {backend, deviceIds: ids},
-  capabilities: {amdVulkanWorkaround: true, cudaLargerLaunchQueues: true},
+  capabilities: {vulkanMemoryWorkaround: true, cudaLargerLaunchQueues: true},
 });
 const configuration = (device = "") => ({device, modelProfiles: [] as {enabled: boolean; device: string | null; draft: {device: string | null} | null}[]});
 
@@ -60,27 +60,28 @@ describe("runtime device presentation and applicable controls", () => {
     expect(runtimeSelectionAvailable(null, "none")).toBe(true);
   });
 
-  it("shows Radeon memory controls only for applicable Vulkan memory targets", () => {
-    expect(runtimeTweakAvailability(report(), configuration("Vulkan0")).amdVulkanWorkaround).toBe(true);
-    for (const device of ["CUDA0", "Vulkan1", "Vulkan2", "ROCm0", "none", "missing"]) {
-      expect(runtimeTweakAvailability(report(), configuration(device)).amdVulkanWorkaround).toBe(false);
+  it("shows Vulkan memory controls for applicable devices regardless of vendor", () => {
+    expect(runtimeTweakAvailability(report(), configuration("Vulkan0")).vulkanMemoryWorkaround).toBe(true);
+    expect(runtimeTweakAvailability(report(), configuration("Vulkan2")).vulkanMemoryWorkaround).toBe(true);
+    for (const device of ["CUDA0", "Vulkan1", "ROCm0", "none", "missing"]) {
+      expect(runtimeTweakAvailability(report(), configuration(device)).vulkanMemoryWorkaround).toBe(false);
     }
-    expect(runtimeTweakAvailability(report("vulkan", ["Vulkan0"]), configuration()).amdVulkanWorkaround).toBe(true);
-    expect(runtimeTweakAvailability(report(), configuration()).amdVulkanWorkaround).toBe(false);
+    expect(runtimeTweakAvailability(report("vulkan", ["Vulkan0"]), configuration()).vulkanMemoryWorkaround).toBe(true);
+    expect(runtimeTweakAvailability(report(), configuration()).vulkanMemoryWorkaround).toBe(false);
     const unknown = {...report(), devices: devices.map(device => device.id === "Vulkan0" ? {...device, memoryKind: "unknown" as const} : device)};
-    expect(runtimeTweakAvailability(unknown, configuration("Vulkan0")).amdVulkanWorkaround).toBe(false);
+    expect(runtimeTweakAvailability(unknown, configuration("Vulkan0")).vulkanMemoryWorkaround).toBe(true);
   });
 
   it("includes enabled profile and auxiliary overrides but ignores disabled ones", () => {
     const config = configuration("CUDA0");
     config.modelProfiles = [{enabled: false, device: "Vulkan0", draft: null}];
-    expect(runtimeTweakAvailability(report(), config).amdVulkanWorkaround).toBe(false);
+    expect(runtimeTweakAvailability(report(), config).vulkanMemoryWorkaround).toBe(false);
     config.modelProfiles[0].enabled = true;
-    expect(runtimeTweakAvailability(report(), config).amdVulkanWorkaround).toBe(true);
+    expect(runtimeTweakAvailability(report(), config).vulkanMemoryWorkaround).toBe(true);
     config.modelProfiles = [{enabled: true, device: null, draft: {device: "Vulkan0"}}];
-    expect(runtimeTweakAvailability(report(), config).amdVulkanWorkaround).toBe(true);
+    expect(runtimeTweakAvailability(report(), config).vulkanMemoryWorkaround).toBe(true);
     config.modelProfiles = [{enabled: true, device: "ROCm0", draft: {device: null}}];
-    expect(runtimeTweakAvailability(report(), config).amdVulkanWorkaround).toBe(false);
+    expect(runtimeTweakAvailability(report(), config).vulkanMemoryWorkaround).toBe(false);
   });
 
   it("shows larger CUDA queues only for a group of multiple distinct CUDA GPUs", () => {
@@ -96,9 +97,9 @@ describe("runtime device presentation and applicable controls", () => {
   });
 
   it("honors explicit missing runtime capabilities and unknown reports", () => {
-    const unsupported = {...report(), capabilities: {amdVulkanWorkaround: false, cudaLargerLaunchQueues: false}};
-    expect(runtimeTweakAvailability(unsupported, configuration("Vulkan0"))).toEqual({amdVulkanWorkaround: false, cudaLargerLaunchQueues: false});
-    expect(runtimeTweakAvailability(unsupported, configuration())).toEqual({amdVulkanWorkaround: false, cudaLargerLaunchQueues: false});
-    expect(runtimeTweakAvailability(null, configuration())).toEqual({amdVulkanWorkaround: false, cudaLargerLaunchQueues: false});
+    const unsupported = {...report(), capabilities: {vulkanMemoryWorkaround: false, cudaLargerLaunchQueues: false}};
+    expect(runtimeTweakAvailability(unsupported, configuration("Vulkan0"))).toEqual({vulkanMemoryWorkaround: false, cudaLargerLaunchQueues: false});
+    expect(runtimeTweakAvailability(unsupported, configuration())).toEqual({vulkanMemoryWorkaround: false, cudaLargerLaunchQueues: false});
+    expect(runtimeTweakAvailability(null, configuration())).toEqual({vulkanMemoryWorkaround: false, cudaLargerLaunchQueues: false});
   });
 });

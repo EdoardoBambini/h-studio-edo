@@ -10,8 +10,9 @@ use std::{
 pub(crate) fn runtime_process_settings_changed(previous: &Settings, next: &Settings) -> bool {
     previous.api_port != next.api_port
         || previous.runner_path != next.runner_path
-        || previous.amd_vulkan_workaround != next.amd_vulkan_workaround
+        || previous.vulkan_memory_workaround != next.vulkan_memory_workaround
         || previous.cuda_larger_launch_queues != next.cuda_larger_launch_queues
+        || previous.max_loaded_models != next.max_loaded_models
 }
 
 /// Memory protection can be updated in the existing owner's guard.
@@ -32,6 +33,15 @@ pub(crate) fn catalog_settings_changed(previous: &Settings, next: &Settings) -> 
         || previous.device_identities != next.device_identities
         || previous.model_idle_timeout_seconds != next.model_idle_timeout_seconds
         || fit_headroom(previous) != fit_headroom(next)
+        // CPU/unified fit plans also depend on the physical/process RAM
+        // budget; dedicated-device plans honor an explicit VRAM limit.
+        // The subsequent exact preset diff leaves fixed and unaffected
+        // aliases resident, so this predicate must not filter them out early.
+        || ((previous.memory_protection_enabled || next.memory_protection_enabled)
+            && (previous.memory_protection_enabled != next.memory_protection_enabled
+                || previous.memory_reserve_mib != next.memory_reserve_mib
+                || previous.runner_memory_limit_mib != next.runner_memory_limit_mib
+                || previous.runner_vram_limit_mib != next.runner_vram_limit_mib))
 }
 
 fn fit_headroom(settings: &Settings) -> u32 {
@@ -159,7 +169,7 @@ mod tests {
             ("port", |s| s.api_port += 1),
             ("runtime", |s| s.runner_path = "/custom/runtime".into()),
             ("workaround", |s| {
-                s.amd_vulkan_workaround = !s.amd_vulkan_workaround
+                s.vulkan_memory_workaround = crate::settings::VulkanMemoryWorkaround::On
             }),
         ];
         for (name, change) in router_changes {
@@ -202,22 +212,18 @@ mod tests {
                 !runtime_process_settings_changed(&previous, &next),
                 "{name}"
             );
-            assert_eq!(
-                catalog_settings_changed(&previous, &next),
-                name == "vram reserve",
-                "{name}: VRAM reserve also controls the preset's fit-target"
-            );
+            assert!(catalog_settings_changed(&previous, &next), "{name}: memory policy can also control an Auto preset's fit-target");
         }
         assert!(!memory_settings_changed(&previous, &previous));
     }
 
     #[test]
-    fn disabling_protection_is_hot_and_resets_only_a_custom_native_fit_margin() {
+    fn disabling_protection_is_hot_and_rechecks_automatic_native_fit_margins() {
         let previous = Settings::default();
         let mut disabled = previous.clone();disabled.memory_protection_enabled = false;
         assert!(memory_settings_changed(&previous, &disabled));
         assert!(!runtime_process_settings_changed(&previous, &disabled));
-        assert!(!catalog_settings_changed(&previous, &disabled));
+        assert!(catalog_settings_changed(&previous, &disabled));
         let custom = Settings {vram_reserve_mib: 2048, ..previous};
         let off = Settings {memory_protection_enabled: false, ..custom.clone()};
         assert!(catalog_settings_changed(&custom, &off));

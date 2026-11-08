@@ -4,7 +4,7 @@ use super::runtime_selection::{
 };
 use crate::{
     gpu_memory::{GpuMemorySnapshot, MemoryKind},
-    settings::Settings,
+    settings::{Settings, VulkanMemoryWorkaround},
 };
 use std::process::Command;
 
@@ -106,9 +106,9 @@ fn complete(
     }
     let recommended = recommend(&devices);
     let capabilities = RuntimeCapabilities {
-        amd_vulkan_workaround: devices
+        vulkan_memory_workaround: devices
             .iter()
-            .any(|d| d.backend == "vulkan" && d.vendor == "amd" && d.memory_kind == "dedicated"),
+            .any(|d| d.backend == "vulkan" && d.memory_kind != "unified"),
         cuda_larger_launch_queues: devices.iter().filter(|d| d.backend == "cuda").count() >= 2,
     };
     RuntimeDevices {
@@ -170,15 +170,9 @@ pub(super) fn launch_tweaks(
     settings: &Settings,
     report: Option<&RuntimeDevices>,
 ) {
-    // Workers inherit these process-wide, opt-in options. Gate against usable
-    // hardware, not today's profiles: adding a profile is a hot catalog edit.
-    let amd = settings.amd_vulkan_workaround
-        && report.is_none_or(|report| {
-            report
-                .devices
-                .iter()
-                .any(|d| d.backend == "vulkan" && d.vendor == "amd" && d.memory_kind != "unified")
-        });
+    // The Vulkan runtime resolves Auto independently for each device, from
+    // memory topology. Overrides never depend on vendor or enumeration order.
+    configure_vulkan_workaround(command, settings.vulkan_memory_workaround);
     let cuda = settings.cuda_larger_launch_queues
         && report.is_none_or(|report| {
             report
@@ -188,15 +182,26 @@ pub(super) fn launch_tweaks(
                 .count()
                 >= 2
         });
-    if amd {
-        command.env("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", "1");
-    } else {
-        command.env_remove("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM");
-    }
     if cuda {
         command.env("CUDA_SCALE_LAUNCH_QUEUES", "4x");
     } else {
         command.env_remove("CUDA_SCALE_LAUNCH_QUEUES");
+    }
+}
+
+pub(crate) fn configure_vulkan_workaround(command: &mut Command, mode: VulkanMemoryWorkaround) {
+    // Legacy ggml checks presence, so an inherited "0" must be removed too.
+    command.env_remove("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM");
+    command.env_remove("HSTUDIO_VULKAN_MEMORY_WORKAROUND");
+    match mode {
+        VulkanMemoryWorkaround::Auto => {},
+        VulkanMemoryWorkaround::On => {
+            command.env("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", "1");
+            command.env("HSTUDIO_VULKAN_MEMORY_WORKAROUND", "on");
+        },
+        VulkanMemoryWorkaround::Off => {
+            command.env("HSTUDIO_VULKAN_MEMORY_WORKAROUND", "off");
+        },
     }
 }
 
@@ -293,7 +298,7 @@ mod tests {
         );
         let mut s = Settings {
             cuda_larger_launch_queues: true,
-            amd_vulkan_workaround: true,
+            vulkan_memory_workaround: VulkanMemoryWorkaround::On,
             ..Settings::default()
         };
         let mut command = Command::new("fixture");
@@ -325,11 +330,24 @@ mod tests {
         launch_tweaks(&mut custom, &s, None);
         assert!(custom.get_envs().all(|(_, value)| value.is_some()));
         s.cuda_larger_launch_queues = false;
-        s.amd_vulkan_workaround = false;
+        s.vulkan_memory_workaround = VulkanMemoryWorkaround::Auto;
         let mut command = Command::new("fixture");
         launch_tweaks(&mut command, &s, Some(&r));
         assert!(command.get_envs().all(|(_, v)| v.is_none()));
     }
+    #[test]
+    fn vulkan_allocation_modes_do_not_confuse_off_with_a_present_zero_flag() {
+        for mode in [VulkanMemoryWorkaround::Auto, VulkanMemoryWorkaround::On, VulkanMemoryWorkaround::Off] {
+            let mut command = Command::new("fixture");
+            command.env("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", "0");
+            command.env("HSTUDIO_VULKAN_MEMORY_WORKAROUND", "on");
+            configure_vulkan_workaround(&mut command, mode);
+            let env = command.get_envs().map(|(key,value)|(key.to_string_lossy().into_owned(),value.map(|value|value.to_string_lossy().into_owned()))).collect::<std::collections::BTreeMap<_,_>>();
+            assert_eq!(env["GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM"].as_deref(), (mode == VulkanMemoryWorkaround::On).then_some("1"));
+            assert_eq!(env["HSTUDIO_VULKAN_MEMORY_WORKAROUND"].as_deref(), match mode {VulkanMemoryWorkaround::Auto=>None,VulkanMemoryWorkaround::On=>Some("on"),VulkanMemoryWorkaround::Off=>Some("off")});
+        }
+    }
+
     #[test]
     fn dedicated_topology_wins_over_unknown_or_unified_hybrid_adapters() {
         let sample = |name: &str, kind| GpuMemorySnapshot {
@@ -357,24 +375,24 @@ mod tests {
             &samples,
         );
         assert_eq!(r.recommended.device_ids, ["Vulkan0"]);
-        assert!(r.capabilities.amd_vulkan_workaround);
+        assert!(r.capabilities.vulkan_memory_workaround);
         let r = complete(
             vec![device("Vulkan0", "AMD Radeon APU", 32000)],
             None,
             &samples,
         );
         assert_eq!(r.recommended.device_ids, ["Vulkan0"]);
-        assert!(!r.capabilities.amd_vulkan_workaround);
+        assert!(!r.capabilities.vulkan_memory_workaround);
         let mut command = Command::new("fixture");
         launch_tweaks(
             &mut command,
             &Settings {
-                amd_vulkan_workaround: true,
+                vulkan_memory_workaround: VulkanMemoryWorkaround::On,
                 ..Settings::default()
             },
             Some(&r),
         );
-        assert!(command.get_envs().all(|(_, value)| value.is_none()));
+        assert!(command.get_envs().any(|(key, value)| key == "HSTUDIO_VULKAN_MEMORY_WORKAROUND" && value.is_some_and(|value| value == "on")));
     }
     #[test]
     fn topology_matches_are_not_inferred_from_vendor_names() {

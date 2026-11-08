@@ -46,7 +46,7 @@ import "./workspaces.css";
 import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerControls } from "./RunnerControls";
 import { DesktopSurface, desktopPlatform, WindowControls } from "./DesktopChrome";
-import { resolveModelContext, contextLabel, declaredModelContext } from "./lib/modelContext";
+import { AUTO_CONTEXT, resolveModelContext, contextLabel, declaredModelContext } from "./lib/modelContext";
 import {
   bootServiceFailureReason,
   bootStartupBlockedReason,
@@ -57,7 +57,7 @@ import {
 import { memoryPresentation } from "./lib/memory";
 import { memoryAttributionDescription, memoryPercent } from "./lib/resourceUsage";
 import { ResourceBar } from "./ResourceBar";
-import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, memoryFitHeadroom, type HotRuntimeField } from "./lib/mutationPolicy";
+import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, memoryFitUpdateReason, type HotRuntimeField } from "./lib/mutationPolicy";
 import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 import { DeviceSelect, GpuLayersSelect, useRuntimeDevices } from "./InferenceControls";
@@ -192,7 +192,7 @@ export default function App() {
       !confirmMacTailscaleBoot && !pendingNavigation && !confirmAccelerationRestart,
     onError: text => notify(text, true),
   });
-  const runtimeDeviceKey = JSON.stringify([settings.runnerPath, settings.amdVulkanWorkaround,
+  const runtimeDeviceKey = JSON.stringify([settings.runnerPath, settings.vulkanMemoryWorkaround,
     settings.cudaLargerLaunchQueues, snapshot?.runner.runtimePath,
     acceleration.status?.phase === "ready" ? acceleration.status.candidate?.id : ""]);
   const runtimeDevices = useRuntimeDevices(runtimeDeviceKey, native && settingsReady && (page === "settings" || page === "library" || !!editingProfile));
@@ -418,7 +418,7 @@ export default function App() {
   const loaded =
     snapshot?.models.filter((m) => ["loaded", "running"].includes(m.state)) ||
     [];
-  const activeModel = loaded[0];
+  const activeModel = loaded.length === 1 ? loaded[0] : undefined;
   const gpu = snapshot?.system.gpu;
   const memory = memoryPresentation(snapshot?.system);
   const profiles = settings.modelProfiles;
@@ -471,7 +471,11 @@ export default function App() {
     : configReason || profileMutationReason(profile, runner, ownerUnavailableReason);
   const inferenceReason = (field: HotRuntimeField) => !native ? nativeReason
     : configReason || inferenceDefaultReason(field, settings.modelProfiles, runner, ownerUnavailableReason);
-  const settingsApplyReason = !native ? nativeReason : configReason || runtimeDraftReason(settings, settingsDraft, runner, running, ownerUnavailableReason);
+  const memoryFitReason = (kind: "ram" | "vram" | "all") => memoryFitUpdateReason(
+    settings.memoryProtectionEnabled === false ? settingsDraft : settings,
+    runner, runtimeDevices.report, kind, ownerUnavailableReason,
+  );
+  const settingsApplyReason = !native ? nativeReason : configReason || runtimeDraftReason(settings, settingsDraft, runner, running, ownerUnavailableReason, runtimeDevices.report);
   const downloadHistoryReason = snapshot?.downloadQueueError
     ? `Download history could not be loaded: ${snapshot.downloadQueueError}`
     : snapshot?.downloadQueueReady === false
@@ -667,12 +671,6 @@ export default function App() {
     setProfileModelPath(availableModels[0]?.path || "");
     setCreatingProfile(true);
   };
-  const runnerAction = () =>
-    void action(
-      "runner",
-      () => (running ? api.stopRunner() : api.startRunner()),
-      running ? "Provider stopped." : "Provider started.",
-    );
   const requestAccelerationRestart = () => {
     acceleration.closePrompt();
     setConfirmAccelerationRestart(true);
@@ -929,7 +927,7 @@ export default function App() {
         <div className="section-controls" data-tauri-drag-region>
           <Tooltip content="Back"><button className="icon-button" aria-label="Back" disabled={historyIndex === 0} onClick={() => navigate(pageHistory[historyIndex - 1], historyIndex - 1)}><Icon name="arrowLeft" /></button></Tooltip>
           <Tooltip content="Forward"><button className="icon-button" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><Icon name="arrowRight" /></button></Tooltip>
-          {["agent","help","library","integrations"].includes(page) && <Tooltip content={sidebarOpen?"Hide sidebar":"Show sidebar"}>
+          {["agent","help","library","integrations","connections"].includes(page) && <Tooltip content={sidebarOpen?"Hide sidebar":"Show sidebar"}>
             <button className="icon-button section-sidebar-toggle" aria-label={sidebarOpen?"Hide sidebar":"Show sidebar"} aria-expanded={sidebarOpen}
               onClick={()=>setSidebarOpen(value=>!value)}><Icon name={sidebarOpen?"panelLeftClose":"panelLeftOpen"}/></button>
           </Tooltip>}
@@ -942,7 +940,8 @@ export default function App() {
           blockedReason={busy.service ? "The boot startup setting is changing."
             : busy.settings ? "Wait for the settings operation to finish."
             : !settingsReady ? "Settings are loading." : undefined}
-          onToggle={runnerAction}
+          settings={settings} library={library} onRefresh={refresh} onNotify={notify}
+          onManageProfiles={model => model ? createProfile(model) : navigate({page:"connections",section:"profiles"})}
         />
         <div className="window-controls-slot" data-tauri-drag-region><WindowControls native={native} platform={platform} onError={text => notify(text, true)} /></div>
       </header>
@@ -1001,7 +1000,7 @@ export default function App() {
               })}><Icon name="close" /></button>
           </div></Presence>
         </div>
-        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["library","integrations"].includes(page)?"content-workspace":"content-with-version"}`}>
+        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["library","integrations","connections"].includes(page)?"content-workspace":"content-with-version"}`}>
           {!settingsReady ? <div className="app-loading" role="status"><Spinner /><span>Opening hStudio…</span></div> : <>
           {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual sidebarOpen={sidebarOpen} selectedSection={location.section} onNavigateSection={section=>navigate({page:"help",section})} appVersion={appVersion} /></Suspense>}
           {!native && (
@@ -1078,13 +1077,13 @@ export default function App() {
                           <Icon name="layers" />
                         </div>
                         <div className="runner-model-copy">
-                          <h3>{activeModel?.name || (enabledProfiles.length ? "No model loaded" : "No profiles exposed")}</h3>
+                          <h3>{loaded.length > 1 ? `${loaded.length} models ready` : activeModel?.name || (enabledProfiles.length ? "No model loaded" : "No profiles exposed")}</h3>
                           <p>
-                            {activeModel?.id ||
+                            {loaded.length > 1 ? loaded.map(model=>model.name || model.id).join(" · ") : activeModel?.id ||
                               (enabledProfiles.length ? "Models load when a client requests an exposed API alias." : "Enable a profile in API access to make a model available.")}
                           </p>
                         </div>
-                        {activeModel && <Badge tone="success">Loaded</Badge>}
+                        {loaded.length > 0 && <Badge tone="success">Ready</Badge>}
                       </div>
                       <dl className="info-grid">
                         <div>
@@ -1100,7 +1099,7 @@ export default function App() {
                           <dd>
                             {activeModel
                               ? context === null ? "Not reported" : contextLabel(context)
-                              : settings.contextSize === 0 ? "Model limit" : contextLabel(declaredModelContext(settings.contextSize))}
+                              : settings.contextSize === AUTO_CONTEXT ? "Auto" : settings.contextSize === 0 ? "Model limit" : contextLabel(declaredModelContext(settings.contextSize))}
                           </dd>
                         </div>
                         <div>
@@ -1128,7 +1127,7 @@ export default function App() {
                         <Button
                           small
                           icon="folder"
-                          onClick={() => navigate("library")}
+                          onClick={() => navigate({page:"connections",section:"profiles"})}
                         >
                           API profiles
                         </Button>
@@ -1263,10 +1262,10 @@ export default function App() {
                         separate context allocation and a matching draft model.
                       </p>
                       <div className="inline-actions" style={{ marginTop: 18 }}>
-                        <Button small onClick={() => navigate("library")}>
+                        <Button small onClick={() => navigate({page:"connections",section:"profiles"})}>
                           Manage profiles
                         </Button>
-                        <Button small onClick={() => navigate("connections")}>
+                        <Button small onClick={() => navigate({page:"connections",section:"guide"})}>
                           Client configuration
                         </Button>
                       </div>
@@ -1291,8 +1290,8 @@ export default function App() {
             <Harness internalProfileEditBlockedReason={profileEditorBlockedReason}
               newChatRequest={chatCreationRequest} onNewChatRequestHandled={id => setChatCreationRequest(current => current?.id === id ? null : current)}
               onEditInternalModel={alias => { const profile = profiles.find(item => item.apiAlias === alias); if (profile && !profileEditorBlockedReason) setEditingProfile(profile); }}
-              deviceName={snapshot?.system.hostname} sidebarOpen={sidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
-              onStartRunner={() => void action("runner", async () => { await api.startRunner(); void refreshServices(); }, "Provider started.")}
+              runnerModels={snapshot?.models} deviceName={snapshot?.system.hostname} sidebarOpen={sidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
+              onRefreshRunner={refresh}
               runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("library")} onManageIntegrations={section=>navigate({page:"integrations",section})} navigationSessionId={location.chatId} onNavigateSession={visitChat} onChatRemotely={native ? () => setChatRemoteOpen(true) : undefined} />
             </Suspense>
           )}
@@ -1301,8 +1300,16 @@ export default function App() {
               snapshot={snapshot}
             />
           )}
-          {page === "connections" && <>
-            <Connections profilesPanel={profilesPanel}
+          {page === "connections" && <div className="workspace">
+            <aside className={`workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`} aria-label="API access" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
+              <h2>API access</h2>
+              <button aria-current={location.section !== "guide" ? "page" : undefined} onClick={() => navigate({page:"connections",section:"profiles"})}><Icon name="apiProfile"/><span>API profiles</span></button>
+              <button aria-current={location.section === "guide" ? "page" : undefined} onClick={() => navigate({page:"connections",section:"guide"})}><Icon name="plug"/><span>How to connect</span></button>
+            </aside>
+            <div className="workspace-scroll" data-workspace-scroll="api-access">
+            {location.section !== "guide" && <><PageHeading title="API profiles" description="Manage the models and inference settings exposed to harnesses"/>{profilesPanel}</>}
+            <div hidden={location.section !== "guide"}>
+            <Connections
               connectionMode={connectionMode}
               onConnectionModeChange={setConnectionMode}
               library={library}
@@ -1321,7 +1328,10 @@ export default function App() {
               onCopy={(text) => void copy(text)}
               onOpenLibrary={() => navigate({page:"connections",section:"profiles"})}
             />
-          </>}
+            </div>
+            <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>
+            </div>
+          </div>}
           {page === "settings" && (
             <>
               <PageHeading
@@ -1566,7 +1576,7 @@ export default function App() {
                     <div className="two-col-fields">
                       <Field
                         label="Default context"
-                        help="Profiles set to Provider default inherit this value, capped at each model’s limit. Model limit uses its full declared context. Larger contexts require more memory."
+                        help="Auto lets the runtime fit context to available memory. Profiles inherit this setting unless overridden. Model limit requests the full context supported by the model."
                       >
                           <ControlHint id="default-context" reason={inferenceReason("contextSize") || ""}>
                           <Select
@@ -1581,12 +1591,21 @@ export default function App() {
                               }))
                             }
                           >
+                            <option value={AUTO_CONTEXT}>Auto</option>
                             <option value={0}>Model limit</option>
                             {CONTEXT_PRESETS.map((n) => (
                               <option key={n} value={n}>
                                 {n.toLocaleString()} tokens
                               </option>
                             ))}
+                          </Select>
+                        </ControlHint>
+                      </Field>
+                      <Field label="Maximum loaded models" help="Models can stay loaded together up to this limit. Available memory can still limit what fits; active requests are protected from capacity eviction.">
+                        <ControlHint reason={configurationLocked ? "Stop the provider before changing its model capacity." : ""}>
+                          <Select aria-label="Maximum loaded models" value={settingsDraft.maxLoadedModels} disabled={!native || configurationLocked}
+                            custom={{suffix:"models", min:1, max:16}} onChange={event => setSettingsDraft(value => ({...value, maxLoadedModels:Number(event.target.value)}))}>
+                            {[1,2,3,4,8,16].map(value => <option key={value} value={value}>{value} {value===1?"model":"models"}</option>)}
                           </Select>
                         </ControlHint>
                       </Field>
@@ -1664,24 +1683,18 @@ export default function App() {
                     </div>
                     <AccelerationSettings {...accelerationControls} />
                   </div>
-                  {runtimeTweaks.amdVulkanWorkaround && <Setting
-                    title="AMD Vulkan memory workaround"
-                    description="Use an alternative VRAM allocation path on affected Radeon systems. Applies to all discrete Vulkan devices."
+                  {runtimeTweaks.vulkanMemoryWorkaround && <Setting
+                    title="Vulkan memory workaround"
+                    description="Auto selects the allocation path for each GPU from its memory layout. On forces the workaround; Off bypasses it."
                   >
-                    <Switch
-                      label="AMD Vulkan memory workaround"
-                      checked={settingsDraft.amdVulkanWorkaround}
-                      onChange={() =>
-                        setSettingsDraft((s) => ({
-                          ...s,
-                          amdVulkanWorkaround: !s.amdVulkanWorkaround,
-                        }))
-                      }
-                      disabled={!native || !!configReason || configurationLocked}
-                      disabledReason={
-                        !native ? nativeReason : configReason || "Stop the provider before changing its GPU runtime."
-                      }
-                    />
+                    <div className="runtime-policy-control">
+                      {settingsDraft.vulkanMemoryWorkaround !== "auto" && <Badge>Auto recommended</Badge>}
+                      <Select aria-label="Vulkan memory workaround" value={settingsDraft.vulkanMemoryWorkaround}
+                        onChange={event => setSettingsDraft(value => ({...value, vulkanMemoryWorkaround: event.target.value as Settings["vulkanMemoryWorkaround"]}))}
+                        disabled={!native || !!configReason || configurationLocked}>
+                        <option value="auto">Auto</option><option value="on">On</option><option value="off">Off</option>
+                      </Select>
+                    </div>
                   </Setting>}
                   {runtimeTweaks.cudaLargerLaunchQueues && <Setting
                     title="Larger CUDA launch queues"
@@ -1697,8 +1710,9 @@ export default function App() {
                   </Setting>}
                 </Panel>
                 <MemoryProtectionSettings settings={settingsDraft} system={snapshot?.system} onChange={setSettingsDraft}
-                  disabledReason={!native ? nativeReason : configReason} vramReserveBlockedReason={inferenceReason("vramReserveMib")}
-                  protectionBlockedReason={memoryFitHeadroom(settings) !== memoryFitHeadroom({...settingsDraft, memoryProtectionEnabled: settingsDraft.memoryProtectionEnabled === false}) ? inferenceReason("memoryProtectionEnabled") : undefined} />
+                  disabledReason={!native ? nativeReason : configReason}
+                  ramFitBlockedReason={memoryFitReason("ram")} vramFitBlockedReason={memoryFitReason("vram")}
+                  protectionBlockedReason={memoryFitReason("all")} />
                 <Panel title="Model downloads" icon="download">
                   <div className="panel-body">
                     <Field
@@ -1743,7 +1757,7 @@ export default function App() {
               </div>
             </>
           )}
-          {!["agent","help","library","integrations"].includes(page) && <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>}
+          {!["agent","help","library","integrations","connections"].includes(page) && <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>}
           </>}
         </div>
       </main>

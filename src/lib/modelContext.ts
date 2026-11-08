@@ -1,5 +1,10 @@
 import type { ModelProfile, ScannedModel } from "./types";
 
+/** Policy sentinel, never a token budget. Zero remains the declared Model limit. */
+export const AUTO_CONTEXT = 1;
+export const isAutoContext = (profile: Pick<ModelProfile, "contextSize">, defaultContext: number) =>
+  (profile.contextSize ?? defaultContext) === AUTO_CONTEXT;
+
 // llama.cpp's context argument is a signed 32-bit token count. A missing or
 // malformed header must stay unknown, rather than becoming a fabricated limit.
 export function declaredModelContext(
@@ -17,10 +22,10 @@ export function resolveContextSize(
   configured: number,
   modelContext?: number | null
 ): number | null {
-  return declaredModelContext(configured === 0 ? modelContext : configured);
+  return configured === AUTO_CONTEXT ? null : declaredModelContext(configured === 0 ? modelContext : configured);
 }
 
-/** Zero uses the declared model limit; null profile fields inherit the app. */
+/** Auto is resolved only after fitting; zero uses Model limit; null inherits. */
 export function resolveModelContext(
   profile: Pick<ModelProfile, "contextSize">,
   defaultContext: number,
@@ -38,6 +43,6 @@ export function resolveModelContext(
 
 export function contextLabel(tokens: number | null): string {
   return tokens === null
-    ? "Model limit · determined when loaded"
+    ? "Determined when loaded"
     : `${tokens.toLocaleString()} tokens`;
 }

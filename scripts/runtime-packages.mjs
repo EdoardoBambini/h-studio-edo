@@ -31,7 +31,7 @@ export function compatibleCuda(variant, hardware) {
     && hardware.compute?.length > 0 && hardware.compute.every(cap => Array.isArray(cap) && cap.length===2 && cap.every(value=>Number.isInteger(value)&&value>=0) && compute(cap) >= compute(variant.minCompute) && (!variant.maxComputeMajor || cap[0] <= variant.maxComputeMajor));
 }
 
-export function packagePlan({platform, arch, mode = 'baseline', hardware = {}, backend, cudaMajor, tag = 'b11889'}) {
+export function packagePlan({platform, arch, mode = 'baseline', hardware = {}, backend, cudaMajor, tag = 'b12167'}) {
   if (!supportedHosts.has(`${platform}-${arch}`)) throw Error('Prebuilt runtimes support Apple Silicon macOS, Windows x64 and Linux x64.');
   if (!['auto','baseline','all'].includes(mode) || backend && !ordered.includes(backend) || cudaMajor && !['12','13'].includes(String(cudaMajor))) throw Error('Unsupported runtime backend selection.');
   if (backend === 'metal' && platform !== 'darwin' || platform === 'darwin' && backend && !['metal','cpu'].includes(backend)) throw Error('This backend is not supported on this OS.');
@@ -108,7 +108,7 @@ async function fetchRelease(url, fetcher) {
   }
   throw Error('Too many runtime download redirects.');
 }
-export async function downloadAsset(name, asset, directory, {fetcher = fetch, log = console.log, tag = 'b11889', url = `${releaseBase}${tag}/${name}`} = {}) {
+export async function downloadAsset(name, asset, directory, {fetcher = fetch, log = console.log, tag = 'b12167', url = `${releaseBase}${tag}/${name}`} = {}) {
   await mkdir(directory, {recursive: true, mode: 0o700});
   const file = path.join(directory, `${asset.sha256}-${name}`);
   if (await exists(file) && (await lstat(file)).isFile() && !(await lstat(file)).isSymbolicLink() && await fileHash(file) === asset.sha256) return file;

@@ -5,12 +5,9 @@ import { api } from "./lib/bridge";
 import type { DownloadJob } from "./lib/types";
 import { Button, Tooltip, bytes, transferRate } from "./ui";
 import { removeAppTransfer, useAppTransfers } from "./lib/transfers";
+import { isActiveDownload as active, overallDownloadProgress } from "./lib/downloadProgress";
 import "./download-panel.css";
 
-const active = (state: string) =>
-  ["queued", "downloading", "verifying", "installing", "checking", "removing"].includes(
-    state,
-  );
 export function DownloadPanel({
   downloads,
   ready,
@@ -112,12 +109,7 @@ export function DownloadPanel({
   const count =
     visibleDownloads.filter((job) => active(job.state)).length +
     transfers.filter((job) => active(job.state)).length;
-  const total = visibleDownloads
-    .filter((job) => active(job.state))
-    .reduce((sum, job) => sum + (job.totalBytes || 0), 0);
-  const received = visibleDownloads
-    .filter((job) => active(job.state))
-    .reduce((sum, job) => sum + job.downloadedBytes, 0);
+  const progress = overallDownloadProgress(visibleDownloads, transfers);
   const jobs = [...visibleDownloads].reverse();
   return (
     <div className="downloads-control" ref={host}>
@@ -132,20 +124,12 @@ export function DownloadPanel({
         >
           <Icon name="download" />
           {count > 0 && <span className="downloads-count">{count}</span>}
-          {count > 0 && total > 0 && (
-            <svg
-              className="downloads-ring"
-              viewBox="0 0 36 36"
-              aria-hidden="true"
-            >
-              <circle
-                cx="18"
-                cy="18"
-                r="16"
-                pathLength="100"
-                strokeDasharray={`${Math.min(100, (100 * received) / total)} 100`}
-              />
-            </svg>
+          {count > 0 && (
+            <span className={`downloads-progress${progress !== null ? "" : " is-indeterminate"}`}
+              role="progressbar" aria-label="Download progress" aria-valuemin={0} aria-valuemax={100}
+              aria-valuenow={progress !== null ? progress : undefined}>
+              <span style={{width: progress !== null ? `${progress}%` : undefined}} />
+            </span>
           )}
         </button>
       </Tooltip>

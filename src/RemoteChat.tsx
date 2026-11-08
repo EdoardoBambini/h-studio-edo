@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CapturedScrollbars } from "./CapturedScrollbars";
 import { Harness } from "./Harness";
-import { api, DEFAULT_SETTINGS } from "./lib/bridge";
+import { DEFAULT_SETTINGS } from "./lib/bridge";
 import { advanceRemoteChatSession, chatResponse } from "./lib/remoteChatTransport";
 import { observeRemoteChatViewport } from "./lib/remoteChatViewport";
 import type { RemoteChatBootstrap, RemoteChatUnavailable } from "./lib/types";
@@ -41,7 +41,6 @@ export default function RemoteChat() {
   const [code, setCode] = useState(pairingCode);
   const [label, setLabel] = useState(browserLabel);
   const [pairing, setPairing] = useState(false);
-  const [providerOperation, setProviderOperation] = useState<"starting" | "stopping" | null>(null);
   const [connected, setConnected] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sidebar, setSidebar] = useState(() => window.innerWidth > 760);
@@ -120,14 +119,6 @@ export default function RemoteChat() {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setPairing(false); }
   };
-  const start = async () => {
-    if (providerOperation) return;
-    const stop = !!bootstrap?.snapshot.runner && (bootstrap.snapshot.runner.active ?? ["ready", "running"].includes(bootstrap.snapshot.runner.state));
-    setProviderOperation(stop ? "stopping" : "starting");
-    try { if (stop) await api.stopRunner(); else await api.startRunner(); await refresh(); }
-    catch (e) { notify(e instanceof Error ? e.message : String(e), true); }
-    finally { setProviderOperation(null); }
-  };
   const settings = bootstrap && {...DEFAULT_SETTINGS, ...bootstrap.settings, remoteChat: {...DEFAULT_SETTINGS.remoteChat, ...bootstrap.settings.remoteChat}};
   const runner = bootstrap?.snapshot.runner;
   const running = !!runner && (runner.active ?? ["ready", "running"].includes(runner.state));
@@ -149,7 +140,7 @@ export default function RemoteChat() {
       </header>
       <main className="remote-chat-main" onClickCapture={(event) => { if (window.innerWidth <= 760 && (event.target as HTMLElement).closest(".agent-session-item,.agent-sessions > .button")) setSidebar(false); }}>
         {sidebar && <button className="remote-chat-sidebar-backdrop" aria-label="Close chats" onClick={() => setSidebar(false)}/>}
-        <Harness remote remoteDeviceName={bootstrap.hostName || "hStudio"} remoteControlsRef={chatControls} onRemoteViewChange={setChatView} runnerModels={bootstrap.snapshot.models} externalModelsSnapshot={bootstrap.externalModels} native settings={settings} library={bootstrap.snapshot.library || []} running={running} runner={runner} runnerBusy={!!providerOperation || runner?.state === "starting" || runner?.state === "stopping"} runnerOperation={providerOperation} onStartRunner={() => void start()} onNotify={notify} sidebarOpen={sidebar}/>
+        <Harness remote remoteDeviceName={bootstrap.hostName || "hStudio"} remoteControlsRef={chatControls} onRemoteViewChange={setChatView} runnerModels={bootstrap.snapshot.models} externalModelsSnapshot={bootstrap.externalModels} native settings={settings} library={bootstrap.snapshot.library || []} running={running} runner={runner} runnerBusy={runner?.state === "starting" || runner?.state === "stopping"} onRefreshRunner={refresh} onNotify={notify} sidebarOpen={sidebar}/>
       </main>
     </> : <main className="remote-chat-pair-screen"><form className="remote-chat-pair-form" onSubmit={(event) => { event.preventDefault(); void pair(); }}>
       <div className="remote-chat-pair-icon"><BrandMark/></div><h1>hStudio</h1><p>{checked ? "Enter the pairing code from Chat sharing in the desktop app." : "Connecting to chat…"}</p>

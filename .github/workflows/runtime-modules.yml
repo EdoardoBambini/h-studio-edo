@@ -1,0 +1,90 @@
+name: Build Vulkan runtime modules
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish immutable runtime modules for source launches without GPU SDKs
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: runtime-modules-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: node --test scripts/tests/runtime-policy.test.mjs scripts/tests/runtime-acquisition.test.mjs scripts/tests/runtime-publication.test.mjs
+  build:
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Reuse the verified published module before installing build tools
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          H_STUDIO_RUNTIME_REPOSITORY: ${{ github.repository }}
+        run: node scripts/build-vulkan-policy.mjs --reuse-published=artifacts/runtime-policy
+      - uses: ./.github/actions/setup-vulkan-policy
+        if: steps.published.outputs.reused != 'true'
+      - name: Build and package pinned Vulkan module
+        if: steps.published.outputs.reused != 'true'
+        run: node scripts/build-vulkan-policy.mjs --build --package=artifacts/runtime-policy
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vulkan-policy-${{ runner.os }}
+          path: artifacts/runtime-policy/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: vulkan-policy-*
+          path: artifacts/runtime-policy
+          merge-multiple: true
+      - name: Publish exact-engine runtime modules separately from app releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUNTIME_SOURCE_COMMIT: ${{ inputs.ref || github.sha }}
+        run: node scripts/publish-runtime-modules.mjs

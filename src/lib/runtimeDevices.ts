@@ -7,6 +7,7 @@ export interface RuntimeDevice {
   vendor: string;
   memoryKind?: "dedicated" | "unified" | "unknown";
   totalMemoryMib?: number;
+  freeMemoryMib?: number | null;
   identity?: string | null;
   hardwareId?: string | null;
   verification?: "enumerated" | "verified" | "failed" | "inconclusive" | "";
@@ -17,7 +18,7 @@ export interface RuntimeDeviceReport {
   devices: RuntimeDevice[];
   warning: string | null;
   recommended?: {backend: RuntimeBackend; deviceIds: string[]; name?: string};
-  capabilities?: {amdVulkanWorkaround: boolean; cudaLargerLaunchQueues?: boolean};
+  capabilities?: {vulkanMemoryWorkaround: boolean; cudaLargerLaunchQueues?: boolean};
 }
 
 export function runtimeBackendLabel(backend?: RuntimeBackend): string | undefined {
@@ -73,9 +74,9 @@ export function runtimeSelectionAvailable(report: RuntimeDeviceReport | null, va
   return ids.length > 0 && ids.every(id => report.devices.some(device => device.id === id && device.verification !== "failed"));
 }
 
-export function supportsAmdVulkanWorkaround(report: RuntimeDeviceReport | null, value: string, inherit = ""): boolean {
-  if (report?.capabilities?.amdVulkanWorkaround === false) return false;
-  return effectiveRuntimeDevices(report, value, inherit).some(device => device.backend === "vulkan" && device.vendor?.toLowerCase() === "amd" && device.memoryKind === "dedicated");
+export function supportsVulkanMemoryWorkaround(report: RuntimeDeviceReport | null, value: string, inherit = ""): boolean {
+  if (report?.capabilities?.vulkanMemoryWorkaround === false) return false;
+  return effectiveRuntimeDevices(report, value, inherit).some(device => device.backend === "vulkan" && device.memoryKind !== "unified");
 }
 
 type DeviceConfiguration = {
@@ -95,7 +96,7 @@ export function runtimeTweakAvailability(report: RuntimeDeviceReport | null, con
     if (profile.draft) selections.push({value: resolve(profile.draft.device || "", profile.draft.deviceIdentities), inherit: selected || inherited});
   }
   return {
-    amdVulkanWorkaround: selections.some(({value, inherit}) => supportsAmdVulkanWorkaround(report, value, inherit)),
+    vulkanMemoryWorkaround: selections.some(({value, inherit}) => supportsVulkanMemoryWorkaround(report, value, inherit)),
     cudaLargerLaunchQueues: report?.capabilities?.cudaLargerLaunchQueues !== false && selections.some(({value, inherit}) =>
       effectiveRuntimeDevices(report, value, inherit).filter(device => device.backend === "cuda").length >= 2),
   };

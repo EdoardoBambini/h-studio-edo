@@ -252,6 +252,13 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
                 state.delete_model_files(&id, size, modified)
             }).await
         }
+        "provider_models" => crate::provider_control::models(&state).await,
+        "load_provider_model" | "unload_provider_model" => {
+            let alias=string_param(&request.params,"alias")?.to_owned();
+            let _operation=control.runner_gate.lock().await;
+            crate::provider_control::change(state,alias,request.method=="load_provider_model").await?;
+            Ok(Value::Null)
+        }
         "start_runner" => {
             control.runner_action(Some(true)).await?;
             if let Err(error) = crate::remote::sync(&state).await {
@@ -260,13 +267,10 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             Ok(Value::Null)
         }
         "stop_runner" => {
-            // Before-login mode keeps the one chat/control owner alive while
-            // inference is off. Ordinary desktop shutdown semantics stay intact.
-            let result = if state.settings_snapshot()?.runner_before_login {
-                control.runner_action(Some(false)).await
-            } else {
-                control.shutdown().await
-            };
+            // Inference and hChat share one owner in both modes. Stopping the
+            // local engine must not cancel external-model turns or close chat
+            // sharing. Explicit shutdown_owner/desktop Quit drain that owner.
+            let result = control.runner_action(Some(false)).await;
             if let Err(error) = crate::remote::sync(&state).await {
                 state.log("error", error);
             }
@@ -572,13 +576,20 @@ mod startup_tests {
 
     #[tokio::test]
     async fn boot_provider_can_stop_inference_and_complete_external_chat_on_the_same_owner() {
+        provider_stop_preserves_external_chat(true).await;
+    }
+    #[tokio::test]
+    async fn ordinary_provider_can_stop_inference_and_complete_external_chat_on_the_same_owner() {
+        provider_stop_preserves_external_chat(false).await;
+    }
+    async fn provider_stop_preserves_external_chat(before_login: bool) {
         use axum::{http::header, routing::post, Router};
         let _network = crate::remote::TEST_GATEWAY_LOCK.lock().await;
         let root = std::env::temp_dir().join(format!("h-studio-idle-owner-{}", uuid::Uuid::new_v4()));
         let core = CoreState::new(root.clone(), root.join("resources")).unwrap();
         let mut settings = core.settings_snapshot().unwrap();
         settings.api_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        settings.runner_before_login = true;
+        settings.runner_before_login = before_login;
         core.persist_settings(settings).unwrap();
         let control = ControlState::new(core, true);
         let call = |method: &str, params| Request {version:IPC_VERSION, method:method.into(), params};

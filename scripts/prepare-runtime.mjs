@@ -5,6 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {acquireRuntime} from './runtime-packages.mjs';
 import {runtimeArguments} from './acquire-runtime.mjs';
+import {ensureVulkanPolicy} from './build-vulkan-policy.mjs';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const args=process.argv.slice(2);
@@ -15,5 +16,6 @@ try {
     process.exitCode=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve(code??(signal==='SIGINT'?130:1)));});
   } else {
     await acquireRuntime({root,...runtimeArguments(args)});
+    await ensureVulkanPolicy(root,{required:process.env.H_STUDIO_REQUIRE_VULKAN_POLICY==='1'});
   }
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exitCode=1;}

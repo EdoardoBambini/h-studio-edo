@@ -42,7 +42,7 @@ export function GpuLayersSelect({id, value, onChange, disabled, inherit, inherit
   return <Select id={id} aria-label={id.startsWith("draft") ? "Draft GPU layers" : "GPU layers"} value={value} disabled={disabled}
     onChange={event => onChange(event.target.value)} custom={{min: 0, max: 2147483647, step: 1, placeholder: "Layers"}}>
     {inherit !== undefined && <option value="">{inheritLabel || `Provider default (${inherited})`}</option>}
-    <option value="all">All</option><option value="auto">Auto</option>
+    <option value="auto">Auto</option><option value="all">All</option>
   </Select>;
 }
 

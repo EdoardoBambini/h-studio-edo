@@ -23,6 +23,42 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 const MIB: u64 = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// LM Studio's verified Balanced tracked-process budget: 75% of the first
+/// 16 GiB, then 85% of additional RAM. Preserve the separate physical reserve.
+pub(crate) fn automatic_ram_budget(total: u64, reserve: u64) -> u64 {
+    let first = total.min(16 * 1024 * MIB);
+    let remaining = total.saturating_sub(first);
+    let layered = ((u128::from(first) * 75 + u128::from(remaining) * 85) / 100) as u64;
+    layered.min(total.saturating_sub(reserve))
+}
+
+pub(super) fn fit_ram_budget(settings: &Settings, total: u64) -> Option<(u64, u64)> {
+    let policy = MemoryPolicy::resolve(settings, total).ok()?;
+    policy.enabled.then_some((policy.reserve, policy.limit))
+}
+
+/// Fresh, read-only admission headroom. Runtime fit planning remains cached;
+/// model admission must account for applications and resident peers now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AdmissionRamBudget {
+    pub(crate) process_limit_mib: u64,
+    pub(crate) available_after_reserve_mib: u64,
+}
+
+fn admission_ram_budget_from_capacity(settings: &Settings, total: u64, available: u64) -> Option<AdmissionRamBudget> {
+    let (reserve, limit) = fit_ram_budget(settings, total)?;
+    Some(AdmissionRamBudget {
+        process_limit_mib: limit / MIB,
+        available_after_reserve_mib: available.min(total).saturating_sub(reserve) / MIB,
+    })
+}
+
+pub(crate) fn admission_ram_budget(settings: &Settings) -> Option<AdmissionRamBudget> {
+    let mut system = System::new();
+    system.refresh_memory();
+    admission_ram_budget_from_capacity(settings, system.total_memory(), available_memory(&system))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MemoryPolicy {
     enabled: bool,
@@ -50,7 +86,7 @@ impl MemoryPolicy {
         let maximum = total.checked_sub(reserve).filter(|n| *n >= 256 * MIB)
             .ok_or("The system memory reserve leaves less than 256 MiB for the provider; reduce it in Settings")?;
         let limit = if settings.runner_memory_limit_mib == 0 {
-            maximum
+            automatic_ram_budget(total, reserve)
         } else {
             maximum.min(u64::from(settings.runner_memory_limit_mib) * MIB)
         };
@@ -703,6 +739,17 @@ pub(super) fn stop_owned_tree(pid: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn admission_budget_measures_headroom_without_replacing_manual_or_disabled_policy() {
+        let total=16*1024*MIB;
+        let settings=Settings::default();
+        assert_eq!(admission_ram_budget_from_capacity(&settings,total,8*1024*MIB),Some(AdmissionRamBudget {process_limit_mib:12*1024,available_after_reserve_mib:6*1024}));
+        assert_eq!(admission_ram_budget_from_capacity(&settings,total,1024*MIB).unwrap().available_after_reserve_mib,0);
+        let manual=Settings {runner_memory_limit_mib:4096,..settings.clone()};
+        assert_eq!(admission_ram_budget_from_capacity(&manual,total,8*1024*MIB).unwrap().process_limit_mib,4096);
+        let disabled=Settings {memory_protection_enabled:false,..settings};
+        assert_eq!(admission_ram_budget_from_capacity(&disabled,total,8*1024*MIB),None);
+    }
 
     #[test]
     fn disabled_protection_bypasses_budgets_and_ram_vram_stops() {
@@ -723,10 +770,13 @@ mod tests {
         let settings = Settings::default();
         let small = MemoryPolicy::resolve(&settings, 4 * 1024 * MIB).unwrap();
         assert_eq!(small.reserve, 1024 * MIB);
+        assert_eq!(small.limit, 3 * 1024 * MIB);
         let normal = MemoryPolicy::resolve(&settings, 16 * 1024 * MIB).unwrap();
         assert_eq!(normal.reserve, 2 * 1024 * MIB);
+        assert_eq!(normal.limit, 12 * 1024 * MIB);
         let large = MemoryPolicy::resolve(&settings, 64 * 1024 * MIB).unwrap();
         assert_eq!(large.reserve, (64 * 1024 * MIB) / 10);
+        assert_eq!(large.limit, (12 * 1024 * MIB) + (48 * 1024 * MIB * 85 / 100));
         let manual = Settings {
             memory_reserve_mib: 4096,
             runner_memory_limit_mib: 60 * 1024,
@@ -736,6 +786,18 @@ mod tests {
         assert_eq!(budget.reserve, 4096 * MIB);
         assert_eq!(budget.limit, 12 * 1024 * MIB);
         assert!(MemoryPolicy::resolve(&manual, 4 * 1024 * MIB).is_err());
+    }
+
+    #[test]
+    fn layered_auto_budget_clamps_to_reserve_but_preserves_manual_limits_and_unified_accounting() {
+        let total = 16 * 1024 * MIB;
+        assert_eq!(automatic_ram_budget(total, 6 * 1024 * MIB), 10 * 1024 * MIB);
+        assert_eq!(automatic_ram_budget(u64::MAX, 0), ((u128::from(16 * 1024 * MIB) * 75 + u128::from(u64::MAX - 16 * 1024 * MIB) * 85) / 100) as u64);
+        let manual = MemoryPolicy::resolve(&Settings { runner_memory_limit_mib: 14 * 1024, ..Default::default() }, total).unwrap();
+        assert_eq!(manual.limit, 14 * 1024 * MIB);
+        let policy = MemoryPolicy::resolve(&Settings::default(), total).unwrap();
+        let unified = MemorySample { available: 4 * 1024 * MIB, resident: 11 * 1024 * MIB, has_model: true, gpus: vec![GpuMemorySnapshot { id: "unified".into(), name: "Unified GPU".into(), memory_kind: MemoryKind::Unified, total_bytes: Some(total), used_bytes: Some(total), available_bytes: Some(0), utilization_percent: None, temperature_celsius: None, power_watts: None }] };
+        assert!(policy.violation(&unified).is_none());
     }
 
     #[test]

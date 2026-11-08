@@ -8,6 +8,7 @@ import {
   initialCustomSampling,
   samplingProfileForSave,
 } from "./ProfileEditor";
+import { AUTO_CONTEXT } from "./lib/modelContext";
 import { DEFAULT_SETTINGS } from "./lib/bridge";
 import type { ScannedModel } from "./lib/types";
 function model(contextLength: number | null): ScannedModel {
@@ -50,9 +51,9 @@ describe("new API profile allocation", () => {
       expect(control).not.toContain("Choose an option");
     }
   );
-  it("defaults to 32k in the app while new model profiles inherit that setting", () => {
+  it("defaults to Auto in the provider while new model profiles inherit that setting", () => {
     const source = model(131072);
-    expect(DEFAULT_SETTINGS.contextSize).toBe(32768);
+    expect(DEFAULT_SETTINGS.contextSize).toBe(AUTO_CONTEXT);
     const html = renderToStaticMarkup(
       createElement(ProfileEditor, {
         profile: newProfile(source),
@@ -64,7 +65,7 @@ describe("new API profile allocation", () => {
       })
     );
     expect(html).toContain(
-      `<span>Provider default · ${(32768).toLocaleString()} tokens</span>`
+      `<span>Provider default · Auto · determined when loaded</span>`
     );
     expect(html).not.toContain("Model maximum");
   });
