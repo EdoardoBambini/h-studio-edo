@@ -3,6 +3,12 @@
 use serde::Serialize;
 use std::collections::HashSet;
 
+#[path = "gpu_process_usage.rs"]
+mod process_usage;
+#[cfg(windows)]
+use process_usage::ProcessGpuUsage;
+pub use process_usage::ProcessSampler;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MemoryKind {
@@ -116,6 +122,29 @@ fn windows_engine_utilization(luid: &str, values: &[(String, f64)]) -> Option<f6
         .copied()
         .reduce(f64::max)
         .map(|v| v.clamp(0.0, 100.0))
+}
+
+#[cfg(any(windows, test))]
+fn windows_owned_engine_utilization(luid: &str, values: &[(String, f64)], tree: &HashSet<u32>) -> Option<f64> {
+    let engine_key = |instance: &str| -> Option<String> {
+        let (_, rest) = instance.split_once(luid)?;
+        if !rest.starts_with("_phys_") { return None; }
+        let (engine, _) = rest.split_once("_engtype_")?;
+        engine.contains("_eng_").then(|| engine.to_owned())
+    };
+    let mut totals = std::collections::BTreeMap::<String, f64>::new();
+    for (instance, value) in values.iter().filter(|(_, value)| value.is_finite() && *value >= 0.0) {
+        if let Some(engine) = engine_key(instance) { *totals.entry(engine).or_default() += value; }
+    }
+    let busiest = totals.iter().max_by(|a,b| a.1.total_cmp(b.1))?.0;
+    // A stacked bar must use the SAME engine as the adapter total. Taking the
+    // maximum of the owned processes' other engines is not an additive split.
+    let owned = values.iter().filter(|(instance, value)| {
+        value.is_finite() && *value >= 0.0 && engine_key(instance).as_ref() == Some(busiest)
+            && instance.strip_prefix("pid_").and_then(|rest| rest.split('_').next())
+                .and_then(|pid| pid.parse::<u32>().ok()).is_some_and(|pid| tree.contains(&pid))
+    }).map(|(_,value)| *value).sum::<f64>();
+    Some(owned.clamp(0.0, 100.0))
 }
 
 #[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
@@ -566,6 +595,15 @@ mod tests {
             ),
         ];
         assert_eq!(windows_engine_utilization(luid, &values), Some(75.5));
+        assert_eq!(windows_owned_engine_utilization(luid, &values, &HashSet::from([1])), Some(40.0));
+        assert_eq!(windows_owned_engine_utilization(luid, &values, &HashSet::from([2])), Some(35.5));
+        assert_eq!(windows_owned_engine_utilization(luid, &values, &HashSet::from([99])), Some(0.0));
+        assert_eq!(windows_owned_engine_utilization(luid, &[], &HashSet::from([1])), None);
+        assert_eq!(windows_owned_engine_utilization(luid, &[
+            (format!("pid_1_{luid}_phys_0_eng_0_engtype_compute"), 20.0),
+            (format!("pid_2_{luid}_phys_0_eng_0_engtype_compute"), 80.0),
+            (format!("pid_1_{luid}_phys_0_eng_1_engtype_3d"), 75.0),
+        ], &HashSet::from([1])), Some(20.0), "Own 3D usage must not be subtracted from the adapter's busy compute engine");
         assert_eq!(windows_engine_utilization(luid, &[]), None);
         assert_eq!(
             windows_engine_utilization(

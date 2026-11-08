@@ -254,6 +254,9 @@ export interface GpuStats {
   maxAllocationBytes?: number | null;
   name: string;
   usagePercent: number | null;
+  hstudioUsagePercent?: number | null;
+  hstudioMemoryBytes?: number | null;
+  hstudioMemoryAccounting?: "private-resident-lower-bound" | null;
   memoryUsedBytes: number | null;
   memoryTotalBytes: number | null;
   temperatureC: number | null;

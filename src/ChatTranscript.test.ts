@@ -373,17 +373,52 @@ describe("consecutive work groups", () => {
 
 
 describe("prompt evaluation steps", () => {
-  it("shows real progress as a standalone non-expandable step and keeps the answer final", () => {
+  it("shows real progress only while loading and removes completed evaluation rows", () => {
     const chat = session("running");
-    chat.status = "running";
-    chat.messages.splice(1, 0, {id: "prompt", role: "prompt_read", content: "", promptProgress: {status: "reading", total: 100, cached: 20, processed: 50}});
-    let html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Reading prompt", onCopy: () => {}}));
-    expect(html).toContain("Reading prompt (50%)");
-    expect(html).not.toContain("<summary>Reading prompt");
+    chat.messages = [chat.messages[0],
+      {id: "prompt", role: "prompt_read", content: "", promptProgress: {status: "reading", total: 100, cached: 20, processed: 50}},
+      {id: "a", role: "assistant", content: ""}];
+    let html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Loading", onCopy: () => {}}));
+    expect(html).toContain("Loading (50%)");
+    expect(html).toContain('agent-prompt-loading is-loading" role="status"');
+    expect(html).not.toContain("Read prompt");
     chat.status = "idle";
     chat.messages[1].promptProgress!.status = "completed";
+    chat.messages[2].content = "Final answer";
     html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Working", onCopy: () => {}}));
-    expect(html).toContain("Read prompt");
-    expect(html).not.toContain("Reading prompt (");
+    expect(html).not.toContain("agent-prompt-loading");
+    expect(html).not.toContain("Read prompt");
+    expect(html).toContain("Final answer");
+  });
+  it("does not leave stale loading indicators on failures, interruptions or resumed generation", () => {
+    for (const status of ["error", "interrupted", "cancelled", "idle", "approval", "running"]) {
+      const chat = session(status);
+      chat.messages.splice(1, 0, {id: "prompt", role: "prompt_read", content: "", promptProgress: {status: "reading", total: 100, cached: 0, processed: 25}});
+      const html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Working", onCopy: () => {}}));
+      expect(html).not.toContain("agent-prompt-loading");
+      expect(html).not.toContain("Read prompt");
+    }
+  });
+  it("groups work across completed evaluations, including after tool results", () => {
+    const chat = session("running");
+    chat.messages = [chat.messages[0],
+      {id: "a1", role: "assistant", content: "", reasoning: "Inspect files"},
+      {id: "p1", role: "prompt_read", content: "", promptProgress: {status: "completed", total: 100, cached: 0, processed: 100}},
+      {id: "a2", role: "assistant", content: "", toolCalls: [{id: "read", name: "read_file", arguments: '{"path":"file.txt"}'}]},
+      {id: "t", role: "tool", toolCallId: "read", content: "File contents"},
+      {id: "p2", role: "prompt_read", content: "", promptProgress: {status: "reading", total: 200, cached: 50, processed: 150}},
+      {id: "a3", role: "assistant", content: ""}];
+    const html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Loading", onCopy: () => {}}));
+    expect(html.match(/agent-work-group"/g)).toHaveLength(1);
+    expect(html).toContain("Loading (75%)");
+    expect(html.indexOf("Loading (75%)")).toBeGreaterThan(html.indexOf("File contents"));
+    expect(html).not.toContain("Read prompt");
+  });
+  it("does not invent a percentage when total tokens are unavailable", () => {
+    const chat = session("running");
+    chat.messages = [chat.messages[0], {id: "p", role: "prompt_read", content: "", promptProgress: {status: "reading", total: 0, cached: 0, processed: 0}}];
+    const html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Loading", onCopy: () => {}}));
+    expect(html).toContain('agent-prompt-loading');
+    expect(html).not.toMatch(/Loading \(\d+%\)/);
   });
 });

@@ -920,6 +920,8 @@ impl CoreState {
         })).map(|gpu| json!({
             "id":gpu["id"], "name":gpu["name"], "memoryKind":gpu["memoryKind"],
             "usagePercent":gpu["utilizationPercent"], "memoryUsedBytes":gpu["memoryUsedBytes"],
+            "hstudioUsagePercent":gpu["hstudioUsagePercent"], "hstudioMemoryBytes":gpu["hstudioMemoryBytes"],
+            "hstudioMemoryAccounting":gpu["hstudioMemoryAccounting"],
             "memoryTotalBytes":gpu["memoryTotalBytes"], "memoryAvailableBytes":gpu["memoryAvailableBytes"],
             "temperatureC":gpu["temperatureCelsius"], "powerWatts":gpu["powerWatts"], "powerAccess":gpu_memory::power_access_state(),
             "allocationBudgetBytes":gpu["allocationBudgetBytes"], "maxAllocationBytes":gpu["maxAllocationBytes"]

@@ -55,7 +55,7 @@ import {
   runnerControlState,
 } from "./lib/runnerControls";
 import { memoryPresentation } from "./lib/memory";
-import { memoryAttributionDescription, memoryPercent } from "./lib/resourceUsage";
+import { gpuMemoryAttributionDescription, memoryAttributionDescription, memoryPercent } from "./lib/resourceUsage";
 import { ResourceBar } from "./ResourceBar";
 import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, memoryFitUpdateReason, type HotRuntimeField } from "./lib/mutationPolicy";
 import { Presence, PresenceList } from "./Presence";
@@ -68,6 +68,7 @@ import { RemoteChatDialog } from "./RemoteChatDialog";
 import { migrateTailscaleSshHost } from "./lib/connections";
 import { FieldErrors, reportFieldError, clearFieldError } from "./FieldErrors";
 import { Spinner } from "./Spinner";
+import type { ManualAction } from "./lib/manual";
 import { UpdaterButton, UpdateSettings } from "./UpdaterButton";
 import "./typography.css";
 import "./styles.css";
@@ -104,6 +105,7 @@ function normalizedSettings(value: Settings): Settings {
 export default function App() {
   const native = isNative();
   const [appVersion, setAppVersion] = useState(packageVersion);
+  const [manualPanelRequest, setManualPanelRequest] = useState(0);
   useEffect(() => {
     if (native) void getVersion().then(setAppVersion).catch(() => {});
   }, [native]);
@@ -511,6 +513,17 @@ export default function App() {
     if(sameLocation(destination,locationRef.current)) { historyTarget.current=null; return; }
     if(page==="settings" && settingsDirty) { setSettingsSaveError(null); pendingNavigationRef.current=destination;setPendingNavigation(destination);return; }
     showPage(destination);
+  };
+  const openManualAction = (action: ManualAction) => {
+    if (action === "provider") { if (native) setManualPanelRequest(value => value + 1); return; }
+    if (action === "sharing") { if (native) setChatRemoteOpen(true); return; }
+    const targets: Record<Exclude<ManualAction, "provider" | "sharing">, AppLocation> = {
+      home: {page:"overview"}, chat: {page:"agent"}, models: {page:"library"},
+      profiles: {page:"connections",section:"profiles"}, connections: {page:"connections",section:"guide"},
+      plugins: {page:"integrations",section:"plugins"}, skills: {page:"integrations",section:"skills"},
+      activity: {page:"sessions"}, settings: {page:"settings"},
+    };
+    navigate(targets[action]);
   };
   useLayoutEffect(()=>{
     const current=locationRef.current,root=contentRef.current;
@@ -941,6 +954,7 @@ export default function App() {
             : busy.settings ? "Wait for the settings operation to finish."
             : !settingsReady ? "Settings are loading." : undefined}
           settings={settings} library={library} onRefresh={refresh} onNotify={notify}
+          panelOpenRequest={manualPanelRequest}
           onManageProfiles={model => model ? createProfile(model) : navigate({page:"connections",section:"profiles"})}
         />
         <div className="window-controls-slot" data-tauri-drag-region><WindowControls native={native} platform={platform} onError={text => notify(text, true)} /></div>
@@ -1002,7 +1016,7 @@ export default function App() {
         </div>
         <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["library","integrations","connections"].includes(page)?"content-workspace":"content-with-version"}`}>
           {!settingsReady ? <div className="app-loading" role="status"><Spinner /><span>Opening hStudio…</span></div> : <>
-          {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual sidebarOpen={sidebarOpen} selectedSection={location.section} onNavigateSection={section=>navigate({page:"help",section})} appVersion={appVersion} /></Suspense>}
+          {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual sidebarOpen={sidebarOpen} selectedSection={location.section} onNavigateSection={section=>navigate({page:"help",section})} onOpenAction={openManualAction} unavailableActions={native?[]:["provider","sharing"]} appVersion={appVersion} /></Suspense>}
           {!native && (
             <Notice>
               Browser preview. Runtime controls, local files and telemetry
@@ -1030,6 +1044,8 @@ export default function App() {
                   icon="gpu"
                   foot={gpu.name}
                   progress={gpu.usagePercent}
+                  appProgress={gpu.hstudioUsagePercent}
+                  appAttribution="Recent GPU engine activity attributed to hStudio and its model processes. Driver totals may use a different sampling interval."
                 />}
                 <StatCard
                   label="CPU utilization"
@@ -1183,6 +1199,8 @@ export default function App() {
                       <div className="utilization-section">
                         {memory.dedicated && <Meter
                           label="GPU VRAM"
+                          appValue={memoryPercent(gpu?.hstudioMemoryBytes, memory.total)}
+                          attribution={gpuMemoryAttributionDescription(gpu?.hstudioMemoryAccounting)}
                           value={memory.used != null && memory.total ? 100 * memory.used / memory.total : null}
                           right={memory.used != null && memory.total ? `${bytes(memory.used)} / ${bytes(memory.total)}` : "—"}
                         />}

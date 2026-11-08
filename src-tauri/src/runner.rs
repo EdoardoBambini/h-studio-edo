@@ -1,10 +1,10 @@
 use crate::{library, settings::Settings};
 #[path = "runner_catalog.rs"]
-mod catalog_updates;
+pub(crate) mod catalog_updates;
 #[path = "memory_guard.rs"]
 mod memory_guard;
 #[path = "runner_fit_plan.rs"]
-mod fit_plan;
+pub(crate) mod fit_plan;
 #[path = "runner_failure.rs"]
 pub(crate) mod failure;
 #[path = "runtime_selection.rs"]
@@ -419,6 +419,7 @@ impl Runner {
         };
         api_server.set_runtime_logs(self.logs.clone());
         api_server.set_load_policy(settings,runtime_devices.as_ref().map(|report|report.recommended.backend.as_str()).unwrap_or("cpu"));
+        api_server.set_cold_fit(preset.clone(), self.device_report.clone(), self.auto_device.clone())?;
         self.runtime_started = Some(chrono::Utc::now());
         drop(backend_listener);
         let mut child = command
@@ -434,6 +435,7 @@ impl Runner {
                 return Err(error);
             }
         };
+        guard.set_recovery(api_server.memory_recovery(backend.clone()));
         self.memory_guard = Some(guard);
         self.acknowledged_memory_failure = None;
         let out = child.stdout.take();

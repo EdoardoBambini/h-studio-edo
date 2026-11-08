@@ -57,6 +57,9 @@ export function forgetChatLocation(
 }
 
 const scrollPositions = new Map<string, number[]>();
+export function hasRememberedLocationScroll(location: AppLocation): boolean {
+  return scrollPositions.has(locationKey(location));
+}
 export function rememberLocationScroll(
   location: AppLocation,
   root: HTMLElement | null,

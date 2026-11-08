@@ -443,7 +443,7 @@ export function Harness({
         // Occupancy arrives independently of content or reasoning; preserve
         // the current work indicator while sharing the stream refresh batch.
         if (event.kind === "context") return;
-        if (event.kind === "prompt_progress") { setWorkingLabel("Reading prompt"); setActiveWork({kind: "idle"}); return; }
+        if (event.kind === "prompt_progress") { setWorkingLabel("Loading"); setActiveWork({kind: "idle"}); return; }
         setActiveWork({kind: event.kind === "reasoning" ? "reasoning" : event.kind === "tool_delta" ? "tool" : "response"});
         setWorkingLabel(
           event.kind === "reasoning"

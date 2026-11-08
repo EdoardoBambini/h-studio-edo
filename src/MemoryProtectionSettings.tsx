@@ -37,15 +37,16 @@ export function MemoryProtectionSettings({ settings, system, onChange, disabledR
     action={<Switch label="Memory protection" checked={enabled} disabled={!!toggleReason} disabledReason={toggleReason} onChange={toggle}/>}>
     <div className="panel-body">
       <LockedSection locked={!enabled} title="Memory protection disabled"
-        reason="hStudio will not stop the provider based on RAM or VRAM usage. System and GPU driver limits still apply."
+        reason="Memory-based recovery and protective stops are disabled. Model loading and idle unloading still apply. System and GPU driver limits remain in effect."
         action={<Button disabled={!!toggleReason} disabledReason={toggleReason} onClick={toggle}>Enable</Button>}>
+      <p className="form-help memory-topology-note">Auto leaves extra headroom when loading models. Under memory pressure, hStudio releases models first; the provider stops if memory remains critical or cannot be recovered.</p>
       {memory.dedicated && <section className="memory-protection-group" aria-label="GPU memory protection">
         <h3>GPU memory</h3>
         <div className="two-col-fields">
-          <Field label="VRAM reserve" help="Stop the provider if available VRAM falls below this margin. Auto leaves 1 GiB, capped at a quarter of total memory.">
+          <Field label="VRAM reserve" help="Minimum free VRAM to preserve. Auto leaves 1 GiB, capped at a quarter of total memory.">
             <MemorySelect id="vram-memory-reserve" disabledReason={disabledReason || vramReserveBlockedReason || vramFitBlockedReason} value={settings.vramReserveMib ?? 0} choices={VRAM_RESERVES} onChange={value => set("vramReserveMib", value)} />
           </Field>
-          <Field label="GPU memory limit" help="Stop the provider if it uses more than the limit. Auto uses total VRAM minus the reserve.">
+          <Field label="GPU memory limit" help="Maximum total VRAM usage, including the desktop and other applications. Auto uses total VRAM minus the reserve.">
             <MemorySelect id="runner-vram-limit" disabledReason={disabledReason || vramFitBlockedReason} value={settings.runnerVramLimitMib ?? 0} choices={VRAM_LIMITS} onChange={value => set("runnerVramLimitMib", value)} />
           </Field>
         </div>
@@ -55,10 +56,10 @@ export function MemoryProtectionSettings({ settings, system, onChange, disabledR
         {memory.dedicated && <h3>System RAM</h3>}
         {memory.unified && <p className="form-help memory-topology-note">CPU and GPU share one memory pool. These limits cover both.</p>}
         <div className="two-col-fields">
-          <Field label={memory.unified ? "Unified memory reserve" : "System RAM reserve"} help="Stop the provider if available RAM falls below this margin. Auto leaves 10% with a 2 GiB minimum capped at a quarter of total memory.">
+          <Field label={memory.unified ? "Unified memory reserve" : "System RAM reserve"} help="Minimum free RAM to preserve. Auto leaves 10% with a 2 GiB minimum capped at a quarter of total memory.">
             <MemorySelect id="system-memory-reserve" disabledReason={disabledReason || ramFitBlockedReason} value={settings.memoryReserveMib ?? 0} choices={RAM_RESERVES} onChange={value => set("memoryReserveMib", value)} />
           </Field>
-          <Field label={memory.unified ? "Provider memory limit" : "Provider RAM limit"} help="Stop the provider if it uses more than the limit. Auto allows 75% of the first 16 GiB of RAM and 85% of the rest, capped at total RAM minus the reserve.">
+          <Field label={memory.unified ? "Provider memory limit" : "Provider RAM limit"} help="Maximum RAM used by the provider and its model processes. Auto allows 75% of the first 16 GiB of RAM and 85% of the rest, capped at total RAM minus the reserve.">
             <MemorySelect id="runner-memory-limit" disabledReason={disabledReason || ramFitBlockedReason} value={settings.runnerMemoryLimitMib ?? 0} choices={RAM_LIMITS} onChange={value => set("runnerMemoryLimitMib", value)} />
           </Field>
         </div>

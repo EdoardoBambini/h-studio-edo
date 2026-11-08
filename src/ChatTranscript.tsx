@@ -117,8 +117,15 @@ function Turn({
       : ""
   }`;
   const hasWork = turn.messages.some(
-    (message) => message !== final || !!message.reasoning
+    (message) => message.role !== "prompt_read" && (message !== final || !!message.reasoning)
   );
+  // Prefill is transient request telemetry, not a completed work step. It can
+  // recur after tool calls and must not split reasoning/tool activity groups.
+  const promptIndex = turn.messages.map(message => message.role).lastIndexOf("prompt_read");
+  const prompt = turn.messages[promptIndex]?.promptProgress;
+  const loadingPrompt = status === "running" && prompt?.status === "reading" &&
+    !turn.messages.slice(promptIndex + 1).some(message => message.role !== "assistant" ||
+      !!message.content.trim() || !!message.reasoning || !!message.toolCalls?.length);
   const results = new Map(
     turn.messages
       .filter((message) => message.role === "tool" && message.toolCallId)
@@ -156,12 +163,6 @@ function Turn({
   };
   for (const message of turn.messages) {
     if (message.role === "prompt_read") {
-      flushSteps(true);
-      const progress = message.promptProgress;
-      const reading = progress?.status === "reading" && active;
-      const percent = progress && progress.total > 0 ? Math.min(100, Math.floor(100 * progress.processed / progress.total)) : null;
-      const label = progress?.status === "completed" ? "Read prompt" : reading ? `Reading prompt${percent === null ? "" : ` (${percent}%)`}` : "Reading prompt interrupted";
-      flow.push(<div key={message.id} className={`agent-model-load-step${reading ? " is-loading" : ""}`} role="status"><Icon name={progress?.status === "completed" ? "check" : "file"}/><span>{label}</span></div>);
       continue;
     }
     if (message.role === "model_load") {
@@ -209,6 +210,12 @@ function Turn({
     }
   }
   flushSteps(!active);
+  if (loadingPrompt) {
+    const percent = prompt.total > 0 ? Math.min(100, Math.floor(100 * prompt.processed / prompt.total)) : null;
+    flow.push(<div key="prompt-loading" className="agent-model-load-step agent-prompt-loading is-loading" role="status">
+      <Icon name="file"/><span>Loading{percent === null ? "" : ` (${percent}%)`}</span>
+    </div>);
+  }
   return (
     <div className={`agent-turn${final ? "" : " has-no-final"}`}>
       {turn.user && <Message message={turn.user} onCopy={onCopy} />}

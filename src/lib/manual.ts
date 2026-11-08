@@ -1,5 +1,67 @@
 const DOCS_URL = "https://github.com/hammon5tl/h-studio/blob/main/docs/";
 
+export type ManualAction = "home" | "chat" | "models" | "profiles" | "connections" | "plugins" | "skills" | "activity" | "settings" | "provider" | "sharing";
+export interface ManualChapter {
+  id: string;
+  title: string;
+  markdown: string;
+  sections: ReturnType<typeof manualSections>;
+}
+
+/** UI names are deliberately allowlisted: guide links can navigate, never run setup. */
+export function manualActionForLabel(label: string): ManualAction | undefined {
+  const names: Record<string, ManualAction> = {
+    Home: "home", hChat: "chat", Models: "models", Activity: "activity", Settings: "settings",
+    "API access": "profiles", "API profiles": "profiles", "API access → API profiles": "profiles",
+    "How to connect": "connections", "API access → How to connect": "connections",
+    "Extensions": "plugins", "Extensions → Plugins": "plugins", "Extensions → Skills": "skills",
+    "Provider control panel": "provider", "Chat sharing": "sharing", "hChat → Chat sharing": "sharing",
+    "Settings → General": "settings", "Settings → Desktop startup": "settings",
+    "Settings → Memory protection": "settings", "Settings → Provider defaults": "settings",
+    "Settings → Chat sharing": "settings",
+  };
+  return names[label.replace(/\s+/g, " ").trim()];
+}
+
+/** Split only real H2s; fenced examples and the repository contents stay intact. */
+export function manualDocument(markdown: string): { introduction: string; chapters: ManualChapter[] } {
+  const chapters: ManualChapter[] = [];
+  const introduction: string[] = [];
+  let current: ManualChapter | undefined;
+  let contents = false;
+  let fence: string | null = null;
+  for (const line of markdown.split("\n")) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
+    }
+    const heading = !fence && !marker ? line.match(/^##\s+(.+?)\s*#*\s*$/) : null;
+    if (heading) {
+      contents = heading[1] === "Contents";
+      if (contents) { current = undefined; continue; }
+      const title = heading[1].replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");
+      current = {id: `manual-${manualHeadingId(title)}`, title, markdown: `${line}\n`, sections: []};
+      chapters.push(current);
+      continue;
+    }
+    if (contents) continue;
+    if (current) current.markdown += `${line}\n`;
+    else introduction.push(line);
+  }
+  for (const chapter of chapters) chapter.sections = manualSections(chapter.markdown);
+  return {introduction: introduction.join("\n").trim(), chapters};
+}
+
+export function manualChapterForSection(chapters: ManualChapter[], id?: string): ManualChapter | undefined {
+  return id ? chapters.find(chapter => chapter.sections.some(section => section.id === id)) : undefined;
+}
+
+export function searchManualChapters(chapters: ManualChapter[], query: string): ManualChapter[] {
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  return terms.length ? chapters.filter(chapter => terms.every(term => chapter.markdown.toLocaleLowerCase().includes(term))) : chapters;
+}
+
 export function manualHeadingId(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").trim().replace(/\s/g, "-");
 }

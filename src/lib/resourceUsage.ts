@@ -24,3 +24,9 @@ export function memoryAttributionDescription(accounting?: "proportional" | "foot
     default: return scope;
   }
 }
+
+export function gpuMemoryAttributionDescription(accounting?: "private-resident-lower-bound" | null): string | undefined {
+  return accounting === "private-resident-lower-bound"
+    ? "Private resident GPU memory of hStudio and its model processes (a conservative lower bound). Shared GPU buffers remain in System to avoid counting them more than once."
+    : undefined;
+}

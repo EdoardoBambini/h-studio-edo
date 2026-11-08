@@ -2,6 +2,8 @@
 //! never from tensor loading or a request to a model child.
 #[path = "provider_admission.rs"]
 mod load_admission;
+#[path = "gateway_sse.rs"]
+mod gateway_sse;
 pub(crate) use load_admission::wait_until_unloaded;
 use crate::{gguf, library, settings::Settings};
 use axum::{
@@ -169,12 +171,16 @@ struct Admission {
     transitions: BTreeSet<String>,
     waiting_load: BTreeMap<String, usize>,
     last_finished: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
+    memory_epoch: u64,
+    memory_interruptions: BTreeMap<String, (u64, String, bool)>,
 }
 /// Kept until the response body is consumed or dropped, including SSE streams.
 struct RequestAdmission {
     admission: Arc<Mutex<Admission>>,
     alias: String,
     started: chrono::DateTime<chrono::Utc>,
+    forwarded_at: Option<chrono::DateTime<chrono::Utc>>,
+    forwarded_epoch: Option<u64>,
     diagnostic_id: String,
 }
 fn record_finished(state: &mut Admission, alias: &str) {
@@ -187,6 +193,45 @@ fn record_finished(state: &mut Admission, alias: &str) {
         }
     }
     state.last_finished.insert(alias.into(), chrono::Utc::now());
+}
+impl RequestAdmission {
+    fn mark_forwarded(&mut self) -> Result<(),String> {
+        let state=self.admission.lock().map_err(|_|"Provider activity unavailable")?;
+        if state.transitions.contains(&self.alias) || self.alias == "*" && !state.transitions.is_empty() {
+            return Err("Model memory is being released. Retry the request shortly.".into());
+        }
+        // Shares an ordering point with a protective unload: either this
+        // attempt precedes its interruption, or it is not sent into teardown.
+        self.forwarded_at=Some(chrono::Utc::now());
+        self.forwarded_epoch=Some(state.memory_epoch);
+        Ok(())
+    }
+    fn memory_interruption(&self) -> Option<String> { self.correlated_memory_interruption(false) }
+    fn correlated_memory_interruption(&self, failed: bool) -> Option<String> {
+        let attempt=self.forwarded_epoch?;let state=self.admission.lock().ok()?;
+        if self.alias == "*" {
+            // No default model is invented for ambiguous native requests. A
+            // healthy stream cannot be cancelled by another child's unload.
+            if !failed {return None;}
+            state.memory_interruptions.values().filter(|(epoch,_,confirmed)| *epoch>attempt && *confirmed).max_by_key(|(epoch,_,_)|*epoch)
+                .map(|_|"The provider released model memory while this request failed. Retry the request, use a smaller model or reduce context.".into())
+        } else {
+            state.memory_interruptions.get(&self.alias).filter(|(epoch,_,confirmed)|*epoch>attempt && *confirmed).map(|(_,message,_)|message.clone())
+        }
+    }
+    fn memory_release_pending(&self, failed: bool) -> bool {
+        let Some(attempt)=self.forwarded_epoch else {return false;};
+        self.admission.lock().is_ok_and(|state|state.memory_interruptions.iter().any(|(alias,(epoch,_,confirmed))|
+            (self.alias==*alias || self.alias=="*" && failed) && *epoch>attempt && !*confirmed))
+    }
+    async fn memory_interruption_after_release(&self, failed: bool) -> Option<String> {
+        let deadline=tokio::time::Instant::now()+Duration::from_secs(4);
+        while self.memory_release_pending(failed) && tokio::time::Instant::now()<deadline {tokio::time::sleep(Duration::from_millis(10)).await;}
+        if failed {self.correlated_memory_interruption(true)}else{self.memory_interruption()}
+    }
+
+
+
 }
 impl Drop for RequestAdmission {
     fn drop(&mut self) {
@@ -247,6 +292,8 @@ fn admit(admission: &Arc<Mutex<Admission>>, alias: String) -> Result<RequestAdmi
         admission: admission.clone(),
         alias,
         started: chrono::Utc::now(),
+        forwarded_at: None,
+        forwarded_epoch: None,
         diagnostic_id: uuid::Uuid::new_v4().to_string(),
     })
 }
@@ -255,6 +302,9 @@ type RuntimeLogs = Arc<
         Option<std::sync::Weak<Mutex<std::collections::VecDeque<crate::runner::LogEntry>>>>,
     >,
 >;
+
+pub(crate) type RecoveryPermission = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type MemoryRecovery = Arc<dyn Fn(RecoveryPermission) -> Result<(),String> + Send + Sync>;
 
 struct GatewayRoute {
     backend: String,
@@ -270,7 +320,34 @@ impl ApiServer {
         }
     }
     pub(crate) fn set_load_policy(&self,settings:&Settings,default_backend:&str){
-        if let Ok(mut policy)=self.load_policy.write(){*policy=load_admission::Policy::from_settings(settings,default_backend);}
+        if let Ok(mut policy)=self.load_policy.write(){
+            let lock = policy.preset_lock.clone(); let fit = policy.fit.clone();
+            *policy=load_admission::Policy::from_settings(settings,default_backend);
+            policy.preset_lock = lock; policy.fit = fit;
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn release_for_memory_pressure(&self, backend: &str) -> Result<(),String> {
+        (self.memory_recovery(backend.to_owned()))(Arc::new(||true))
+    }
+    /// Keep only accounting/log handles in the monitor callback. Capturing an
+    /// ApiServer clone would keep the listener bound until its sampler exits,
+    /// breaking a legitimate immediate Stop -> Start on the same API port.
+    pub(crate) fn memory_recovery(&self, backend: String) -> MemoryRecovery {
+        let admission=self.admission.clone();let logs=self.runtime_logs.clone();
+        Arc::new(move |permitted| {
+            let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e|e.to_string())?;
+            let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
+            let alias=runtime.block_on(load_admission::release_for_pressure(admission.clone(),&client,&backend,permitted))?;
+            record_runtime_log(&logs,format!("Unloaded {alias} to restore the memory reserve; provider API remains online"));
+            Ok(())
+        })
+    }
+    pub(crate) fn set_cold_fit(&self, path: std::path::PathBuf, report: Option<crate::runner::runtime_selection::RuntimeDevices>, auto_device: Option<String>) -> Result<(),String> {
+        self.load_policy.write().map_err(|_|"Model allocation settings are unavailable")?.configure_cold_fit(load_admission::ColdFit {path,report,auto_device})
+    }
+    pub(crate) fn load_preset_lock(&self) -> Result<Arc<Mutex<()>>,String> {
+        self.load_policy.read().map(|p|p.preset_lock.clone()).map_err(|_| "Model allocation settings are unavailable".into())
     }
     pub(crate) fn shared_memory_scheduling(&self)->bool{self.load_policy.read().is_ok_and(|policy|policy.shared_memory_scheduling())}
     pub(crate) async fn acquire_model_load(&self,backend:&str,alias:&str)->Result<Option<load_admission::LoadGuard>,String>{
@@ -285,13 +362,7 @@ impl ApiServer {
         let logs=logs.lock().ok()?;
         crate::runner::failure::model_diagnosis(&logs,alias,since)
     }
-    pub(crate) fn record_model_control(&self, message: String) {
-        let Some(logs)=self.runtime_logs.read().ok().and_then(|slot|slot.as_ref().and_then(std::sync::Weak::upgrade)) else{return;};
-        if let Ok(mut logs)=logs.lock(){
-            if logs.len()>=1000{logs.pop_front();}
-            logs.push_back(crate::runner::LogEntry{timestamp:chrono::Utc::now().to_rfc3339(),level:"info".into(),message});
-        };
-    }
+    pub(crate) fn record_model_control(&self, message: String) { record_runtime_log(&self.runtime_logs,message); }
     pub(crate) fn mark_model_ready(&self, alias: &str) {
         if let Ok(mut state) = self.admission.lock() {
             record_finished(&mut state,alias);
@@ -530,7 +601,7 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             )
         }
     };
-    let request_admission = if model_affecting(&method, &path, &query) {
+    let mut request_admission = if model_affecting(&method, &path, &query) {
         let alias = request_alias(&body, &query);
         match admit(&state.admission, alias) {
             Ok(guard) => Some(guard),
@@ -565,6 +636,9 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             Err(message)=>return error(StatusCode::SERVICE_UNAVAILABLE,&message),
         }
     }else{None};
+    if let Some(request)=request_admission.as_mut() {
+        if let Err(message)=request.mark_forwarded() {return error(StatusCode::SERVICE_UNAVAILABLE,&message);}
+    }
     let target = format!("{}{path_and_query}", route.backend);
     let upstream=state.client.request(method,target).headers(headers).body(body).send();
     tokio::pin!(upstream);
@@ -578,6 +652,13 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
     }else{upstream.await};
     match result {
         Ok(mut upstream) => {
+            if upstream.status().is_server_error() {
+                if let Some(request)=request_admission.as_ref() {
+                    if let Some(message)=request.memory_interruption_after_release(true).await {
+                        return error(StatusCode::SERVICE_UNAVAILABLE,&message);
+                    }
+                }
+            }
             // The native router finishes loading before forwarding to a child.
             // Release admission serialization before streaming its generation.
             drop(load_guard);
@@ -637,16 +718,51 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             let stream = prefix
                 .chain(futures_util::stream::iter(body_error.map(Err)))
                 .chain(upstream.bytes_stream());
+            let event_stream = upstream_is_event_stream(&response);
+            let stream: std::pin::Pin<Box<dyn futures_util::Stream<Item=Result<axum::body::Bytes,std::io::Error>>+Send>> = if event_stream {
+                Box::pin(gateway_sse::complete_events(stream))
+            } else { Box::pin(stream.map(|chunk|chunk.map_err(std::io::Error::other))) };
             let stream = futures_util::stream::unfold(
-                (Box::pin(stream), request_admission),
-                |(mut stream, guard)| async move {
-                    stream.next().await.map(|chunk| (chunk, (stream, guard)))
+                (stream, request_admission, false),
+                move |(mut stream, guard, ended)| async move {
+                    if ended { return None; }
+                    let chunk = stream.next().await;
+                    let transport_failed=chunk.as_ref().is_some_and(|chunk|chunk.as_ref().err().is_some_and(|error|error.get_ref().is_some_and(|source|source.is::<reqwest::Error>())));
+                    let interruption=if let Some(request)=guard.as_ref() {request.memory_interruption_after_release(transport_failed).await}else{None};
+                    if let Some(message) = interruption {
+                        let error = if event_stream {
+                            Ok(axum::body::Bytes::from(format!("data: {}\n\n",json!({"error":{"message":message,"type":"memory_pressure"}}))))
+                        } else { Err(std::io::Error::other(message)) };
+                        return Some((error,(stream,guard,true)));
+                    }
+                    match chunk {
+                        Some(Err(error)) if event_stream => {
+                            let event=axum::body::Bytes::from(format!("data: {}\n\n",json!({"error":{"message":error.to_string(),"type":"upstream_stream_error"}})));
+                            Some((Ok(event),(stream,guard,true)))
+                        }
+                        chunk => chunk.map(|chunk|(chunk,(stream,guard,false))),
+                    }
                 },
             );
             response.body(Body::from_stream(stream)).unwrap()
         }
-        Err(_) => error(StatusCode::BAD_GATEWAY, "Local provider unavailable"),
+        Err(_) => {
+            let message=if let Some(request)=request_admission.as_ref() {request.memory_interruption_after_release(true).await}else{None};
+            error(StatusCode::BAD_GATEWAY,&message.unwrap_or_else(||"Local provider unavailable".into()))
+        },
     }
+}
+
+fn record_runtime_log(runtime_logs: &RuntimeLogs, message: String) {
+    let Some(logs)=runtime_logs.read().ok().and_then(|slot|slot.as_ref().and_then(std::sync::Weak::upgrade)) else{return;};
+    if let Ok(mut logs)=logs.lock(){
+        if logs.len()>=1000{logs.pop_front();}
+        logs.push_back(crate::runner::LogEntry{timestamp:chrono::Utc::now().to_rfc3339(),level:"info".into(),message});
+    };
+}
+
+fn upstream_is_event_stream(response: &axum::http::response::Builder) -> bool {
+    response.headers_ref().and_then(|h|h.get(header::CONTENT_TYPE)).and_then(|v|v.to_str().ok()).is_some_and(|v|v.starts_with("text/event-stream"))
 }
 
 fn is_generic_load_error(bytes: &[u8], alias: &str) -> bool {
@@ -656,7 +772,7 @@ fn is_generic_load_error(bytes: &[u8], alias: &str) -> bool {
 fn current_load_diagnosis(state: &Gateway, request: &RequestAdmission) -> Option<crate::runner::failure::FailureReason> {
     let logs = state.runtime_logs.read().ok()?.as_ref()?.upgrade()?;
     let entries = logs.lock().ok()?;
-    crate::runner::failure::model_diagnosis(&entries, &request.alias, request.started)
+    crate::runner::failure::model_diagnosis(&entries, &request.alias, request.forwarded_at.unwrap_or(request.started))
 }
 fn record_load_diagnostic(state: &Gateway, request: &RequestAdmission, reason: Option<crate::runner::failure::FailureReason>) {
     let Some(logs) = state.runtime_logs.read().ok().and_then(|slot| slot.as_ref().and_then(std::sync::Weak::upgrade)) else { return; };
@@ -865,6 +981,121 @@ async fn live_catalog(state: &Gateway, route: &GatewayRoute) -> Value {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+
+    #[test]
+    fn queued_requests_do_not_inherit_interruptions_from_an_older_generation() {
+        let admission=Arc::new(Mutex::new(Admission::default()));
+        let interrupt=|alias:&str,message:&str|{let mut state=admission.lock().unwrap();state.memory_epoch+=1;let epoch=state.memory_epoch;state.memory_interruptions.insert(alias.into(),(epoch,message.into(),true));};
+        let mut queued=admit(&admission,"a".into()).unwrap();
+        interrupt("a","old interruption");
+        assert!(queued.memory_interruption().is_none());
+        admission.lock().unwrap().transitions.insert("a".into());
+        assert!(queued.mark_forwarded().is_err());assert!(queued.forwarded_at.is_none());
+        admission.lock().unwrap().transitions.remove("a");
+        queued.mark_forwarded().unwrap();
+        assert!(queued.memory_interruption().is_none());
+        interrupt("a","current interruption");
+        assert_eq!(queued.memory_interruption().as_deref(),Some("current interruption"));
+        let mut unknown=admit(&admission,"*".into()).unwrap();unknown.mark_forwarded().unwrap();
+        interrupt("b","unknown model interrupted");
+        assert!(unknown.memory_interruption().is_none(),"Unrelated unloads cannot abort a healthy unknown-model stream");
+        assert!(unknown.correlated_memory_interruption(true).is_some());
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=3)]
+    async fn an_unknown_model_stream_survives_an_unrelated_model_unload() {
+        use axum::routing::{get,post};use std::sync::atomic::{AtomicBool,Ordering};
+        let idle=Arc::new(AtomicBool::new(true));let catalog_idle=idle.clone();let finish=Arc::new(tokio::sync::Notify::new());let stream_finish=finish.clone();
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let backend=format!("http://{}",listener.local_addr().unwrap());
+        let native=tokio::spawn(async move {
+            let app=Router::new().route("/models",get(move ||{let idle=catalog_idle.clone();async move {Json(json!({"data":[
+                {"id":"a","status":{"value":"loaded"},"memory":{"effective":{"devices":[{"kind":"host","model":1,"context":0,"compute":0}]}}},
+                {"id":"b","status":{"value":if idle.load(Ordering::SeqCst){"loaded"}else{"unloaded"}},"memory":{"effective":{"devices":[{"kind":"host","model":2,"context":0,"compute":0}]}}}
+            ]}))}})).route("/models/unload",post(move |Json(body):Json<Value>|{let idle=idle.clone();let finish=finish.clone();async move {assert_eq!(body["model"],"b");idle.store(false,Ordering::SeqCst);finish.notify_one();Json(json!({"success":true}))}}))
+            .route("/v1/chat/completions",post(move ||{let finish=stream_finish.clone();async move {
+                let stream=futures_util::stream::unfold((0,finish),|(step,finish)|async move{match step{0=>Some((Ok::<_,std::io::Error>("data: {\"content\":\"valid\"}\n\n"),(1,finish))),1=>{finish.notified().await;Some((Ok("data: [DONE]\n\n"),(2,finish)))},_=>None}});
+                Response::builder().header("content-type","text/event-stream").body(Body::from_stream(stream)).unwrap()
+            }}));axum::serve(listener,app).await.unwrap();
+        });
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let endpoint=format!("http://{}",listener.local_addr().unwrap());let api=ApiServer::start(listener,backend.clone(),json!({"data":[]})).unwrap();let client=reqwest::Client::new();
+        let mut response=client.post(format!("{endpoint}/v1/chat/completions")).json(&json!({"stream":true})).send().await.unwrap();
+        assert!(response.chunk().await.unwrap().unwrap().starts_with(b"data:"));let recovery=api.clone();tokio::task::spawn_blocking(move ||recovery.release_for_memory_pressure(&backend)).await.unwrap().unwrap();
+        let rest=response.text().await.unwrap();assert!(rest.contains("[DONE]"));assert!(!rest.contains("memory_pressure"));
+        drop(api);native.abort();
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn oversized_native_event_becomes_a_readable_sse_error_after_prior_valid_events() {
+        use axum::routing::post;
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let backend=format!("http://{}",listener.local_addr().unwrap());
+        let native=tokio::spawn(async move{axum::serve(listener,Router::new().route("/v1/chat/completions",post(||async{
+            let mut bytes=b"data: {\"content\":\"prior valid event\"}\n\ndata: ".to_vec();bytes.resize(bytes.len()+crate::agent::MAX_STREAM_EVENT_BYTES+1,b'x');bytes.extend_from_slice(b"\n\n");
+            Response::builder().header("content-type","text/event-stream").body(Body::from(bytes)).unwrap()
+        }))).await.unwrap()});
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let endpoint=format!("http://{}",listener.local_addr().unwrap());let api=ApiServer::start(listener,backend,json!({"data":[]})).unwrap();
+        let text=reqwest::Client::new().post(format!("{endpoint}/v1/chat/completions")).json(&json!({"model":"a","stream":true})).send().await.unwrap().text().await.unwrap();
+        assert!(text.contains("prior valid event"));assert!(text.contains("upstream_stream_error"));assert!(text.contains("8 MB"));assert!(text.len()<2048);
+        for event in text.split("\n\n").filter_map(|event|event.strip_prefix("data: ")) {serde_json::from_str::<Value>(event).unwrap();}
+        drop(api);native.abort();
+    }
+
+    #[test]
+    fn a_retained_memory_callback_does_not_keep_the_provider_listener_alive() {
+        let listener=bind_owned_listener("127.0.0.1:0".parse().unwrap()).unwrap();let address=listener.local_addr().unwrap();
+        let api=ApiServer::start_empty(listener).unwrap();let recovery=api.memory_recovery("http://127.0.0.1:1".into());
+        drop(api);
+        let rebound=bind_owned_listener(address).expect("Stop must release the API before the guard thread releases its callback");
+        assert_eq!(rebound.local_addr().unwrap(),address);
+        drop(recovery);
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=3)]
+    async fn memory_release_errors_the_affected_stream_and_keeps_api_available() {
+        use axum::routing::{get,post};
+        for succeeds in [true,false] {
+        use std::sync::atomic::{AtomicBool,Ordering};
+        let released=Arc::new(tokio::sync::Notify::new());
+        let loaded=Arc::new(AtomicBool::new(true));
+        let (catalog_loaded,unload_loaded,unload_notify,stream_notify)=(loaded.clone(),loaded.clone(),released.clone(),released.clone());
+        let backend_listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend=format!("http://{}",backend_listener.local_addr().unwrap());
+        let backend_task=tokio::spawn(async move {
+            let app=Router::new().route("/models",get(move || {
+                let loaded=catalog_loaded.clone(); async move { Json(json!({"data":[{"id":"a","status":{"value":if loaded.load(Ordering::SeqCst){"loaded"}else{"unloaded"}}}]})) }
+            })).route("/models/unload",post(move || {
+                let loaded=unload_loaded.clone();let released=unload_notify.clone();async move { if succeeds {loaded.store(false,Ordering::SeqCst);}released.notify_one();(if succeeds {StatusCode::OK}else{StatusCode::BAD_REQUEST},Json(json!({"success":succeeds}))) }
+            })).route("/health",get(||async {"ok"})).route("/v1/chat/completions",post(move || {
+                let released=stream_notify.clone();async move {
+                    let stream=futures_util::stream::unfold((0,released),move |(step,released)|async move {
+                        match step {
+                            0=>Some((Ok::<_,std::io::Error>("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"),(1,released))),
+                            1=>Some((Ok("data: {\"choices\":[{\"delta\":{\"content\":\"par"),(2,released))),
+                            2=>{released.notified().await;if succeeds {None}else{Some((Ok("tial\"}}]}\n\ndata: [DONE]\n\n"),(3,released)))}},
+                            _=>None,
+                        }
+                    });Response::builder().header("content-type","text/event-stream").body(Body::from_stream(stream)).unwrap()
+                }
+            }));axum::serve(backend_listener,app).await.unwrap();
+        });
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let endpoint=format!("http://{}",listener.local_addr().unwrap());
+        let server=ApiServer::start(listener,backend.clone(),json!({"data":[]})).unwrap();
+        let client=reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut response=client.post(format!("{endpoint}/v1/chat/completions")).json(&json!({"model":"a","stream":true})).send().await.unwrap();
+        let first=response.chunk().await.unwrap().unwrap();assert!(first.starts_with(b"data: {"));
+        let recovery=server.clone();let recovery=tokio::task::spawn_blocking(move || recovery.release_for_memory_pressure(&backend)).await.unwrap();
+        assert_eq!(recovery.is_ok(),succeeds);
+        let rest=response.text().await.unwrap();
+        let text=String::from_utf8(first.to_vec()).unwrap()+&rest;
+        assert_eq!(text.contains("memory_pressure"),succeeds);assert_eq!(text.contains("[DONE]"),!succeeds);
+        for frame in text.split("\n\n").filter_map(|frame|frame.strip_prefix("data: ")).filter(|data|*data!="[DONE]") {
+            serde_json::from_str::<Value>(frame).expect("Memory failure must be its own valid SSE event, never appended to partial JSON");
+        }
+        assert!(client.get(format!("{endpoint}/health")).send().await.unwrap().status().is_success());
+        let other=admit(&server.admission,"b".into()).unwrap();assert!(other.memory_interruption().is_none());drop(other);
+        let later=admit(&server.admission,"a".into()).unwrap();assert!(later.memory_interruption().is_none(),"Completed pressure must not poison new requests");drop(later);
+        drop(server);backend_task.abort();
+        }
+    }
 
     #[cfg(unix)]
     #[test]

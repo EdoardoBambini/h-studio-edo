@@ -290,7 +290,7 @@ impl ResponseAccumulator {
 
 // Match Ollama's client event-buffer size (decimal MB). This is not a cap on
 // generated text, accumulated tool arguments, an HTTP chunk or the whole reply.
-pub(super) const MAX_STREAM_EVENT_BYTES: usize = 8_000_000;
+pub(crate) const MAX_STREAM_EVENT_BYTES: usize = 8_000_000;
 // A single data line also contains the SSE `data: ` prefix. Bound unfinished
 // lines independently, including comments/unknown fields, before buffering them.
 const MAX_STREAM_LINE_BYTES: usize = MAX_STREAM_EVENT_BYTES + b"data: ".len();

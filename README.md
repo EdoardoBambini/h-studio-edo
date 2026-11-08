@@ -84,7 +84,9 @@ retained. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
 4. Open **hChat** to chat, or **API access** to connect an external harness.
 
 The [user manual](docs/USER_MANUAL.md) is also available from the **?** button in
-the desktop app. It covers models, chat, remote access, startup and troubleshooting.
+the desktop app. Its offline task guides include a searchable index, illustrated
+flows and links to the app's pages and controls. It covers models, chat, remote
+access, startup and troubleshooting.
 
 ## Features
 

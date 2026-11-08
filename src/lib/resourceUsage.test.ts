@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { memoryPercent, resourceSegments } from "./resourceUsage";
+import { gpuMemoryAttributionDescription, memoryPercent, resourceSegments } from "./resourceUsage";
 
 describe("resource attribution", () => {
   it("subtracts hStudio from the measured total instead of stacking it on top", () => {
@@ -23,5 +23,10 @@ describe("resource attribution", () => {
     expect(memoryPercent(1, 0)).toBeNull();
     expect(memoryPercent(undefined, 100)).toBeNull();
     expect(memoryPercent(0, 100)).toBe(0);
+  });
+  it("explains conservative GPU accounting without pretending shared buffers are private", () => {
+    expect(gpuMemoryAttributionDescription("private-resident-lower-bound")).toContain("conservative lower bound");
+    expect(gpuMemoryAttributionDescription("private-resident-lower-bound")).toContain("Shared GPU buffers remain in System");
+    expect(gpuMemoryAttributionDescription(null)).toBeUndefined();
   });
 });

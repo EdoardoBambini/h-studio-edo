@@ -16,6 +16,7 @@ mod sandbox;
 #[path = "agent_stream.rs"]
 mod stream;
 use stream::{ResponseAccumulator, SseDecoder};
+pub(crate) use stream::MAX_STREAM_EVENT_BYTES;
 #[cfg(test)]
 #[path = "agent_compaction_tests.rs"]
 mod compaction_tests;

@@ -108,6 +108,8 @@ struct Sampler {
     sampled_at: Option<Instant>,
     gpus: Vec<GpuMemorySnapshot>,
     owned_instances: Vec<(String, u32)>,
+    engines: Vec<(String, f64)>,
+    engines_complete: bool,
 }
 
 impl Sampler {
@@ -127,6 +129,8 @@ impl Sampler {
             sampled_at: None,
             gpus: vec![],
             owned_instances: vec![],
+            engines: vec![],
+            engines_complete: false,
         }
     }
     fn refresh(&mut self) {
@@ -153,10 +157,10 @@ impl Sampler {
         } else {
             vec![]
         };
-        let engines = if counters_ready {
+        let (engines, engines_complete) = if counters_ready {
             percent_counter_array(self.engine_counter)
         } else {
-            vec![]
+            (vec![], false)
         };
         self.sensors
             .refresh(self.adapters.iter().map(|a| (a.vendor, a.pci)));
@@ -195,6 +199,8 @@ impl Sampler {
                 Some((instance_luid(&name)?, instance_pid(&name)?))
             })
             .collect();
+        self.engines = engines;
+        self.engines_complete = engines_complete;
     }
 }
 impl Drop for Sampler {
@@ -221,20 +227,23 @@ fn add_counter(query: PDH_HQUERY, path: &str) -> usize {
 }
 
 fn counter_array(counter: usize) -> Vec<(String, u64)> {
-    formatted_counter_array(counter, PDH_FMT_LARGE, |value| {
+    formatted_counter_array(counter, PDH_FMT_LARGE, None, |value| {
         let value = unsafe { value.Anonymous.largeValue };
         (value >= 0).then_some(value as u64)
     })
 }
-fn percent_counter_array(counter: usize) -> Vec<(String, f64)> {
-    formatted_counter_array(counter, PDH_FMT_DOUBLE, |value| {
+fn percent_counter_array(counter: usize) -> (Vec<(String, f64)>, bool) {
+    let mut complete = false;
+    let values = formatted_counter_array(counter, PDH_FMT_DOUBLE, Some(&mut complete), |value| {
         let value = unsafe { value.Anonymous.doubleValue };
         (value.is_finite() && value >= 0.0).then_some(value)
-    })
+    });
+    (values, complete)
 }
 fn formatted_counter_array<T>(
     counter: usize,
     format: u32,
+    mut complete: Option<&mut bool>,
     read: impl Fn(&PDH_FMT_COUNTERVALUE) -> Option<T>,
 ) -> Vec<(String, T)> {
     if counter == 0 {
@@ -271,23 +280,28 @@ fn formatted_counter_array<T>(
     }
     let start = storage.as_ptr() as usize;
     let end = start + storage.len() * size_of::<u64>();
+    if let Some(complete) = complete.as_deref_mut() { *complete = true; }
     let mut result = vec![];
     for item in unsafe { std::slice::from_raw_parts(pointer, count as usize) } {
         if item.FmtValue.CStatus != PDH_CSTATUS_VALID_DATA
             && item.FmtValue.CStatus != PDH_CSTATUS_NEW_DATA
         {
+            if let Some(complete) = complete.as_deref_mut() { *complete = false; }
             continue;
         }
         let Some(value) = read(&item.FmtValue) else {
+            if let Some(complete) = complete.as_deref_mut() { *complete = false; }
             continue;
         };
         let address = item.szName as usize;
         if address < start || address >= end || !address.is_multiple_of(2) {
+            if let Some(complete) = complete.as_deref_mut() { *complete = false; }
             continue;
         }
         let maximum = (end - address) / size_of::<u16>();
         let name = unsafe { std::slice::from_raw_parts(item.szName, maximum) };
         let Some(length) = name.iter().position(|c| *c == 0) else {
+            if let Some(complete) = complete.as_deref_mut() { *complete = false; }
             continue;
         };
         result.push((
@@ -339,6 +353,20 @@ pub fn sample_for_tree(tree: &HashSet<u32>) -> Vec<GpuMemorySnapshot> {
             .collect()
     })
     .unwrap_or_default()
+}
+
+pub fn sample_process_usage(tree: &HashSet<u32>) -> HashMap<String, ProcessGpuUsage> {
+    with_sampler(|s| s.gpus.iter().map(|gpu| {
+        let utilization_percent = s.engines_complete.then(|| windows_owned_engine_utilization(&gpu.id, &s.engines, tree)).flatten();
+        (gpu.id.clone(), ProcessGpuUsage {
+            utilization_percent,
+            // GPU Process Memory includes allocations shared across processes.
+            // PDH does not identify those buffers: summing the process charges
+            // would falsely present them as disjoint physical VRAM usage.
+            memory_bytes: None,
+            memory_accounting: None,
+        })
+    }).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]

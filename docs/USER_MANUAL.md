@@ -7,6 +7,7 @@ included in the installed app; you supply the model files.
 ## Contents
 
 - [First conversation](#first-conversation)
+- [Navigating the app](#navigating-the-app)
 - [Finding and managing models](#finding-and-managing-models)
 - [API profiles and inference settings](#api-profiles-and-inference-settings)
 - [Using the chat](#using-the-chat)
@@ -31,13 +32,15 @@ included in the installed app; you supply the model files.
    then choose **Start provider**.
 5. Open **hChat**, select the profile and send a message.
 
-The first message loads the model. Starting the provider, selecting a profile
+> **When does a model load?** The first message loads the model. Starting the provider, selecting a profile
 or opening an existing chat does not load model weights. You can also use
 **Load** in the control panel. The provider can keep several profiles ready;
 when it needs room, it releases an idle profile before loading another.
 When a sent message wakes a model, the chat
 shows **Loading model name**, then **model name ready**. The same status is
 available for external hStudio providers that advertise model-loading support.
+
+## Navigating the app
 
 The left navigation opens **Home**, **hChat**, **Models**, **Extensions**,
 **API access** and **Activity**. **Settings**, updates when available, and this
@@ -56,10 +59,6 @@ activity. Hovering a visible scrollbar keeps it visible and widens its thumb;
 leaving it starts the one-second delay again. Dragging keeps it visible until
 release. Popups and dialogs remain above background scrollbars.
 
-hChat groups conversations with the same project under **Projects**. Expand a
-project to open its chats; conversations without a project appear under
-**Recent chats**.
-
 
 In **Settings → General**, choose the **Start page** shown when you open hStudio
 (Home by default) and the **Theme**: Auto follows the device's appearance,
@@ -68,6 +67,8 @@ keep them, or cancel to return to the saved settings. Shared chats follow an
 explicit Light/Dark preference; Auto follows the remote device's appearance.
 
 ## Finding and managing models
+
+### Find a model
 
 **Models** combines files on this computer with public Hugging Face results and
 custom model marketplaces. **All**, **Downloaded** and **Imported** filter the
@@ -91,6 +92,8 @@ weights. A complete inspected tensor directory takes precedence over file-name
 hints. Embedding and encoder models are valid files, but cannot be used for
 generative chat profiles or speculative drafts.
 
+### Manage downloads
+
 Downloads can be paused and resumed in the same download entry. The app keeps
 partial-download information across restarts; resume an unfinished item from its
 entry in the **Downloads** panel in the top bar. The panel opens when a download
@@ -104,6 +107,8 @@ same card. It discards the saved download progress. Completed model files and
 installed plugins/skills remain installed when their history entry is removed.
 If cleanup fails, the entry remains available to retry.
 
+### Use existing files
+
 To use files you already have, add their containing folder in **Models → Add → Model folder**. You can include another app's download folder, such as LM Studio's.
 Discovery runs automatically at startup, when opening Models or returning to the
 app, and periodically while browsing Models. It does not load a model or copy or
@@ -114,6 +119,8 @@ shard in the same download entry before adding the model to your library. Pause
 and resume apply to the whole set. Incomplete sets cannot be downloaded; if you
 already have all their files, add the folder containing them.
 
+### Inspect or remove a model
+
 Click a model card for its GGUF metadata. Its three-dot menu offers **Create API
 profile** and **Delete model**. Click a card under **Discover models** to choose
 downloadable files.
@@ -123,6 +130,8 @@ before deletion; wait for any affected generation, loading or unloading to finis
 Unrelated models can keep working.
 Removing a folder from scanning is the way to hide its models without deleting
 their files.
+
+### Organize marketplaces
 
 In catalog settings, drag marketplace cards to change their order. From the
 keyboard, focus a card, press Space, move with the arrow keys and press Enter;
@@ -138,9 +147,16 @@ check retains the previous results. These checks do not install or update items.
 In **API access**, use the sidebar to switch between **API profiles** and
 **How to connect**. The top-bar sidebar button hides or shows this navigation.
 
-A **model** is a file. An **API profile** gives that model an API alias and a set
-of inference settings. Enabled profiles are the entries shown to harnesses and
-the internal chat. One file can have several profiles without duplicating weights.
+| Item | What it does | Where to manage it |
+| --- | --- | --- |
+| Model | Holds the GGUF weights on disk. | **Models** |
+| API profile | Gives a model an alias and inference settings. One file can have several profiles. | **API access → API profiles** |
+| Conversation | Sends messages to an enabled API profile or a saved remote model. | **hChat** |
+
+Enabled profiles are the entries shown to harnesses and the local chat. Creating
+another profile does not duplicate its model files.
+
+### Create or edit a profile
 
 Create a profile from **API access → API profiles** or a model's **Create API profile** menu action.
 Choose its model, alias and settings, then enable it. Edit the profile when you
@@ -150,6 +166,8 @@ You can add profiles while the provider is online. Editing an idle loaded
 profile unloads it; it loads again when a message uses it. Changes affecting an
 active generation or a model loading/unloading remain disabled until it finishes.
 Profile names, disabled profiles and unrelated files remain manageable.
+
+### Choose inference settings
 
 - **Context:** the provider starts with **Auto**. The engine chooses an allocation
   based on available memory when loading; the actual value appears once the model
@@ -186,6 +204,8 @@ the known components and remaining limitations. Incomplete layouts or unknown
 device allocations are not presented as a confirmed fit. Metal's recommended
 working-set budget is guidance; it does not change your protection settings.
 
+### Manage loaded models
+
 The provider keeps up to two profiles resident by default. **Settings → Provider
 defaults → Maximum loaded models** changes this capacity. Memory availability
 can require an idle model to be released sooner. When it needs room, the provider
@@ -196,13 +216,15 @@ model weights while leaving the provider online. **Settings → Provider default
 processing, reasoning and generation count as active work, even without visible
 output.
 
-Click the provider status in the top bar to open its control panel. It shows
+Open **Provider control panel** from the provider status in the top bar. It shows
 local profiles, their state, allocated context, active requests and an approximate
 idle-release countdown when available. Start or stop the provider there, or
 load/unload an individual profile. Unload is available only when that model is
 idle. Stopping a provider with models loaded asks for confirmation and interrupts
 current generations. Simply opening or polling the panel does not load a model
 or postpone its idle release.
+
+### Automatic fitting
 
 Native memory fitting is enabled when context, GPU layers, or both are **Auto**.
 It can adjust only the automatic choices; fixed context sizes and layer counts
@@ -223,6 +245,10 @@ provider has an empty catalog.
 The composer is available before a conversation exists. Send a first message
 to create one. Model selection belongs to that conversation and can be changed
 between turns.
+
+hChat groups conversations with the same project under **Projects**. Expand a
+project to open its chats; conversations without a project appear under
+**Recent chats**.
 
 The selector groups the app's profiles under the device’s name and saved connections
 under **remote**. **Download model** opens Models. **Add model** connects an
@@ -256,10 +282,11 @@ rows to inspect the steps and results. **Stop** interrupts the active turn;
 interruptions and errors appear in its work flow. Right-click a conversation in
 the sidebar to rename it or permanently delete it. Delete has no undo.
 
-Compatible hStudio models also show **Reading prompt (X%)**, followed by
-**Read prompt**, while processing input before generation. This is a separate,
-non-expandable step. Models that do not report this progress do not show a
-fabricated percentage.
+Compatible hStudio models show **Loading (X%)** while processing the input for
+the next inference. This input can include the conversation, instructions and
+tool results, so loading can appear again during a task. The row disappears when
+processing finishes and does not split grouped work steps. Models that do not
+report this progress do not show a fabricated percentage.
 
 ## Tools, permissions and skills
 
@@ -272,7 +299,7 @@ modes.
 | **Ask for approval** | Reads use your OS permissions. File changes inside the selected project are allowed; external file changes ask. Project terminal commands run without prompts only when confined by a supported sandbox. Broader commands ask. Every web query or page request asks. |
 | **Full access** | Enabled tools can read, write, execute commands and access the internet without approval prompts, within the account's OS permissions. |
 
-Full access does not grant administrator privileges. Review the selected
+> **Permissions still apply.** Full access does not grant administrator privileges. Review the selected
 project and mode before working with important files. An unavailable terminal
 sandbox causes an approval request rather than silently removing confinement.
 
@@ -289,6 +316,8 @@ does not give an external harness web or file tools; that harness supplies them.
 
 ## Extensions: plugins and skills
 
+### Connect a plugin
+
 Open **Extensions → Plugins** to connect tools to hChat. Browse the enabled
 marketplaces, search the official MCP Registry, or use Add for a custom local
 process/HTTPS MCP endpoint.
@@ -300,6 +329,8 @@ in private host storage and are omitted from connection summaries and discovery.
 Reviewed `npx` recipes use a private Node.js runtime; package install scripts
 are disabled. There are no built-in service suggestions outside your enabled
 marketplaces.
+
+### Find a plugin from a conversation
 
 The agent searches every enabled plugin marketplace, including custom sources
 and the MCP Registry, even when an installed connection already matches. Results
@@ -313,6 +344,8 @@ The agent retrieves only the tool schemas it needs. In **Ask for approval**, int
 **Full access** can use already authorized connections without extra tool prompts.
 New setup and account authorization always require your review. A task can wait
 for setup and continue once the connection is ready.
+
+### Install and manage packages
 
 Choose **Skills** in the Extensions sidebar to see instruction packages. Both
 catalogs separate **Installed** from **Discover plugins** or **Discover skills**.
@@ -339,6 +372,8 @@ and icons; this presentation does not add text to model requests.
 
 Opening an included skill keeps the current page in place. Its detail dialog has
 a back arrow to return to the parent plugin; the close button closes the detail.
+
+### Set up a connection
 
 Plugin details show each MCP connection in its own card. Enabled connections are
 checked automatically while their details are open; the checks pause when the
@@ -367,6 +402,8 @@ mode. Remote browser chats can use existing integrations; setup, credentials and
 skill imports are managed in the desktop app. External harnesses connected to
 hStudio's model API configure their own integrations.
 
+### Add a marketplace
+
 Use **Add → Marketplace** to add another source. The marketplace manager checks sources automatically and lets you
 reorder, disable or remove them while retaining installed content. Only
 supported marketplace formats are accepted; see [marketplace formats](MARKETPLACES.md).
@@ -376,6 +413,8 @@ where their packages are portable, alongside the MCP Registry.
 The catalog settings button also opens marketplace management. Uninstall removes
 the package’s owned components and credentials, preserving independently replaced
 or shared skill files.
+
+### Create a skill or plugin
 
 Use **Add → Create Skill** or **Add → Create Plugin** in the respective catalog to
 open a fresh hChat draft with a creation request ready to edit. The message is
@@ -401,6 +440,8 @@ request. Enabling or inspecting them does not load a model. Reported token
 usage measures requests actually processed; a conversation's cumulative usage
 can exceed its context size because the same retained input can be sent in
 several requests. Cached input is included in input, not added again.
+
+### Automatic compaction
 
 When a known context budget fills, hStudio automatically summarizes earlier
 working context and continues the task. Compaction can occur before a request
@@ -456,7 +497,7 @@ model configuration imported in the harness.
 
 ## Chat from another device
 
-Use **Chat → Chat sharing** for a browser on a phone, tablet or another
+Use **hChat → Chat sharing** for a browser on a phone, tablet or another
 computer. This shares the host's conversations and tools. It is independent
 of API access and needs no SSH tunnel.
 
@@ -469,12 +510,14 @@ of API access and needs no SSH tunnel.
 4. Create a pairing code. Scan the QR code or open the displayed URL on the
    other device, then complete pairing.
 
+### Manage paired devices
+
 Pairing codes expire after five minutes and work once. LAN and Tailscale have
 separate paired-device lists. Revoke a device in its route's list to remove
 access. The browser remembers a successful pairing for up to 90 days.
 
-A paired device can use the host's chat, models and tools, including approval
-responses. Pair trusted devices only. The desktop-selected project is read-only
+> **Pair trusted devices only.** A paired device can use the host's chat, models and tools, including approval
+responses. The desktop-selected project is read-only
 in the browser: projects cannot be added, changed or removed remotely. File and
 terminal actions still execute on the host under the selected permission mode.
 
@@ -525,15 +568,18 @@ pool. Sensor availability depends on the OS and graphics driver; a dash means
 there is no usable reading. Where supported, the power-reading eye button
 offers one-time OS authorization.
 
-Where process-level readings are available, CPU and RAM/unified-memory bars
-separate hStudio from the remaining System usage. Hover the legend for the
-measurement scope. GPU activity and dedicated VRAM show total usage when the
-driver provides no reliable per-process reading.
+Where process-level readings are available, resource bars separate hStudio and
+its model processes from the remaining System usage. Hover the legend for the
+measurement scope. GPU activity and dedicated VRAM show only total usage when
+the driver provides no reliable per-process reading; missing readings are not
+presented as zero.
 
 
 Memory requirements include model weights, context cache and working buffers.
 Larger context and additional draft/vision models can increase requirements.
 A model's disk size is not its runtime allocation.
+
+### Memory protection
 
 **Settings → Memory protection** provides reserves and limits. Its header switch
 turns all RAM and VRAM protection off or on. Apply it with Save changes. Disabled
@@ -541,12 +587,29 @@ protection retains the saved thresholds but does not block provider startup or
 stop it based on RAM/VRAM usage. Resource monitoring continues; OS and GPU-driver
 limits still apply.
 
-While protection is enabled, a reserve leaves
-a free-memory margin; a limit stops the provider if measured usage crosses its
-budget. **Auto** calculates them from detected capacity. Protection samples
-usage; it is not a hard OS allocation cap. If it stops the provider, use a
-lighter model, reduce context or adjust the thresholds, then explicitly start
-the provider again. Dismissing the notice does not restart it.
+While protection is enabled, a reserve keeps a free-memory margin and a limit
+sets the usage budget. **Auto** calculates both from detected capacity. GPU VRAM
+thresholds use the whole graphics card, including the desktop and other apps;
+RAM process limits track the provider and its models. Unified memory is not
+counted twice.
+
+Automatic fitting leaves extra operating room inside these budgets rather than
+trying to load exactly up to the emergency threshold. A new load refreshes its
+memory plan. Only context and GPU layers set to Auto can be adjusted; fixed
+choices remain fixed.
+
+Brief, small fluctuations are allowed to settle. If pressure persists, hStudio
+tries to unload a model, preferring an idle one, and keeps the provider online if
+memory recovers. Unloading a busy model interrupts its requests and reports an
+error in the chat. Critical pressure, or pressure that does not recover, stops
+the inference engine and all its models. The app and its chat controls remain
+available; external-model conversations can continue.
+
+If protection stops the provider, use a lighter model, reduce context or adjust
+the thresholds, then explicitly start the provider again. Dismissing the notice
+does not restart it. Recovery never repeats a message or tool action automatically.
+Protection samples usage; it is not a hard OS allocation cap, and Auto cannot
+prevent every driver allocation failure or change in another app's memory use.
 
 The Auto RAM process budget allows 75% of the first 16 GiB and 85% of additional
 RAM, capped at total RAM minus the system reserve. Explicit limits keep their
@@ -610,7 +673,7 @@ does not erase copies held by an external backup system.
 | No internal models in the chat or harness | Check the model folder and create/enable an API profile. Refresh or import the harness's generated model configuration. |
 | Model loads only when sending | Expected: selection and chat opening do not load models. |
 | Model unloads while provider stays online | Check the idle timeout. Active reasoning and generation are not idle. |
-| Model fails to load or memory protection stops it | Read Activity, reduce context or select a smaller model, then start again. |
+| Model fails to load or memory protection intervenes | Read the affected model’s error in Activity. Auto can fit automatic context/layers; fixed values stay fixed. Use a smaller model or context if needed. Restart explicitly only if the whole provider was stopped. |
 | Provider before login cannot start; controls wait for its connection | Open Settings → Desktop startup and use **Repair setup** in the startup warning. Confirm OS authorization if requested. A healthy stopped provider does not require repair. |
 | Port already in use | Close the previous app/provider or choose an unused port in API access. Do not start two providers against the same port. |
 | Tool-call tags appear as text | The model/template may not support structured tool calls. Read the saved compatibility error and use a compatible model. |

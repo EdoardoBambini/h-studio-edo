@@ -16,12 +16,38 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 const MIB: u64 = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Fit below the emergency budget: driver allocations and work buffers can grow
+/// after a native estimate. This is headroom, never an increase in the limit.
+pub(crate) fn operating_headroom(total: u64) -> u64 {
+    (total / 50).clamp(64 * MIB, 512 * MIB).min(total / 8)
+}
+const TRANSIENT_GRACE: Duration = Duration::from_secs(2);
+const RELEASE_DEADLINE: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct PressureWindow { since: Option<Instant>, release_started: bool }
+#[derive(Debug, PartialEq, Eq)]
+enum PressureAction { None, Release, Stop }
+impl PressureWindow {
+    fn observe(&mut self, violated: bool, critical: bool, now: Instant) -> PressureAction {
+        if !violated { *self = Self::default(); return PressureAction::None; }
+        if critical { return PressureAction::Stop; }
+        let elapsed = now.saturating_duration_since(*self.since.get_or_insert(now));
+        if elapsed >= RELEASE_DEADLINE { return PressureAction::Stop; }
+        if elapsed >= TRANSIENT_GRACE && !self.release_started {
+            self.release_started = true;
+            return PressureAction::Release;
+        }
+        PressureAction::None
+    }
+}
+
 
 /// LM Studio's verified Balanced tracked-process budget: 75% of the first
 /// 16 GiB, then 85% of additional RAM. Preserve the separate physical reserve.
@@ -37,8 +63,7 @@ pub(super) fn fit_ram_budget(settings: &Settings, total: u64) -> Option<(u64, u6
     policy.enabled.then_some((policy.reserve, policy.limit))
 }
 
-/// Fresh, read-only admission headroom. Runtime fit planning remains cached;
-/// model admission must account for applications and resident peers now.
+/// Fresh, read-only admission headroom, including applications and resident peers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AdmissionRamBudget {
     pub(crate) process_limit_mib: u64,
@@ -177,6 +202,26 @@ impl MemoryPolicy {
             }
         }
         None
+    }
+    /// Only a small near-budget excursion gets a bounded grace period. Real
+    /// scarcity, a large overrun or an invalid reserve still stops immediately.
+    fn critical(&self, sample: &MemorySample) -> bool {
+        if !self.enabled { return false; }
+        let ram_slack = operating_headroom(self.limit).min(256 * MIB);
+        if sample.resident > self.limit.saturating_add(ram_slack)
+            || sample.has_model && sample.available < self.reserve.saturating_sub(ram_slack).max(128 * MIB)
+        { return true; }
+        sample.has_model && sample.gpus.iter().any(|gpu| {
+            if gpu.memory_kind != MemoryKind::Dedicated { return false; }
+            let Some(total) = gpu.total_bytes.filter(|n| *n > 0) else { return false; };
+            let reserve = if self.vram_reserve == 0 { (1024 * MIB).min(total / 4) } else { self.vram_reserve };
+            let maximum = total.saturating_sub(reserve);
+            let limit = if self.vram_limit == 0 { maximum } else { maximum.min(self.vram_limit) };
+            let slack = operating_headroom(total).min(128 * MIB).min(reserve / 4);
+            maximum < 256 * MIB
+                || gpu.used_bytes.is_some_and(|used| used > limit.saturating_add(slack))
+                || gpu.available_bytes.is_some_and(|free| free < reserve.saturating_sub(slack).max(64 * MIB))
+        })
     }
 }
 
@@ -345,9 +390,29 @@ pub(super) struct MemoryGuard {
     /// cannot be reused while its owned child has not been reaped.
     pub(super) lifecycle: Arc<Mutex<()>>,
 }
+use crate::model_api::{MemoryRecovery, RecoveryPermission};
 struct GuardConfiguration {
     policy: MemoryPolicy,
     last_sample: Option<MemorySample>,
+    generation: u64,
+    recovery: Option<MemoryRecovery>,
+}
+impl GuardConfiguration {
+    fn record_sample(&mut self, sample: MemorySample) -> (Option<String>, bool) {
+        let violation = self.policy.violation(&sample);
+        let critical = self.policy.critical(&sample);
+        if violation.is_none() && self.last_sample.as_ref().is_some_and(|previous|self.policy.violation(previous).is_some()) {
+            // A queued release belongs to one continuous pressure episode.
+            // Recovery followed by a new excursion must receive its own grace.
+            self.generation = self.generation.wrapping_add(1);
+        }
+        self.last_sample=Some(sample);
+        (violation,critical)
+    }
+    fn permits_recovery(&self, generation: u64) -> bool {
+        self.policy.enabled && self.generation == generation
+            && self.last_sample.as_ref().is_some_and(|sample|self.policy.violation(sample).is_some())
+    }
 }
 
 impl MemoryGuard {
@@ -375,6 +440,8 @@ impl MemoryGuard {
             configuration: Arc::new(Mutex::new(GuardConfiguration {
                 policy,
                 last_sample: None,
+                recovery: None,
+                generation: 0,
             })),
             lifecycle: Arc::new(Mutex::new(())),
         };
@@ -390,6 +457,7 @@ impl MemoryGuard {
             if policy.vram_limit == 0 { "Automatic".into() } else { format!("{} MiB", policy.vram_limit / MIB) }
         ));} else {push_log(&logs, "info", "Memory protection disabled; hStudio will not stop the provider based on RAM or VRAM usage".into());}
         std::thread::Builder::new().name("runner-memory-guard".into()).spawn(move || {
+            let mut pressure = PressureWindow::default();
             while active.load(Ordering::Acquire) {
                 system.refresh_memory();
                 refresh_processes(&mut system);
@@ -419,15 +487,30 @@ impl MemoryGuard {
                 };
                 let Ok(_locked) = lifecycle.lock() else { break };
                 if !active.load(Ordering::Acquire) { break }
-                let violation = match configuration.lock() {
+                let (violation, action, recovery, generation) = match configuration.lock() {
                     Ok(mut configuration) => {
-                        let violation = configuration.policy.violation(&sample);
-                        configuration.last_sample = Some(sample);
-                        violation
+                        let (violation, critical) = configuration.record_sample(sample);
+                        let action = pressure.observe(violation.is_some(), critical, Instant::now());
+                        (violation, action, configuration.recovery.clone(), configuration.generation)
                     },
                     Err(_) => break,
                 };
-                if let Some(message) = violation {
+                if action == PressureAction::Release {
+                    if let Some(recovery) = recovery {
+                        let logs = logs.clone();
+                        let recovery_active = active.clone();
+                        let recovery_configuration = configuration.clone();
+                        let permitted: RecoveryPermission = Arc::new(move || recovery_active.load(Ordering::Acquire)
+                            && recovery_configuration.lock().is_ok_and(|current| current.permits_recovery(generation)));
+                        let message = violation.as_deref().unwrap_or("Memory pressure").replace("Provider stopped", "Releasing model memory");
+                        push_log(&logs, "warning", message);
+                        // Never block the emergency sampler while native teardown runs.
+                        let _ = std::thread::Builder::new().name("model-memory-release".into()).spawn(move || {
+                            if let Err(error) = recovery(permitted) { push_log(&logs, "warning", format!("Could not release model memory: {error}")); }
+                        });
+                    }
+                }
+                if let Some(message) = violation.filter(|_| action == PressureAction::Stop) {
                     if !active.load(Ordering::Acquire) { break }
                     system.refresh_processes_specifics(
                         ProcessesToUpdate::Some(&[Pid::from_u32(root)]),
@@ -456,6 +539,10 @@ impl MemoryGuard {
         Ok(guard)
     }
 
+    pub(super) fn set_recovery(&self, recovery: MemoryRecovery) {
+        if let Ok(mut configuration) = self.configuration.lock() { configuration.recovery = Some(recovery); }
+    }
+
     pub(super) fn validate_reconfiguration(&self, settings: &Settings) -> Result<(), String> {
         let next = MemoryPolicy::for_current_system(settings)?;
         let _lifecycle = self
@@ -475,10 +562,9 @@ impl MemoryGuard {
             .lock()
             .map_err(|_| "Memory protection unavailable")?;
         self.check_policy(next)?;
-        self.configuration
-            .lock()
-            .map_err(|_| "Memory protection unavailable")?
-            .policy = next;
+        let mut configuration = self.configuration.lock().map_err(|_| "Memory protection unavailable")?;
+        configuration.policy = next;
+        configuration.generation = configuration.generation.wrapping_add(1);
         Ok(())
     }
 
@@ -739,6 +825,52 @@ pub(super) fn stop_owned_tree(pid: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tiny_vram_overshoot_has_bounded_recovery_but_real_scarcity_is_immediate() {
+        let policy = MemoryPolicy::resolve(&Settings::default(), 64 * 1024 * MIB).unwrap();
+        let total = 24560 * MIB;
+        let mut sample = MemorySample { available: 32 * 1024 * MIB, has_model: true, gpus: vec![GpuMemorySnapshot {
+            id:"gpu".into(),name:"RX 6800 XT".into(),memory_kind:MemoryKind::Dedicated,
+            total_bytes:Some(total),used_bytes:Some(23540*MIB),available_bytes:Some(1020*MIB),
+            utilization_percent:None,temperature_celsius:None,power_watts:None,
+        }], ..Default::default() };
+        assert!(policy.violation(&sample).is_some());
+        assert!(!policy.critical(&sample), "A 4 MiB excursion is not physical exhaustion");
+        let now = Instant::now(); let mut pressure = PressureWindow::default();
+        assert_eq!(pressure.observe(true,false,now),PressureAction::None);
+        assert_eq!(pressure.observe(true,false,now+Duration::from_millis(1999)),PressureAction::None);
+        assert_eq!(pressure.observe(true,false,now+Duration::from_secs(2)),PressureAction::Release);
+        assert_eq!(pressure.observe(true,false,now+Duration::from_secs(3)),PressureAction::None);
+        assert_eq!(pressure.observe(true,false,now+Duration::from_secs(5)),PressureAction::Stop);
+        assert_eq!(pressure.observe(false,false,now+Duration::from_secs(6)),PressureAction::None);
+        assert_eq!(pressure.observe(true,false,now+Duration::from_secs(7)),PressureAction::None);
+        sample.gpus[0].available_bytes=Some(32*MIB); sample.gpus[0].used_bytes=Some(total-32*MIB);
+        assert!(policy.critical(&sample));
+        assert_eq!(pressure.observe(true,true,now+Duration::from_secs(7)),PressureAction::Stop);
+    }
+
+    #[test]
+    fn queued_release_is_cancelled_when_pressure_clears_even_if_it_returns() {
+        let policy=MemoryPolicy::resolve(&Settings::default(),16*1024*MIB).unwrap();
+        let mut configuration=GuardConfiguration {policy,last_sample:None,generation:0,recovery:None};
+        let mut sample=MemorySample {resident:policy.limit+4*MIB,available:8*1024*MIB,has_model:true,..Default::default()};
+        configuration.record_sample(sample.clone());let generation=configuration.generation;
+        assert!(configuration.permits_recovery(generation));
+        sample.resident=policy.limit-100*MIB;configuration.record_sample(sample.clone());
+        assert!(!configuration.permits_recovery(generation));
+        sample.resident=policy.limit+4*MIB;configuration.record_sample(sample);
+        assert!(!configuration.permits_recovery(generation),"A new episode cannot reuse an earlier release decision");
+        assert!(configuration.permits_recovery(configuration.generation));
+        configuration.policy.enabled=false;assert!(!configuration.permits_recovery(configuration.generation));
+    }
+
+    #[test]
+    fn operating_headroom_is_bounded_and_never_more_than_an_eighth_of_capacity() {
+        assert_eq!(operating_headroom(24*1024*MIB),24*1024*MIB/50);
+        assert_eq!(operating_headroom(64*1024*MIB),512*MIB);
+        assert_eq!(operating_headroom(256*MIB),32*MIB);
+    }
+
     #[test]
     fn admission_budget_measures_headroom_without_replacing_manual_or_disabled_policy() {
         let total=16*1024*MIB;

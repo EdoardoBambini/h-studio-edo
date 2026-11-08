@@ -209,7 +209,7 @@ trigger a stop. Missing or invalid driver counters remain unavailable.
 
 **System RAM reserve** applies independently, including during GPU inference.
 Automatic leaves 10% of physical RAM, with a minimum 2 GiB capped at a quarter
-on small systems. **Runner RAM limit** covers the owned router/model processes;
+on small systems. **Provider RAM limit** covers the owned router/model processes;
 Auto uses a layered tracked-process budget: 75% of the first 16 GiB of physical
 RAM and 85% of the remainder, capped at physical RAM minus the system reserve.
 Manual nonzero process limits retain their configured value, capped only by the
@@ -222,25 +222,39 @@ macOS uses the process's physical footprint, including memory charged through
 Metal. RSS is a fallback; Windows uses per-process working sets. The system's
 available-memory safeguard is measured independently of these process totals.
 
-The guard checks every 250 ms. A threshold crossing stops the owned runner/model
-tree and latches automatic retries off. An error toast appears once per stop;
-an anchored application notice shows the reason and a Memory settings shortcut.
-Its close control acknowledges the runner error without restarting it or
-clearing the protective restart latch. An explicit Start provider is still required.
-Settings remain editable, preserve unsaved drafts and need no administrator
-access for these thresholds. Change the allocation/model/threshold, then use
-Start provider. This is sampled protection: brief overshoots remain possible,
-and it is not an OS allocation cap or a physical memory reservation.
+The guard checks every 250 ms. A small noncritical excursion gets up to two
+seconds to settle. If it persists, hStudio first tries to unload a model,
+preferring an idle model and preserving the provider API. An active generation
+that must be interrupted receives an explicit memory-protection error; its
+request and tool calls are never replayed. If the pressure remains five seconds
+after the first crossing, or memory is already critically low / substantially
+over budget, the guard stops the owned engine/model tree and latches automatic
+restarts off. The app, saved chats and settings remain available. An explicit
+Start provider is required after that emergency stop. Acknowledging its error
+does not bypass the restart latch.
 
-Native fit uses the chosen VRAM reserve as its device margin, or 1024 MiB when
-Auto is selected, capped at a quarter of a small device's capacity when known.
-An explicit VRAM limit also increases that margin when the runtime reports the
-device capacity. CPU and Metal unified-memory fitting use the RAM reserve and
-process budget instead; Metal's own working-set estimate is checked against
-available system RAM. The planning snapshot is captured at provider startup:
-ordinary profile edits do not resample available RAM or reload unrelated models.
-Changing memory settings recalculates the affected automatic presets from that
-same snapshot and leaves fully fixed allocations unchanged.
+These are sampled safeguards, not an OS allocation cap or a physical memory
+reservation. Disabling protection cancels queued recovery work; an unload
+already dispatched cannot be undone. Settings preserve the selected thresholds
+without applying them while protection is Off.
+
+Automatic fitting targets an operating budget below the protection threshold.
+Its extra workspace cushion is 2% of the relevant physical pool, bounded to
+64–512 MiB and never more than one eighth of a small pool. Dedicated GPU fitting
+also accounts for a measurable difference between the runtime heap size and
+physical driver capacity. Protection still compares global usage on adapters
+actually used by the provider, including other applications; its limit does not
+become larger to accommodate an estimate.
+
+CPU and Metal fitting respect both the available system RAM after its reserve
+and the provider process budget. Each cold load refreshes the target for that
+unloaded profile using current RAM headroom; native GPU fitting queries current
+device free memory during loading. Catalog edits preserve unrelated active
+presets byte for byte and share an exclusion with this refresh. Known host
+allocations, including CPU spill from dedicated-GPU profiles, participate in RAM
+admission. Missing native allocation reports remain unknown; they are never
+invented or treated as proof that arbitrary co-residency fits. Native scheduling
+continues to enforce model-count and dedicated-VRAM placement constraints.
 Fitting is enabled when context, GPU layers, or both are Auto;
 fully fixed allocations disable it. An explicit profile fitting Off also disables
 it. Auto context uses a normal fit floor of 4096 tokens without expanding a model

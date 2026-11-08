@@ -130,7 +130,7 @@ function OverlaySurface({ surface, fades = [], register, children, layerClass = 
       {children}
       {fades.map(fade => fade.clips.reduceRight<ReactNode>((child, clipPath, index) =>
         <div key={`${fade.id}-clip-${index}`} className="scroll-edge-clip" style={{clipPath}}>{child}</div>,
-        <div key={fade.id} className="scroll-edge-fade"
+        <div key={fade.id} className="scroll-edge-fade" data-scroll-fade={fade.id}
           style={{top:fade.top, left:fade.left, width:fade.width, height:fade.height,
             background:`linear-gradient(to ${fade.direction}, ${fade.color}, transparent)`}} />))}
     </div>
@@ -310,11 +310,15 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
     const generatedIds = new Set<HTMLElement>();
     // ResizeObserver runs after layout and before paint. Deferring its geometry
     // to another frame leaves the overlay at the old bounds during live resize.
-    const resize = new ResizeObserver(() => synchronizeGeometry());
+    const resize = new ResizeObserver(() => {
+      // Keep existing overlays aligned in this delivery frame. Registering
+      // hosts or flushing React here can resize an observed dialog again;
+      // WebKit cannot deliver that shallower target twice in one resize loop.
+      synchronizeGeometry(false, false);
+      schedule();
+    });
 
-    function update() {
-      frame = 0;
-      if (disposed) return;
+    function discoverHosts() {
       for (const region of disclosureRegions) {
         if (!region.isConnected) {
           resize.unobserve(region);
@@ -378,6 +382,11 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
           resize.observe(host);
         }
       }
+    }
+    function update(discover = true, publish = true) {
+      frame = 0;
+      if (disposed) return;
+      if (discover) discoverHosts();
       const next: ScrollTrack[] = [];
       const nextFades: ScrollFade[] = [];
       const modal = [...document.querySelectorAll('[aria-modal="true"]')].at(
@@ -513,28 +522,68 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       // Floating controls are painted above this surface-local layer; their
       // presence must not remove any part of a scroll edge.
       for (const layer of [...fadeLayers.current.values(), ...trackLayers.current.values()]) alignOverlayViewport(layer);
-      setFades(before => before.length === nextFades.length && before.every((fade, i) => {
-        const next = nextFades[i];
-        return fade.id === next.id && fade.surface === next.surface && fade.top === next.top && fade.left === next.left &&
-          fade.width === next.width && fade.height === next.height && fade.color === next.color &&
-          fade.clips.length === next.clips.length && fade.clips.every((clip, index) => clip === next.clips[index]);
-      }) ? before : nextFades);
-      setTracks((before) =>
-        sameTracks(before, unobscured) ? before : unobscured
-      );
+      if (!publish) {
+        // ResizeObserver must never flush unrelated pending React updates:
+        // those can resize an observed dialog again during delivery. Paint
+        // existing overlay geometry now, then reconcile membership next frame.
+        const measuredFades = new Map(nextFades.map(fade => [fade.id, fade]));
+        for (const layer of fadeLayers.current.values()) {
+          for (const element of layer.querySelectorAll<HTMLElement>("[data-scroll-fade]")) {
+            const fade = measuredFades.get(element.dataset.scrollFade || "");
+            element.style.display = fade ? "" : "none";
+            if (!fade) continue;
+            Object.assign(element.style, {top:`${fade.top}px`, left:`${fade.left}px`, width:`${fade.width}px`, height:`${fade.height}px`,
+              background:`linear-gradient(to ${fade.direction}, ${fade.color}, transparent)`});
+            let clip = element.parentElement;
+            let index = fade.clips.length - 1;
+            while (clip?.classList.contains("scroll-edge-clip")) {
+              clip.style.clipPath = index >= 0 ? fade.clips[index--] : "none";
+              clip = clip.parentElement;
+            }
+          }
+        }
+        const measuredTracks = new Map(unobscured.map(track => [track.id, track]));
+        for (const layer of trackLayers.current.values()) {
+          for (const element of layer.querySelectorAll<HTMLElement>("[data-scroll-track]")) {
+            const track = measuredTracks.get(element.dataset.scrollTrack || "");
+            element.style.display = track ? "" : "none";
+            if (!track) continue;
+            const size = track.axis === "vertical" ? "height" : "width";
+            element.style.top = `${track.top}px`;
+            element.style.left = `${track.left}px`;
+            element.style[size] = `${track.metrics.trackLength}px`;
+            const thumb = element.querySelector<HTMLElement>(".captured-scrollbar-thumb");
+            if (thumb) {
+              thumb.style[size] = `${track.metrics.thumbLength}px`;
+              thumb.style.transform = `${track.axis === "vertical" ? "translateY" : "translateX"}(${track.metrics.thumbOffset}px)`;
+            }
+          }
+        }
+      } else {
+        setFades(before => before.length === nextFades.length && before.every((fade, i) => {
+          const next = nextFades[i];
+          return fade.id === next.id && fade.surface === next.surface && fade.top === next.top && fade.left === next.left &&
+            fade.width === next.width && fade.height === next.height && fade.color === next.color &&
+            fade.clips.length === next.clips.length && fade.clips.every((clip, index) => clip === next.clips[index]);
+        }) ? before : nextFades);
+        setTracks((before) =>
+          sameTracks(before, unobscured) ? before : unobscured
+        );
+      }
       for (const page of movingPages) if (!page.isConnected) movingPages.delete(page);
       if (movingPages.size) schedule();
     }
-    function synchronizeGeometry() {
+    function synchronizeGeometry(discover = true, publish = true) {
       if (disposed) return;
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
-      // These portals are layout overlays: React must commit their measured
-      // bounds in this frame, rather than painting them after their scroll host.
-      flushSync(update);
+      // Ordinary event frames publish the full overlay tree. Resize delivery
+      // paints existing geometry without flushing React's unrelated work.
+      if (publish) flushSync(() => update(discover));
+      else update(discover, false);
     }
     function schedule() {
-      if (!frame) frame = requestAnimationFrame(synchronizeGeometry);
+      if (!frame) frame = requestAnimationFrame(() => synchronizeGeometry());
     }
     const geometry = () => schedule();
     const appearanceChanged = () => {
@@ -772,6 +821,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       {group.map((track) => (
         <AutoScrollbar track={track} dragging={draggedId === track.id}
           key={track.id}
+          data-scroll-track={track.id}
           className={`captured-scrollbar ${track.axis}${
             draggedId === track.id ? " is-dragging" : ""
           }`}

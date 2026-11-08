@@ -268,6 +268,9 @@ prefix); heartbeat comments and ignored fields do not accumulate toward later
 events. HTTP chunk boundaries do not affect the limit. Both generation and
 compaction share this decoder. An oversized event reports a transport error and
 never executes pending tools; received content and known usage remain recorded.
+The local gateway shares the event/line budgets and withholds incomplete data
+frames before forwarding them. A protective unload can therefore emit a valid
+memory error even when the native socket stops halfway through a JSON event.
 Non-streaming JSON responses have no equivalent byte cap. Existing context,
 cancellation, tool-validation and saved-transcript limits remain independent.
 
@@ -369,9 +372,11 @@ Selecting a model or opening a chat only changes desktop session state. Chat
 loading/switching is initiated by Send. The provider control panel also permits
 explicit manual loading and unloading without sending an inference prompt.
 The native router keeps up to the configured maximum loaded models (two by
-default), with request-aware eviction and the existing idle timeout. CPU/Metal
-allocations share memory only when the reported footprints fit; otherwise an
-idle peer is released, or new work waits for an active peer.
+default), with request-aware eviction and the existing idle timeout. Reported
+host allocations participate in RAM admission, including known CPU spill from
+dedicated-GPU profiles. CPU/Metal allocations share memory only when reported
+footprints fit; otherwise an idle peer is released, or new work waits for an
+active peer. Native scheduling also checks dedicated-device capacity.
 Runtime model states feed the status control:
 ready models show their profile name; loading/unloading phases show their names;
 sleeping/unloaded models leave the control at Provider online. Matching router stop
@@ -390,15 +395,23 @@ request estimate (instructions, enabled tools and retained conversation), also
 for an unsaved chat or stopped/unloaded runner. The tooltip marks it Estimated;
 known current usage takes precedence. No model/tokenizer endpoint is contacted.
 
-The runner has independent sampled RAM/VRAM protection, which can be disabled
+The provider has independent sampled RAM/VRAM protection, which can be disabled
 from the Memory protection header switch in Settings; see [memory protection](PROFILES.md#memory-protection).
+Auto planning leaves operating headroom below the protection threshold. A small,
+persistent excursion first attempts a model release; an interrupted request
+receives a memory-protection error without replay. Critical or unresolved
+pressure still stops the engine. Turning protection Off cancels pending recovery
+that has not already dispatched an unload.
 Provider context defaults to Auto and new profiles inherit it. Its actual fitted
 allocation is read after loading; the internal Auto sentinel is never published
 as a token limit. Explicit context sizes and Model limit remain available.
 They are not a guarantee that a model fits the host.
 
 Internal models and external hStudio models advertising `prompt-progress` can
-show a standalone `Reading prompt (X%)` → `Read prompt` step. The native processed
+show a temporary, non-expandable `Loading (X%)` indicator while evaluating each
+request, including requests after tool results. It disappears when evaluation
+finishes and does not divide reasoning/tool activity groups. Completed or
+interrupted evaluations do not leave transcript rows. The native processed
 cursor already includes cache hits. This telemetry is excluded from token
 accounting, model input and compaction summaries. Missing telemetry does not
 invent a percentage. The current loaded allocation is refreshed for verified

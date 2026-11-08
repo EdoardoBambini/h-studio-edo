@@ -71,7 +71,7 @@ struct CatalogPlan {
     next_ini: String,
     affected: BTreeSet<String>,
 }
-pub(super) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let temporary = path.with_file_name(format!(".models-{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
@@ -399,6 +399,8 @@ impl Runner {
             .api_server
             .clone()
             .ok_or("Provider API is unavailable")?;
+        let preset_lock = api.load_preset_lock()?;
+        let _preset_transaction = preset_lock.lock().map_err(|_| "Model allocation settings are unavailable")?;
         let plan = catalog_changed
             .then(|| self.catalog_plan(previous, next, data_dir))
             .transpose()?;
@@ -456,6 +458,7 @@ impl Runner {
             return Err(error);
         }
         api.set_load_policy(next,self.device_report.as_ref().map(|report|report.recommended.backend.as_str()).unwrap_or("cpu"));
+        api.set_cold_fit(data_dir.join("models.ini"), self.device_report.clone(), self.auto_device.clone())?;
         Ok(())
     }
     fn fail_reconfiguration(
@@ -503,7 +506,7 @@ impl Runner {
         } else {
             preset(previous)?
         };
-        let next_ini = self.auto_preset(next, preset(next)?)?;
+        let next_ini = super::fit_plan::preserve_live_targets(&old_ini, self.auto_preset(next, preset(next)?)?, next.memory_protection_enabled);
         let affected = affected_aliases(&old_ini, &next_ini);
         Ok(CatalogPlan {
             path,

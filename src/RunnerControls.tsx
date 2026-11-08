@@ -6,7 +6,7 @@ import type {
   ScannedModel,
 } from "./lib/types";
 import { runnerControlState } from "./lib/runnerControls";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { ControlHint } from "./ui";
 import { api } from "./lib/bridge";
@@ -22,7 +22,7 @@ export function RunnerControls({
   operation,
   blockedReason,
   remoteDeviceName,
-  settings, library = [], onNotify = () => {}, onRefresh, onManageProfiles,
+  settings, library = [], onNotify = () => {}, onRefresh, onManageProfiles, panelOpenRequest = 0,
 }: {
   runner: AppSnapshot["runner"] | null | undefined;
   service: Pick<SystemServiceStatus, "active"> | null | undefined;
@@ -37,8 +37,10 @@ export function RunnerControls({
   onNotify?: (message: string, error?: boolean) => void;
   onRefresh?: () => void | Promise<void>;
   onManageProfiles?: (model?: ScannedModel) => void;
+  panelOpenRequest?: number;
 }) {
   const [panelOpen, setPanelOpen] = useState(false);
+  useEffect(() => { if (native && panelOpenRequest > 0) setPanelOpen(true); }, [panelOpenRequest, native]);
   const [panelOperation, setPanelOperation] = useState<"starting" | "stopping" | null>(null);
   const controlProvider = async (action: "starting" | "stopping") => {
     if (panelOperation) return;

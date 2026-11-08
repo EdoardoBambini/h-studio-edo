@@ -18,6 +18,7 @@ pub struct Monitor {
     cpu_baselines: HashMap<u32, u64>,
     app_cpu: Option<f64>,
     app_memory: Option<u64>,
+    gpu_processes: crate::gpu_memory::ProcessSampler,
 }
 
 impl Monitor {
@@ -31,6 +32,7 @@ impl Monitor {
             cpu_baselines: HashMap::new(),
             app_cpu: None,
             app_memory: None,
+            gpu_processes: crate::gpu_memory::ProcessSampler::default(),
         }
     }
 
@@ -166,11 +168,15 @@ pub fn sample(monitor: &mut Monitor, provider_pid: Option<u32>) -> Value {
     let disks = Disks::new_with_refreshed_list();
     let disk_data:Vec<_>=disks.list().iter().map(|d|json!({"name":d.name().to_string_lossy(),"mountPoint":d.mount_point().to_string_lossy(),"totalBytes":d.total_space(),"availableBytes":d.available_space()})).collect();
     let samples = crate::gpu_memory::sample();
+    let gpu_processes = monitor.gpu_processes.sample(&monitor.identities, &samples);
     let topology = crate::gpu_memory::topology(&samples);
     let gpus: Vec<_> = samples.iter().map(|gpu|json!({
         "id":gpu.id,"name":gpu.name,"memoryKind":gpu.memory_kind,
         "memoryTotalBytes":gpu.total_bytes,"memoryUsedBytes":gpu.used_bytes,
         "memoryAvailableBytes":gpu.available_bytes,"utilizationPercent":gpu.utilization_percent,
+        "hstudioUsagePercent":gpu_processes.get(&gpu.id).and_then(|usage|usage.utilization_percent),
+        "hstudioMemoryBytes":gpu_processes.get(&gpu.id).and_then(|usage|usage.memory_bytes),
+        "hstudioMemoryAccounting":gpu_processes.get(&gpu.id).and_then(|usage|usage.memory_accounting),
         "temperatureCelsius":gpu.temperature_celsius,"powerWatts":gpu.power_watts,
         "allocationBudgetBytes":crate::gpu_memory::allocation_limits(&gpu.id).budget_bytes,
         "maxAllocationBytes":crate::gpu_memory::allocation_limits(&gpu.id).max_allocation_bytes

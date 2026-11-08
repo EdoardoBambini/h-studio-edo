@@ -52,7 +52,7 @@ backend, GPU driver, operating system configuration or model has been tested.
 | GGUF roles and compatibility | Ollama GGUF layers/projector/draft handling; LM Studio file resolver, GGUF domain classifier, draft metadata/compatibility modules; real Qwen header prefixes | Hybrid recognition and explicit compatibility checks added. LM Studio's Qwen domain classifier alone still treats the MTP head as an LLM. |
 | Model loading, swapping, idle expiry | Ollama scheduler reference counts/load ownership; pinned llama.cpp router; hStudio admission/catalog transactions | Native multi-model LRU with configurable capacity; on-send chat loading, explicit panel controls and request-aware expiry. CPU/Metal admission checks reported max/effective footprints because native CPU scheduling assumes unlimited host memory and Metal's count is process-local. |
 | Model errors | Ollama retained startup diagnostics; hStudio router and gateway | Safe cause preservation and one bounded pre-inference Auto load retry after correlated OOM and idle-peer release. No blanket inference or tool replay; fixed context is preserved. |
-| RAM, dedicated VRAM and unified memory | Ollama fit/retry paths; LM Studio shipped guardrail module; hStudio memory guard and platform counters | Auto process RAM budget adopts LM Studio's Balanced layered 75%/85% formula, clamped by system reserve. Explicit user limits and protection Off remain. Unified allocations are not counted twice. Fitting and a sampled stop are not an OS-enforced allocation cap. |
+| RAM, dedicated VRAM and unified memory | Ollama fit/retry paths; LM Studio shipped guardrail module; hStudio memory guard and platform counters | Auto process RAM budget adopts LM Studio's Balanced layered 75%/85% formula, clamped by system reserve. Explicit user limits and protection Off remain. Unified allocations are not counted twice. Fresh cold-load targets leave an operating cushion below emergency thresholds; small noncritical excursions can settle, persistent pressure first releases model memory while retaining the API, and critical/unresolved pressure stops the engine tree. These sampled safeguards are not an OS-enforced allocation cap. |
 | Backend detection and selection | Ollama GPU discovery/driver compatibility; hStudio runtime selection and device policy | Windows initialization budget corrected. Existing hardware-scoped controls and CPU fallback retained. Enumeration does not prove all model kernels work. |
 | Component installation | hStudio archive verification, staged runtime generations, cancellation and runtime probes; Ollama package/discovery structure | Preserve checksum-pinned optional per-user modules, private loading paths and atomic activation. No SDK installation or large system-wide bundle is introduced. |
 | Local and remote inference | Ollama routes/Host/Origin handling; hStudio API allowlist, LAN keys, SSH loopback and Tailscale setup | Preserve inference-only exposed endpoints, authentication and browser-origin checks. Ollama's broader local management API is not a reason to expose ours. |
@@ -76,6 +76,15 @@ Initial Auto fitting can reduce context to available memory. A retry does not
 rewrite an explicit context choice or replay a possibly accepted inference POST.
 The native model-load API accepts an alias, not a fresh context override; an
 Auto load retry frees idle peers and refits through the same configured preset.
+Cold loads refresh only their own automatic allocation target under the catalog
+transaction lock. Already-active presets retain their exact arguments. Native
+fitting observes current device memory; host admission includes known dedicated
+GPU spill. A model whose minimum known host allocation cannot fit the current
+RAM reserve/budget is rejected before loading; absent reports remain unknown.
+This does not promise that every model fits in Auto: driver allocations, working
+buffers and other applications can still exhaust memory. The bounded existing
+explicit-load retry remains separate from inference forwarding; a submitted
+generation or tool call is not replayed.
 Service identities remain OS-specific and preserve hChat's same-user tool
 semantics, rather than adopting Ollama's dedicated Linux inference account or
 running Windows inference and tools as LocalSystem.

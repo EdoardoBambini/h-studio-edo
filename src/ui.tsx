@@ -200,6 +200,7 @@ export function StatCard({
   foot,
   progress,
   appProgress,
+  appAttribution,
 }: {
   label: string;
   value: ReactNode;
@@ -208,6 +209,7 @@ export function StatCard({
   foot: string;
   progress?: number | null;
   appProgress?: number | null;
+  appAttribution?: string;
 }) {
   return (
     <section className="stat-card">
@@ -224,7 +226,7 @@ export function StatCard({
       <div className={`stat-foot${progress != null ? " with-progress" : ""}`}>
         <span className="stat-description">{foot}</span>
         {progress !== undefined && progress !== null && (
-          <ResourceBar label={label} value={progress} appValue={appProgress} compact />
+          <ResourceBar label={label} value={progress} appValue={appProgress} attribution={appAttribution} compact />
         )}
       </div>
     </section>

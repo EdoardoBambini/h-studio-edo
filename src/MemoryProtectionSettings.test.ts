@@ -14,6 +14,8 @@ describe("memory protection settings", () => {
     expect(html).toContain("GPU memory limit");
     expect(html).toContain("System RAM reserve");
     expect(html).toContain("Provider RAM limit");
+    expect(html).toContain("including the desktop and other applications");
+    expect(html).toContain("hStudio releases models first");
   });
   it("explains the layered automatic process budget separately from the system reserve", () => {
     const html = render();
@@ -38,7 +40,8 @@ describe("memory protection settings", () => {
     const header = html.slice(html.indexOf('class="panel-header"'), html.indexOf('class="panel-body"'));
     expect(header).toContain('role="switch"');expect(header).toContain('aria-checked="false"');
     expect(html).toContain("Memory protection disabled");expect(html).toContain('class="locked-content" inert="" aria-hidden="true"');
-    expect(html).toContain("hStudio will not stop the provider based on RAM or VRAM usage");
+    expect(html).toContain("Memory-based recovery and protective stops are disabled");
+    expect(html).toContain("Model loading and idle unloading still apply");
     expect(html).not.toContain("RAM protection remains active");
   });
 

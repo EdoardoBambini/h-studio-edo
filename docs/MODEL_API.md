@@ -8,8 +8,9 @@ Paths, draft paths, API keys and private headers are not included.
 The runner owns its configured public loopback port. A Rust API layer returns
 the catalogue from profile settings and GGUF headers and forwards other requests
 to the owned llama.cpp process on an internal loopback port. It preserves SSE
-streaming and upstream errors. Stop, process exit and memory protection release
-the catalogue listener with the runner. Model discovery does not load weights;
+streaming and upstream errors. Stop, process exit and an emergency memory stop
+release the catalogue listener with the engine. A protective model unload keeps
+the API online. Model discovery does not load weights;
 the existing request-triggered loading and idle/sleep policies remain unchanged.
 
 Each model includes OpenAI-compatible `id`, `object`, `created` and `owned_by`.
@@ -103,6 +104,30 @@ The `prompt-progress` capability permits `return_progress: true` on an inference
 request. Stream events can include native `prompt_progress.total`, `.cache` and
 `.processed`. Processed already includes cache; percentage is processed / total,
 not (cache + processed) / total. Clients must tolerate absent progress events.
+
+## Memory recovery and streaming errors
+
+A persistent, noncritical memory excursion can unload a model while leaving the
+provider API online. A generation interrupted by a confirmed protective unload
+receives an OpenAI-shaped `error` with type `memory_pressure`. Queued requests
+are distinguished from forwarded attempts; an earlier interruption cannot
+poison a later generation. Requests which omit a resolvable model alias are not
+interrupted merely because a different model was unloaded. No inference request
+or tool action is replayed.
+
+The gateway holds incomplete SSE data frames until their delimiter, so a model
+socket ending halfway through JSON cannot corrupt the protective error event.
+Complete metadata/comment lines may pass before buffered data within the same
+event; dispatch semantics are unchanged. Ordinary EOF retains compatibility
+with providers which omit their final blank line.
+
+SSE data uses the same 8 MB (8,000,000-byte) assembled-event limit as hChat,
+including joined newlines across `data:` lines. Incomplete physical lines are
+bounded separately with room for the SSE prefix. Total response length remains
+unlimited by this safeguard; non-streaming response bodies are not given a new
+size cap. A stream transport failure or oversized event yields
+`upstream_stream_error` after earlier complete events. It never turns pending
+text into executable tools.
 This extension is advertised only by hStudio's bundled compatible provider.
 
 Model management stays on authenticated desktop/service or paired-chat control

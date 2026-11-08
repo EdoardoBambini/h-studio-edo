@@ -10,16 +10,22 @@ use crate::settings::AUTO_CONTEXT;
 #[derive(Clone, Default)]
 pub(super) struct Policy {
     metal: BTreeSet<String>,
+    dedicated: BTreeSet<String>,
+    backend: String,
     shared: BTreeSet<String>,
     settings: Option<Settings>,
+    pub(super) preset_lock: Arc<Mutex<()>>,
+    pub(super) fit: Option<ColdFit>,
 }
+#[derive(Clone)]
+pub(super) struct ColdFit {
+    pub(super) path: std::path::PathBuf,
+    pub(super) report: Option<crate::runner::runtime_selection::RuntimeDevices>,
+    pub(super) auto_device: Option<String>,
+}
+
 impl Policy {
     pub(super) fn from_settings(settings: &Settings, default_backend: &str) -> Self {
-        // Capacity one already serializes residency in the native scheduler.
-        // Probing a second child there can itself queue behind its eviction.
-        if settings.max_loaded_models <= 1 {
-            return Self::default();
-        }
         let metal = |device: &str| {
             if device.is_empty() {
                 default_backend == "metal"
@@ -32,6 +38,7 @@ impl Policy {
         };
         let mut result = Self {
             settings: Some(settings.clone()),
+            backend: default_backend.into(),
             ..Self::default()
         };
         for profile in settings
@@ -48,7 +55,10 @@ impl Policy {
                 || selected == "none"
                 || selected.is_empty() && default_backend == "cpu";
             let unified = !cpu && metal(selected);
-            if cpu || unified {
+            if !cpu && !unified { result.dedicated.insert(profile.api_alias.clone()); }
+            // Dedicated placement can spill host allocations too. Every model
+            // participates in fresh RAM admission; only Metal adds GPU bytes.
+            if cpu || unified || settings.memory_protection_enabled {
                 result.shared.insert(profile.api_alias.clone());
                 if unified {
                     result.metal.insert(profile.api_alias.clone());
@@ -56,6 +66,17 @@ impl Policy {
             }
         }
         result
+    }
+    pub(super) fn configure_cold_fit(&mut self, fit: ColdFit) -> Result<(),String> {
+        // Persisted selections can be stable PCI / built-in Metal keys rather
+        // than current native IDs. Use the same resolution as preset creation
+        // for both host-pool classification and fresh fitting targets.
+        if let (Some(settings),Some(report))=(&self.settings,&fit.report) {
+            let resolved=crate::runner::runtime_selection::resolve_settings_devices(settings,report)?;
+            let mut next=Self::from_settings(&resolved,&self.backend);
+            next.preset_lock=self.preset_lock.clone();next.fit=Some(fit);*self=next;
+        } else {self.fit=Some(fit);}
+        Ok(())
     }
     pub(super) fn shared_memory_scheduling(&self) -> bool {
         !self.shared.is_empty()
@@ -91,7 +112,7 @@ fn measured_sharing_fits(
     };
     let maximum = &target["memory"]["max"];
     let Some(needed) =
-        footprint(maximum, metal_aliases.contains(alias)).filter(|needed| *needed > 0)
+        footprint(maximum, metal_aliases.contains(alias))
     else {
         return false;
     };
@@ -207,6 +228,13 @@ fn can_share(policy: &Policy, rows: &[Value], alias: &str) -> bool {
     let Some((available, limit)) = capacity else {
         return false;
     };
+    // A first-time GPU profile may not have a native host-allocation report
+    // yet. Do not invent a footprint or disable the existing native VRAM
+    // scheduler; measured host spill is checked whenever reports are available.
+    if policy.dedicated.contains(alias) && rows.iter().filter(|row| row["id"] == alias || row.pointer("/status/value").and_then(Value::as_str) == Some("loaded")).any(|row| {
+        let field = if row["id"] == alias { "max" } else { "effective" };
+        footprint(&row["memory"][field],false).is_none()
+    }) { return true; }
     measured_sharing_fits(rows, alias, available, limit, &policy.metal)
 }
 async fn get(client: &reqwest::Client, backend: &str, path: &str) -> Result<Value, String> {
@@ -343,6 +371,59 @@ fn idle_action(admission: &Arc<Mutex<Admission>>, alias: &str) -> Result<ModelAc
         alias: alias.into(),
     })
 }
+
+async fn refresh_cold_fit(live_policy: Arc<std::sync::RwLock<Policy>>, client: &reqwest::Client, backend: &str, alias: &str) -> Result<bool, String> {
+    let lock = live_policy.read().map_err(|_| "Model allocation settings are unavailable")?.preset_lock.clone();
+    let (client, backend, alias) = (client.clone(),backend.to_owned(),alias.to_owned());
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let _preset = lock.lock().map_err(|_| "Model allocation settings are unavailable")?;
+        // Read settings after acquiring the same exclusion as hot updates.
+        let policy = live_policy.read().map_err(|_| "Model allocation settings are unavailable")?.clone();
+        let (Some(fit), Some(settings)) = (&policy.fit, &policy.settings) else { return Ok(true); };
+        if !settings.memory_protection_enabled { return Ok(true); }
+        let catalog=runtime.block_on(get(&client,&backend,"/models"))?;
+        let rows=catalog.get("data").or_else(||catalog.get("models")).and_then(Value::as_array).ok_or("Invalid loaded model catalog")?;
+        // A cancelled earlier request can still be completing native teardown.
+        // Never rewrite arguments for a child that already owns memory.
+        if rows.iter().find(|row|row["id"]==alias).and_then(|row|row.pointer("/status/value")).and_then(Value::as_str)!=Some("unloaded") { return Ok(true); }
+        let has_peers=rows.iter().any(|row|row["id"]!=alias && row["id"].as_str().is_some_and(|id|policy.shared.contains(id)) && matches!(row.pointer("/status/value").and_then(Value::as_str),Some("loaded"|"loading"|"unloading")));
+        if has_peers && !can_share(&policy,rows,&alias) { return Ok(false); }
+        if !minimum_host_fits(&policy,rows,&alias) { return Err("Not enough available RAM to load this model safely. Use a smaller model, reduce context or close other applications.".into()); }
+        if !settings.effective_profiles().iter().any(|p|p.api_alias==alias && crate::library::profile_memory_fit_enabled(p,settings)) { return Ok(true); }
+        let old = std::fs::read_to_string(&fit.path).map_err(|_| "The active model preset is unavailable")?;
+        let plan = crate::runner::fit_plan::FitMemoryPlan::capture(fit.report.as_ref());
+        let desired = plan.apply(settings, fit.auto_device.as_deref(), old.clone());
+        // Refresh just this unloaded alias. Other profiles keep their exact
+        // native arguments, including draft/batch and their prior fit target.
+        let target = desired.split(&format!("[{alias}]\n")).nth(1).and_then(|section| section.lines().take_while(|line| !line.starts_with('[')).find_map(|line| line.strip_prefix("fit-target = ")));
+        let Some(target) = target else { return Ok(true); };
+        let next = crate::runner::fit_plan::replace_section_value(&old, &alias, "fit-target", target)?;
+        if next == old { return Ok(true); }
+        crate::runner::catalog_updates::atomic_write(&fit.path,next.as_bytes())?;
+        let reload = runtime.block_on(get(&client,&backend,"/models?reload=1"));
+        if let Err(error) = reload {
+            crate::runner::catalog_updates::atomic_write(&fit.path,old.as_bytes())?;
+            runtime.block_on(get(&client,&backend,"/models?reload=1"))?;
+            return Err(error);
+        }
+        Ok(true)
+    }).await.map_err(|_| "The automatic model allocation check failed")?
+}
+
+/// Native fitting reads current device free memory before the one inference
+/// request is forwarded. Host admission additionally checks
+/// the minimum host footprint so GPU spill cannot bypass physical RAM safety.
+fn minimum_host_fits(policy: &Policy, rows: &[Value], alias: &str) -> bool {
+    let Some(settings) = policy.settings.as_ref().filter(|s| s.memory_protection_enabled) else { return true; };
+    let Some(budget) = crate::runner::admission_ram_budget(settings) else { return false; };
+    let Some(row) = rows.iter().find(|r| r["id"] == alias) else { return false; };
+    let memory = row.pointer("/memory/min").or_else(|| row.pointer("/memory/max"));
+    let Some(needed) = memory.and_then(|m| footprint(m,policy.metal.contains(alias))) else { return true; };
+    let available = budget.available_after_reserve_mib.saturating_mul(1024 * 1024);
+    let limit = budget.process_limit_mib.saturating_mul(1024 * 1024);
+    needed <= available && needed <= limit
+}
 pub(super) async fn acquire(
     gate: Arc<tokio::sync::Mutex<()>>,
     policy: Arc<std::sync::RwLock<Policy>>,
@@ -352,6 +433,7 @@ pub(super) async fn acquire(
     alias: &str,
     admitted: bool,
 ) -> Result<Option<LoadGuard>, String> {
+    let live_policy = policy.clone();
     let policy = policy
         .read()
         .map_err(|_| "Model loading policy unavailable")?
@@ -401,19 +483,28 @@ pub(super) async fn acquire(
             );
         }
         let catalog = get(client, backend, "/models").await?;
+        let policy=live_policy.read().map_err(|_|"Model loading policy unavailable")?.clone();
         let rows = catalog
             .get("data")
             .or_else(|| catalog.get("models"))
             .and_then(Value::as_array)
             .ok_or("Invalid loaded model catalog")?;
+        if admitted && admission.lock().map_err(|_|"Provider activity unavailable")?.transitions.contains(alias) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
         let current = rows
             .iter()
             .find(|row| row["id"] == alias)
             .and_then(|row| row.pointer("/status/value"))
             .and_then(Value::as_str);
-        if current == Some("loaded") {
+        if matches!(current,Some("loaded"|"sleeping")) {
             drop(waiting);
             return Ok(None);
+        }
+        if matches!(current,Some("loading"|"unloading")) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
         }
         let peers = rows
             .iter()
@@ -427,6 +518,10 @@ pub(super) async fn acquire(
             })
             .collect::<Vec<_>>();
         if peers.is_empty() || can_share(&policy, rows, alias) {
+            if !minimum_host_fits(&policy, rows, alias) {
+                return Err("Not enough available RAM to load this model safely. Use a smaller model, reduce context or close other applications.".into());
+            }
+            if !refresh_cold_fit(live_policy.clone(), client, backend, alias).await? { continue; }
             return Ok(Some(LoadGuard {
                 _lock: lock,
                 _waiting: waiting,
@@ -542,6 +637,46 @@ pub(super) async fn acquire(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Pressure recovery owns one alias at a time and leaves the API/router alive.
+/// Idle children are preferred; an active child is interrupted only if no idle
+/// model can release memory. The generation is never replayed.
+pub(super) async fn release_for_pressure(admission: Arc<Mutex<Admission>>, client: &reqwest::Client, backend: &str, permitted: Arc<dyn Fn() -> bool + Send + Sync>) -> Result<String,String> {
+    if !permitted() { return Err("Memory recovery was cancelled".into()); }
+    let catalog = get(client,backend,"/models").await?;
+    let rows = catalog.get("data").or_else(||catalog.get("models")).and_then(Value::as_array).ok_or("Invalid loaded model catalog")?;
+    let (alias, action) = {
+        let mut state = admission.lock().map_err(|_|"Provider activity unavailable")?;
+        if !permitted() { return Err("Memory recovery was cancelled".into()); }
+        if state.updating { return Err("Model profiles are being updated".into()); }
+        let mut candidates = rows.iter().filter_map(|row| {
+            let alias = row["id"].as_str()?;
+            let status = row.pointer("/status/value")?.as_str()?;
+            if !matches!(status,"loaded"|"loading"|"sleeping") || state.transitions.contains(alias) { return None; }
+            let busy = state.active.contains_key("*") || state.active.get(alias).copied().unwrap_or(0) > state.waiting_load.get(alias).copied().unwrap_or(0);
+            let usage = footprint(&row["memory"]["effective"],true).unwrap_or(0);
+            Some((busy,std::cmp::Reverse(usage),alias.to_owned()))
+        }).collect::<Vec<_>>();
+        candidates.sort();
+        let alias = candidates.first().map(|(_,_,alias)|alias.clone()).ok_or("No loaded model can release memory")?;
+        state.memory_epoch=state.memory_epoch.checked_add(1).ok_or("Memory status event sequence is exhausted")?;
+        let epoch=state.memory_epoch;
+        state.transitions.insert(alias.clone());
+        state.memory_interruptions.insert(alias.clone(),(epoch,"Generation interrupted by memory protection to release model memory. Use a smaller model, reduce context or adjust memory protection in Settings.".into(),false));
+        (alias.clone(),ModelActionGuard {admission:admission.clone(),alias})
+    };
+    if !permitted() { admission.lock().map_err(|_|"Provider activity unavailable")?.memory_interruptions.remove(&alias);return Err("Memory recovery was cancelled".into()); }
+    let response = client.post(format!("{backend}/models/unload")).json(&json!({"model":alias})).timeout(Duration::from_secs(2)).send().await;
+    if !response.as_ref().is_ok_and(|response|response.status().is_success()) {
+        // A rejected unload must not turn a healthy generation into an error.
+        admission.lock().map_err(|_|"Provider activity unavailable")?.memory_interruptions.remove(&alias);
+        return Err("The model could not release its memory".into());
+    }
+    if let Some(interruption)=admission.lock().map_err(|_|"Provider activity unavailable")?.memory_interruptions.get_mut(&alias) { interruption.2=true; }
+    wait_until_unloaded(client,backend,&alias,tokio::time::Instant::now()+Duration::from_secs(2)).await?;
+    drop(action);
+    Ok(alias)
 }
 
 #[cfg(test)]
@@ -836,7 +971,69 @@ mod tests {
         }
     }
     #[test]
-    fn one_slot_uses_native_serial_residency_without_additional_child_probes() {
+    fn cold_fitting_resolves_saved_device_identities_before_looking_up_capacity() {
+        let settings=Settings {device:"MTL0".into(),device_identities:vec!["metal:built-in:Test".into()],model_profiles:vec![crate::settings::ModelProfile{api_alias:"model".into(),..Default::default()}],..Default::default()};
+        let report=serde_json::from_value(json!({"devices":[{"id":"MTL1","name":"Test","backend":"metal","memoryKind":"unified","identity":"metal:built-in:Test"}],"warning":null,"recommended":{"backend":"metal","deviceIds":["MTL1"],"name":"Metal"},"capabilities":{"vulkanMemoryWorkaround":false,"cudaLargerLaunchQueues":false}})).unwrap();
+        let mut policy=Policy::from_settings(&settings,"metal");policy.configure_cold_fit(ColdFit{path:std::env::temp_dir().join("not-opened.ini"),report:Some(report),auto_device:Some("MTL1".into())}).unwrap();
+        assert_eq!(policy.settings.as_ref().unwrap().device,"MTL1");assert!(policy.metal.contains("model"));
+    }
+
+    #[tokio::test]
+    async fn queued_placement_uses_the_current_combined_ram_policy() {
+        use axum::{routing::{get,post},Json,Router};
+        let resident=Arc::new(AtomicBool::new(true));let reported=resident.clone();let released=resident.clone();
+        let host=||json!({"devices":[{"kind":"host","name":"CPU","model":1024*1024,"context":0,"compute":0}]});
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let backend=format!("http://{}",listener.local_addr().unwrap());
+        let native=tokio::spawn(async move{axum::serve(listener,Router::new().route("/models",get(move||{let resident=reported.clone();async move{Json(json!({"data":[
+            {"id":"first","status":{"value":if resident.load(Ordering::SeqCst){"loaded"}else{"unloaded"}},"memory":{"effective":host()}},
+            {"id":"second","status":{"value":"unloaded"},"memory":{"min":host(),"max":host()}}
+        ]}))}})).route("/metrics",get(||async{"llamacpp:requests_processing 0\nllamacpp:requests_deferred 0"})).route("/models/unload",post(move||{let resident=released.clone();async move{resident.store(false,Ordering::SeqCst);Json(json!({"success":true}))}}))).await.unwrap()});
+        let mut settings=Settings {runner_memory_limit_mib:1024,model_profiles:["first","second"].into_iter().map(|alias|crate::settings::ModelProfile{api_alias:alias.into(),..Default::default()}).collect(),..Default::default()};
+        let policy=Arc::new(std::sync::RwLock::new(Policy::from_settings(&settings,"cpu")));let gate=Arc::new(tokio::sync::Mutex::new(()));let held=gate.clone().lock_owned().await;let admission=Arc::new(Mutex::new(Admission::default()));let working=admit(&admission,"first".into()).unwrap();let client=reqwest::Client::new();
+        let pending=acquire(gate,policy.clone(),admission,&client,&backend,"second",false);tokio::pin!(pending);
+        assert!(tokio::time::timeout(Duration::from_millis(20),&mut pending).await.is_err());
+        settings.runner_memory_limit_mib=1;*policy.write().unwrap()=Policy::from_settings(&settings,"cpu");drop(held);
+        assert!(tokio::time::timeout(Duration::from_millis(150),&mut pending).await.is_err(),"The old loose policy must not admit two children under the new limit");
+        drop(working);drop(tokio::time::timeout(Duration::from_secs(3),pending).await.unwrap().unwrap());assert!(!resident.load(Ordering::SeqCst));native.abort();
+    }
+
+    #[tokio::test]
+    async fn a_child_still_loading_is_never_retargeted_as_a_cold_model() {
+        use axum::{routing::get,Json,Router};
+        let ready=Arc::new(AtomicBool::new(false));let reported=ready.clone();
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let backend=format!("http://{}",listener.local_addr().unwrap());
+        let native=tokio::spawn(async move {axum::serve(listener,Router::new().route("/models",get(move || {let ready=reported.clone();async move {Json(json!({"data":[{"id":"model","status":{"value":if ready.load(Ordering::SeqCst){"loaded"}else{"loading"}}}]}))}}))).await.unwrap()});
+        let settings=Settings {model_profiles:vec![crate::settings::ModelProfile {api_alias:"model".into(),..Default::default()}],..Default::default()};
+        let mut policy=Policy::from_settings(&settings,"metal");
+        policy.fit=Some(ColdFit {path:std::env::temp_dir().join(format!("missing-{}.ini",uuid::Uuid::new_v4())),report:None,auto_device:None});
+        let policy=Arc::new(std::sync::RwLock::new(policy));let gate=Arc::new(tokio::sync::Mutex::new(()));let admission=Arc::new(Mutex::new(Admission::default()));let client=reqwest::Client::new();
+        assert!(tokio::time::timeout(Duration::from_millis(150),acquire(gate.clone(),policy.clone(),admission.clone(),&client,&backend,"model",false)).await.is_err());
+        ready.store(true,Ordering::SeqCst);
+        assert!(acquire(gate,policy,admission,&client,&backend,"model",false).await.unwrap().is_none());
+        native.abort();
+    }
+
+    #[test]
+    fn dedicated_gpu_host_spill_cannot_bypass_minimum_ram_admission() {
+        let settings=Settings {model_profiles:vec![crate::settings::ModelProfile {api_alias:"gpu".into(),..Default::default()}],..Default::default()};
+        let policy=Policy::from_settings(&settings,"vulkan");
+        assert!(policy.shared.contains("gpu"));
+        let host=|bytes|json!({"devices":[{"kind":"host","name":"CPU","model":bytes,"context":0,"compute":0}]});
+        let row=|memory|vec![json!({"id":"gpu","memory":{"min":memory}})];
+        assert!(!minimum_host_fits(&policy,&row(host(u64::MAX)),"gpu"));
+        assert!(minimum_host_fits(&policy,&row(host(0)),"gpu"));
+        assert!(minimum_host_fits(&policy,&row(Value::Null),"gpu"),"Unknown footprint is not a fabricated refusal or proof of co-residency");
+    }
+
+    #[tokio::test]
+    async fn cancelled_pressure_recovery_never_contacts_the_old_backend() {
+        let admission=Arc::new(Mutex::new(Admission::default()));
+        let error=release_for_pressure(admission.clone(),&reqwest::Client::new(),"http://127.0.0.1:1",Arc::new(||false)).await.unwrap_err();
+        assert!(error.contains("cancelled"));assert!(admission.lock().unwrap().memory_interruptions.is_empty());
+    }
+
+    #[test]
+    fn one_slot_still_refreshes_automatic_placement_and_host_admission() {
         let settings = Settings {
             max_loaded_models: 1,
             context_size: AUTO_CONTEXT,
@@ -847,8 +1044,8 @@ mod tests {
             ..Default::default()
         };
         let policy = Policy::from_settings(&settings, "metal");
-        assert!(policy.shared.is_empty());
-        assert!(!policy.shared_memory_scheduling());
+        assert!(policy.shared.contains("model"));
+        assert!(policy.shared_memory_scheduling());
     }
     #[tokio::test]
     async fn unknown_shared_allocations_evict_idle_while_dedicated_keeps_native_residence() {

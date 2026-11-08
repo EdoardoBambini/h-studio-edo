@@ -258,6 +258,39 @@ Primary references for the assessment:
 - [Pinned engine device identity records](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/src/llama.cpp#L302)
 - [Pinned managed-instance EOF handling](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/tools/server/server-common.cpp#L2241)
 
+## Resource attribution
+
+Home separates hStudio's GPU usage from the adapter total only when the driver
+provides usable process accounting. Its scope is the provider/desktop owner and
+their model/helper children; overlapping process roots are counted once.
+
+On Linux, DRM `fdinfo` clients are deduplicated by PCI device and client ID,
+including inherited or duplicated descriptors. Engine-time deltas are
+normalized by elapsed time and any reported engine capacity, then combined by
+the busiest engine rather than adding parallel engines. The first sample, an
+unreadable live process, invalid counters or unsupported drivers remain unknown.
+For dedicated VRAM, resident allocation bytes are used rather than requested
+allocation size. Shared buffer charges can overlap between DRM clients, so the
+hStudio segment is a conservative lower bound of private resident bytes;
+shared buffers remain in the System segment. The legend tooltip explains this.
+This does not change the adapter-wide measurements used for protection.
+
+On Windows, existing WDDM GPU Engine counters provide per-process utilization
+on the same busiest engine selected by the adapter total, so another engine's
+activity is not subtracted from it. Linux engine deltas are recent activity
+estimates; the driver's adapter-wide busy counter can cover a different sample
+interval. This distinction is stated in the legend tooltip. WDDM's GPU
+Process Memory counter can charge the same shared allocation to several
+processes, so summing it is not presented as a physical VRAM split. On macOS,
+cross-process Metal GPU attribution is unavailable from the current reader;
+physical footprint is already attributed in the unified-memory bar. Neither OS
+substitutes a caller-local allocation count for a system-wide measurement.
+Missing attribution keeps the Total legend. Independently sampled app and
+overall counters that disagree also keep Total until they form a valid split.
+
+Accounting contracts: [Linux DRM usage statistics](https://docs.kernel.org/gpu/drm-usage-stats.html)
+and [Microsoft GPU performance counters](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
+
 ## Validation scope
 
 The isolated synthetic workload passed on Metal and Vulkan. The Linux engine
