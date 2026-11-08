@@ -114,7 +114,7 @@ fn consume_update_restart() -> bool {
 }
 
 fn consume_update_restart_at(path: &Path, bundle: Option<&Path>, now: Option<u64>) -> bool {
-    let Some(bytes) = private_file_bytes(&path, 16 * 1024) else {
+    let Some(bytes) = private_file_bytes(path, 16 * 1024) else {
         return false;
     };
     let Ok(receipt) = serde_json::from_slice::<UpdateRestart>(&bytes) else {

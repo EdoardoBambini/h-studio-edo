@@ -56,9 +56,9 @@ Missing measurements remain unknown, rather than being treated as zero. Slot
 activity is still checked for each model separately.
 
 **Maximum loaded models** is an upper capacity, initially two profiles. The bundled native
-router uses LRU eviction of idle models to make room, with a 1024 MiB per-device
-memory margin. This margin guides native placement; it is separate from the
-app's configurable sampled RAM/VRAM protection and is not an OS memory cap.
+router uses LRU eviction of idle models to make room. The selected memory
+protection preset and available capacity guide automatic placement. Off keeps
+ordinary native fitting. Placement targets are not OS memory caps.
 A custom engine is not assumed to support the bundled router's new flags.
 
 Metal reports a per-process working-set allowance, and native CPU scheduling
@@ -241,9 +241,11 @@ available-memory safeguard is measured independently of these process totals.
 
 The guard checks every 250 ms. A small noncritical excursion gets up to two
 seconds to settle. If it persists, hStudio first tries to unload a model,
-preferring an idle model and preserving the provider API. An active generation
-that must be interrupted receives an explicit memory-protection error; its
-request and tool calls are never replayed. If the pressure remains five seconds
+preferring an idle resident model. A sleeping model has already released its
+weights and cache, so its process is only a fallback when no resident candidate
+can be released. The provider API stays available during this recovery. An
+interrupted generation receives an explicit memory-protection error; its request
+and tool calls are never replayed. If the pressure remains five seconds
 after the first crossing, or memory is already critically low / substantially
 over budget, the guard stops the owned engine/model tree and latches automatic
 restarts off. The app, saved chats and settings remain available. An explicit

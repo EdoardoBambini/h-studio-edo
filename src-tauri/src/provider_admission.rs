@@ -659,10 +659,13 @@ pub(super) async fn release_for_pressure(admission: Arc<Mutex<Admission>>, clien
             if !matches!(status,"loaded"|"loading"|"sleeping") || state.transitions.contains(alias) { return None; }
             let busy = state.active.contains_key("*") || state.active.get(alias).copied().unwrap_or(0) > state.waiting_load.get(alias).copied().unwrap_or(0);
             let usage = footprint(&row["memory"]["effective"],true).unwrap_or(0);
-            Some((busy,std::cmp::Reverse(usage),alias.to_owned()))
+            // Sleeping children have already released their weights and KV
+            // cache. Keep them as a process-only fallback, behind any model
+            // that still has an allocation to release.
+            Some((status == "sleeping", busy, std::cmp::Reverse(usage), alias.to_owned()))
         }).collect::<Vec<_>>();
         candidates.sort();
-        let alias = candidates.first().map(|(_,_,alias)|alias.clone()).ok_or("No loaded model can release memory")?;
+        let alias = candidates.first().map(|(_, _, _, alias)| alias.clone()).ok_or("No loaded model can release memory")?;
         state.memory_epoch=state.memory_epoch.checked_add(1).ok_or("Memory status event sequence is exhausted")?;
         let epoch=state.memory_epoch;
         state.transitions.insert(alias.clone());
@@ -1081,6 +1084,63 @@ mod tests {
         let admission=Arc::new(Mutex::new(Admission::default()));
         let error=release_for_pressure(admission.clone(),&reqwest::Client::new(),"http://127.0.0.1:1",Arc::new(||false)).await.unwrap_err();
         assert!(error.contains("cancelled"));assert!(admission.lock().unwrap().memory_interruptions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pressure_recovery_prefers_resident_models_and_skips_existing_transitions() {
+        use axum::{routing::{get, post}, Json, Router};
+
+        let model = |alias, status, used| {
+            json!({"id":alias,"status":{"value":status},"memory":{"effective":memory(used)}})
+        };
+        let rows = Arc::new(Mutex::new(vec![
+            // A previous allocation report may outlive the actual allocation.
+            model("sleeper", "sleeping", 7 * GIB),
+            model("working", "loaded", 3 * GIB),
+            model("idle", "loaded", GIB),
+            model("transitioning", "loading", 8 * GIB),
+        ]));
+        let catalog = rows.clone();
+        let unloads = Arc::new(Mutex::new(Vec::new()));
+        let recorded = unloads.clone();
+        let router = Router::new()
+            .route("/models", get(move || {
+                let catalog = catalog.clone();
+                async move { Json(json!({"data": *catalog.lock().unwrap()})) }
+            }))
+            .route("/models/unload", post(move |Json(body): Json<Value>| {
+                let rows = rows.clone();
+                let recorded = recorded.clone();
+                async move {
+                    let alias = body["model"].as_str().unwrap();
+                    recorded.lock().unwrap().push(alias.to_owned());
+                    let mut rows = rows.lock().unwrap();
+                    let row = rows.iter_mut().find(|row| row["id"] == alias).unwrap();
+                    row["status"]["value"] = json!("unloaded");
+                    Json(json!({"success":true}))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let admission = Arc::new(Mutex::new(Admission::default()));
+        admission.lock().unwrap().transitions.insert("transitioning".into());
+        let _working = admit(&admission, "working".into()).unwrap();
+
+        // Separate recovery attempts: first release idle resident memory,
+        // then the working resident, and only then the sleeping process.
+        for expected in ["idle", "working", "sleeper"] {
+            let released = release_for_pressure(admission.clone(), &client, &backend, Arc::new(|| true))
+                .await
+                .unwrap();
+            assert_eq!(released, expected);
+        }
+        assert_eq!(*unloads.lock().unwrap(), ["idle", "working", "sleeper"]);
+        let state = admission.lock().unwrap();
+        assert_eq!(state.transitions, BTreeSet::from(["transitioning".to_owned()]));
+        assert!(!state.memory_interruptions.contains_key("transitioning"));
+        server.abort();
     }
 
     #[test]

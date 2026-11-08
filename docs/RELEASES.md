@@ -34,10 +34,13 @@ isolated, SYCL is offered only with verified Windows Intel GPU support, and HIP
 requires the installed ROCm runtime and a supported target. See
 [GPU compatibility](GPU_COMPATIBILITY.md).
 
-Windows preparation copies only Microsoft-signed release VC14 runtime DLLs from
-Visual Studio redistributable folders or the installed Windows runtime. It never
-copies GPU driver DLLs. The build and redistribution must comply with the
-applicable Visual Studio licence; see `scripts/licenses` for vendor terms/notices.
+Windows preparation selects one compatible x64 VC14 set from the signed
+Microsoft files in a Visual Studio redistributable folder or System32. Every
+copied DLL comes from the same directory and version. The staged engine must
+start and enumerate devices without developer SDK directories on `PATH` before
+the existing runtime is replaced. GPU driver DLLs are never copied. The build
+and redistribution must comply with the applicable Visual Studio licence; see
+`scripts/licenses` for vendor terms and notices.
 
 Apple Silicon packages require macOS 13.3 or newer. The pinned inference runtime uses the modern Accelerate LAPACK/BLAS interface introduced in 13.3; the app and its bundled executable use the same minimum OS version.
 

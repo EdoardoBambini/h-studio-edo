@@ -7,7 +7,7 @@ import path from 'node:path';
 import {deflateRawSync,gzipSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
 import {archivePath,extractTarGz,extractZip} from '../runtime-archive.mjs';
-import {acquireRuntime,collectWindowsRuntime,compatibleCuda,cudaVariantsFor,downloadAsset,ensureBuildBaseline,fileHash,mergePackage,packagePlan,validateAssetLock,verifyRuntimeDirectory,windowsPowerShellEnvironment,windowsRuntimeDiagnostic} from '../runtime-packages.mjs';
+import {acquireRuntime,collectWindowsRuntime,compatibleCuda,cudaVariantsFor,downloadAsset,ensureBuildBaseline,fileHash,mergePackage,packagePlan,validateAssetLock,validateWindowsRuntimeSet,verifyRuntimeDirectory,windowsPowerShellEnvironment,windowsRuntimeDiagnostic} from '../runtime-packages.mjs';
 import {runtimeArguments} from '../acquire-runtime.mjs';
 import {hostGraphicsLibraries,missingDependencies,runtimePackagingEnvironment} from '../runtime-packaging.mjs';
 
@@ -89,6 +89,42 @@ test('Windows runtime errors retain bounded native PowerShell diagnostics',async
   await assert.rejects(collectWindowsRuntime('/unused',{run:(_binary,args,options)=>{const code=Buffer.from(args.at(-1),'base64').toString('utf16le');assert.ok(code.includes("Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1'"));assert.ok(!Object.keys(options.env).some(key=>key.toLowerCase()==='psmodulepath'));return{status:1,stderr:'failure'};}}),/failure/);
   const original={PATH:'native',PSModulePath:'pwsh7',psmodulepath:'wrong-case',HIP_PATH:'rocm'};assert.deepEqual(windowsPowerShellEnvironment(original),{PATH:'native',HIP_PATH:'rocm'});assert.equal(original.PSModulePath,'pwsh7');
 });
+
+test('Windows CRT collection requires one complete x64 library version from one directory',()=>{
+  const version='14.51.36247.0';
+  const files=['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','vcruntime140_threads.dll']
+    .map(name=>({name,path:`C:\\Windows\\System32\\${name}`,version,machine:'x64'}));
+  assert.deepEqual(validateWindowsRuntimeSet({version,files}),{version,files});
+  assert.throws(()=>validateWindowsRuntimeSet({version,files:files.filter(file=>file.name!=='msvcp140.dll')}),/complete Microsoft Visual C\+\+/);
+  const withLast=change=>({version,files:[...files.slice(0,-1),{...files.at(-1),...change}]});
+  assert.throws(()=>validateWindowsRuntimeSet(withLast({version:'14.28.29914.0'})),/mixed/);
+  assert.throws(()=>validateWindowsRuntimeSet(withLast({path:'C:\\redist\\vcruntime140_threads.dll'})),/one directory/);
+  assert.throws(()=>validateWindowsRuntimeSet(withLast({machine:'arm64'})),/mixed/);
+});
+
+test('a stale Windows dynamic CRT manifest is refreshed without invalidating static or non-Windows runtimes',()=>scratch(async root=>{
+  const directory=path.join(root,'src-tauri/resources/runtimes');await mkdir(directory,{recursive:true});
+  const manifestPath=path.join(directory,'runtime-manifest.json');
+  const manifest={schema:1,commit:engine.commit,recipeVersion:engine.recipeVersion,platform:'win32',arch:'x64',backend:'dynamic',backends:['cpu'],files:{}};
+  for(const file of ['llama-server.exe','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll']){
+    const bytes=Buffer.from(file);await writeFile(path.join(directory,file),bytes);manifest.files[file]=digest(bytes);
+  }
+  await writeFile(manifestPath,JSON.stringify(manifest));
+  await assert.rejects(verifyRuntimeDirectory(directory,engine,{platform:'win32',arch:'x64'}),/outdated Microsoft VC/);
+  let refreshed;
+  assert.equal(await ensureBuildBaseline(root,options=>{refreshed=options;}),true);
+  assert.deepEqual(refreshed,{root,mode:'baseline',backend:'cpu'});
+  manifest.windowsCrt={policy:1,version:'14.51.36247.0'};
+  await writeFile(manifestPath,JSON.stringify(manifest));
+  assert.deepEqual(await verifyRuntimeDirectory(directory,engine,{platform:'win32',arch:'x64'}),manifest);
+  assert.equal(await ensureBuildBaseline(root,()=>assert.fail('Current CRT should be reused')),false);
+  delete manifest.windowsCrt;manifest.backend='cpu';
+  await writeFile(manifestPath,JSON.stringify(manifest));
+  assert.deepEqual(await verifyRuntimeDirectory(directory,engine,{platform:'win32',arch:'x64'}),manifest);
+  manifest.platform='linux';manifest.backend='dynamic';
+  await writeFile(manifestPath,JSON.stringify(manifest));
+  assert.equal(await ensureBuildBaseline(root,()=>assert.fail('Linux CRT policy must stay unchanged')),false);
+}));
 
 test('download pins size and SHA before caching and never sends repository credentials',()=>scratch(async directory=>{
   const bytes=Buffer.from('pinned archive'),asset={sha256:digest(bytes),size:bytes.length};let requests=0;

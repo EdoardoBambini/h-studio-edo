@@ -183,49 +183,111 @@ export function windowsRuntimeDiagnostic(result) {
   // useful text, discard XML/control formatting, and bound what reaches logs.
   return raw.replace(/_x([a-f0-9]{4})_/gi,(_whole,hex)=>String.fromCharCode(parseInt(hex,16))).replace(/<[^>]*>/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/\s+/g,' ').trim().slice(0,3000);
 }
+const windowsCrtNames = ['msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','msvcp140_atomic_wait.dll','msvcp140_codecvt_ids.dll','vcruntime140.dll','vcruntime140_1.dll','vcruntime140_threads.dll','concrt140.dll'];
+const windowsCrtRequired = ['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll'];
+const windowsCrtPolicy = 1;
+const windowsCrtVersion = value => typeof value === 'string' && /^14\.\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(value);
+
+export function validateWindowsRuntimeSet(report) {
+  if (!windowsCrtVersion(report?.version) || !Array.isArray(report.files) || report.files.length > windowsCrtNames.length) throw Error('Invalid Microsoft VC runtime report.');
+  const names = new Set();
+  let directory;
+  for (const file of report.files) {
+    if (!windowsCrtNames.includes(file?.name) || typeof file.path !== 'string' || !path.win32.isAbsolute(file.path)
+      || path.win32.basename(file.path).toLowerCase() !== file.name || file.version !== report.version || file.machine !== 'x64' || names.has(file.name)) {
+      throw Error('Invalid or mixed Microsoft VC runtime files.');
+    }
+    const current = path.win32.normalize(path.win32.dirname(file.path)).toLowerCase();
+    if (directory && current !== directory) throw Error('Microsoft VC runtime libraries must come from one directory.');
+    directory = current;
+    names.add(file.name);
+  }
+  if (!windowsCrtRequired.every(name=>names.has(name))) throw Error('A complete Microsoft Visual C++ x64 runtime is required. Install the current Visual C++ x64 Redistributable or Visual Studio C++ Build Tools, then retry.');
+  return report;
+}
+
+function hasWindowsRuntimeSet(manifest) {
+  return manifest.windowsCrt?.policy === windowsCrtPolicy && windowsCrtVersion(manifest.windowsCrt.version)
+    && windowsCrtRequired.every(name=>Object.hasOwn(manifest.files||{},name));
+}
+
 export async function collectWindowsRuntime(directory,{run=spawnSync}={}) {
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Import-Module -Name (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
 $names = @('msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','msvcp140_atomic_wait.dll','msvcp140_codecvt_ids.dll','vcruntime140.dll','vcruntime140_1.dll','vcruntime140_threads.dll','concrt140.dll')
-$directories = @()
+$required = @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')
+$system = [Environment]::GetFolderPath('System')
+$directories = @($system)
 $installer = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (Test-Path -LiteralPath $installer) {
   foreach ($installation in @(& $installer -products '*' -property installationPath)) {
     $redist = Join-Path $installation 'VC\Redist\MSVC'
     if (Test-Path -LiteralPath $redist) {
-      foreach ($version in @(Get-ChildItem -LiteralPath $redist -Directory | Sort-Object Name -Descending | Select-Object -First 16)) {
+      foreach ($version in @(Get-ChildItem -LiteralPath $redist -Directory | Where-Object {$_.Name -match '^\d+\.\d+\.\d+(?:\.\d+)?$'} | Sort-Object {[version]$_.Name} -Descending | Select-Object -First 16)) {
         $directories += @(Get-ChildItem -LiteralPath (Join-Path $version.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue | ForEach-Object FullName)
       }
     }
   }
 }
-$directories += [Environment]::GetFolderPath('System')
-$result = @()
-foreach ($name in $names) {
-  foreach ($directory in $directories) {
+function Test-X64Pe([string]$file) {
+  $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file))
+  try {
+    if ($reader.BaseStream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { return $false }
+    $reader.BaseStream.Position = 60
+    $offset = $reader.ReadUInt32()
+    if ($offset -lt 64 -or $offset -gt $reader.BaseStream.Length - 6) { return $false }
+    $reader.BaseStream.Position = $offset
+    return ($reader.ReadUInt32() -eq 0x4550 -and $reader.ReadUInt16() -eq 0x8664)
+  } finally { $reader.Dispose() }
+}
+$sets = @()
+foreach ($directory in ($directories | Select-Object -Unique)) {
+  $entries = @()
+  foreach ($name in $names) {
     $file = Join-Path $directory $name
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
-    $signature = Get-AuthenticodeSignature -LiteralPath $file
-    if ($signature.Status -eq 'Valid' -and $signature.SignerCertificate.Subject -match 'O=Microsoft Corporation(?:,|$)') {
-      $result += @{name=$name;path=$file}; break
-    }
+    $item = Get-Item -LiteralPath $file
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+    $info = $item.VersionInfo
+    if ($info.FileMajorPart -ne 14) { continue }
+    $version = [version]::new($info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart,$info.FilePrivatePart).ToString()
+    $entries += [pscustomobject]@{name=$name;path=$item.FullName;version=$version;machine='x64'}
+  }
+  foreach ($group in ($entries | Group-Object version)) {
+    if (@($required | Where-Object {$_ -notin $group.Group.name}).Count) { continue }
+    $sets += [pscustomobject]@{version=[version]$group.Name;files=@($group.Group);system=($directory -eq $system)}
   }
 }
-ConvertTo-Json -InputObject @($result) -Compress
+# Selecting the first signed copy of each DLL can mix old Visual Studio
+# libraries with a newer installed runtime. Ship one coherent set instead.
+foreach ($set in ($sets | Sort-Object -Property @{Expression='version';Descending=$true},@{Expression='system';Descending=$true})) {
+  $valid = $true
+  foreach ($file in $set.files) {
+    if (-not (Test-X64Pe $file.path)) { $valid = $false; break }
+    $signature = Get-AuthenticodeSignature -LiteralPath $file.path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation(?:,|$)') {
+      $valid = $false; break
+    }
+  }
+  if ($valid) {
+    @{version=$set.version.ToString();files=$set.files} | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+  }
+}
+throw 'No complete, signed Microsoft Visual C++ x64 runtime set was found.'
 `;
   const result = run('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{env:windowsPowerShellEnvironment(),encoding:'utf8',windowsHide:true,timeout:60000,maxBuffer:128*1024});
   if (result.status !== 0 || result.error) throw Error(`Cannot verify the Microsoft VC runtime: ${windowsRuntimeDiagnostic(result)}. Install Visual Studio C++ Build Tools, then retry preparing the provider.`);
-  let files; try {files=JSON.parse(result.stdout.trim());}catch {throw Error('Invalid Microsoft VC runtime report.');}
-  if (!Array.isArray(files) || !['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll'].every(name=>files.some(file=>file.name===name))) throw Error('Microsoft VC runtime files are missing. Install the current Visual C++ x64 Redistributable or Visual Studio C++ Build Tools, then retry.');
+  let report; try {report=JSON.parse(result.stdout.trim());}catch {throw Error('Invalid Microsoft VC runtime report.');}
+  const {version,files}=validateWindowsRuntimeSet(report);
   for (const file of files) {
-    if (!/^(?:msvcp140(?:_1|_2|_atomic_wait|_codecvt_ids)?|vcruntime140(?:_1|_threads)?|concrt140)\.dll$/.test(file.name) || path.basename(file.path).toLowerCase() !== file.name) throw Error('Invalid Microsoft VC runtime file.');
     const target=path.join(directory,file.name);
     if (await exists(target)) {if(await fileHash(target)!==await fileHash(file.path))throw Error(`VC runtime collision: ${file.name}`);}
     else await copyFile(file.path,target);
   }
-  return files.map(file=>file.name);
+  return {policy:windowsCrtPolicy,version};
 }
 
 export async function verifyRuntimeDirectory(directory, engine, {platform = process.platform, arch = process.arch} = {}) {
@@ -235,6 +297,7 @@ export async function verifyRuntimeDirectory(directory, engine, {platform = proc
   if (!manifest.files?.[executable(platform)]) throw Error('Runtime manifest does not include llama-server.');
   if (manifest.backend === 'vulkan') { const fallback = `cpu/${executable(platform)}`; if (manifest.fallback?.backend !== 'cpu' || manifest.fallback?.executable !== fallback || !manifest.files[fallback]) throw Error('Vulkan runtime is missing its independent CPU fallback.'); }
   if (manifest.backend === 'dynamic' && (!Array.isArray(manifest.backends) || !manifest.backends.includes('cpu') || manifest.backends.some(item=>!ordered.includes(item)))) throw Error('Dynamic runtime has no valid baseline CPU backend.');
+  if (platform === 'win32' && manifest.backend === 'dynamic' && !hasWindowsRuntimeSet(manifest)) throw Error('The Windows runtime uses an outdated Microsoft VC library selection. Run npm run runtime:prepare.');
   for(const [relative,expected]of Object.entries(manifest.files))if(!/^[a-f0-9]{64}$/.test(expected)||!relative||/[\\\0-\x1f:]/.test(relative)||relative.split('/').some(part=>!part||part==='.'||part==='..')||path.isAbsolute(relative))throw Error('Invalid runtime manifest entry.');
   // Dynamic backend discovery loads every matching module, so extra unlisted
   // libraries and linked ancestor directories must fail verification too.
@@ -253,7 +316,12 @@ export async function verifyRuntimeDirectory(directory, engine, {platform = proc
 export function probeRuntime(directory, engine, {platform = process.platform} = {}) {
   const env = {...process.env}; delete env.GGML_BACKEND_PATH;
   const variable = platform === 'win32' ? 'PATH' : platform === 'linux' ? 'LD_LIBRARY_PATH' : 'DYLD_LIBRARY_PATH';
-  env[variable] = directory + path.delimiter + (env[variable] || '');
+  if (platform === 'win32') {
+    // A prepared Windows runtime must not depend on developer SDK directories.
+    for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
+    const windows = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+    env.PATH = [directory,path.win32.join(windows,'System32'),windows].join(path.delimiter);
+  } else env[variable] = directory + path.delimiter + (env[variable] || '');
   const run = argument => {
     const result = spawnSync(path.join(directory,executable(platform)),[argument],{cwd:directory,env,encoding:'utf8',timeout:20000,windowsHide:true,maxBuffer:512*1024});
     if (result.error || result.status !== 0) throw Error(`The downloaded runtime could not start (${argument}): ${result.error?.message || (result.stderr || result.stdout || `exit ${result.status}`).slice(0,1000)}. Check the OS runtime libraries and graphics driver.`);
@@ -288,9 +356,11 @@ export async function ensureBuildBaseline(root, acquire = acquireRuntime) {
   try { manifest=JSON.parse(await readFile(path.join(root,'src-tauri/resources/runtimes/runtime-manifest.json'),'utf8')); }
   catch { return false; } // The normal verifier reports missing/damaged resources.
   const optional=['cuda','hip','sycl'];
-  if (!(Array.isArray(manifest.backends)&&manifest.backends.some(backend=>optional.includes(backend)))
-    && !(Array.isArray(manifest.cudaVariants)&&manifest.cudaVariants.length)) return false;
-  await acquire({root,mode:'baseline'});
+  const vendorExpanded=(Array.isArray(manifest.backends)&&manifest.backends.some(backend=>optional.includes(backend)))
+    || (Array.isArray(manifest.cudaVariants)&&manifest.cudaVariants.length);
+  const outdatedWindows=manifest.platform==='win32'&&manifest.backend==='dynamic'&&!hasWindowsRuntimeSet(manifest);
+  if (!vendorExpanded && !outdatedWindows) return false;
+  await acquire({root,mode:'baseline',...(!vendorExpanded&&manifest.backends?.length===1&&manifest.backends[0]==='cpu'?{backend:'cpu'}:{})});
   return true;
 }
 
@@ -323,7 +393,7 @@ export async function acquireRuntime({root, platform = process.platform, arch = 
       finally {await rm(unpack,{recursive:true,force:true});}
       packages.push({name:item.name,sha256:asset.sha256,size:asset.size});
     }
-    if (platform === 'win32' && process.platform === 'win32') await collectWindowsRuntime(stage);
+    const windowsCrt=platform === 'win32' && process.platform === 'win32' ? await collectWindowsRuntime(stage) : null;
     if(platform==='win32'){await mkdir(path.join(stage,'licenses'),{recursive:true});await copyFile(path.join(root,'scripts/licenses/Microsoft-VC-runtime-NOTICE.txt'),path.join(stage,'licenses/Microsoft-VC-runtime-NOTICE.txt'));}
     for(const variant of plan.cudaVariants){const name=`NVIDIA-CUDA-${variant.version}-EULA.txt`,local=path.join(root,'scripts/licenses',name);if(!assets.licenses?.[name]||await fileHash(local)!==assets.licenses[name].sha256)throw Error(`Pinned CUDA licence verification failed: ${name}`);await mkdir(path.join(stage,'licenses'),{recursive:true});await copyFile(local,path.join(stage,'licenses',name));}
     // Upstream Windows packages retain LLVM notices but do not include the engine's MIT file.
@@ -332,7 +402,7 @@ export async function acquireRuntime({root, platform = process.platform, arch = 
     else {const response=await fetchRelease(`https://raw.githubusercontent.com/ggml-org/llama.cpp/${engine.commit}/LICENSE`,fetcher);if(!response.ok)throw Error('Cannot fetch the pinned engine licence.');licenseText=Buffer.from(await response.arrayBuffer());if(licenseText.length>65536||createHash('sha256').update(licenseText).digest('hex')!==license)throw Error('Pinned engine licence verification failed.');}
     await mkdir(path.join(stage,'licenses'),{recursive:true});await writeFile(path.join(stage,'licenses/llama.cpp-LICENSE'),licenseText);
     const version=noProbe?'':probeRuntime(stage,engine,{platform});const files=await inventory(stage);
-    const manifest={schema:1,recipeVersion:engine.recipeVersion,repository:engine.repository,tag:engine.tag,commit:engine.commit,platform,arch,backend:platform==='darwin'?'metal':'dynamic',backends:plan.backends,packages,...(plan.cudaVariants.length?{cudaVariants:plan.cudaVariants}:{}),version,files};
+    const manifest={schema:1,recipeVersion:engine.recipeVersion,repository:engine.repository,tag:engine.tag,commit:engine.commit,platform,arch,backend:platform==='darwin'?'metal':'dynamic',backends:plan.backends,packages,...(plan.cudaVariants.length?{cudaVariants:plan.cudaVariants}:{}),...(windowsCrt?{windowsCrt}:{}),version,files};
     await writeFile(path.join(stage,'runtime-manifest.json'),JSON.stringify(manifest,null,2)+'\n');await verifyRuntimeDirectory(stage,engine,{platform,arch});
     const backup=`${target}.previous-${randomUUID()}`;let moved=false;
     try {if(await exists(target)){await rename(target,backup);moved=true;}await rename(stage,target);}catch(error){if(moved)await rename(backup,target);throw Error(`Could not replace runtime resources. Close the source provider and retry: ${error.message}`);}

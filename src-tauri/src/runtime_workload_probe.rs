@@ -105,8 +105,14 @@ struct ProbeDirectory(PathBuf);
 impl ProbeDirectory {
     fn create() -> Result<Self, String> {
         let path = std::env::temp_dir().join(format!("hstudio-device-probe-{}", uuid::Uuid::new_v4()));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
         builder.create(&path).map_err(|_| "Cannot create isolated device check")?;
         Ok(Self(path))
     }
