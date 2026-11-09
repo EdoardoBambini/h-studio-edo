@@ -1,10 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {publishRuntimeModules, verifyModuleAssets} from '../publish-runtime-modules.mjs';
+import {lookupRuntimeRelease, publishRuntimeModules, verifyModuleAssets} from '../publish-runtime-modules.mjs';
 
 const tag = 'runtime-b12167-r4-policy-v1';
 const expected = ['linux', 'win32'].map(platform => ({name: `hstudio-vulkan-policy-${platform}-x64.tar.gz`, path: `/checked/${platform}.tar.gz`, size: 123, sha256: platform === 'linux' ? 'a'.repeat(64) : 'b'.repeat(64)}));
 const release = draft => ({tag_name: tag, draft, prerelease: false, assets: expected.map(file => ({name: file.name, size: file.size, digest: `sha256:${file.sha256}`}))});
+
+test('runtime lookup resolves a draft through its release ID', () => {
+  const apiUrl = 'https://api.github.com/repos/owner/repo/releases/123';
+  const calls = [];
+  const draft = release(true);
+  const command = args => {
+    calls.push(args);
+    return args[0] === 'release' ? `${apiUrl}\n` : JSON.stringify(draft);
+  };
+  assert.deepEqual(lookupRuntimeRelease(command, tag), draft);
+  assert.deepEqual(calls, [['release', 'view', tag, '--json', 'apiUrl', '--jq', '.apiUrl'], ['api', apiUrl]]);
+  assert.equal(lookupRuntimeRelease(() => { throw Object.assign(new Error(), {stderr: 'release not found\n'}); }, tag), null);
+});
 
 test('runtime publication requires both exact asset names, lengths and digests', () => {
   verifyModuleAssets(release(false), expected, {tag, draft: false});

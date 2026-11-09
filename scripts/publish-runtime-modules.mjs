@@ -38,6 +38,18 @@ export async function publishRuntimeModules({tag, commit, expected, lookup, comm
   log('Both runtime components verified and published without changing the latest app release.');
 }
 
+export function lookupRuntimeRelease(command, tag) {
+  let apiUrl;
+  try {
+    // GitHub's REST lookup by tag only finds published releases.
+    apiUrl = command(['release', 'view', tag, '--json', 'apiUrl', '--jq', '.apiUrl']).trim();
+  } catch (error) {
+    if (/^release not found$/i.test(String(error.stderr).trim())) return null;
+    throw error;
+  }
+  return JSON.parse(command(['api', apiUrl]));
+}
+
 async function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const engine = JSON.parse(await readFile(path.join(root, 'runtime.lock.json'), 'utf8'));
@@ -57,10 +69,7 @@ async function main() {
   }));
   const tag = runtimePolicyReleaseTag(engine);
   const command = args => execFileSync('gh', args, {cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024});
-  const lookup = () => {
-    try { return JSON.parse(command(['api', `repos/${repository}/releases/tags/${tag}`])); }
-    catch (error) { if (/HTTP 404/.test(String(error.stderr))) return null; throw error; }
-  };
+  const lookup = () => lookupRuntimeRelease(command, tag);
   await publishRuntimeModules({tag, commit, expected, lookup, command});
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
