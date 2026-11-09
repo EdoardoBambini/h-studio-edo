@@ -862,10 +862,10 @@
   stroke-width: 2.7;
 }
 .context-usage-track {
-  stroke: var(--text-subtle);
+  stroke: color-mix(in srgb, var(--text) 32%, var(--surface));
 }
 .context-usage-fill {
-  stroke: var(--text-secondary);
+  stroke: var(--text);
   transition: stroke-dashoffset 220ms ease;
 }
 @keyframes chat-submenu-in {
