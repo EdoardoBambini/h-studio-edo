@@ -322,16 +322,16 @@ describe("consecutive work groups", () => {
     value.messages.push({id:"result2",role:"tool",toolCallId:"r2",content:"Second chunk"},
       {id:"comment",role:"assistant",content:"The file is ready.",toolCalls:[{id:"shell1",name:"shell",arguments:'{"command":"wc long.txt"}'},{id:"shell2",name:"shell",arguments:'{"command":"cat long.txt"}'}]});
     const html=render(value);
-    expect(html).toContain('class="agent-work-group-title">Wrote files, Read files</span>');
+    expect(html).toContain('class="agent-work-group-title">Wrote files, read files</span>');
     expect(html.match(/agent-work-group"/g)).toHaveLength(2);
-    expect(html.indexOf("Wrote files, Read files")).toBeLessThan(html.indexOf("The file is ready."));
+    expect(html.indexOf("Wrote files, read files")).toBeLessThan(html.indexOf("The file is ready."));
     expect(html.indexOf("The file is ready.")).toBeLessThan(html.indexOf('class="agent-work-group-title">Running wc long.txt'));
   });
   it("closes the final activity batch on the final answer without claiming unconfirmed work succeeded", () => {
     const value=chat("idle");
     value.messages.push({id:"final",role:"assistant",content:"Finished."});
     const html=render(value);
-    expect(html).toContain('class="agent-work-group-title">Wrote files, Read files · No confirmed result</span>');
+    expect(html).toContain('class="agent-work-group-title">Wrote files, read files · No confirmed result</span>');
     expect(html).toContain('agent-turn-final has-work');
   });
   it("lists each type once even with repeated reasoning and commands", () => {
@@ -343,7 +343,7 @@ describe("consecutive work groups", () => {
       {id:"done2",role:"tool",toolCallId:"s2",content:"Done"},
       {id:"final",role:"assistant",content:"Finished."}];
     const html=render(value);
-    expect(html).toContain('class="agent-work-group-title">Reasoned, Ran commands</span>');
+    expect(html).toContain('class="agent-work-group-title">Reasoned, ran commands</span>');
     expect(html.match(/agent-reasoning-title/g)).toHaveLength(2);
     expect(html.match(/agent-tool-step/g)).toHaveLength(2);
   });
@@ -354,8 +354,8 @@ describe("consecutive work groups", () => {
       {id:"after",role:"assistant",content:"",toolCalls:[{id:"s1",name:"shell",arguments:'{"command":"one"}'},{id:"s2",name:"shell",arguments:'{"command":"two"}'}]});
     const html=render(value);
     expect(html.match(/agent-work-group"/g)).toHaveLength(2);
-    expect(html).toContain('class="agent-work-group-title">Wrote files, Read files</span>');
-    expect(html.indexOf("Conversation compacted")).toBeGreaterThan(html.indexOf("Wrote files, Read files"));
+    expect(html).toContain('class="agent-work-group-title">Wrote files, read files</span>');
+    expect(html.indexOf("Conversation compacted")).toBeGreaterThan(html.indexOf("Wrote files, read files"));
     expect(html.indexOf("Conversation compacted")).toBeLessThan(html.indexOf('class="agent-work-group-title">Running one'));
   });
   it("keeps single steps ungrouped", () => {
@@ -379,7 +379,7 @@ describe("prompt evaluation steps", () => {
       {id: "prompt", role: "prompt_read", content: "", promptProgress: {status: "reading", total: 100, cached: 20, processed: 50}},
       {id: "a", role: "assistant", content: ""}];
     let html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Loading", onCopy: () => {}}));
-    expect(html).toContain("Loading (50%)");
+    expect(html).toContain("Loading 50%");
     expect(html).toContain('agent-prompt-loading is-loading" role="status"');
     expect(html).not.toContain("Read prompt");
     chat.status = "idle";
@@ -410,8 +410,8 @@ describe("prompt evaluation steps", () => {
       {id: "a3", role: "assistant", content: ""}];
     const html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Loading", onCopy: () => {}}));
     expect(html.match(/agent-work-group"/g)).toHaveLength(1);
-    expect(html).toContain("Loading (75%)");
-    expect(html.indexOf("Loading (75%)")).toBeGreaterThan(html.indexOf("File contents"));
+    expect(html).toContain("Loading 75%");
+    expect(html.indexOf("Loading 75%")).toBeGreaterThan(html.indexOf("File contents"));
     expect(html).not.toContain("Read prompt");
   });
   it("does not invent a percentage when total tokens are unavailable", () => {

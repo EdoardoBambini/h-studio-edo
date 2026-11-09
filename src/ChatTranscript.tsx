@@ -10,6 +10,7 @@ import {
 import { ChatMarkdown, containMessageSelection } from "./ChatMarkdown";
 import { Disclosure } from "./Disclosure";
 import { Icon } from "./icons";
+import { Spinner } from "./Spinner";
 import { ToolIcon } from "./ToolIcon";
 import { workflowToolLabel } from "./lib/toolPresentation";
 import { Button } from "./ui";
@@ -154,7 +155,10 @@ function Turn({
       const previous = categories.get(step.categoryKey);
       categories.set(step.categoryKey, {label: step.category, unconfirmed: !!step.unconfirmed || !!previous?.unconfirmed});
     }
-    const summary = closed ? [...categories.values()].map(category => `${category.label}${category.unconfirmed ? " · No confirmed result" : ""}`).join(", ") : current.title;
+    const summary = closed ? [...categories.values()].map((category, index) => {
+      const label = index === 0 ? category.label : category.label.charAt(0).toLowerCase() + category.label.slice(1);
+      return `${label}${category.unconfirmed ? " · No confirmed result" : ""}`;
+    }).join(", ") : current.title;
     flow.push(<Disclosure key={`group:${batch[0].id}`} className="agent-work-detail agent-work-group"
       shimmer={!closed && batch.some(step => step.working)}
       summary={<>{!closed && current.icon ? current.icon : <Icon name="layers" />}<span className="agent-work-group-title">{summary}</span></>}>
@@ -213,7 +217,7 @@ function Turn({
   if (loadingPrompt) {
     const percent = prompt.total > 0 ? Math.min(100, Math.floor(100 * prompt.processed / prompt.total)) : null;
     flow.push(<div key="prompt-loading" className="agent-model-load-step agent-prompt-loading is-loading" role="status">
-      <Icon name="file"/><span>Loading{percent === null ? "" : ` (${percent}%)`}</span>
+      <Spinner/><span>Loading{percent === null ? "" : ` ${percent}%`}</span>
     </div>);
   }
   return (
