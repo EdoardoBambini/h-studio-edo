@@ -9,7 +9,7 @@ runs:
       run: |
         test "$GITHUB_ACTIONS" = true
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends cmake ninja-build libvulkan-dev glslc
+        sudo apt-get install -y --no-install-recommends cmake ninja-build libvulkan-dev glslc spirv-headers
     - name: Install Windows Vulkan module build prerequisites
       if: runner.os == 'Windows'
       shell: pwsh
@@ -20,7 +20,7 @@ runs:
         Invoke-WebRequest 'https://sdk.lunarg.com/sdk/download/1.4.341.0/windows/vulkansdk-windows-X64-1.4.341.0.exe' -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -OutFile $installer
         $expected = '5072AC63F0B00BC8C132BC0052BAC0456F61983BD9D5DD50F614E190472DB875'
         if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expected) { throw 'The Vulkan SDK installer did not match its integrity pin' }
-        $installed = Start-Process -FilePath $installer -ArgumentList @('install', '--accept-licenses', '--confirm-command', '--accept-messages', "--root=$sdk") -Wait -PassThru
+        $installed = Start-Process -FilePath $installer -ArgumentList @('--accept-licenses', '--default-answer', '--confirm-command', 'install') -Wait -PassThru
         if ($installed.ExitCode -ne 0) { throw 'Vulkan SDK installation failed' }
         Remove-Item -LiteralPath $installer
         if (-not (Test-Path "$sdk\Bin\glslc.exe") -or -not (Test-Path "$sdk\Lib\vulkan-1.lib")) { throw 'The Vulkan build SDK is incomplete' }
