@@ -54,23 +54,22 @@ async fn memory_protection_profiles_apply_to_a_live_provider_and_real_generation
             configuration.vram_reserve_mib = 1_048_576;
             configuration.runner_vram_limit_mib = 1_048_576;
         }
-        let before = fixture.core.settings_snapshot().unwrap();
-        if let Err(error) = fixture.core.persist_settings(configuration.clone()) {
-            // The fixture must respect actual desktop pressure. Strict's
-            // reserve may legitimately exceed the RAM available on a busy Mac.
-            assert!(error.contains("Not enough available RAM to keep the system reserve"),
-                "Unexpected {} profile failure: {error}", mode.as_str());
-            assert_eq!(fixture.core.settings_snapshot().unwrap(), before);
-            assert_eq!(settings::load(&fixture.core.data_dir.join("settings.json")).unwrap(), before);
-            assert_eq!(fixture.core.runner.lock().unwrap().child.as_ref().unwrap().id(), pid);
-            eprintln!("Native memory profile {}: expected admission rejection under current RAM pressure; saved settings and provider PID preserved", mode.as_str());
-            continue;
-        }
+        fixture.core.persist_settings(configuration.clone()).unwrap();
         assert_eq!(fixture.core.settings_snapshot().unwrap().memory_protection_mode, mode);
         assert_eq!(settings::load(&fixture.core.data_dir.join("settings.json")).unwrap(), configuration);
         assert_eq!(fixture.core.runner.lock().unwrap().child.as_ref().unwrap().id(), pid,
             "Changing a memory profile must keep the same provider process");
-        crate::provider_control::change(fixture.core.clone(),"fixture".into(),true).await.unwrap();
+        if let Err(error) = crate::provider_control::change(fixture.core.clone(), "fixture".into(), true).await {
+            // Strict can leave too little headroom on a busy host. Reject
+            // the load while keeping the selected mode and provider online.
+            assert!(mode == MemoryProtectionMode::Strict && error.starts_with("Not enough available RAM"),
+                "Unexpected {} profile load failure: {error}", mode.as_str());
+            let models = crate::provider_control::models(&fixture.core).await.unwrap();
+            assert_eq!(models["models"][0]["state"], "unloaded");
+            assert_eq!(fixture.core.runner.lock().unwrap().child.as_ref().unwrap().id(), pid);
+            eprintln!("Native Strict profile: load refused under current RAM pressure");
+            continue;
+        }
         let response = fixture.core.client.post(format!("{endpoint}/v1/chat/completions"))
             .json(&json!({"model":"fixture","messages":[{"role":"user","content":"Say hello in one short sentence."}],"max_tokens":8,"stream":false}))
             .timeout(Duration::from_secs(120)).send().await.unwrap();
