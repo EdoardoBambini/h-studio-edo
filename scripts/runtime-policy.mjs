@@ -74,7 +74,7 @@ export async function patchedRuntimeSource(root,engine) {
   if(!/^[a-f0-9]{40}$/.test(engine.commit)||!/^b\d+$/.test(engine.tag)||engine.repository!=='https://github.com/ggml-org/llama.cpp.git')throw Error('Invalid pinned runtime source.');
   const source=path.join(root,'.runtime-build',`policy-source-${engine.commit.slice(0,12)}`);
   await mkdir(path.dirname(source),{recursive:true});
-  if(!await exists(path.join(source,'.git')))await runtimeCommand('git',['clone','--depth','1','--branch',engine.tag,'--recurse-submodules',engine.repository,source]);
+  if(!await exists(path.join(source,'.git')))await runtimeCommand('git',['clone','--config','core.autocrlf=false','--depth','1','--branch',engine.tag,'--recurse-submodules',engine.repository,source]);
   const actual=await runtimeCommand('git',['-C',source,'rev-parse','HEAD'],{capture:true});
   if(actual!==engine.commit)throw Error('The runtime source cache does not match its exact pin.');
   const paths=['ggml/src/ggml-vulkan/ggml-vulkan-types.h','ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp','ggml/src/ggml-vulkan/ggml-vulkan.cpp'];
@@ -91,9 +91,13 @@ export async function patchedRuntimeSource(root,engine) {
       if(original.split(condition).length!==2)throw Error('Pinned Vulkan allocation decision changed.');
       patched=original.replace(condition,'} else if (!device->rebar || device->disable_host_visible_vidmem) {');
     } else {patched=patchVulkanPolicySource(original);}
-    const file=path.join(source,relative),actual=await readFile(file,'utf8');
+    const file=path.join(source,relative);
+    const checkout=await readFile(file,'utf8');
+    // Existing Git for Windows caches may have checked out CRLF from LF blobs.
+    const actual=checkout.replaceAll('\r\n','\n');
     if(actual!==original&&actual!==patched)throw Error(`The runtime source cache has an unrecognized patch: ${relative}`);
-    if(actual!==patched)await writeFile(file,patched);
+    const output=checkout.includes('\r\n')?patched.replaceAll('\n','\r\n'):patched;
+    if(checkout!==output)await writeFile(file,output);
   }
   return source;
 }

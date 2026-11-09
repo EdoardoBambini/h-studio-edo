@@ -613,8 +613,8 @@ pub(crate) fn generate_preset_with_auto_device(settings: &Settings, auto_device:
     settings.validate()?;
     let profiles = enabled_profiles(settings)?;
     // Native fit leaves a GPU margin where allocation parameters are automatic;
-    // explicit context/layer choices remain explicit. The runner's independent
-    // memory guard also applies when enabled, even if a profile disables fit.
+    // explicit context/layer choices remain explicit. Load admission checks
+    // the memory budget even if a profile disables native fitting.
     // Disabled protection restores the engine's ordinary fit margin.
     let unified_backend = |device: &str| device.split(',').any(|id| {
         let id = id.trim().to_ascii_lowercase();

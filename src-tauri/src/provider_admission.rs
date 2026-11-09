@@ -86,6 +86,16 @@ impl Policy {
     pub(super) fn recovery_enabled(&self) -> bool {
         self.settings.as_ref().is_some_and(Settings::memory_protection_enabled)
     }
+    fn refreshes_fit_for(&self, alias: &str) -> bool {
+        self.fit.is_some()
+            && self.settings.as_ref().is_some_and(|settings| {
+                settings.memory_protection_enabled()
+                    && settings.model_profiles.iter().any(|profile| {
+                        profile.api_alias == alias
+                            && crate::library::profile_memory_fit_enabled(profile, settings)
+                    })
+            })
+    }
     pub(super) fn shared_memory_scheduling(&self) -> bool {
         !self.shared.is_empty()
     }
@@ -364,6 +374,11 @@ pub(crate) struct LoadGuard {
     _waiting: Option<Waiting>,
     _lock: tokio::sync::OwnedMutexGuard<()>,
 }
+pub(super) enum SleepingModel {
+    Read,
+    KeepAsleep,
+    Wake,
+}
 pub(super) fn idle_action(admission: &Arc<Mutex<Admission>>, alias: &str) -> Result<ModelActionGuard, String> {
     let mut state = admission
         .lock()
@@ -406,7 +421,7 @@ async fn refresh_cold_fit(live_policy: Arc<std::sync::RwLock<Policy>>, client: &
         let has_peers=rows.iter().any(|row|row["id"]!=alias && row["id"].as_str().is_some_and(|id|policy.shared.contains(id)) && matches!(row.pointer("/status/value").and_then(Value::as_str),Some("loaded"|"loading"|"unloading")));
         if has_peers && !can_share(&policy,rows,&alias) { return Ok(false); }
         if !minimum_host_fits(&policy, rows, &alias)? { return Err(INSUFFICIENT_RAM.into()); }
-        if !settings.effective_profiles().iter().any(|p|p.api_alias==alias && crate::library::profile_memory_fit_enabled(p,settings)) { return Ok(true); }
+        if !policy.refreshes_fit_for(&alias) { return Ok(true); }
         let old = std::fs::read_to_string(&fit.path).map_err(|_| "The active model preset is unavailable")?;
         let plan = crate::runner::fit_plan::FitMemoryPlan::capture(fit.report.as_ref());
         let desired = plan.apply(settings, fit.auto_device.as_deref(), old.clone());
@@ -469,7 +484,7 @@ pub(super) async fn acquire(
     alias: &str,
     admitted: bool,
 ) -> Result<Option<LoadGuard>, String> {
-    acquire_with_status(gate, policy, admission, client, backend, alias, admitted)
+    acquire_with_status(gate, policy, admission, client, backend, alias, admitted, SleepingModel::Wake)
         .await.map(|(guard, _)| guard)
 }
 
@@ -481,6 +496,7 @@ pub(super) async fn acquire_with_status(
     backend: &str,
     alias: &str,
     admitted: bool,
+    sleeping_model: SleepingModel,
 ) -> Result<(Option<LoadGuard>, bool), String> {
     let live_policy = policy.clone();
     let policy = policy
@@ -559,9 +575,13 @@ pub(super) async fn acquire_with_status(
             .find(|row| row["id"] == alias)
             .and_then(|row| row.pointer("/status/value"))
             .and_then(Value::as_str);
-        if matches!(current,Some("loaded"|"sleeping")) {
+        let sleeping = current == Some("sleeping");
+        if current == Some("loaded") || sleeping && (!policy.recovery_enabled() || matches!(sleeping_model, SleepingModel::Read)) {
             drop(waiting);
             return Ok((None, current == Some("loaded")));
+        }
+        if sleeping && matches!(sleeping_model, SleepingModel::KeepAsleep) {
+            return Err("The model is sleeping. Enable autoload or load it manually before retrying.".into());
         }
         if matches!(current,Some("loading"|"unloading")) {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -602,6 +622,29 @@ pub(super) async fn acquire_with_status(
         }
         let host_allows = minimum_fits && (peers.is_empty() || can_share(&policy, rows, alias));
         if host_allows && vram_peers.is_none() {
+            if sleeping && policy.refreshes_fit_for(alias) {
+                // Waking would allocate the model again with the sleeping
+                // child's old arguments. End that idle child before updating
+                // its fit target. Fixed profiles can wake with the validated
+                // allocation, preserving the native idle/wake path.
+                let Ok(_action) = idle_action(&admission, alias) else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                let latest = get(client, backend, "/models").await?;
+                let still_sleeping = latest
+                    .get("data")
+                    .or_else(|| latest.get("models"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| rows.iter().any(|row| {
+                        row["id"] == alias
+                            && row.pointer("/status/value").and_then(Value::as_str) == Some("sleeping")
+                    }));
+                if still_sleeping {
+                    unload_idle_model(client, backend, alias).await?;
+                }
+                continue;
+            }
             if !refresh_cold_fit(live_policy.clone(), client, backend, alias).await? { continue; }
             return Ok((Some(LoadGuard {
                 _lock: lock,
@@ -1056,6 +1099,64 @@ mod tests {
         let report=serde_json::from_value(json!({"devices":[{"id":"MTL1","name":"Test","backend":"metal","memoryKind":"unified","identity":"metal:built-in:Test"}],"warning":null,"recommended":{"backend":"metal","deviceIds":["MTL1"],"name":"Metal"},"capabilities":{"vulkanMemoryWorkaround":false,"cudaLargerLaunchQueues":false}})).unwrap();
         let mut policy=Policy::from_settings(&settings,"metal");policy.configure_cold_fit(ColdFit{path:std::env::temp_dir().join("not-opened.ini"),report:Some(report),auto_device:Some("MTL1".into())}).unwrap();
         assert_eq!(policy.settings.as_ref().unwrap().device,"MTL1");assert!(policy.metal.contains("model"));
+    }
+
+    #[tokio::test]
+    async fn sleeping_profiles_obey_load_budgets_without_touching_passive_telemetry() {
+        use axum::{routing::{get, post}, Json, Router};
+        use crate::settings::{MemoryProtectionMode, ModelProfile};
+
+        let native_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", native_listener.local_addr().unwrap());
+        let loads = Arc::new(AtomicUsize::new(0));
+        let posted = loads.clone();
+        let app = Router::new()
+            .route("/models", get(|| async {
+                let estimate = json!({"devices":[{"kind":"host","name":"CPU","model":2*GIB,"context":0,"compute":0}]});
+                Json(json!({"data":[{"id":"model","status":{"value":"sleeping"},"memory":{"min":estimate}}]}))
+            }))
+            .route("/props", get(|| async { Json(json!({"is_sleeping":true})) }))
+            .route("/v1/chat/completions", post(move || {
+                posted.fetch_add(1, Ordering::SeqCst);
+                async { Json(json!({"ok":true})) }
+            }));
+        let native = tokio::spawn(async move { axum::serve(native_listener, app).await.unwrap() });
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let api = ApiServer::start(listener, backend.clone(), json!({"data":[{"id":"model"}]})).unwrap();
+        let mut settings = Settings {
+            memory_protection_mode: MemoryProtectionMode::Custom,
+            runner_memory_limit_mib: 1024,
+            model_profiles: vec![ModelProfile { api_alias:"model".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        api.set_load_policy(&settings, "cpu");
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let props = client.get(format!("{endpoint}/props?model=model")).send().await.unwrap();
+        assert_eq!(props.status(), StatusCode::OK);
+        let passive = client.post(format!("{endpoint}/v1/chat/completions/input_tokens?autoload=false"))
+            .json(&json!({"model":"model","messages":[]}))
+            .send().await.unwrap();
+        assert_eq!(passive.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(passive.text().await.unwrap().contains("The model is sleeping"));
+        let send = || client.post(format!("{endpoint}/v1/chat/completions"))
+            .json(&json!({"model":"model","messages":[]}))
+            .send();
+        let result = send().await.unwrap();
+        assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(result.text().await.unwrap().contains(INSUFFICIENT_RAM));
+        let manual = api.acquire_model_load(&backend, "model").await.err();
+        assert_eq!(manual.as_deref(), Some(INSUFFICIENT_RAM));
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+
+        settings.memory_protection_mode = MemoryProtectionMode::Off;
+        api.set_load_policy(&settings, "cpu");
+        assert!(api.acquire_model_load(&backend, "model").await.unwrap().is_none());
+        assert_eq!(send().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        native.abort();
     }
 
     #[tokio::test]

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {patchVulkanPolicySource,runtimePolicyReleaseTag,VULKAN_POLICY_FEATURE,vulkanSdkAvailable} from '../runtime-policy.mjs';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {patchedRuntimeSource,patchVulkanPolicySource,runtimePolicyReleaseTag,VULKAN_POLICY_FEATURE,vulkanSdkAvailable} from '../runtime-policy.mjs';
 import {validatePolicyModule} from '../build-vulkan-policy.mjs';
 
 const base='vk_device ggml_vk_get_device(size_t idx) {\n        device->uma = device->properties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu;\n}';
@@ -17,6 +20,38 @@ test('Vulkan policy backports per-device ReBAR and a real Off independent of ven
  assert.equal(patchVulkanPolicySource(patched),patched);
  assert.throws(()=>patchVulkanPolicySource('unknown engine'),/changed/);
 });
+
+test('Vulkan patch accepts clean Windows checkouts while rejecting unknown edits',async t=>{
+ const root=await mkdtemp(path.join(tmpdir(),'hstudio-policy-crlf-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+ const seed=path.join(root,'upstream');
+ const files='ggml/src/ggml-vulkan';
+ git('init','--quiet',seed);
+ git('-C',seed,'config','core.autocrlf','false');
+ await mkdir(path.join(seed,files),{recursive:true});
+ await writeFile(path.join(seed,files,'ggml-vulkan-types.h'),'struct fixture {\n    bool uma;\n};\n');
+ await writeFile(path.join(seed,files,'ggml-vulkan-buffers.cpp'),'    } else if (device->disable_host_visible_vidmem) {\n    }\n');
+ await writeFile(path.join(seed,files,'ggml-vulkan.cpp'),base+'\n');
+ git('-C',seed,'add','.');
+ git('-C',seed,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','--quiet','-m','Pinned fixture');
+ const commit=git('-C',seed,'rev-parse','HEAD');
+ const engine={tag:'b1',commit,repository:'https://github.com/ggml-org/llama.cpp.git'};
+ const checkout=path.join(root,'.runtime-build',`policy-source-${commit.slice(0,12)}`);
+ await mkdir(path.dirname(checkout));
+ git('clone','--quiet','--config','core.autocrlf=true',seed,checkout);
+ assert.equal(git('-C',checkout,'status','--porcelain'),'');
+ const header=path.join(checkout,files,'ggml-vulkan-types.h');
+ assert.match(await readFile(header,'utf8'),/bool uma;\r\n/);
+ assert.equal(await patchedRuntimeSource(root,engine),checkout);
+ const patched=await readFile(header,'utf8');
+ assert.equal(patched,'struct fixture {\r\n    bool uma;\r\n    bool rebar;\r\n};\r\n');
+ assert.equal(await patchedRuntimeSource(root,engine),checkout);
+ assert.equal(await readFile(header,'utf8'),patched);
+ await writeFile(header,patched.replace('bool rebar;','bool injected;'));
+ await assert.rejects(patchedRuntimeSource(root,engine),/unrecognized patch/);
+});
+
 test('Vulkan policy archives match exact engine, OS, revision, file and digest metadata',()=>{
  const engine={commit:'a'.repeat(40),recipeVersion:4};
  const good={schema:1,engineCommit:engine.commit,recipeVersion:4,platform:'linux',arch:'x64',feature:VULKAN_POLICY_FEATURE,file:'libggml-vulkan.so',size:123,sha256:'b'.repeat(64)};

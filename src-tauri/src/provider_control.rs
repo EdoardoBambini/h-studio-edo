@@ -646,6 +646,16 @@ mod tests {
     #[tokio::test]
     #[ignore = "Requires H_STUDIO_TEST_MODEL and the bundled native runtime"]
     async fn real_model_control_loads_two_profiles_and_unloads_only_the_selected_one() {
+        async fn wait_for_catalog(core: &CoreState) -> Value {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            loop {
+                match models(core).await {
+                    Ok(catalog) => return catalog,
+                    Err(error) => assert!(tokio::time::Instant::now() < deadline, "{error}"),
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
         let model = std::path::PathBuf::from(std::env::var_os("H_STUDIO_TEST_MODEL").unwrap())
             .canonicalize()
             .unwrap();
@@ -693,7 +703,7 @@ mod tests {
             });
         let core = CoreState::new(data, resources).unwrap();
         core.start_runner().unwrap();
-        let initial = models(&core).await.unwrap();
+        let initial = wait_for_catalog(&core).await;
         assert!(initial["models"]
             .as_array()
             .unwrap()
@@ -741,20 +751,52 @@ mod tests {
         settings.model_idle_timeout_seconds = 1;
         core.persist_settings(settings).unwrap();
         change(core.clone(), "second".into(), true).await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        loop {
-            let state = models(&core).await.unwrap();
-            if state["models"][1]["state"] == "sleeping" {
-                break;
+        async fn wait_for_idle_sleep(core: &CoreState) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let state = models(core).await.unwrap();
+                if state["models"][1]["state"] == "sleeping" {
+                    return;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "Read-only panel polling prevented idle release: {state}"
+                );
+                tokio::time::sleep(Duration::from_millis(150)).await;
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "Read-only panel polling prevented idle release: {state}"
-            );
-            tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        wait_for_idle_sleep(&core).await;
         change(core.clone(), "second".into(), true).await.unwrap();
         assert_eq!(models(&core).await.unwrap()["models"][1]["state"], "loaded");
+        core.stop_runner().unwrap();
+
+        let mut protected = core.settings_snapshot().unwrap();
+        protected.context_size = crate::settings::AUTO_CONTEXT;
+        protected.memory_protection_mode = crate::settings::MemoryProtectionMode::Balanced;
+        core.persist_settings(protected).unwrap();
+        core.start_runner().unwrap();
+        wait_for_catalog(&core).await;
+        let spawn_count = || {
+            let runner = core.runner.lock().unwrap();
+            let logs = runner.logs.lock().unwrap();
+            logs.iter().filter(|entry| {
+                entry.message.contains("spawning server instance with name=second")
+            }).count()
+        };
+        change(core.clone(), "second".into(), true).await.unwrap();
+        for manual in [true, false] {
+            wait_for_idle_sleep(&core).await;
+            let previous = spawn_count();
+            if manual {
+                change(core.clone(), "second".into(), true).await.unwrap();
+            } else {
+                let response = client.post(format!("{base}/v1/chat/completions"))
+                    .json(&json!({"model":"second","messages":[{"role":"user","content":"Say hello."}],"max_tokens":2}))
+                    .send().await.unwrap();
+                assert_eq!(response.status(), reqwest::StatusCode::OK, "{}", response.text().await.unwrap());
+            }
+            assert_eq!(spawn_count(), previous + 1, "protected automatic wake must load with a fresh fit target");
+        }
         core.stop_runner().unwrap();
     }
 }

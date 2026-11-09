@@ -14,7 +14,9 @@ pub(crate) mod runtime_selection;
 #[path = "runtime_device_policy.rs"]
 mod runtime_device_policy;
 pub(crate) use memory_budget::available_memory as system_available_memory;
-pub(crate) use memory_budget::{admission_ram_budget, attributed_process_memory, fit_vram_budget};
+pub(crate) use memory_budget::{
+    admission_ram_budget, attributed_process_memory, fit_vram_budget, validate_ram_reserve,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,

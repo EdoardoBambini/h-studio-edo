@@ -227,9 +227,10 @@ including the desktop and other applications. The RAM load budget covers the
 provider and its models. These budgets guide admission and fitting. The OS and
 GPU driver manage actual allocations.
 
-If memory availability changes after loading, the next load uses the current
-measurements. Requests already running can finish. If the runtime reports an
-allocation failure during inference, the affected request receives an error.
+If memory availability changes after loading, the next load or wake from idle
+sleep uses the current measurements. Requests already running can finish. If the
+runtime reports an allocation failure during inference, the affected request
+receives an error.
 With protection enabled, hStudio releases idle models and unloads busy models
 after their current requests finish. The API stays online. Send a new request
 to retry after the memory is available.

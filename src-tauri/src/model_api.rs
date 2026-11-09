@@ -601,10 +601,22 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
     if route.backend.is_empty() {
         return error(StatusCode::NOT_FOUND, "No model profiles are exposed. Expose a profile in Models before requesting inference.");
     }
+    let sleeping_model = if method == Method::GET && matches!(path.as_str(), "/props" | "/metrics") {
+        // The native router can answer these reads from a sleeping child.
+        load_admission::SleepingModel::Read
+    } else if url::form_urlencoded::parse(query.as_bytes())
+        .find(|(name, _)| name == "autoload")
+        .is_some_and(|(_, value)| matches!(value.as_ref(), "false" | "0"))
+    {
+        // Passive token counts must not wake an idle model.
+        load_admission::SleepingModel::KeepAsleep
+    } else {
+        load_admission::SleepingModel::Wake
+    };
     let mut load_guard = if let Some(request) = request_admission.as_mut().filter(|r| !r.existing_stream_control) {
         match load_admission::acquire_with_status(
             state.load_gate.clone(), state.load_policy.clone(), state.admission.clone(),
-            &state.client, &route.backend, &request.alias, true,
+            &state.client, &route.backend, &request.alias, true, sleeping_model,
         ).await {
             Ok((guard, was_ready)) => {
                 request.was_ready = was_ready;

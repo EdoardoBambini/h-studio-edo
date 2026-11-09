@@ -469,6 +469,9 @@ impl CoreState {
         let previous = self.settings_snapshot()?;
         apply_startup_policy(&mut next);
         next.validate()?;
+        if provider_mutation::memory_settings_changed(&previous, &next) {
+            runner::validate_ram_reserve(&next)?;
+        }
         if !next.download_directory.is_empty()
             && !next.model_directories.contains(&next.download_directory)
         {

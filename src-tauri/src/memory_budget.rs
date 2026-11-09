@@ -96,6 +96,21 @@ pub(crate) fn admission_ram_budget(settings: &Settings) -> Option<AdmissionRamBu
     admission_ram_budget_from_capacity(settings, system.total_memory(), available_memory(&system))
 }
 
+/// Validate the configured reserve against capacity, independently of current usage.
+pub(crate) fn validate_ram_reserve(settings: &Settings) -> Result<(), String> {
+    let [reserve, _, _, _] = settings.custom_memory_parameters();
+    if reserve == 0 {
+        return Ok(());
+    }
+    let mut system = System::new();
+    system.refresh_memory();
+    let total = system.total_memory();
+    if total > 0 && total.saturating_sub(u64::from(reserve) * MIB) < 256 * MIB {
+        return Err("The system memory reserve must leave at least 256 MiB for the provider.".into());
+    }
+    Ok(())
+}
+
 struct RamBudget {
     reserve: u64,
     limit: u64,
