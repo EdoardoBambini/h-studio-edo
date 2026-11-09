@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentMessage, AgentSession, AgentToolCall, ActiveWork } from "./lib/agent";
 import { agentIsWorking, humanTool } from "./lib/agent";
 import {
@@ -15,6 +15,8 @@ import { ToolIcon } from "./ToolIcon";
 import { workflowToolLabel } from "./lib/toolPresentation";
 import { Button } from "./ui";
 
+const LAZY_DETAIL_LENGTH = 2048;
+
 export function ChatTranscript({
   session,
   workingLabel,
@@ -30,11 +32,11 @@ export function ChatTranscript({
   onCopy: (text: string) => void;
   children?: ReactNode;
 }) {
-  const turns = groupChatTurns(session.messages);
+  const turns = useMemo(() => groupChatTurns(session.messages), [session.messages]);
   const currentFailure = ["error", "interrupted"].includes(session.status) ? session.lastError : null;
   const sendFailure = failure || session.sendError;
-  const baseline = useRef({id: session.id, messages: new Map(session.messages.map(message => [message.id, {content: !!message.content, reasoning: !!message.reasoning}]))});
-  if (baseline.current.id !== session.id)
+  const baseline = useRef<{id: string; messages: ReadonlyMap<string, {content: boolean; reasoning: boolean}>} | null>(null);
+  if (baseline.current?.id !== session.id)
     baseline.current = {id: session.id, messages: new Map(session.messages.map(message => [message.id, {content: !!message.content, reasoning: !!message.reasoning}]))};
   return (
     <>
@@ -48,11 +50,12 @@ export function ChatTranscript({
             key={turn.id}
             turn={turn}
             status={status}
-            workingLabel={workingLabel}
+            workingLabel={latest ? workingLabel : "Working"}
+            deferLayout={index < turns.length - 4}
             activeWork={latest ? activeWork : null}
             failure={(latest ? currentFailure : null) || turn.user?.turnError}
             onCopy={onCopy}
-            baseline={baseline.current.messages}
+            baseline={baseline.current!.messages}
             toolIcons={session.toolIcons}
           >
             {latest ? children : null}
@@ -64,10 +67,11 @@ export function ChatTranscript({
     </>
   );
 }
-function Turn({
+const Turn = memo(function Turn({
   turn,
   status,
   workingLabel,
+  deferLayout,
   activeWork,
   failure,
   onCopy,
@@ -76,6 +80,7 @@ function Turn({
   toolIcons,
 }: {
   turn: ChatTurn;
+  deferLayout: boolean;
   status: string;
   workingLabel: string;
   activeWork?: ActiveWork | null;
@@ -187,7 +192,7 @@ function Turn({
     }
     if (message.role === "tool") {
       if (!callIds.has(message.toolCallId || "")) steps.push({id: message.id, title: humanTool(message.toolName || "Tool result"), category: toolCategory(message.toolName || ""), categoryKey: message.toolName || "tool", working: false,
-        node: <Disclosure key={message.id} className="agent-work-detail" summary={<><Icon name="terminal" /><span>{humanTool(message.toolName || "Tool result")}</span></>}><pre>{message.content}</pre></Disclosure>});
+        node: <Disclosure lazy={message.content.length > LAZY_DETAIL_LENGTH} key={message.id} className="agent-work-detail" summary={<><Icon name="terminal" /><span>{humanTool(message.toolName || "Tool result")}</span></>}><pre>{message.content}</pre></Disclosure>});
       continue;
     }
     if (message.reasoning) {
@@ -195,7 +200,7 @@ function Turn({
       const label = working ? "Reasoning" : "Reasoned";
       const preview = reasoningSummary(message.reasoning);
       steps.push({id: `${message.id}:reasoning`, title: `${label} · ${preview}`, category: "Reasoned", categoryKey: "reasoning", working,
-        node: <Disclosure key={`${message.id}:reasoning`} className="agent-reasoning agent-work-detail" shimmer={working}
+        node: <Disclosure lazy={message.reasoning.length > LAZY_DETAIL_LENGTH} key={`${message.id}:reasoning`} className="agent-reasoning agent-work-detail" shimmer={working}
           summary={<span className="agent-reasoning-summary"><span className="agent-reasoning-title">{label}</span><span className="agent-reasoning-preview"> · {preview}</span></span>}>
           <ChatMarkdown text={message.reasoning} onCopy={onCopy} streaming={working} animateInitial={!baseline.get(message.id)?.reasoning} />
         </Disclosure>});
@@ -221,7 +226,7 @@ function Turn({
     </div>);
   }
   return (
-    <div className={`agent-turn${final ? "" : " has-no-final"}`}>
+    <div className={`agent-turn${final ? "" : " has-no-final"}${deferLayout ? " agent-turn-offscreen" : ""}`}>
       {turn.user && <Message message={turn.user} onCopy={onCopy} />}
       {(active || hasWork || elapsed != null) && (
         <Disclosure
@@ -262,12 +267,26 @@ function Turn({
       ) : failure && <TurnError text={failure} />}
     </div>
   );
-}
+}, (previous, next) => {
+  const {turn: before, toolIcons: beforeIcons, ...previousProps} = previous;
+  const {turn: after, toolIcons: afterIcons, ...nextProps} = next;
+  return Object.keys(previousProps).every(key => {
+    const prop = key as keyof typeof previousProps;
+    return previousProps[prop] === nextProps[prop];
+  }) && before.user === after.user
+    && before.messages.length === after.messages.length
+    && before.messages.every((message, index) => message === after.messages[index])
+    && (beforeIcons === afterIcons || (
+      Object.keys(beforeIcons || {}).length === Object.keys(afterIcons || {}).length
+      && Object.entries(beforeIcons || {}).every(([id, icon]) => afterIcons?.[id] === icon)
+    ));
+});
 function CompactionStep({message, active, onCopy}: {message: AgentMessage; active: boolean; onCopy: (text: string) => void}) {
   const running = message.compactionStatus === "running" && active;
   const failed = message.compactionStatus === "failed";
   const label = failed ? "Compaction failed" : message.compactionStatus === "cancelled" ? "Compaction stopped" : message.compactionStatus === "running" ? "Compacting conversation" : "Conversation compacted";
   return <Disclosure
+    lazy={message.content.length > LAZY_DETAIL_LENGTH}
     className={`agent-work-detail agent-compaction${failed ? " is-error" : ""}`}
     shimmer={running}
     open={failed}
@@ -298,6 +317,7 @@ function ToolStep({
   const {error, label} = presentation;
   return (
     <Disclosure
+      lazy={call.arguments.length + (result?.content.length || 0) > LAZY_DETAIL_LENGTH}
       className={`agent-work-detail agent-tool-step${error ? " is-error" : ""}`}
       shimmer={!result && working}
       summary={
@@ -310,18 +330,19 @@ function ToolStep({
         </>
       }
     >
-      <div className="agent-tool-detail">
-        <span>Arguments</span>
-        <pre>{pretty(call.arguments)}</pre>
-        {result && (
-          <>
-            <span>Result</span>
-            <pre>{pretty(result.content)}</pre>
-          </>
-        )}
-      </div>
+      <ToolDetails argumentsText={call.arguments} resultText={result?.content} />
     </Disclosure>
   );
+}
+function ToolDetails({argumentsText, resultText}: {argumentsText: string; resultText?: string}) {
+  return <div className="agent-tool-detail">
+    <span>Arguments</span>
+    <pre>{pretty(argumentsText)}</pre>
+    {resultText !== undefined && <>
+      <span>Result</span>
+      <pre>{pretty(resultText)}</pre>
+    </>}
+  </div>;
 }
 function toolPresentation(call: AgentToolCall, result: AgentMessage | undefined, active: boolean) {
   let error = false;

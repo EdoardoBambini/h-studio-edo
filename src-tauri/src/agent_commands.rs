@@ -127,9 +127,10 @@ pub async fn agent_sessions(
 pub async fn agent_session(
     manager: State<'_, Arc<AgentManager>>,
     id: String,
+    from_message: Option<String>,
 ) -> Result<AgentSession, String> {
-    if let Some(result) = forward_agent(&manager, "agent_session", json!({"id":id})).await { return result; }
-    read_task(&manager, move |manager| manager.get(&id)).await
+    if let Some(result) = forward_agent(&manager, "agent_session", json!({"id":id,"fromMessage":from_message})).await { return result; }
+    read_task(&manager, move |manager| manager.get_for_chat(&id, from_message.as_deref())).await
 }
 #[tauri::command]
 pub fn agent_draft() -> AgentSession {

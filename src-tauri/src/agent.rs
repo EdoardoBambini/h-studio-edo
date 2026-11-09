@@ -879,6 +879,29 @@ impl AgentManager {
             .cloned()
             .ok_or_else(|| "Session not found".into())
     }
+    pub(crate) fn get_for_chat(&self, id: &str, from_message: Option<&str>) -> Result<AgentSession, String> {
+        let sessions = self.sessions.lock().map_err(|_| "Agent state unavailable")?;
+        let session = sessions.get(id).ok_or("Session not found")?;
+        let current_turn = session.messages.iter().rposition(|message| message.role == "user");
+        let working = matches!(session.status.as_str(), "running" | "approval" | "awaiting_approval");
+        // Include the assistant that issued the latest known tool result.
+        // Other calls in its batch can still gain presentation metadata.
+        let Some(start) = current_turn.filter(|_| working).and_then(|turn| {
+            session.messages[turn..].iter().position(|message| {
+                matches!(message.role.as_str(), "user" | "tool") && Some(message.id.as_str()) == from_message
+            }).map(|offset| {
+                let index = turn + offset;
+                session.messages[turn..index].iter().rposition(|message| message.role == "assistant")
+                    .map_or(turn, |assistant| turn + assistant)
+            })
+        }) else {
+            return Ok(session.clone());
+        };
+        let mut tail = session.summary();
+        tail.messages = session.messages[start..].to_vec();
+        tail.tool_icons = session.tool_icons.clone();
+        Ok(tail)
+    }
     pub fn create(
         &self,
         project_directory: String,
@@ -4639,6 +4662,40 @@ for line in sys.stdin:
         assert!(serde_json::to_vec(&batch).unwrap().len() < 3 * 1024 * 1024);
         assert!(events_since(u64::MAX).reset);
     }
+    #[test]
+    fn chat_refresh_returns_the_current_turn_or_falls_back_to_full_history() {
+        let temp = Temp::new();
+        let manager = AgentManager::new(&temp.0).unwrap();
+        let session = manager.create(String::new(), "test".into()).unwrap();
+        let latest = AgentMessage::text("user", "Second question".into());
+        let result = AgentMessage::text("tool", "Saved tool result".into());
+        manager.update(&session.id, |session| {
+            session.messages.extend([
+                AgentMessage::text("user", "First question".into()),
+                AgentMessage::text("assistant", "Previous answer".repeat(10_000)),
+                latest.clone(),
+                AgentMessage::text("assistant", "Calling a tool".into()),
+                result.clone(),
+                AgentMessage::text("assistant", "Streaming answer".into()),
+            ]);
+            session.status = "running".into();
+            session.usage.current_context_tokens = Some(3000);
+        }).unwrap();
+
+        let tail = manager.get_for_chat(&session.id, Some(&result.id)).unwrap();
+        assert_eq!(tail.messages.len(), 3);
+        assert_eq!(tail.messages[0].content, "Calling a tool");
+        assert_eq!(tail.messages[1].id, result.id);
+        assert_eq!(tail.messages[2].content, "Streaming answer");
+        assert_eq!(tail.usage.current_context_tokens, Some(3000));
+        assert_eq!(manager.get_for_chat(&session.id, Some(&latest.id)).unwrap().messages.len(), 4);
+        for anchor in [None, Some("missing anchor")] {
+            assert_eq!(manager.get_for_chat(&session.id, anchor).unwrap().messages.len(), 6);
+        }
+        manager.update(&session.id, |session| session.status = "idle".into()).unwrap();
+        assert_eq!(manager.get_for_chat(&session.id, Some(&result.id)).unwrap().messages.len(), 6);
+    }
+
     #[test]
     fn sidebar_summaries_retain_selection_and_usage_without_copying_multi_chat_histories() {
         let temp = Temp::new();

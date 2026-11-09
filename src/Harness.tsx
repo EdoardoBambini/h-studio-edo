@@ -284,20 +284,36 @@ export function Harness({
     return list;
   }, [native]);
   const refreshSession = useCallback(
-    async (id: string, includeEstimates = true) => {
+    async (id: string, includeEstimates = true, incremental = false) => {
       // A completion from another chat must not invalidate the request that
       // is opening the currently selected conversation.
       if (selectedRef.current !== id) return;
       const epoch = ++refreshEpoch.current;
+      const previous = sessionRef.current;
+      let start = -1;
+      if (incremental && previous?.id === id) {
+        for (let i = previous.messages.length - 1; i >= 0; i--) {
+          const role = previous.messages[i].role;
+          if (role === "user" || role === "tool") { start = i; break; }
+        }
+      }
+      const anchor = previous?.messages[start]?.id;
       const values = await Promise.all([
-        api.agentSession(id),
+        api.agentSession(id, anchor),
         api.agentPendingApproval(id),
       ]);
       if (selectedRef.current !== id || epoch !== refreshEpoch.current) return;
-      setSession(values[0]);
+      const fresh = values[0];
+      const boundary = anchor && previous && fresh.messages.length
+        ? previous.messages.findIndex(message => message.id === fresh.messages[0].id)
+        : -1;
+      const merged = previous && boundary > 0
+        ? {...fresh, contextSummary: previous.contextSummary, messages: [...previous.messages.slice(0, boundary), ...fresh.messages]}
+        : fresh;
+      setSession(merged);
       setApproval(values[1]);
       setSessions((current) =>
-        current.map((item) => (item.id === id ? values[0] : item))
+        current.map((item) => (item.id === id ? {...fresh, messages: [], contextSummary: "", toolIcons: undefined} : item))
       );
       if (includeEstimates) {
         const cost = await api.agentEstimate(id);
@@ -393,7 +409,7 @@ export function Harness({
     const timer = window.setInterval(() => {
       if (inFlight || !agentIsWorking(sessionRef.current?.status)) return;
       inFlight = true;
-      void refreshSession(selected, false)
+      void refreshSession(selected, false, true)
         .catch(report)
         .finally(() => {
           inFlight = false;
@@ -407,10 +423,10 @@ export function Harness({
     let unlisten: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let streamTimer: ReturnType<typeof setTimeout> | undefined;
-    const queueRefresh = (id: string, full = false) => {
+    const queueRefresh = (id: string, full = false, reload = false) => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        void refreshSession(id, full).catch(report);
+        void refreshSession(id, full, !reload).catch(report);
         if (full) void refreshList().catch(report);
       }, 70);
     };
@@ -438,13 +454,15 @@ export function Harness({
         if (!streamTimer)
           streamTimer = setTimeout(() => {
             streamTimer = undefined;
-            void refreshSession(event.sessionId, false).catch(report);
+            void refreshSession(event.sessionId, false, true).catch(report);
           }, 120);
         // Occupancy arrives independently of content or reasoning; preserve
         // the current work indicator while sharing the stream refresh batch.
         if (event.kind === "context") return;
-        if (event.kind === "prompt_progress") { setWorkingLabel("Loading"); setActiveWork({kind: "idle"}); return; }
-        setActiveWork({kind: event.kind === "reasoning" ? "reasoning" : event.kind === "tool_delta" ? "tool" : "response"});
+        const kind = event.kind === "prompt_progress" ? "idle" : event.kind === "reasoning"
+          ? "reasoning" : event.kind === "tool_delta" ? "tool" : "response";
+        setActiveWork(current => current?.kind === kind ? current : {kind});
+        if (event.kind === "prompt_progress") { setWorkingLabel("Loading"); return; }
         setWorkingLabel(
           event.kind === "reasoning"
             ? "Thinking"
@@ -497,12 +515,13 @@ export function Harness({
           if (event.kind === "status" && event.text === "running") setWorkingLabel("Working");
           queueRefresh(
             event.sessionId,
-            finished || ["compaction", "usage", "tool_result"].includes(event.kind)
+            finished || ["compaction", "usage", "tool_result"].includes(event.kind),
+            finished
           );
         }
         if (event.kind === "error" && event.text !== "Cancelled") {
           report(event.text || "Agent request failed.");
-          queueRefresh(event.sessionId, true);
+          queueRefresh(event.sessionId, true, true);
         }
       }
     })

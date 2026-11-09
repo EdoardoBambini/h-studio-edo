@@ -83,7 +83,7 @@ export const api = {
   dismissRunnerError: (expected: string) => call<void>("dismiss_runner_error", {expected}),
   setPowerAccess: (enabled: boolean) => call<void>("set_power_access", {enabled}),
   agentSessions: () => call<AgentSession[]>("agent_sessions"),
-  agentSession: (id: string) => call<AgentSession>("agent_session", {id}),
+  agentSession: (id: string, fromMessage?: string) => call<AgentSession>("agent_session", {id, fromMessage}),
   agentDraft: () => call<AgentSession>("agent_draft"),
   agentCreate: (projectDirectory: string, profileAlias: string, externalModelId: string | null = null) => call<AgentSession>("agent_create", {projectDirectory, profileAlias, externalModelId}),
   agentConfigure: (id: string, profileAlias: string, config: AgentConfig, projectDirectory?: string, externalModelId: string | null = null) => call<AgentSession>("agent_configure", {id, profileAlias, config, projectDirectory, externalModelId}),

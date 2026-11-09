@@ -11,6 +11,7 @@ export function Disclosure({
   open,
   onOpenChange,
   shimmer = false,
+  lazy = false,
 }: {
   summary: ReactNode;
   children: ReactNode;
@@ -20,14 +21,17 @@ export function Disclosure({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   shimmer?: boolean;
+  lazy?: boolean;
 }) {
   const [expanded, setExpanded] = useState(open ?? defaultOpen);
+  const [opened, setOpened] = useState(open ?? defaultOpen);
   const id = useId();
   const triggerId = `${id}-trigger`;
   const contentId = `${id}-content`;
 
   useEffect(() => {
     if (open !== undefined) setExpanded(open);
+    if (open) setOpened(true);
   }, [open]);
 
   return (
@@ -44,6 +48,7 @@ export function Disclosure({
         onClick={() => {
           const next = !expanded;
           setExpanded(next);
+          if (next) setOpened(true);
           onOpenChange?.(next);
         }}
       >
@@ -64,7 +69,7 @@ export function Disclosure({
         inert={!expanded}
       >
         <div className="disclosure-clip">
-          <div className="disclosure-content">{children}</div>
+          <div className="disclosure-content">{(!lazy || opened || expanded) && children}</div>
         </div>
       </div>
     </div>

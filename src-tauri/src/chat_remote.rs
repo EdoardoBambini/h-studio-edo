@@ -1305,7 +1305,8 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
         "agent_session_ids" if desktop => blocking(move || json_value(manager.list_ids()?)).await,
         "agent_session" => {
             let id = field::<String>(&args, "id")?;
-            blocking(move || json_value(manager.get(&id)?)).await
+            let from_message = optional::<String>(&args, "fromMessage")?;
+            blocking(move || json_value(manager.get_for_chat(&id, from_message.as_deref())?)).await
         }
         "agent_create" => {
             let project = field::<String>(&args, "projectDirectory")?;
