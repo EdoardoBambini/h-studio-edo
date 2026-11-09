@@ -9,7 +9,6 @@ export interface AgentConfig {
   skills: boolean;
   integrations: boolean;
   searxngUrl: string;
-  maxSteps: number;
   reasoningEffort: string | null;
   skillDirectories: string[];
 }

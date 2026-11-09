@@ -4,6 +4,8 @@
 mod load_admission;
 #[path = "gateway_sse.rs"]
 mod gateway_sse;
+#[path = "provider_runtime_oom.rs"]
+mod runtime_oom;
 pub(crate) use load_admission::wait_until_unloaded;
 use crate::{gguf, library, settings::Settings};
 use axum::{
@@ -171,8 +173,8 @@ struct Admission {
     transitions: BTreeSet<String>,
     waiting_load: BTreeMap<String, usize>,
     last_finished: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
-    memory_epoch: u64,
-    memory_interruptions: BTreeMap<String, (u64, String, bool)>,
+    oom_recovery: Option<runtime_oom::RecoveryState>,
+    oom_generation: u64,
 }
 /// Kept until the response body is consumed or dropped, including SSE streams.
 struct RequestAdmission {
@@ -180,7 +182,8 @@ struct RequestAdmission {
     alias: String,
     started: chrono::DateTime<chrono::Utc>,
     forwarded_at: Option<chrono::DateTime<chrono::Utc>>,
-    forwarded_epoch: Option<u64>,
+    was_ready: bool,
+    existing_stream_control: bool,
     diagnostic_id: String,
 }
 fn record_finished(state: &mut Admission, alias: &str) {
@@ -197,42 +200,17 @@ fn record_finished(state: &mut Admission, alias: &str) {
 impl RequestAdmission {
     fn mark_forwarded(&mut self) -> Result<(),String> {
         let state=self.admission.lock().map_err(|_|"Provider activity unavailable")?;
+        if !self.existing_stream_control && state.recovering_model(&self.alias) {
+            return Err(runtime_oom::RECOVERING.into());
+        }
         if state.transitions.contains(&self.alias) || self.alias == "*" && !state.transitions.is_empty() {
             return Err("Model memory is being released. Retry the request shortly.".into());
         }
-        // Shares an ordering point with a protective unload: either this
-        // attempt precedes its interruption, or it is not sent into teardown.
-        self.forwarded_at=Some(chrono::Utc::now());
-        self.forwarded_epoch=Some(state.memory_epoch);
+        self.forwarded_at = Some(chrono::Utc::now());
         Ok(())
     }
-    fn memory_interruption(&self) -> Option<String> { self.correlated_memory_interruption(false) }
-    fn correlated_memory_interruption(&self, failed: bool) -> Option<String> {
-        let attempt=self.forwarded_epoch?;let state=self.admission.lock().ok()?;
-        if self.alias == "*" {
-            // No default model is invented for ambiguous native requests. A
-            // healthy stream cannot be cancelled by another child's unload.
-            if !failed {return None;}
-            state.memory_interruptions.values().filter(|(epoch,_,confirmed)| *epoch>attempt && *confirmed).max_by_key(|(epoch,_,_)|*epoch)
-                .map(|_|"The provider released model memory while this request failed. Retry the request, use a smaller model or reduce context.".into())
-        } else {
-            state.memory_interruptions.get(&self.alias).filter(|(epoch,_,confirmed)|*epoch>attempt && *confirmed).map(|(_,message,_)|message.clone())
-        }
-    }
-    fn memory_release_pending(&self, failed: bool) -> bool {
-        let Some(attempt)=self.forwarded_epoch else {return false;};
-        self.admission.lock().is_ok_and(|state|state.memory_interruptions.iter().any(|(alias,(epoch,_,confirmed))|
-            (self.alias==*alias || self.alias=="*" && failed) && *epoch>attempt && !*confirmed))
-    }
-    async fn memory_interruption_after_release(&self, failed: bool) -> Option<String> {
-        let deadline=tokio::time::Instant::now()+Duration::from_secs(4);
-        while self.memory_release_pending(failed) && tokio::time::Instant::now()<deadline {tokio::time::sleep(Duration::from_millis(10)).await;}
-        if failed {self.correlated_memory_interruption(true)}else{self.memory_interruption()}
-    }
-
-
-
 }
+
 impl Drop for RequestAdmission {
     fn drop(&mut self) {
         if let Ok(mut admission) = self.admission.lock() {
@@ -261,6 +239,7 @@ impl Drop for ModelActionGuard {
 }
 fn begin_model_action(admission:&Arc<Mutex<Admission>>,alias:&str)->Result<ModelActionGuard,String>{
     let mut state=admission.lock().map_err(|_|"Provider request activity unavailable")?;
+    if state.recovering_model(alias) { return Err(runtime_oom::RECOVERING.into()); }
     if state.updating || state.transitions.contains(alias){return Err("Wait for the provider's current model operation to finish".into());}
     if state.active.contains_key("*") || state.active.get(alias).copied().unwrap_or(0)>0{return Err("Wait for this model's current requests to finish before unloading it".into());}
     state.transitions.insert(alias.into());
@@ -277,12 +256,15 @@ impl Drop for CatalogUpdateGuard {
         }
     }
 }
-fn admit(admission: &Arc<Mutex<Admission>>, alias: String) -> Result<RequestAdmission, String> {
+fn admit(admission: &Arc<Mutex<Admission>>, alias: String, existing_stream_control: bool) -> Result<RequestAdmission, String> {
     let mut state = admission
         .lock()
         .map_err(|_| "Provider request activity unavailable")?;
     if state.updating {
         return Err("Model profiles are being updated. Retry the request shortly.".into());
+    }
+    if !existing_stream_control && state.recovering_model(&alias) {
+        return Err(runtime_oom::RECOVERING.into());
     }
     if state.transitions.contains(&alias) || alias == "*" && !state.transitions.is_empty() {
         return Err("This model is being loaded or unloaded. Retry the request shortly.".into());
@@ -293,7 +275,8 @@ fn admit(admission: &Arc<Mutex<Admission>>, alias: String) -> Result<RequestAdmi
         alias,
         started: chrono::Utc::now(),
         forwarded_at: None,
-        forwarded_epoch: None,
+        was_ready: false,
+        existing_stream_control,
         diagnostic_id: uuid::Uuid::new_v4().to_string(),
     })
 }
@@ -303,11 +286,9 @@ type RuntimeLogs = Arc<
     >,
 >;
 
-pub(crate) type RecoveryPermission = Arc<dyn Fn() -> bool + Send + Sync>;
-pub(crate) type MemoryRecovery = Arc<dyn Fn(RecoveryPermission) -> Result<(),String> + Send + Sync>;
-
 struct GatewayRoute {
     backend: String,
+    backend_epoch: u64,
     catalog: Arc<Value>,
 }
 impl ApiServer {
@@ -325,23 +306,9 @@ impl ApiServer {
             *policy=load_admission::Policy::from_settings(settings,default_backend);
             policy.preset_lock = lock; policy.fit = fit;
         }
-    }
-    #[cfg(test)]
-    pub(crate) fn release_for_memory_pressure(&self, backend: &str) -> Result<(),String> {
-        (self.memory_recovery(backend.to_owned()))(Arc::new(||true))
-    }
-    /// Keep only accounting/log handles in the monitor callback. Capturing an
-    /// ApiServer clone would keep the listener bound until its sampler exits,
-    /// breaking a legitimate immediate Stop -> Start on the same API port.
-    pub(crate) fn memory_recovery(&self, backend: String) -> MemoryRecovery {
-        let admission=self.admission.clone();let logs=self.runtime_logs.clone();
-        Arc::new(move |permitted| {
-            let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e|e.to_string())?;
-            let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
-            let alias=runtime.block_on(load_admission::release_for_pressure(admission.clone(),&client,&backend,permitted))?;
-            record_runtime_log(&logs,format!("Unloaded {alias} to restore the memory reserve; provider API remains online"));
-            Ok(())
-        })
+        if !settings.memory_protection_enabled() {
+            if let Ok(mut state) = self.admission.lock() { state.oom_recovery = None; }
+        }
     }
     pub(crate) fn set_cold_fit(&self, path: std::path::PathBuf, report: Option<crate::runner::runtime_selection::RuntimeDevices>, auto_device: Option<String>) -> Result<(),String> {
         self.load_policy.write().map_err(|_|"Model allocation settings are unavailable")?.configure_cold_fit(load_admission::ColdFit {path,report,auto_device})
@@ -432,18 +399,19 @@ impl ApiServer {
         Self::start(listener, String::new(), json!({"object":"list","data":[]}))
     }
     pub fn configure(&self, backend: String, catalog: Value) -> Result<(), String> {
-        *self
-            .route
-            .write()
-            .map_err(|_| "Provider API routing unavailable")? = Arc::new(GatewayRoute {
-            backend,
-            catalog: Arc::new(catalog),
-        });
+        let mut route = self.route.write().map_err(|_| "Provider API routing unavailable")?;
+        let changed = route.backend != backend;
+        let backend_epoch = route.backend_epoch.wrapping_add(u64::from(changed));
+        *route = Arc::new(GatewayRoute { backend, backend_epoch, catalog: Arc::new(catalog) });
+        if changed {
+            if let Ok(mut state) = self.admission.lock() { state.oom_recovery = None; }
+        }
         Ok(())
     }
     pub fn start(listener: TcpListener, backend: String, catalog: Value) -> Result<Self, String> {
         let route = Arc::new(std::sync::RwLock::new(Arc::new(GatewayRoute {
             backend,
+            backend_epoch: 0,
             catalog: Arc::new(catalog),
         })));
         let serving_route = route.clone();
@@ -603,7 +571,10 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
     };
     let mut request_admission = if model_affecting(&method, &path, &query) {
         let alias = request_alias(&body, &query);
-        match admit(&state.admission, alias) {
+        // Existing stream control must remain available while its requests drain.
+        let existing_stream_control = matches!(path.as_str(),
+            "/v1/stream" | "/v1/streams/lookup" | "/v1/chat/completions/control");
+        match admit(&state.admission, alias, existing_stream_control) {
             Ok(guard) => Some(guard),
             Err(message) => {
                 let mut response = error(StatusCode::SERVICE_UNAVAILABLE, &message);
@@ -630,15 +601,22 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
     if route.backend.is_empty() {
         return error(StatusCode::NOT_FOUND, "No model profiles are exposed. Expose a profile in Models before requesting inference.");
     }
-    let mut load_guard=if let Some(request)=request_admission.as_ref(){
-        match load_admission::acquire(state.load_gate.clone(),state.load_policy.clone(),state.admission.clone(),&state.client,&route.backend,&request.alias,true).await{
-            Ok(guard)=>guard,
-            Err(message)=>return error(StatusCode::SERVICE_UNAVAILABLE,&message),
+    let mut load_guard = if let Some(request) = request_admission.as_mut().filter(|r| !r.existing_stream_control) {
+        match load_admission::acquire_with_status(
+            state.load_gate.clone(), state.load_policy.clone(), state.admission.clone(),
+            &state.client, &route.backend, &request.alias, true,
+        ).await {
+            Ok((guard, was_ready)) => {
+                request.was_ready = was_ready;
+                guard
+            }
+            Err(message) => return error(StatusCode::SERVICE_UNAVAILABLE, &message),
         }
-    }else{None};
+    } else { None };
     if let Some(request)=request_admission.as_mut() {
         if let Err(message)=request.mark_forwarded() {return error(StatusCode::SERVICE_UNAVAILABLE,&message);}
     }
+    let runtime_inference = runtime_oom::inference(&method, &path);
     let target = format!("{}{path_and_query}", route.backend);
     let upstream=state.client.request(method,target).headers(headers).body(body).send();
     tokio::pin!(upstream);
@@ -652,13 +630,6 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
     }else{upstream.await};
     match result {
         Ok(mut upstream) => {
-            if upstream.status().is_server_error() {
-                if let Some(request)=request_admission.as_ref() {
-                    if let Some(message)=request.memory_interruption_after_release(true).await {
-                        return error(StatusCode::SERVICE_UNAVAILABLE,&message);
-                    }
-                }
-            }
             // The native router finishes loading before forwarding to a child.
             // Release admission serialization before streaming its generation.
             drop(load_guard);
@@ -674,7 +645,8 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             // A router child can fail before it returns an inference response.
             // Its public error is generic; only augment it with a safe reason
             // from this request's current child, never raw runtime log text.
-            let inspect_error = upstream.status() == StatusCode::INTERNAL_SERVER_ERROR
+            let inspect_error = (upstream.status() == StatusCode::INTERNAL_SERVER_ERROR
+                || runtime_inference && upstream.status().is_server_error())
                 && request_admission.is_some()
                 && !upstream.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
                     .is_some_and(|v| v.starts_with("text/event-stream"));
@@ -693,7 +665,8 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
                 }
                 if complete && prefix.len() <= 64 * 1024 {
                     let request = request_admission.as_ref().unwrap();
-                    if is_generic_load_error(&prefix, &request.alias) {
+                    let is_load_error = is_generic_load_error(&prefix, &request.alias);
+                    if is_load_error && upstream.status() == StatusCode::INTERNAL_SERVER_ERROR {
                         // stderr/stdout readers can trail the terminal HTTP error.
                         // Wait only for this model's diagnostic, never hold locks
                         // across a wait, retry inference, or delay successful SSE.
@@ -706,6 +679,14 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
                         if let Some(bytes) = enrich_load_error(&prefix, request, reason) {
                             record_load_diagnostic(&state, request, reason);
                             return response.header("x-hstudio-diagnostic-id", &request.diagnostic_id).body(Body::from(bytes)).unwrap();
+                        }
+                    }
+                    if runtime_inference && !is_load_error {
+                        if let Ok(value) = serde_json::from_slice::<Value>(&prefix) {
+                            if let Some(error) = runtime_oom::diagnose(&state, &route, request, Some(value), false).await {
+                                return response.header("x-hstudio-diagnostic-id", &request.diagnostic_id)
+                                    .body(Body::from(error.to_string())).unwrap();
+                            }
                         }
                     }
                 }
@@ -722,33 +703,56 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             let stream: std::pin::Pin<Box<dyn futures_util::Stream<Item=Result<axum::body::Bytes,std::io::Error>>+Send>> = if event_stream {
                 Box::pin(gateway_sse::complete_events(stream))
             } else { Box::pin(stream.map(|chunk|chunk.map_err(std::io::Error::other))) };
+            let runtime_error = runtime_inference.then(|| (state.clone(), route));
             let stream = futures_util::stream::unfold(
-                (stream, request_admission, false),
-                move |(mut stream, guard, ended)| async move {
-                    if ended { return None; }
-                    let chunk = stream.next().await;
-                    let transport_failed=chunk.as_ref().is_some_and(|chunk|chunk.as_ref().err().is_some_and(|error|error.get_ref().is_some_and(|source|source.is::<reqwest::Error>())));
-                    let interruption=if let Some(request)=guard.as_ref() {request.memory_interruption_after_release(transport_failed).await}else{None};
-                    if let Some(message) = interruption {
-                        let error = if event_stream {
-                            Ok(axum::body::Bytes::from(format!("data: {}\n\n",json!({"error":{"message":message,"type":"memory_pressure"}}))))
-                        } else { Err(std::io::Error::other(message)) };
-                        return Some((error,(stream,guard,true)));
-                    }
-                    match chunk {
-                        Some(Err(error)) if event_stream => {
-                            let event=axum::body::Bytes::from(format!("data: {}\n\n",json!({"error":{"message":error.to_string(),"type":"upstream_stream_error"}})));
-                            Some((Ok(event),(stream,guard,true)))
+                (stream, request_admission, false, false),
+                move |(mut stream, guard, ended, mut saw_output)| {
+                    let runtime_error = runtime_error.clone();
+                    async move {
+                        if ended { return None; }
+                        let chunk = stream.next().await;
+                        if let (true, Some((state, route)), Some(request), Some(result)) =
+                            (event_stream, runtime_error, guard.as_ref(), chunk.as_ref())
+                        {
+                            let value = match result {
+                                Ok(frame) => runtime_oom::event_payload(frame, !saw_output).map(|value| {
+                                    saw_output |= runtime_oom::inference_output(&value);
+                                    Some(value)
+                                }),
+                                Err(error) if error.get_ref().is_some_and(|source| source.is::<reqwest::Error>()) => Some(None),
+                                Err(_) => None,
+                            };
+                            if let Some(value) = value {
+                                if let Some(error) = runtime_oom::diagnose(&state, &route, request, value, saw_output).await {
+                                    let event = runtime_oom::rewrite_event(result.as_ref().ok(), &error);
+                                    return Some((Ok(event), (stream, guard, true, saw_output)));
+                                }
+                            }
                         }
-                        chunk => chunk.map(|chunk|(chunk,(stream,guard,false))),
+                        match chunk {
+                            Some(Err(error)) if event_stream => {
+                                let event=axum::body::Bytes::from(format!("data: {}\n\n",json!({"error":{"message":error.to_string(),"type":"upstream_stream_error"}})));
+                                Some((Ok(event),(stream,guard,true,saw_output)))
+                            }
+                            chunk => chunk.map(|chunk|(chunk,(stream,guard,false,saw_output))),
+                        }
                     }
                 },
             );
             response.body(Body::from_stream(stream)).unwrap()
         }
         Err(_) => {
-            let message=if let Some(request)=request_admission.as_ref() {request.memory_interruption_after_release(true).await}else{None};
-            error(StatusCode::BAD_GATEWAY,&message.unwrap_or_else(||"Local provider unavailable".into()))
+            if runtime_inference {
+                if let Some(request) = request_admission.as_ref() {
+                    if let Some(error) = runtime_oom::diagnose(&state, &route, request, None, false).await {
+                        return Response::builder().status(StatusCode::BAD_GATEWAY)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .header("x-hstudio-diagnostic-id", &request.diagnostic_id)
+                            .body(Body::from(error.to_string())).unwrap();
+                    }
+                }
+            }
+            error(StatusCode::BAD_GATEWAY, "Local provider unavailable")
         },
     }
 }
@@ -982,48 +986,6 @@ async fn live_catalog(state: &Gateway, route: &GatewayRoute) -> Value {
 mod admission_tests {
     use super::*;
 
-    #[test]
-    fn queued_requests_do_not_inherit_interruptions_from_an_older_generation() {
-        let admission=Arc::new(Mutex::new(Admission::default()));
-        let interrupt=|alias:&str,message:&str|{let mut state=admission.lock().unwrap();state.memory_epoch+=1;let epoch=state.memory_epoch;state.memory_interruptions.insert(alias.into(),(epoch,message.into(),true));};
-        let mut queued=admit(&admission,"a".into()).unwrap();
-        interrupt("a","old interruption");
-        assert!(queued.memory_interruption().is_none());
-        admission.lock().unwrap().transitions.insert("a".into());
-        assert!(queued.mark_forwarded().is_err());assert!(queued.forwarded_at.is_none());
-        admission.lock().unwrap().transitions.remove("a");
-        queued.mark_forwarded().unwrap();
-        assert!(queued.memory_interruption().is_none());
-        interrupt("a","current interruption");
-        assert_eq!(queued.memory_interruption().as_deref(),Some("current interruption"));
-        let mut unknown=admit(&admission,"*".into()).unwrap();unknown.mark_forwarded().unwrap();
-        interrupt("b","unknown model interrupted");
-        assert!(unknown.memory_interruption().is_none(),"Unrelated unloads cannot abort a healthy unknown-model stream");
-        assert!(unknown.correlated_memory_interruption(true).is_some());
-    }
-
-    #[tokio::test(flavor="multi_thread",worker_threads=3)]
-    async fn an_unknown_model_stream_survives_an_unrelated_model_unload() {
-        use axum::routing::{get,post};use std::sync::atomic::{AtomicBool,Ordering};
-        let idle=Arc::new(AtomicBool::new(true));let catalog_idle=idle.clone();let finish=Arc::new(tokio::sync::Notify::new());let stream_finish=finish.clone();
-        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let backend=format!("http://{}",listener.local_addr().unwrap());
-        let native=tokio::spawn(async move {
-            let app=Router::new().route("/models",get(move ||{let idle=catalog_idle.clone();async move {Json(json!({"data":[
-                {"id":"a","status":{"value":"loaded"},"memory":{"effective":{"devices":[{"kind":"host","model":1,"context":0,"compute":0}]}}},
-                {"id":"b","status":{"value":if idle.load(Ordering::SeqCst){"loaded"}else{"unloaded"}},"memory":{"effective":{"devices":[{"kind":"host","model":2,"context":0,"compute":0}]}}}
-            ]}))}})).route("/models/unload",post(move |Json(body):Json<Value>|{let idle=idle.clone();let finish=finish.clone();async move {assert_eq!(body["model"],"b");idle.store(false,Ordering::SeqCst);finish.notify_one();Json(json!({"success":true}))}}))
-            .route("/v1/chat/completions",post(move ||{let finish=stream_finish.clone();async move {
-                let stream=futures_util::stream::unfold((0,finish),|(step,finish)|async move{match step{0=>Some((Ok::<_,std::io::Error>("data: {\"content\":\"valid\"}\n\n"),(1,finish))),1=>{finish.notified().await;Some((Ok("data: [DONE]\n\n"),(2,finish)))},_=>None}});
-                Response::builder().header("content-type","text/event-stream").body(Body::from_stream(stream)).unwrap()
-            }}));axum::serve(listener,app).await.unwrap();
-        });
-        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let endpoint=format!("http://{}",listener.local_addr().unwrap());let api=ApiServer::start(listener,backend.clone(),json!({"data":[]})).unwrap();let client=reqwest::Client::new();
-        let mut response=client.post(format!("{endpoint}/v1/chat/completions")).json(&json!({"stream":true})).send().await.unwrap();
-        assert!(response.chunk().await.unwrap().unwrap().starts_with(b"data:"));let recovery=api.clone();tokio::task::spawn_blocking(move ||recovery.release_for_memory_pressure(&backend)).await.unwrap().unwrap();
-        let rest=response.text().await.unwrap();assert!(rest.contains("[DONE]"));assert!(!rest.contains("memory_pressure"));
-        drop(api);native.abort();
-    }
-
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
     async fn oversized_native_event_becomes_a_readable_sse_error_after_prior_valid_events() {
         use axum::routing::post;
@@ -1037,64 +999,6 @@ mod admission_tests {
         assert!(text.contains("prior valid event"));assert!(text.contains("upstream_stream_error"));assert!(text.contains("8 MB"));assert!(text.len()<2048);
         for event in text.split("\n\n").filter_map(|event|event.strip_prefix("data: ")) {serde_json::from_str::<Value>(event).unwrap();}
         drop(api);native.abort();
-    }
-
-    #[test]
-    fn a_retained_memory_callback_does_not_keep_the_provider_listener_alive() {
-        let listener=bind_owned_listener("127.0.0.1:0".parse().unwrap()).unwrap();let address=listener.local_addr().unwrap();
-        let api=ApiServer::start_empty(listener).unwrap();let recovery=api.memory_recovery("http://127.0.0.1:1".into());
-        drop(api);
-        let rebound=bind_owned_listener(address).expect("Stop must release the API before the guard thread releases its callback");
-        assert_eq!(rebound.local_addr().unwrap(),address);
-        drop(recovery);
-    }
-
-    #[tokio::test(flavor="multi_thread",worker_threads=3)]
-    async fn memory_release_errors_the_affected_stream_and_keeps_api_available() {
-        use axum::routing::{get,post};
-        for succeeds in [true,false] {
-        use std::sync::atomic::{AtomicBool,Ordering};
-        let released=Arc::new(tokio::sync::Notify::new());
-        let loaded=Arc::new(AtomicBool::new(true));
-        let (catalog_loaded,unload_loaded,unload_notify,stream_notify)=(loaded.clone(),loaded.clone(),released.clone(),released.clone());
-        let backend_listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let backend=format!("http://{}",backend_listener.local_addr().unwrap());
-        let backend_task=tokio::spawn(async move {
-            let app=Router::new().route("/models",get(move || {
-                let loaded=catalog_loaded.clone(); async move { Json(json!({"data":[{"id":"a","status":{"value":if loaded.load(Ordering::SeqCst){"loaded"}else{"unloaded"}}}]})) }
-            })).route("/models/unload",post(move || {
-                let loaded=unload_loaded.clone();let released=unload_notify.clone();async move { if succeeds {loaded.store(false,Ordering::SeqCst);}released.notify_one();(if succeeds {StatusCode::OK}else{StatusCode::BAD_REQUEST},Json(json!({"success":succeeds}))) }
-            })).route("/health",get(||async {"ok"})).route("/v1/chat/completions",post(move || {
-                let released=stream_notify.clone();async move {
-                    let stream=futures_util::stream::unfold((0,released),move |(step,released)|async move {
-                        match step {
-                            0=>Some((Ok::<_,std::io::Error>("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"),(1,released))),
-                            1=>Some((Ok("data: {\"choices\":[{\"delta\":{\"content\":\"par"),(2,released))),
-                            2=>{released.notified().await;if succeeds {None}else{Some((Ok("tial\"}}]}\n\ndata: [DONE]\n\n"),(3,released)))}},
-                            _=>None,
-                        }
-                    });Response::builder().header("content-type","text/event-stream").body(Body::from_stream(stream)).unwrap()
-                }
-            }));axum::serve(backend_listener,app).await.unwrap();
-        });
-        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let endpoint=format!("http://{}",listener.local_addr().unwrap());
-        let server=ApiServer::start(listener,backend.clone(),json!({"data":[]})).unwrap();
-        let client=reqwest::Client::builder().no_proxy().build().unwrap();
-        let mut response=client.post(format!("{endpoint}/v1/chat/completions")).json(&json!({"model":"a","stream":true})).send().await.unwrap();
-        let first=response.chunk().await.unwrap().unwrap();assert!(first.starts_with(b"data: {"));
-        let recovery=server.clone();let recovery=tokio::task::spawn_blocking(move || recovery.release_for_memory_pressure(&backend)).await.unwrap();
-        assert_eq!(recovery.is_ok(),succeeds);
-        let rest=response.text().await.unwrap();
-        let text=String::from_utf8(first.to_vec()).unwrap()+&rest;
-        assert_eq!(text.contains("memory_pressure"),succeeds);assert_eq!(text.contains("[DONE]"),!succeeds);
-        for frame in text.split("\n\n").filter_map(|frame|frame.strip_prefix("data: ")).filter(|data|*data!="[DONE]") {
-            serde_json::from_str::<Value>(frame).expect("Memory failure must be its own valid SSE event, never appended to partial JSON");
-        }
-        assert!(client.get(format!("{endpoint}/health")).send().await.unwrap().status().is_success());
-        let other=admit(&server.admission,"b".into()).unwrap();assert!(other.memory_interruption().is_none());drop(other);
-        let later=admit(&server.admission,"a".into()).unwrap();assert!(later.memory_interruption().is_none(),"Completed pressure must not poison new requests");drop(later);
-        drop(server);backend_task.abort();
-        }
     }
 
     #[cfg(unix)]
@@ -1199,7 +1103,7 @@ mod admission_tests {
     #[test]
     fn load_error_enrichment_preserves_code_and_refuses_unrelated_errors() {
         let admission = Arc::new(Mutex::new(Admission::default()));
-        let request = admit(&admission, "coder".into()).unwrap();
+        let request = admit(&admission, "coder".into(), false).unwrap();
         let original = br#"{"error":{"code":500,"message":"model name=coder failed to load","type":"server_error"},"extra":"preserved"}"#;
         let value: Value = serde_json::from_slice(
             &enrich_load_error(original, &request, Some(crate::runner::failure::FailureReason {kind: "test", message: "Safe explanation."})).unwrap(),
@@ -1337,7 +1241,7 @@ mod admission_tests {
     #[test]
     fn updates_block_affected_requests_and_wildcards_but_preserve_other_streams() {
         let server = ApiServer::start_empty(TcpListener::bind("127.0.0.1:0").unwrap()).unwrap();
-        let stream = admit(&server.admission, "a".into()).unwrap();
+        let stream = admit(&server.admission, "a".into(), false).unwrap();
         assert!(server.begin_update(&BTreeSet::from(["a".into()])).is_err());
         let update = server.begin_update(&BTreeSet::from(["b".into()])).unwrap();
         assert!(server
@@ -1350,11 +1254,11 @@ mod admission_tests {
         assert!(other
             .verify_update_guard(&update, &BTreeSet::new())
             .is_err());
-        assert!(admit(&server.admission, "b".into()).is_err());
+        assert!(admit(&server.admission, "b".into(), false).is_err());
         assert_eq!(server.activity_snapshot()["activeRequests"], 1);
         drop(update);
         drop(stream);
-        let wildcard = admit(&server.admission, "*".into()).unwrap();
+        let wildcard = admit(&server.admission, "*".into(), false).unwrap();
         assert!(server.begin_update(&BTreeSet::from(["b".into()])).is_err());
         drop(wildcard);
         assert!(server.begin_update(&BTreeSet::from(["b".into()])).is_ok());
@@ -1362,19 +1266,19 @@ mod admission_tests {
     #[test]
     fn manual_model_controls_preserve_other_streams_and_reject_busy_unload() {
         let server=ApiServer::start_empty(TcpListener::bind("127.0.0.1:0").unwrap()).unwrap();
-        let running=admit(&server.admission,"one".into()).unwrap();
+        let running=admit(&server.admission, "one".into(), false).unwrap();
         assert!(server.begin_model_action("one").is_err());
         let action=server.begin_model_action("two").unwrap();
-        assert!(admit(&server.admission,"two".into()).is_err());
-        assert!(admit(&server.admission,"*".into()).is_err());
-        let other=admit(&server.admission,"one".into()).unwrap();
+        assert!(admit(&server.admission, "two".into(), false).is_err());
+        assert!(admit(&server.admission, "*".into(), false).is_err());
+        let other=admit(&server.admission, "one".into(), false).unwrap();
         assert!(server.begin_update(&BTreeSet::new()).is_err());
         assert_eq!(server.activity_snapshot()["transitioningAliases"],json!(["two"]));
         drop(other);drop(running);
         assert!(server.activity_snapshot()["lastRequestFinishedAt"]["one"].is_string());
         drop(action);
-        assert!(admit(&server.admission,"two".into()).is_ok());
-        let unknown=admit(&server.admission,"*".into()).unwrap();
+        assert!(admit(&server.admission, "two".into(), false).is_ok());
+        let unknown=admit(&server.admission, "*".into(), false).unwrap();
         assert!(server.begin_model_action("one").is_err());
         drop(unknown);
     }

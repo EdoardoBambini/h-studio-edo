@@ -268,9 +268,9 @@ prefix); heartbeat comments and ignored fields do not accumulate toward later
 events. HTTP chunk boundaries do not affect the limit. Both generation and
 compaction share this decoder. An oversized event reports a transport error and
 never executes pending tools; received content and known usage remain recorded.
-The local gateway shares the event/line budgets and withholds incomplete data
-frames before forwarding them. A protective unload can therefore emit a valid
-memory error even when the native socket stops halfway through a JSON event.
+The local gateway shares the event and line budgets and withholds incomplete
+data frames before forwarding them. If the native socket stops halfway through
+a JSON event, the gateway can still send a complete error event.
 Non-streaming JSON responses have no equivalent byte cap. Existing context,
 cancellation, tool-validation and saved-transcript limits remain independent.
 
@@ -327,10 +327,12 @@ If a summary reaches its output limit, only that tools-free summary is retried
 once with a shorter word target and the same token budget. The original task and
 its tools are not replayed. If the retry also fails, the prior checkpoint and full
 history remain intact. Both attempts' reported usage count toward cumulative
-spend; estimated tokens do not. The workflow has bounded output compactions and the existing
-step limit. Compaction appears as an expandable work row with a shine while it
-runs. Oversized exact user tasks or unusable summaries produce a visible saved
-turn error instead of silently dropping instructions.
+spend. Output compactions have their own limit per turn. The turn continues
+through tool calls until the model gives a final answer, you stop it, or an
+error occurs.
+Compaction appears as an expandable work row with a shine while it runs.
+Oversized exact user tasks or unusable summaries produce a visible saved turn
+error.
 
 ## Internet and trust
 
@@ -417,13 +419,12 @@ request estimate (instructions, enabled tools and retained conversation), also
 for an unsaved chat or stopped/unloaded runner. The tooltip marks it Estimated;
 known current usage takes precedence. No model/tokenizer endpoint is contacted.
 
-The provider has independent sampled RAM/VRAM protection, which can be disabled
-by selecting Off in Settings → Memory protection; see [memory protection](PROFILES.md#memory-protection).
-Auto planning leaves operating headroom below the protection threshold. A small,
-persistent excursion first attempts a model release; an interrupted request
-receives a memory-protection error without replay. Critical or unresolved
-pressure still stops the engine. Turning protection Off cancels pending recovery
-that has not already dispatched an unload.
+RAM and VRAM budgets apply when a model loads. Auto leaves extra room for
+working buffers. An allocation failure reported by the runtime ends the
+affected request with an error in the chat. With protection enabled, idle
+models unload and busy models finish their current requests before unloading.
+The provider stays online. Sending a new message starts a new request.
+See [memory protection](PROFILES.md#memory-protection).
 Provider context defaults to Auto and new profiles inherit it. Its actual fitted
 allocation is read after loading; the internal Auto sentinel is never published
 as a token limit. Explicit context sizes and Model limit remain available.
@@ -444,13 +445,9 @@ Date and time appear beside Copy, using the user's locale.
 Old messages without a reliable timestamp do not receive a fabricated date.
 
 
-A protective memory stop emits an error toast while any page is open. Its
-persistent reason appears in an absolute application notice above the page.
-It remains anchored while scrolling or navigating, without occupying page layout.
-Closing it acknowledges the backend error while keeping the runner stopped and
-its protective restart latch intact. Important notices are measured so toasts
-start below their full height; icons and close controls stay vertically centered. Dedicated VRAM and system RAM are protected separately; detected unified
-memory uses one physical pool without a second VRAM total.
+Important provider errors appear in a dismissible notice above the page.
+Toasts start below the full height of these notices, including when scrolling
+or navigating.
 
 Streaming Markdown fades only newly appended text; settled text remains unchanged.
 Reasoning disclosures show a one-line content preview when collapsed and Reasoning

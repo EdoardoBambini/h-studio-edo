@@ -137,14 +137,3 @@ describe("boot startup controls", () => {
     });
   });
 });
-
-
-describe("memory safety recovery", () => {
-  it("allows explicit restart and settings changes after a safety stop even with a service owner", () => {
-    const current = {...runner("error", false), safetyStopped:true};
-    const state = runnerControlState(current, {active:true});
-    expect(state.running).toBe(false);
-    expect(state.runnerReady).toBe(false);
-    expect(state.transitioning).toBe(false);
-  });
-});

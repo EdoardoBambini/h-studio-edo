@@ -1,6 +1,7 @@
 //! Adapter-wide memory counters. Unknown values stay unknown: a process budget,
 //! address-space reservation, or an APU's firmware carveout is not physical VRAM.
 use serde::Serialize;
+#[cfg(any(target_os = "linux", windows, test))]
 use std::collections::HashSet;
 
 #[path = "gpu_process_usage.rs"]
@@ -74,12 +75,6 @@ pub fn power_access_state() -> &'static str {
 #[cfg(any(target_os = "macos",test))]
 fn optional_power_access(helper:bool, checked:bool, watts:Option<f64>) -> &'static str {
     if helper {"enabled"} else if !checked || watts.is_some() {"unavailable"} else {"required"}
-}
-
-/// Only adapters actually used by the managed process tree are eligible for a
-/// protective stop. An unrelated GPU running another application is excluded.
-pub fn sample_for_tree(tree: &HashSet<u32>) -> Vec<GpuMemorySnapshot> {
-    platform::sample_for_tree(tree)
 }
 
 #[cfg(any(target_os = "linux", windows, test))]
@@ -331,46 +326,6 @@ mod platform {
         })
     }
 
-    pub fn sample_for_tree(tree: &HashSet<u32>) -> Vec<GpuMemorySnapshot> {
-        let devices = owned_devices(Path::new("/proc"), Path::new("/sys/class/drm"), tree);
-        let nvidia = linux_vendor::owned_nvidia_pci(tree);
-        let nvidia_adapters = linux_vendor::nvidia_pci();
-        sample()
-            .into_iter()
-            .filter(|g| {
-                let pci = Path::new(&g.id).file_name().and_then(|v| v.to_str());
-                let vendor = fs::read_to_string(Path::new(&g.id).join("vendor")).ok()
-                    .and_then(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"),16).ok())
-                    .unwrap_or_else(|| if pci.is_some_and(|pci| nvidia_adapters.contains(pci)) {0x10de} else {0});
-                linux_vendor::owns_gpu(vendor, devices.contains(&g.id), pci.is_some_and(|pci| nvidia.contains(pci)))
-            })
-            .collect()
-    }
-
-    fn owned_devices(proc_root: &Path, drm_root: &Path, tree: &HashSet<u32>) -> HashSet<String> {
-        let mut devices = HashSet::new();
-        for pid in tree {
-            let Ok(entries) = fs::read_dir(proc_root.join(pid.to_string()).join("fd")) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(target) = fs::read_link(entry.path()) else {
-                    continue;
-                };
-                let Some(name) = target.file_name() else {
-                    continue;
-                };
-                if !target.starts_with("/dev/dri") {
-                    continue;
-                }
-                if let Ok(device) = drm_root.join(name).join("device").canonicalize() {
-                    devices.insert(device.to_string_lossy().into_owned());
-                }
-            }
-        }
-        devices
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -398,25 +353,6 @@ mod platform {
             assert_eq!(std::mem::size_of::<AmdInfo>(), 32);
             assert_eq!(std::mem::offset_of!(AmdDevicePrefix, ids_flags), 136);
             assert_eq!(std::mem::size_of::<AmdDevicePrefix>(), 144);
-        }
-        #[test]
-        fn owned_adapters_require_a_drm_descriptor_in_the_tree() {
-            use std::os::unix::fs::symlink;
-            let base = std::env::temp_dir().join(format!("h-studio-gpu-{}", uuid::Uuid::new_v4()));
-            let proc = base.join("proc");
-            let drm = base.join("drm");
-            let device = base.join("pci");
-            fs::create_dir_all(proc.join("17/fd")).unwrap();
-            fs::create_dir_all(drm.join("renderD128")).unwrap();
-            fs::create_dir_all(&device).unwrap();
-            symlink(&device, drm.join("renderD128/device")).unwrap();
-            symlink("/dev/dri/renderD128", proc.join("17/fd/4")).unwrap();
-            assert_eq!(
-                owned_devices(&proc, &drm, &HashSet::from([17])),
-                HashSet::from([device.to_string_lossy().into_owned()])
-            );
-            assert!(owned_devices(&proc, &drm, &HashSet::from([18])).is_empty());
-            fs::remove_dir_all(base).unwrap();
         }
     }
 }
@@ -524,9 +460,6 @@ mod platform {
         }
         gpus
     }
-    pub fn sample_for_tree(_: &HashSet<u32>) -> Vec<GpuMemorySnapshot> {
-        vec![]
-    }
 }
 
 #[cfg(windows)]
@@ -537,9 +470,6 @@ mod platform;
 mod platform {
     use super::*;
     pub fn sample() -> Vec<GpuMemorySnapshot> {
-        vec![]
-    }
-    pub fn sample_for_tree(_: &HashSet<u32>) -> Vec<GpuMemorySnapshot> {
         vec![]
     }
 }

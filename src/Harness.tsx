@@ -260,7 +260,7 @@ export function Harness({
       session.config.shell,
       session.config.internet,
     ].every((value) => typeof value === "boolean");
-  const inferenceReady = running && !runnerBusy && !runnerOperation && !runner?.safetyStopped && ["ready", "running"].includes(runner?.state || "");
+  const inferenceReady = running && !runnerBusy && !runnerOperation && ["ready", "running"].includes(runner?.state || "");
   const canInfer =
     nativeToolsReady && (usesExternal ? !!externalModel : inferenceReady && !!profile);
   const refreshModels = useCallback(async () => {
@@ -787,7 +787,6 @@ export function Harness({
       }}
       aria-current={selected === item.id ? "page" : undefined}
     >
-      <Icon name="message" />
       <span className="agent-session-title"><span>{item.title}</span>
         <ActivityIndicator state={agentIsWorking(item.status) ? "working" : chatIndicators[item.id]} />
       </span>
@@ -1428,27 +1427,6 @@ export function Harness({
                             Apply search provider
                           </Button>
                         </Disclosure>
-                        <Field
-                          label="Tool steps per turn"
-                          help="Prevents a turn from continuing indefinitely. You can send a follow-up when the limit is reached."
-                        >
-                          <Select
-                            aria-label="Tool step limit"
-                            value={session.config.maxSteps}
-                            disabled={busy || isWorking}
-                            onChange={(event) =>
-                              configure({
-                                maxSteps: Number(event.target.value),
-                              })
-                            }
-                          >
-                            {[8, 16, 24, 32, 64].map((limit) => (
-                              <option key={limit} value={limit}>
-                                {limit} steps
-                              </option>
-                            ))}
-                          </Select>
-                        </Field>
                       </div>
                     </Modal>
                   )}

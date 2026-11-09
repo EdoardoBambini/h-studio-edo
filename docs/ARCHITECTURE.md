@@ -244,12 +244,11 @@ The maximum context can require substantially more memory than a short allocatio
 See [profile semantics](PROFILES.md).
 
 
-Runner memory protection is independent of transport/client and process ownership.
-A normal desktop runner and a before-login runner use the same sampled RAM policy
-and owned-tree guardian. A protective stop latches service retries off; snapshots
-mark `runner.safetyStopped` so controls can restart the engine and permit settings
-changes even while its service owner remains present. Unix groups are cleaned
-before reaping their root PID; Windows retains a kill-on-close Job Object.
+The desktop provider and the before-login service use the same load budgets and
+allocation-error recovery policy. Recovery releases model instances as their
+work finishes and keeps the API online. Process ownership is independent of
+memory policy. Unix groups are cleaned before reaping their root PID. Windows
+retains a kill-on-close Job Object.
 
 
 GPU telemetry exposes an explicit dedicated/unified/unknown topology and validated
@@ -257,11 +256,9 @@ adapter-wide physical counters. Home uses one shared physical-memory pool for
 unified devices; discrete GPUs retain separate VRAM and host RAM bars. Windows
 D3D12 capability detection is distinct from PDH global usage measurement; DXGI
 process budgets never stand in for a model subprocess's or adapter's usage.
-Linux DRM descriptors and Windows process-counter identities restrict protective
-VRAM checks to adapters used by the owned tree. Process RAM accounting excludes
-Linux task/thread entries and uses PSS, or macOS physical footprint, before an
-RSS fallback. Protection notifications remain global toasts; the persistent
-reason is confined to Home.
+Linux DRM descriptors and Windows process counters help attribute GPU activity
+to the provider's processes. Process RAM accounting excludes Linux task and
+thread entries and uses PSS, or macOS physical footprint, before an RSS fallback.
 
 ### Chat integrations
 
@@ -295,11 +292,9 @@ headless owner's process tree is not included in that owner's attribution.
 Process sampling reuses the existing snapshot cycle with a two-second cache.
 
 Memory protection uses `memoryProtectionMode` with Off, Relaxed, Balanced,
-Strict and Custom. Presets resolve effective RAM/VRAM policies centrally for
-planning, admission and the watchdog. Stored Custom values do not affect another
-mode. Existing settings are normalized when loaded: disabled becomes Off,
-manual thresholds become Custom, and otherwise Balanced is selected. Off's
-policy skips budget resolution/startup checks and never reports a RAM/VRAM
-violation. The process-tree guardian and Stop cleanup remain owned and active;
-monitoring continues so live re-enabling can validate a current sample. The
-lifecycle lock serializes policy updates against the final safety-stop check.
+Strict and Custom. Presets resolve effective RAM/VRAM budgets for load admission
+and fitting. Stored Custom values are used in Custom mode. Existing settings
+are normalized when loaded. Disabled becomes Off, manual thresholds become
+Custom, and otherwise Balanced is selected. Off skips hStudio's load budgets
+and recovery after inference allocation errors. The runtime still applies its
+hardware and driver limits.

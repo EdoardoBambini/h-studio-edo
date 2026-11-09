@@ -2543,20 +2543,6 @@ input[type="number"]::-webkit-outer-spin-button {
 .memory-preset-budget > span, .memory-preset-budget > small { color: var(--muted); font-size: var(--font-caption); }
 .memory-preset-budget > strong { font-size: var(--font-body); font-weight: 600; }
 .memory-mode-description + .memory-protection-group { margin-top: 20px; }
-.memory-safety-content {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-}
-.memory-safety-content > span {
-  flex: 1 1 360px;
-  overflow-wrap: anywhere;
-}
-.memory-safety-content > .button {
-  flex: 0 0 auto;
-}
-
 .power-metric-value {
   display: flex;
   align-items: center;

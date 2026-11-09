@@ -598,37 +598,30 @@ Choose a profile in **Settings → Memory protection**, then Save changes:
 
 | Profile | When to use it |
 | --- | --- |
-| **Balanced** | The default balance between model capacity and room for other work |
-| **Strict** | Keep more memory free for the desktop and other applications |
-| **Relaxed** | Give models more room with smaller free-memory margins |
-| **Custom** | Set RAM and VRAM reserves and limits yourself, or use Auto for individual values |
-| **Off** | Disable protection budgets, memory recovery and protective stops |
+| **Balanced** | Balance model capacity with room for other work |
+| **Strict** | Leave more free memory when loading a model |
+| **Relaxed** | Load models with a smaller free-memory margin |
+| **Custom** | Set RAM and VRAM load limits and reserves, or use Auto for individual values |
+| **Off** | Disable hStudio's load budgets and recovery after allocation errors |
 
 The preset budgets are calculated from this computer's detected memory and shown
 in the card. Only Custom exposes editable reserves and limits. Its values remain
-saved when switching to another profile. A reserve preserves a free-memory
-margin; a limit sets the usage budget. GPU VRAM limits cover the whole graphics
-card, including other apps; RAM limits track the provider and its models.
-Unified memory is counted once. Monitoring, idle unloading and OS/driver limits
-still apply with protection Off.
+saved when switching to another profile. A reserve leaves memory free for other
+work. A limit sets the load budget. The VRAM budget accounts for the graphics
+card's total usage, including other apps. The RAM budget covers the provider
+and its models. On a unified-memory device, CPU and GPU share one budget.
 
-Automatic fitting leaves extra operating room inside these budgets rather than
-trying to load exactly up to the emergency threshold. A new load refreshes its
-memory plan. Only context and GPU layers set to Auto can be adjusted; fixed
-choices remain fixed.
+Each load uses current memory availability. Auto leaves space for working
+buffers and adjusts context and GPU layers where those settings use Auto. If
+another model needs the space, hStudio can unload idle models or wait for busy
+models to finish.
 
-Brief, small fluctuations are allowed to settle. If pressure persists, hStudio
-tries to unload a model, preferring an idle one, and keeps the provider online if
-memory recovers. Unloading a busy model interrupts its requests and reports an
-error in the chat. Critical pressure, or pressure that does not recover, stops
-the inference engine and all its models. The app and its chat controls remain
-available; external-model conversations can continue.
-
-If protection stops the provider, use a lighter model, reduce context or choose
-a less restrictive protection profile, then explicitly start the provider again. Dismissing the notice
-does not restart it. Recovery never repeats a message or tool action automatically.
-Protection samples usage; it is not a hard OS allocation cap, and Auto cannot
-prevent every driver allocation failure or change in another app's memory use.
+A model already generating can finish when available memory dips below the
+reserve. If the runtime reports an allocation failure, the request shows an
+error. With protection enabled, hStudio unloads idle models and waits for other
+requests to finish before unloading their models. The provider stays online.
+You can send another message to retry. If the problem repeats, use a lighter
+model, reduce context, or close other applications using memory.
 
 For exact preset formulas and Custom's Auto values, see
 [Memory protection details](PROFILES.md#memory-protection).
@@ -689,8 +682,8 @@ does not erase copies held by an external backup system.
 | --- | --- |
 | No internal models in the chat or harness | Check the model folder and create/enable an API profile. Refresh or import the harness's generated model configuration. |
 | Model loads only when sending | Expected: selection and chat opening do not load models. |
-| Model unloads while provider stays online | Check the idle timeout. Active reasoning and generation are not idle. |
-| Model fails to load or memory protection intervenes | Read the affected model’s error in Activity. Auto can fit automatic context/layers; fixed values stay fixed. Use a smaller model or context if needed. Restart explicitly only if the whole provider was stopped. |
+| Model unloads while provider stays online | Check the idle timeout, new model loads and allocation errors in Activity. Active reasoning and generation count as work. |
+| Model fails to load or runs out of memory | Read the affected model’s error in Activity or in the chat. Use a lighter model, reduce context or close other applications using memory before retrying. |
 | Provider before login cannot start; controls wait for its connection | Open Settings → Desktop startup and use **Repair setup** in the startup warning. Confirm OS authorization if requested. A healthy stopped provider does not require repair. |
 | Port already in use | Close the previous app/provider or choose an unused port in API access. Do not start two providers against the same port. |
 | Tool-call tags appear as text | The model/template may not support structured tool calls. Read the saved compatibility error and use a compatible model. |

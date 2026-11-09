@@ -319,7 +319,6 @@ export interface AppSnapshot {
     state: string;
     active?: boolean;
     ownerConnected?: boolean;
-    safetyStopped?: boolean;
     endpoint: string;
     version: string | null;
     pid: number | null;

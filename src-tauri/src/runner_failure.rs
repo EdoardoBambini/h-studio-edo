@@ -79,6 +79,111 @@ pub(crate) fn model_diagnosis(
     alias: &str,
     since: DateTime<Utc>,
 ) -> Option<FailureReason> {
+    let (start, port, end) = child_attempt(logs, alias, since)?;
+    child_logs(logs, start, port, end)
+        .filter(|entry| in_request(entry, since))
+        .rev()
+        .find_map(|entry| classify(&entry.message))
+}
+
+/// Runtime recovery requires a ready child and a terminal compute/transport
+/// failure. Startup allocation errors and output from a different child are
+/// never evidence that an already-loaded model failed.
+pub(crate) fn runtime_oom(logs: &VecDeque<LogEntry>, alias: &str, since: DateTime<Utc>) -> bool {
+    let Some(mut entries) = ready_child_logs(logs, alias, since) else {
+        return false;
+    };
+    entries
+        .find_map(|entry| {
+            if device_lost(&entry.message) {
+                Some(false)
+            } else if allocation_failure(&entry.message) {
+                Some(true)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn child_ready(logs: &VecDeque<LogEntry>, alias: &str, since: DateTime<Utc>) -> bool {
+    let Some((start, port, end)) = child_attempt(logs, alias, since) else {
+        return false;
+    };
+    child_logs(logs, start, port, end).any(|entry| loaded(entry) && in_request(entry, since))
+}
+
+fn loaded(entry: &LogEntry) -> bool {
+    entry
+        .message
+        .split_whitespace()
+        .rev()
+        .take(2)
+        .eq(["loaded", "model"])
+}
+
+fn ready_child_logs<'a>(
+    logs: &'a VecDeque<LogEntry>,
+    alias: &str,
+    since: DateTime<Utc>,
+) -> Option<impl Iterator<Item = &'a LogEntry>> {
+    let (start, port, end) = child_attempt(logs, alias, since)?;
+    let mut entries = child_logs(logs, start, port, end);
+    entries.find(|entry| loaded(entry))?;
+    Some(entries.filter(move |entry| in_request(entry, since)).rev())
+}
+
+fn device_lost(message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    text.contains("errordevicelost") || text.contains("vk_error_device_lost")
+}
+
+pub(crate) fn allocation_failure(message: &str) -> bool {
+    if device_lost(message) {
+        return false;
+    }
+    let text = message.trim().to_ascii_lowercase();
+    [
+        "vk_error_out_of_device_memory",
+        "erroroutofdevicememory",
+        "vk_error_out_of_host_memory",
+        "erroroutofhostmemory",
+        "cudaerrormemoryallocation",
+        "cuda_error_out_of_memory",
+        "hiperroroutofmemory",
+        "hip_error_out_of_memory",
+        "mtlcommandbuffererroroutofmemory",
+        "cannot allocate memory",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+        || text.ends_with("failed to allocate graph")
+        || text.ends_with("ggml status: error (failed to allocate memory)")
+        || text == "out of memory"
+        || text.ends_with(": out of memory")
+}
+
+fn in_request(entry: &LogEntry, since: DateTime<Utc>) -> bool {
+    DateTime::parse_from_rfc3339(&entry.timestamp).is_ok_and(|time| time >= since)
+}
+
+fn child_logs(
+    logs: &VecDeque<LogEntry>,
+    start: usize,
+    port: u16,
+    end: usize,
+) -> impl DoubleEndedIterator<Item = &LogEntry> {
+    logs.iter()
+        .skip(start + 1)
+        .take(end - start - 1)
+        .filter(move |entry| child_port(&entry.message) == Some(port))
+}
+
+fn child_attempt(
+    logs: &VecDeque<LogEntry>,
+    alias: &str,
+    since: DateTime<Utc>,
+) -> Option<(usize, u16, usize)> {
     let (start, port) = logs.iter().enumerate().rev().find_map(|(index, entry)| {
         spawn(&entry.message)
             .filter(|(name, _)| *name == alias)
@@ -90,7 +195,8 @@ pub(crate) fn model_diagnosis(
     // the original error instead of borrowing the newer child's explanation.
     let latest_started_during_request =
         DateTime::parse_from_rfc3339(&logs[start].timestamp).is_ok_and(|time| time >= since);
-    for (previous, previous_port) in logs.iter()
+    for (previous, previous_port) in
+        logs.iter()
             .enumerate()
             .take(start)
             .rev()
@@ -111,7 +217,11 @@ pub(crate) fn model_diagnosis(
             // Check every older attempt, not only the immediate predecessor.
             // A child already known before admission is the one this request
             // joins; sequential reuse of an old port alone is not ambiguity.
-            .take(if latest_started_during_request { logs.len() - previous - 1 } else { start - previous - 1 })
+            .take(if latest_started_during_request {
+                logs.len() - previous - 1
+            } else {
+                start - previous - 1
+            })
             .any(|entry| {
                 child_port(&entry.message) == Some(previous_port)
                     && DateTime::parse_from_rfc3339(&entry.timestamp)
@@ -131,15 +241,7 @@ pub(crate) fn model_diagnosis(
                 .map(|_| index)
         })
         .unwrap_or(logs.len());
-    logs.iter()
-        .skip(start + 1)
-        .take(end - start - 1)
-        .filter(|entry| {
-            child_port(&entry.message) == Some(port)
-                && DateTime::parse_from_rfc3339(&entry.timestamp).is_ok_and(|time| time >= since)
-        })
-        .rev()
-        .find_map(|entry| classify(&entry.message))
+    Some((start, port, end))
 }
 
 /// A provider process failure may use its own current fatal diagnostics, but
@@ -169,6 +271,28 @@ mod tests {
             message: text.into(),
         }
     }
+    #[test]
+    fn runtime_memory_errors_require_a_ready_child_and_current_request() {
+        let now = Utc::now();
+        let before = now - Duration::seconds(1);
+        let logs = VecDeque::from([
+            entry(before, "spawning server instance with name=first on port 9101"),
+            entry(before, "[9101] ggml_vulkan: vk::ErrorOutOfDeviceMemory"),
+            entry(before, "[9101] I srv    load_model: model loaded"),
+            entry(before, "spawning server instance with name=other on port 9102"),
+            entry(now, "[9102] ggml_vulkan: vk::ErrorOutOfDeviceMemory"),
+            entry(now, "[9101] W unrelated error"),
+        ]);
+        assert!(!runtime_oom(&logs, "first", now));
+        assert!(!runtime_oom(&logs, "other", now));
+
+        let mut logs = logs;
+        logs.push_back(entry(now, "[9101] llama_context: failed to allocate graph"));
+        assert!(runtime_oom(&logs, "first", now));
+        logs.push_back(entry(now, "[9101] vk::Queue::submit: ErrorDeviceLost"));
+        assert!(!runtime_oom(&logs, "first", now));
+    }
+
     #[test]
     fn reasons_do_not_expose_paths_or_arbitrary_subprocess_output() {
         let reason = explanation("tensor from C:\\Users\\private\\secret.gguf TYPE_Q4_0_8_8 REMOVED, use Q4_0 with runtime repacking").unwrap();

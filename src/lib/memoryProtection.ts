@@ -5,11 +5,11 @@ export const MEMORY_MODE_LABELS: Record<MemoryProtectionMode, string> = {
   off: "Off", relaxed: "Relaxed", balanced: "Balanced", strict: "Strict", custom: "Custom",
 };
 export const MEMORY_MODE_DESCRIPTIONS: Record<MemoryProtectionMode, string> = {
-  off: "Disable memory-based recovery and protective stops",
-  relaxed: "Allow more memory for models and leave less headroom for other applications",
-  balanced: "Balance model memory with headroom for the desktop and other applications",
-  strict: "Keep more memory available for the desktop and other applications",
-  custom: "Set separate memory reserves and provider limits",
+  off: "Disable hStudio's load budgets and allocation-error recovery",
+  relaxed: "Load models with a smaller memory reserve for other applications",
+  balanced: "Balance model loading with headroom for the desktop and other applications",
+  strict: "Leave more memory for the desktop and other applications when loading models",
+  custom: "Set your own reserves and limits for model loading",
 };
 
 const MiB = 1024 ** 2;

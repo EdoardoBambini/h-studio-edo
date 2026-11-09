@@ -1,8 +1,10 @@
 use crate::{library, settings::Settings};
 #[path = "runner_catalog.rs"]
 pub(crate) mod catalog_updates;
-#[path = "memory_guard.rs"]
-mod memory_guard;
+#[path = "memory_budget.rs"]
+mod memory_budget;
+#[path = "runner_process.rs"]
+mod process;
 #[path = "runner_fit_plan.rs"]
 pub(crate) mod fit_plan;
 #[path = "runner_failure.rs"]
@@ -11,9 +13,8 @@ pub(crate) mod failure;
 pub(crate) mod runtime_selection;
 #[path = "runtime_device_policy.rs"]
 mod runtime_device_policy;
-pub(crate) use memory_guard::available_memory as system_available_memory;
-pub(crate) use memory_guard::attributed_process_memory;
-pub(crate) use memory_guard::admission_ram_budget;
+pub(crate) use memory_budget::available_memory as system_available_memory;
+pub(crate) use memory_budget::{admission_ram_budget, attributed_process_memory, fit_vram_budget};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -70,8 +71,7 @@ pub struct Runner {
     pub last_error: Option<String>,
     pub endpoint: Option<String>,
     pub runtime_path: Option<PathBuf>,
-    memory_guard: Option<memory_guard::MemoryGuard>,
-    acknowledged_memory_failure: Option<String>,
+    process_guard: Option<process::ProcessGuard>,
     api_server: Option<crate::model_api::ApiServer>,
     backend_endpoint: Option<String>,
     auto_device: Option<String>,
@@ -88,8 +88,7 @@ impl Default for Runner {
             last_error: None,
             endpoint: None,
             runtime_path: None,
-            memory_guard: None,
-            acknowledged_memory_failure: None,
+            process_guard: None,
             api_server: None,
             backend_endpoint: None,
             auto_device: None,
@@ -135,16 +134,12 @@ impl Runner {
             return true;
         }
         let lifecycle = self
-            .memory_guard
+            .process_guard
             .as_ref()
             .map(|guard| guard.lifecycle.clone());
         let _lifecycle = lifecycle.as_ref().and_then(|lock| lock.lock().ok());
-        let memory_failure = self.memory_guard.as_ref().and_then(|guard| guard.failure());
-        if let Some(error) = &memory_failure {
-            self.record_memory_failure(error);
-        }
         if self.child.is_some() {
-            if let Some(guard) = &self.memory_guard {
+            if let Some(guard) = &self.process_guard {
                 match guard.cleanup_before_reap() {
                     Ok(false) => return true,
                     Ok(true) => {}
@@ -160,22 +155,20 @@ impl Runner {
                 Ok(None) => return true,
                 Ok(Some(status)) => {
                     #[cfg(windows)]
-                    if let Some(guard) = &self.memory_guard {
+                    if let Some(guard) = &self.process_guard {
                         if let Err(error) = guard.stop_tree() {
                             self.last_error = Some(error);
                             return true;
                         }
                     }
-                    if memory_failure.is_none() {
-                        let reason = self.runtime_started.and_then(|since| {
-                            let logs = self.logs.lock().ok()?;
-                            failure::provider_explanation(&logs, since)
-                        });
-                        self.last_error = Some(match reason {
-                            Some(reason) => format!("Provider exited with {status}. {reason}"),
-                            None => format!("Provider exited with {status}"),
-                        });
-                    }
+                    let reason = self.runtime_started.and_then(|since| {
+                        let logs = self.logs.lock().ok()?;
+                        failure::provider_explanation(&logs, since)
+                    });
+                    self.last_error = Some(match reason {
+                        Some(reason) => format!("Provider exited with {status}. {reason}"),
+                        None => format!("Provider exited with {status}"),
+                    });
                     self.push("error", format!("Provider exited with {status}"));
                 }
                 Err(e) => self.last_error = Some(e.to_string()),
@@ -184,42 +177,22 @@ impl Runner {
         self.child = None;
         self.runtime_started = None;
         self.api_server = None;
-        if let Some(guard) = &self.memory_guard {
-            guard.cancel();
-        }
+        self.process_guard.take();
         self.started = None;
         self.endpoint = None;
         self.backend_endpoint = None;
         false
     }
-    fn record_memory_failure(&mut self, error: &str) {
-        if self.acknowledged_memory_failure.as_deref() != Some(error) {
-            self.last_error = Some(error.to_owned());
-        }
-    }
     pub fn clear_error(&mut self, expected: &str) -> Result<(), String> {
-        let running = self.running();
+        self.running();
         if self.last_error.as_deref() != Some(expected) {
             return Err(
                 "The provider error changed. Review the current message before dismissing it."
                     .into(),
             );
         }
-        if running && self.memory_safety_blocked() {
-            return Err(
-                "Wait for the protective stop to finish before dismissing this error.".into(),
-            );
-        }
-        // Keep the guard and its restart latch. Acknowledgement changes only
-        // presentation, never protection or the desired running state.
-        self.acknowledged_memory_failure = Some(expected.to_owned());
         self.last_error = None;
         Ok(())
-    }
-    pub fn memory_safety_blocked(&self) -> bool {
-        self.memory_guard
-            .as_ref()
-            .is_some_and(|guard| guard.failure().is_some())
     }
     pub fn start(
         &mut self,
@@ -319,9 +292,7 @@ impl Runner {
                 serde_json::json!({"object":"list","data":[]}),
             )?;
             self.api_server = Some(api);
-            if let Some(guard) = self.memory_guard.take() {
-                guard.cancel();
-            }
+            self.process_guard.take();
             self.started = Some(Instant::now());
             self.endpoint = Some(format!("http://127.0.0.1:{}", settings.api_port));
             self.runtime_path = None;
@@ -330,7 +301,6 @@ impl Runner {
             self.runtime_started = None;
             self.backend_endpoint = None;
             self.last_error = None;
-            self.acknowledged_memory_failure = None;
             self.push("info", "Provider online; no API profiles exposed".into());
             return Ok(());
         }
@@ -355,7 +325,6 @@ impl Runner {
             .map_err(|e| e.to_string())?
             .port();
         let catalog = crate::model_api::catalog(settings);
-        let memory_policy = memory_guard::MemoryPolicy::for_current_system(settings)?;
         self.fit_memory_plan = Some(fit_plan::FitMemoryPlan::capture(self.device_report.as_ref()));
         let ini = self.auto_preset(settings, library::generate_preset(settings)?)?;
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
@@ -425,19 +394,17 @@ impl Runner {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Cannot launch bundled llama.cpp: {e}"))?;
-        let guard = match memory_guard::MemoryGuard::start(&child, memory_policy, self.logs.clone())
+        let guard = match process::ProcessGuard::start(&child, self.logs.clone())
         {
             Ok(guard) => guard,
             Err(error) => {
-                let _ = memory_guard::stop_owned_tree(child.id());
+                let _ = process::stop_owned_tree(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(error);
             }
         };
-        guard.set_recovery(api_server.memory_recovery(backend.clone()));
-        self.memory_guard = Some(guard);
-        self.acknowledged_memory_failure = None;
+        self.process_guard = Some(guard);
         let out = child.stdout.take();
         let err = child.stderr.take();
         if let Some(stream) = out {
@@ -492,7 +459,7 @@ impl Runner {
     }
     pub fn stop(&mut self) -> Result<(), String> {
         let lifecycle = self
-            .memory_guard
+            .process_guard
             .as_ref()
             .map(|guard| guard.lifecycle.clone());
         let _lifecycle = lifecycle.as_ref().and_then(|lock| lock.lock().ok());
@@ -502,7 +469,7 @@ impl Runner {
             Some(c) => c,
             None => {
                 self.api_server = None;
-                self.memory_guard.take();
+                self.process_guard.take();
                 self.started = None;
                 self.endpoint = None;
                 self.runtime_path = None;
@@ -511,7 +478,7 @@ impl Runner {
                 return Ok(());
             }
         };
-        let memory_guard = self.memory_guard.take();
+        let process_guard = self.process_guard.take();
         // Signal before reaping; even an already-exited Unix root retains its
         // PID/group identity until the child is reaped below.
         #[cfg(unix)]
@@ -531,7 +498,7 @@ impl Runner {
         }
         let start = Instant::now();
         loop {
-            let ready = match &memory_guard {
+            let ready = match &process_guard {
                 Some(guard) => guard.cleanup_before_reap(),
                 None => Ok(true),
             };
@@ -539,7 +506,7 @@ impl Runner {
                 Ok(ready) => ready,
                 Err(error) => {
                     self.child = Some(child);
-                    self.memory_guard = memory_guard;
+                    self.process_guard = process_guard;
                     return Err(error);
                 }
             };
@@ -549,19 +516,19 @@ impl Runner {
                     Ok(None) => {}
                     Err(error) => {
                         self.child = Some(child);
-                        self.memory_guard = memory_guard;
+                        self.process_guard = process_guard;
                         return Err(error.to_string());
                     }
                 }
             }
             if start.elapsed() > Duration::from_secs(5) {
-                let killed = match &memory_guard {
+                let killed = match &process_guard {
                     Some(guard) => guard.stop_tree(),
-                    None => memory_guard::stop_owned_tree(child.id()),
+                    None => process::stop_owned_tree(child.id()),
                 };
                 if let Err(error) = killed {
                     self.child = Some(child);
-                    self.memory_guard = memory_guard;
+                    self.process_guard = process_guard;
                     return Err(error);
                 }
                 let _ = child.kill();
@@ -571,12 +538,10 @@ impl Runner {
             std::thread::sleep(Duration::from_millis(50));
         }
         #[cfg(windows)]
-        if let Some(guard) = &memory_guard {
+        if let Some(guard) = &process_guard {
             guard.stop_tree()?;
         }
-        if let Some(guard) = &memory_guard {
-            guard.cancel();
-        }
+        drop(process_guard);
         self.started = None;
         self.endpoint = None;
         self.api_server = None;
@@ -705,19 +670,14 @@ mod tests {
 mod lifecycle_tests {
     use super::*;
     #[test]
-    fn dismissed_error_stays_cleared_without_masking_a_new_failure() {
+    fn dismissing_a_provider_error_checks_the_current_message() {
         let mut runner = Runner::default();
-        runner.record_memory_failure("Memory protection stopped the provider");
+        runner.last_error = Some("Provider exited".into());
         assert!(runner.clear_error("Old error").is_err());
-        assert!(runner.last_error.is_some());
-        runner
-            .clear_error("Memory protection stopped the provider")
-            .unwrap();
-        runner.record_memory_failure("Memory protection stopped the provider");
-        assert!(runner.last_error.is_none());
+        assert_eq!(runner.last_error.as_deref(), Some("Provider exited"));
+        runner.clear_error("Provider exited").unwrap();
         assert!(!runner.running());
-        runner.record_memory_failure("A new failure");
-        assert_eq!(runner.last_error.as_deref(), Some("A new failure"));
+        assert!(runner.last_error.is_none());
     }
     fn event(message: &str) -> LogEntry {
         LogEntry {

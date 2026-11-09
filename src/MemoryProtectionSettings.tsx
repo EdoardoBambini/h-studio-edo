@@ -47,15 +47,15 @@ export function MemoryProtectionSettings({ settings, system, onChange, disabledR
     </Select></ControlHint>}>
     <div className="panel-body">
       <p className="form-help memory-mode-description">{MEMORY_MODE_DESCRIPTIONS[mode]}.</p>
-      {mode === "off" ? <p className="form-help memory-protection-explanation">Model loading and idle unloading still apply. System and GPU driver limits remain in effect.</p> : <>
+      {mode === "off" ? <p className="form-help memory-protection-explanation">The runtime still applies system and GPU driver limits.</p> : <>
       {!custom && <div className="memory-preset-budgets">
         <div className="memory-preset-budget">
-          <span>{memory.unified ? "Provider memory limit" : "Provider RAM limit"}</span>
+          <span>{memory.unified ? "Provider memory load budget" : "Provider RAM load budget"}</span>
           <strong>{ram ? budgetLabel(ram.limitBytes) : "Unavailable"}</strong>
           <small>{ram ? `${budgetLabel(ram.reserveBytes)} reserved for the system` : "Waiting for system memory information"}</small>
         </div>
         {memory.dedicated && <div className="memory-preset-budget">
-          <span>Total GPU memory limit</span>
+          <span>Total VRAM load budget</span>
           <strong>{vram ? budgetLabel(vram.limitBytes) : "Unavailable"}</strong>
           <small>{vram ? `${budgetLabel(vram.reserveBytes)} VRAM reserved` : "Waiting for GPU memory information"}</small>
         </div>}
@@ -64,30 +64,30 @@ export function MemoryProtectionSettings({ settings, system, onChange, disabledR
       {memory.dedicated && <section className="memory-protection-group" aria-label="GPU memory protection">
         <h3>GPU memory</h3>
         <div className="two-col-fields">
-          <Field label="VRAM reserve" help="Minimum free VRAM to preserve. Auto leaves 1 GiB, capped at a quarter of total memory.">
+          <Field label="VRAM reserve" help="Free VRAM to leave when loading a model. Auto leaves 1 GiB, capped at a quarter of total memory.">
             <MemorySelect id="vram-memory-reserve" disabledReason={disabledReason || vramReserveBlockedReason || vramFitBlockedReason} value={settings.vramReserveMib ?? 0} choices={VRAM_RESERVES} onChange={value => set("vramReserveMib", value)} />
           </Field>
-          <Field label="GPU memory limit" help="Maximum total VRAM usage, including the desktop and other applications. Auto uses total VRAM minus the reserve.">
+          <Field label="Total VRAM load limit" help="Total VRAM budget at load time, including the desktop and other applications. Auto uses total VRAM minus the reserve.">
             <MemorySelect id="runner-vram-limit" disabledReason={disabledReason || vramFitBlockedReason} value={settings.runnerVramLimitMib ?? 0} choices={VRAM_LIMITS} onChange={value => set("runnerVramLimitMib", value)} />
           </Field>
         </div>
-        {(system?.gpu?.memoryUsedBytes == null || !system.gpu.memoryTotalBytes) && <p className="form-help">VRAM monitoring is unavailable for this GPU. These thresholds apply when the driver provides memory measurements.</p>}
+        {(system?.gpu?.memoryUsedBytes == null || !system.gpu.memoryTotalBytes) && <p className="form-help">Live VRAM usage is unavailable. Loading uses the memory information reported by the runtime.</p>}
       </section>}
       <section className="memory-protection-group" aria-label={memory.unified ? "Unified memory protection" : "System RAM protection"}>
         {memory.dedicated && <h3>System RAM</h3>}
         <div className="two-col-fields">
-          <Field label={memory.unified ? "Unified memory reserve" : "System RAM reserve"} help="Minimum free RAM to preserve. Auto leaves 10% with a 2 GiB minimum capped at a quarter of total memory.">
+          <Field label={memory.unified ? "Unified memory reserve" : "System RAM reserve"} help="Free RAM to leave when loading a model. Auto leaves 10%, with a 2 GiB minimum capped at a quarter of total memory.">
             <MemorySelect id="system-memory-reserve" disabledReason={disabledReason || ramFitBlockedReason} value={settings.memoryReserveMib ?? 0} choices={RAM_RESERVES} onChange={value => set("memoryReserveMib", value)} />
           </Field>
-          <Field label={memory.unified ? "Provider memory limit" : "Provider RAM limit"} help="Maximum RAM used by the provider and its model processes. Auto allows 75% of the first 16 GiB of RAM and 85% of the rest, capped at total RAM minus the reserve.">
+          <Field label={memory.unified ? "Provider memory load limit" : "Provider RAM load limit"} help="RAM budget for the provider and its models at load time. Auto allows 75% of the first 16 GiB of RAM and 85% of the rest, capped at total RAM minus the reserve.">
             <MemorySelect id="runner-memory-limit" disabledReason={disabledReason || ramFitBlockedReason} value={settings.runnerMemoryLimitMib ?? 0} choices={RAM_LIMITS} onChange={value => set("runnerMemoryLimitMib", value)} />
           </Field>
         </div>
       </section>
       </>}
       {memory.unified && <p className="form-help memory-protection-explanation">CPU and GPU share one memory pool. These limits cover both.</p>}
-      <p className="form-help memory-protection-explanation">Under persistent memory pressure, hStudio releases models first. The provider stops if memory remains critical or cannot be recovered.</p>
-      {(!system || system.memoryTopology === "unknown" || !system.memoryTopology) && <p className="form-help memory-protection-explanation">GPU memory type is unavailable. RAM protection remains active.</p>}
+      <p className="form-help memory-protection-explanation">Budgets apply when models load. After a confirmed allocation failure during inference, hStudio releases idle models and lets other requests finish before unloading their models.</p>
+      {(!system || system.memoryTopology === "unknown" || !system.memoryTopology) && <p className="form-help memory-protection-explanation">GPU memory type is unavailable. RAM load budgets still apply.</p>}
       </>}
     </div>
   </Panel>;

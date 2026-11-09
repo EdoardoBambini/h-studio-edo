@@ -568,6 +568,78 @@ fn folder_listing_discovers_desktop_directories_without_recursing_by_default() {
     .contains("folder"));
 }
 #[tokio::test]
+async fn a_long_tool_turn_keeps_working_until_the_model_answers() {
+    const READS: usize = 65;
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(request): Json<Value>| async move {
+            let results: Vec<_> = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["role"] == "tool")
+                .collect();
+            if let Some(last) = results.last() {
+                let line = results.len();
+                assert_eq!(last["content"], format!("{line}: entry {line}"));
+            }
+            if results.len() == READS {
+                return Json(json!({"choices":[{
+                    "message":{"role":"assistant","content":"All entries read."},
+                    "finish_reason":"stop"
+                }]}));
+            }
+            let line = results.len() + 1;
+            let arguments = json!({"path":"entries.txt","startLine":line,"lineCount":1}).to_string();
+            Json(json!({"choices":[{
+                "message":{"role":"assistant","tool_calls":[{
+                    "id":format!("read-{line}"),"type":"function",
+                    "function":{"name":"read_file","arguments":arguments}
+                }]},
+                "finish_reason":"tool_calls"
+            }]}))
+        }),
+    );
+    let (endpoint, server) = serve(router).await;
+    let data = Temp::new();
+    let project = Temp::new();
+    let entries = (1..=READS)
+        .map(|line| format!("entry {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(project.0.join("entries.txt"), entries).unwrap();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let chat = start(&manager, "Read all entries in order.");
+    let old_config = serde_json::from_value(json!({"maxSteps":8})).unwrap();
+    manager
+        .configure_project(
+            &chat.id,
+            chat.profile_alias.clone(),
+            old_config,
+            Some(project.0.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    let (_tx, cancel) = watch::channel(false);
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        manager.run(
+            None,
+            &chat.id,
+            "run",
+            AgentTarget::internal(endpoint, "fixture".into(), 131072),
+            cancel,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let saved = manager.get(&chat.id).unwrap();
+    assert_eq!(saved.usage.requests as usize, READS + 1);
+    assert_eq!(saved.messages.last().unwrap().content, "All entries read.");
+    server.abort();
+}
+
+#[tokio::test]
 async fn external_provider_uses_saved_endpoint_headers_model_and_executes_structured_tools_without_runner(
 ) {
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -970,7 +1042,6 @@ async fn real_runtime_structured_file_tool_loop_and_exact_tokens() {
             "agent-tool-smoke".into(),
             AgentConfig {
                 reasoning_effort: Some("low".into()),
-                max_steps: 8,
                 ..Default::default()
             },
         )

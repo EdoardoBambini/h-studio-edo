@@ -20,7 +20,7 @@ export function runnerControlState(
   service: Pick<SystemServiceStatus, "active"> | null | undefined,
 ) {
   const readyState = ["running", "ready"].includes(runner?.state || "");
-  const running = !runner?.safetyStopped && !!(runner
+  const running = !!(runner
     ? ((runner.active ?? readyState) || (runner.ownerConnected === false && service?.active))
     : service?.active);
   return {

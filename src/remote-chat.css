@@ -30,7 +30,16 @@ html.remote-chat-document { height: auto; min-height: 100%; overflow: visible; -
 .remote-chat-app.is-pairing { min-height: 100svh; }
 /* Keep native mobile focus from automatically zooming text fields, including
    tablets and connection/model dialogs, without restricting pinch zoom. */
-.agent-project-readonly { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--font-caption); max-width: 180px; }
+.agent-project-readonly {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  min-width: 0;
+  padding-inline: 8px;
+  color: var(--muted);
+  font-size: var(--font-control);
+}
 .agent-project-readonly > svg { width: 14px; height: 14px; flex-shrink: 0; }
 .remote-chat-floating-controls { position:absolute; inset:max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) auto max(14px, env(safe-area-inset-left)); display:flex; align-items:flex-start; justify-content:space-between; pointer-events:none; z-index:25; }
 .remote-chat-floating-controls > .button { pointer-events:auto; width:36px; height:36px; padding:0; border-radius:12px; flex:none; background:color-mix(in srgb, var(--surface-raised, var(--surface-hover)) 88%, transparent); backdrop-filter:var(--glass-blur); -webkit-backdrop-filter:var(--glass-blur); box-shadow:0 2px 8px #00000014; }

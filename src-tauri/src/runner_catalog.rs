@@ -239,24 +239,12 @@ fn model_is_busy(backend: &str, alias: &str) -> Result<bool, String> {
 }
 
 impl Runner {
-    pub fn validate_memory_reconfiguration(&self, settings: &Settings) -> Result<(), String> {
-        match self.memory_guard.as_ref() {
-            Some(guard) => guard.validate_reconfiguration(settings),
-            None => Ok(()),
-        }
-    }
-    pub fn reconfigure_memory(&self, settings: &Settings) -> Result<(), String> {
-        match self.memory_guard.as_ref() {
-            Some(guard) => guard.reconfigure(settings),
-            None => Ok(()),
-        }
-    }
     pub fn mutation_state(&self) -> Value {
         self.api_server.as_ref().map(|server|server.activity_snapshot()).unwrap_or_else(||json!({"busyAliases":[],"transitioningAliases":[],"activeRequests":0,"catalogUpdating":false,"unknownActivity":false}))
     }
     fn ensure_engine_running(&self) -> Result<(), String> {
         let lifecycle = self
-            .memory_guard
+            .process_guard
             .as_ref()
             .map(|guard| guard.lifecycle.clone());
         let _locked = lifecycle
@@ -267,11 +255,8 @@ impl Runner {
                     .map_err(|_| "Provider lifecycle unavailable")
             })
             .transpose()?;
-        if let Some(guard) = self.memory_guard.as_ref() {
-            if let Some(error) = guard.failure() {
-                return Err(error);
-            }
-            #[cfg(unix)]
+        #[cfg(unix)]
+        if let Some(guard) = self.process_guard.as_ref() {
             if guard.cleanup_before_reap()? {
                 return Err("Provider exited during catalog setup".into());
             }
@@ -338,11 +323,10 @@ impl Runner {
         data_dir: &Path,
         resources: &Path,
     ) -> Result<(), String> {
-        self.reconfigure_settings(previous, next, data_dir, resources, true, false)
+        self.reconfigure_settings(previous, next, data_dir, resources, true)
     }
-    /// Catalog publication and its memory-policy postcheck form one admission
-    /// transaction. No new request may adopt the next catalog before all
-    /// checks commit, or prevent rollback when a final policy check fails.
+    /// Publish the catalog and loading policy under one admission gate, so
+    /// new requests cannot enter before a staged file operation commits.
     pub fn reconfigure_settings(
         &mut self,
         previous: &Settings,
@@ -350,7 +334,6 @@ impl Runner {
         data_dir: &Path,
         resources: &Path,
         catalog_changed: bool,
-        memory_changed: bool,
     ) -> Result<(), String> {
         self.reconfigure_settings_then(
             previous,
@@ -358,11 +341,9 @@ impl Runner {
             data_dir,
             resources,
             catalog_changed,
-            memory_changed,
             || Ok(()),
         )
     }
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn reconfigure_settings_then(
         &mut self,
         previous: &Settings,
@@ -370,31 +351,8 @@ impl Runner {
         data_dir: &Path,
         resources: &Path,
         catalog_changed: bool,
-        memory_changed: bool,
         commit: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        self.reconfigure_settings_transaction(
-            previous,
-            next,
-            data_dir,
-            resources,
-            (catalog_changed, memory_changed),
-            |runner, settings| runner.reconfigure_memory(settings),
-            commit,
-        )
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn reconfigure_settings_transaction(
-        &mut self,
-        previous: &Settings,
-        next: &Settings,
-        data_dir: &Path,
-        resources: &Path,
-        changes: (bool, bool),
-        apply_memory: impl FnOnce(&Self, &Settings) -> Result<(), String>,
-        commit: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
-        let (catalog_changed, memory_changed) = changes;
         let api = self
             .api_server
             .clone()
@@ -414,27 +372,13 @@ impl Runner {
             fs::read(data_dir.join("models.ini")).ok()
         };
         let update = api.begin_update(&affected)?;
-        if memory_changed {
-            self.validate_memory_reconfiguration(next)?;
-        }
         let mut catalog_applied = false;
         if let Some(plan) = plan {
             self.reconfigure_catalog_under_update(previous, next, resources, &update, plan)?;
             catalog_applied = true;
         }
-        let mut memory_applied = false;
-        let result = (|| {
-            if memory_changed {
-                apply_memory(self, next)?;
-                memory_applied = true;
-            }
-            commit()
-        })();
-        if let Err(error) = result {
+        if let Err(error) = commit() {
             let rollback = (|| {
-                if memory_applied {
-                    self.reconfigure_memory(previous)?;
-                }
                 if catalog_applied {
                     let plan = self.catalog_plan(next, previous, data_dir)?;
                     self.reconfigure_catalog_under_update(
@@ -467,11 +411,6 @@ impl Runner {
         previous: &Settings,
         error: String,
     ) -> Result<(), String> {
-        if self.memory_safety_blocked() {
-            self.last_error = self.memory_guard.as_ref().and_then(|guard| guard.failure());
-            api.configure(String::new(), empty_catalog())?;
-            return Err(error);
-        }
         let old_started = self.started;
         self.stop()?;
         self.api_server = Some(api.clone());
@@ -636,18 +575,6 @@ impl Runner {
             });
         if let Err(error) = apply {
             let restored = restore_preset(&path, saved_preset.as_deref());
-            if self.memory_safety_blocked() {
-                self.last_error = self.memory_guard.as_ref().and_then(|guard| guard.failure());
-                // A protective stop is deliberately latched. Never restart
-                // the same model configuration as an automatic rollback.
-                api.configure(String::new(), empty_catalog())?;
-                return Err(match restored {
-                    Ok(()) => error,
-                    Err(restore) => {
-                        format!("{error}. Could not restore the previous model preset: {restore}")
-                    }
-                });
-            }
             let rollback = restored
                 .and_then(|()| {
                     private_request(&backend, "/models?reload=1", None, Duration::from_secs(20))
@@ -660,13 +587,7 @@ impl Runner {
                 return Err(error);
             }
             // A failed rollback must not advertise a dead or partially
-            // reconciled backend. Keep the public listener, without restarting
-            // a process automatically or bypassing a protective-stop latch.
-            if self.memory_safety_blocked() {
-                self.last_error = self.memory_guard.as_ref().and_then(|guard| guard.failure());
-                api.configure(String::new(), empty_catalog())?;
-                return Err(error);
-            }
+            // reconciled backend.
             self.fail_reconfiguration(
                 &api,
                 previous,
@@ -742,13 +663,13 @@ mod tests {
     }
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn postcheck_and_commit_failures_keep_admission_closed_until_full_rollback() {
+    async fn commit_failure_keeps_admission_closed_until_full_rollback() {
         use axum::{extract::Request, routing::any, Json, Router};
         use std::{
             os::unix::process::CommandExt,
             sync::atomic::{AtomicUsize, Ordering},
         };
-        for fail_memory in [true, false] {
+        for explicit_model in [true, false] {
             let directory = std::env::temp_dir().join(format!(
                 "hstudio-settings-rollback-{}",
                 uuid::Uuid::new_v4()
@@ -814,7 +735,7 @@ mod tests {
                                     .collect();
                                     *served_catalog.lock().unwrap() = json!({"data":rows});
                                     // Attempt work both during forward apply and
-                                    // during rollback after the postcheck fails.
+                                    // during rollback after the commit fails.
                                     let response = reqwest::Client::builder()
                                         .no_proxy()
                                         .build()
@@ -870,7 +791,7 @@ mod tests {
             next.memory_protection_mode = crate::settings::MemoryProtectionMode::Custom;
             next.memory_reserve_mib = 2048;
             let blocked_callback = || {
-                let body = if fail_memory {
+                let body = if explicit_model {
                     json!({"model":"two","messages":[]})
                 } else {
                     json!({"messages":[]})
@@ -886,40 +807,18 @@ mod tests {
                     error.contains("503"),
                     "New work entered between catalog publication and rollback: {error}"
                 );
-                Err::<(), String>(if fail_memory {
-                    "Injected memory postcheck failure".into()
-                } else {
-                    "Injected staged deletion failure".into()
-                })
+                Err::<(), String>("Injected staged deletion failure".into())
             };
-            let error = if fail_memory {
-                runner
-                    .reconfigure_settings_transaction(
-                        &previous,
-                        &next,
-                        &directory,
-                        &directory,
-                        (true, true),
-                        |runner, _| {
-                            assert_eq!(runner.mutation_state()["catalogUpdating"], true);
-                            blocked_callback()
-                        },
-                        || Ok(()),
-                    )
-                    .unwrap_err()
-            } else {
-                runner
-                    .reconfigure_settings_then(
-                        &previous,
-                        &next,
-                        &directory,
-                        &directory,
-                        true,
-                        false,
-                        blocked_callback,
-                    )
-                    .unwrap_err()
-            };
+            let error = runner
+                .reconfigure_settings_then(
+                    &previous,
+                    &next,
+                    &directory,
+                    &directory,
+                    true,
+                    blocked_callback,
+                )
+                .unwrap_err();
             assert!(error.starts_with("Injected"));
             assert_eq!(fs::read_to_string(&path).unwrap(), original);
             assert_eq!(reloads.load(Ordering::SeqCst), 2);

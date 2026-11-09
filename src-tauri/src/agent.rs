@@ -98,7 +98,6 @@ pub struct AgentConfig {
     pub skills: bool,
     pub integrations: bool,
     pub searxng_url: String,
-    pub max_steps: u32,
     pub reasoning_effort: Option<String>,
     pub skill_directories: Vec<String>,
     pub permission_mode: AgentPermissionMode,
@@ -114,7 +113,6 @@ impl Default for AgentConfig {
             skills: true,
             integrations: true,
             searxng_url: String::new(),
-            max_steps: 24,
             reasoning_effort: None,
             skill_directories: vec![],
             permission_mode: AgentPermissionMode::Ask,
@@ -1408,9 +1406,6 @@ fn validate_config(config: &AgentConfig) -> Result<(), String> {
     if config.system_prompt.len() > 65536 {
         return Err("System prompt must be at most 64 KiB".into());
     }
-    if !(1..=64).contains(&config.max_steps) {
-        return Err("Maximum tool steps must be between 1 and 64".into());
-    }
     if config.searxng_url.len() > 2048 {
         return Err("Search endpoint is too long".into());
     }
@@ -1840,11 +1835,10 @@ impl AgentManager {
         if target.context_tokens == 0 && !target.supports("model-load-status") {
             emit(app, id, run_id, "notice", Some("Context limit is unknown. Automatic context compaction is unavailable; the provider will enforce its actual limit.".into()), None);
         }
-        let max_steps = self.get(id)?.config.max_steps;
         let mut output_compactions = 0u32;
         let mut overflow_recoveries = 0u32;
         let mut output_continuations = 0u32;
-        for _ in 0..max_steps {
+        loop {
             cancelled(&cancel)?;
             self.observe_model_loading(id, &target, &client, app, run_id, &mut cancel).await?;
             if let Some(context) = prompt_reading::allocated_context(&target, &client, &mut cancel).await? {
@@ -2134,7 +2128,6 @@ impl AgentManager {
                 );
             }
         }
-        Err(format!("Stopped after {max_steps} model requests. Review progress and send a message to continue."))
     }
     fn transient_response(
         &self,

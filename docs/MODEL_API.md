@@ -8,10 +8,9 @@ Paths, draft paths, API keys and private headers are not included.
 The runner owns its configured public loopback port. A Rust API layer returns
 the catalogue from profile settings and GGUF headers and forwards other requests
 to the owned llama.cpp process on an internal loopback port. It preserves SSE
-streaming and upstream errors. Stop, process exit and an emergency memory stop
-release the catalogue listener with the engine. A protective model unload keeps
-the API online. Model discovery does not load weights;
-the existing request-triggered loading and idle/sleep policies remain unchanged.
+streaming and upstream errors. Stop and engine exit release the catalogue
+listener. Model unloads leave the API online. Inference requests can load
+models on demand.
 
 Each model includes OpenAI-compatible `id`, `object`, `created` and `owned_by`.
 Known fields additionally include:
@@ -114,16 +113,16 @@ add successive snapshots together or add them to `usage.completion_tokens`.
 
 ## Memory recovery and streaming errors
 
-A persistent, noncritical memory excursion can unload a model while leaving the
-provider API online. A generation interrupted by a confirmed protective unload
-receives an OpenAI-shaped `error` with type `memory_pressure`. Queued requests
-are distinguished from forwarded attempts; an earlier interruption cannot
-poison a later generation. Requests which omit a resolvable model alias are not
-interrupted merely because a different model was unloaded. No inference request
-or tool action is replayed.
+When the local runtime reports an allocation failure after model loading, the
+gateway returns an OpenAI-shaped `error` with type `out_of_memory`. This is
+an HTTP error before streaming, or an SSE data event if the stream has begun.
+With memory protection enabled, idle models unload and models serving requests
+unload after those requests finish. The API stays online. Affected model
+aliases return `503` with `Retry-After: 1` while they drain. Clients can send
+a new request after recovery.
 
 The gateway holds incomplete SSE data frames until their delimiter, so a model
-socket ending halfway through JSON cannot corrupt the protective error event.
+socket ending halfway through JSON cannot corrupt an appended error event.
 Complete metadata/comment lines may pass before buffered data within the same
 event; dispatch semantics are unchanged. Ordinary EOF retains compatibility
 with providers which omit their final blank line.
@@ -182,20 +181,14 @@ provider online. File deletion first removes every primary/draft/shard dependenc
 from the catalog and releases idle mappings. Active dependencies block deletion.
 
 Context, idle timeout, GPU layers/device and GPU fit headroom are hot-reloaded for
-affected profiles under the same rules. Memory protection updates its existing
-monitor; a threshold that would already stop the current provider is rejected
-without changing the saved policy. The local API port, runtime executable and
-Vulkan environment require stopping a running engine. These process settings
+affected profiles under the same rules. The local API port, runtime executable
+and Vulkan environment require stopping a running engine. These process settings
 remain editable while only the empty API is online.
 
 `memoryProtectionMode` is a persisted host setting: `off`, `relaxed`, `balanced`
-(default), `strict` or `custom`. Presets ignore stored Custom thresholds. Off
-removes reserve-based startup checks and all sampled RAM/VRAM safety
-stops while retaining process-tree cleanup and normal Stop behavior. Updates
-reach the active owner, including before-login mode, through the existing settings
-transaction. A custom protection fit margin returns to the engine baseline when
-disabled; affected active/loading models must finish before changing that margin.
-Enabling protection or changing its effective budgets validates current memory
-usage before committing. Stored Custom values can be edited under a preset
-without changing active budgets. See [memory protection](PROFILES.md#memory-protection)
-for the formulas and limits.
+(default), `strict` or `custom`. Presets set load budgets and retain stored
+Custom values for later use. Off disables hStudio's budgets and recovery after
+allocation failures. Updates reach the active owner, including before-login
+mode, through the settings transaction. Affected active or loading models must
+finish before changes to their fit margin. See
+[memory protection](PROFILES.md#memory-protection) for the formulas and limits.

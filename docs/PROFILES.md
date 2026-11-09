@@ -191,18 +191,14 @@ Provider defaults includes **Unload idle models**, set to one minute by default;
 
 Settings → Memory protection uses one selector: **Off**, **Relaxed**,
 **Balanced** (default), **Strict** and **Custom**. Apply the choice with Save
-changes. Presets configure both system RAM and dedicated video-memory safeguards.
-Their resolved budgets are shown without editable thresholds; Custom exposes the
-four reserve/limit controls. Changing presets keeps saved Custom values intact
-and ignores them until Custom is selected again.
+changes. Presets set budgets for loading models into RAM and dedicated VRAM.
+Custom exposes four reserve and limit controls and keeps their values when you
+switch to another preset. Off disables hStudio's load budgets and recovery after
+inference allocation errors. The runtime still applies its hardware and driver
+limits.
 
-Off removes the profile's load budgets, memory recovery and protective stops.
-Physical placement checks, resource monitoring, idle unloading, ordinary native
-fitting and OS/driver limits continue.
-
-The following thresholds apply while protection is enabled. A detected unified-memory device uses the physical RAM pool once;
-the app does not display or count a second VRAM capacity for the same memory.
-The Home cards and resource bars follow the detected device topology.
+The following budgets apply at load time. On devices with unified memory, CPU
+and GPU allocations share one physical memory pool.
 
 | Preset | Provider RAM budget: first 16 GiB / remaining RAM | Free system RAM reserve | Free device-memory reserve |
 | --- | --- | --- | --- |
@@ -211,11 +207,10 @@ The Home cards and resource bars follow the detected device topology.
 | Strict | 65% / 85% | 4 GiB | 2 GiB |
 
 Reserves are capped at a quarter of the relevant pool on small devices. The RAM
-budget never exceeds total RAM minus its reserve. Dedicated GPU usage is capped
-at physical VRAM minus its device reserve. The layered RAM formulas and Apple
-AutoFit reserve values were verified in LM Studio 0.4.28+2's shipped guardrail
-module. Applying the device margins to dedicated VRAM and retaining hStudio's
-sampled recovery policy are hStudio design choices.
+and dedicated VRAM budgets are capped at the pool's capacity minus its reserve.
+The layered RAM formulas and Apple AutoFit reserve values were verified in LM
+Studio 0.4.28+2's shipped guardrail module. hStudio also applies device margins
+to dedicated VRAM during loading.
 
 Custom supports Auto or a manual value for each control. Auto system reserve is
 10% of physical RAM with a minimum 2 GiB, capped at a quarter. Auto provider RAM
@@ -227,43 +222,23 @@ On unified Metal devices, Custom uses a 1 GiB device-fitting margin independentl
 of any stored dedicated-VRAM settings; the editable RAM/shared-memory controls
 govern that pool. Presets use their selected device margins there.
 
-GPU limits cover all usage on adapters used by the provider, including the
-desktop and other applications; unused adapters cannot trigger a stop. Missing
-or invalid driver counters remain unavailable. The provider RAM limit covers
-owned router/model processes. On unified-memory devices controls use the shared
-pool without adding GPU allocations again.
+The load budget for dedicated VRAM considers other usage on the same adapter,
+including the desktop and other applications. The RAM load budget covers the
+provider and its models. These budgets guide admission and fitting. The OS and
+GPU driver manage actual allocations.
 
-Each process is counted once: Linux thread entries are excluded before tracking
-children, and PSS from owned `/proc/PID/smaps_rollup` apportions shared pages.
-macOS uses the process's physical footprint, including memory charged through
-Metal. RSS is a fallback; Windows uses per-process working sets. The system's
-available-memory safeguard is measured independently of these process totals.
+If memory availability changes after loading, the next load uses the current
+measurements. Requests already running can finish. If the runtime reports an
+allocation failure during inference, the affected request receives an error.
+With protection enabled, hStudio releases idle models and unloads busy models
+after their current requests finish. The API stays online. Send a new request
+to retry after the memory is available.
 
-The guard checks every 250 ms. A small noncritical excursion gets up to two
-seconds to settle. If it persists, hStudio first tries to unload a model,
-preferring an idle resident model. A sleeping model has already released its
-weights and cache, so its process is only a fallback when no resident candidate
-can be released. The provider API stays available during this recovery. An
-interrupted generation receives an explicit memory-protection error; its request
-and tool calls are never replayed. If the pressure remains five seconds
-after the first crossing, or memory is already critically low / substantially
-over budget, the guard stops the owned engine/model tree and latches automatic
-restarts off. The app, saved chats and settings remain available. An explicit
-Start provider is required after that emergency stop. Acknowledging its error
-does not bypass the restart latch.
-
-These are sampled safeguards, not an OS allocation cap or a physical memory
-reservation. Disabling protection cancels queued recovery work; an unload
-already dispatched cannot be undone. Settings preserve the selected thresholds
-without applying them while protection is Off.
-
-Automatic fitting targets an operating budget below the protection threshold.
+Automatic fitting leaves room below the load budget for working buffers.
 Its extra workspace cushion is 2% of the relevant physical pool, bounded to
 64–512 MiB and never more than one eighth of a small pool. Dedicated GPU fitting
 also accounts for a measurable difference between the runtime heap size and
-physical driver capacity. Protection still compares global usage on adapters
-actually used by the provider, including other applications; its limit does not
-become larger to accommodate an estimate.
+physical driver capacity.
 
 CPU and Metal fitting respect both the available system RAM after its reserve
 and the provider process budget. Each cold load refreshes the target for that
@@ -294,7 +269,6 @@ execution is still unverified in this change.
 This separation is consistent with other runners' treatment of dedicated and
 shared memory; see [Ollama's scheduling implementation](https://github.com/ollama/ollama/blob/main/server/sched.go)
 and [llama.cpp fitting](https://github.com/ggml-org/llama.cpp/blob/master/common/fit.h).
-The app's stop thresholds are its own configurable policy.
 
 ## Home telemetry
 
@@ -382,12 +356,9 @@ available; package/CPU power, configured caps and board ratings are not used as
 GPU consumption. Two valid counter samples are required before Intel power or
 activity is reported.
 
-NVIDIA data is matched by full PCI domain/bus/device/function. For protective
-stops, NVML compute/graphics process queries must report a positive allocation
-for a PID owned by the provider. A merely open GPU device, zero allocation,
-unavailable-memory sentinel or denied process query cannot implicate an adapter.
-The current release targets Linux x64; future NVIDIA unified-memory/NUMA hosts
-need a separate topology contract before treating framebuffer data as dedicated.
+NVIDIA data is matched by full PCI domain/bus/device/function. The current
+release targets Linux x64. Future NVIDIA unified-memory and NUMA hosts require a
+separate topology check before treating framebuffer data as dedicated.
 
 macOS temperature/activity and Windows Radeon utilization/power/temperature
 were exercised on physical devices. Intel and NVIDIA adapters have ABI,

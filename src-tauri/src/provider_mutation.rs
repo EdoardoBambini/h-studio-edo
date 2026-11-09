@@ -15,7 +15,7 @@ pub(crate) fn runtime_process_settings_changed(previous: &Settings, next: &Setti
         || previous.max_loaded_models != next.max_loaded_models
 }
 
-/// Memory protection can be updated in the existing owner's guard.
+/// Changes to the budget used for subsequent model loads.
 pub(crate) fn memory_settings_changed(previous: &Settings, next: &Settings) -> bool {
     previous.memory_policy_key() != next.memory_policy_key()
 }
@@ -33,7 +33,7 @@ pub(crate) fn catalog_settings_changed(previous: &Settings, next: &Settings) -> 
         // budget; dedicated-device plans honor an explicit VRAM limit.
         // The subsequent exact preset diff leaves fixed and unaffected
         // aliases resident, so this predicate must not filter them out early.
-        || previous.memory_policy_key() != next.memory_policy_key()
+        || memory_settings_changed(previous, next)
 }
 
 fn fit_headroom(settings: &Settings) -> u32 {

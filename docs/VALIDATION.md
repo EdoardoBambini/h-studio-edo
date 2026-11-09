@@ -518,9 +518,9 @@ A passing CPU fixture does not certify GPU drivers or a particular large model.
 
 Memory protection tests cover persistence and effective RAM/VRAM budgets for
 Off, Relaxed, Balanced, Strict and Custom, including actual zero reserves in
-Relaxed, stored Custom values ignored by presets, small-memory caps, shared-memory
-attribution and live re-enabling validation. Compatibility checks import existing
-file settings without allowing an older owner to acknowledge an unsupported mode.
+Relaxed, stored Custom values ignored by presets, small-memory caps, and
+shared-memory attribution. Compatibility checks import existing file settings
+without allowing an older owner to acknowledge an unsupported mode.
 Real-runtime fixtures exercise disabled protection with otherwise impossible
 stored reserves, and apply profile changes through the active owner's settings
 transaction. Frontend checks cover the mode selector, read-only preset budgets,

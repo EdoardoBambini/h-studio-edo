@@ -162,8 +162,6 @@ export default function App() {
   const serviceStatusRequest = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const safetyStopNotified = useRef(false);
-  const [memorySettingsRequested, setMemorySettingsRequested] = useState(false);
   const [library, setLibrary] = useState<ScannedModel[]>([]);
   const [detail, setDetail] = useState<ScannedModel | null>(null);
   const [modelSelection, setModelSelection] = useState<string | undefined>();
@@ -387,7 +385,6 @@ export default function App() {
     }
   };
   const runner = snapshot?.runner;
-  const memorySafetyReason = runner?.safetyStopped ? runner.error || null : null;
   const importantRunnerError = runner?.error || null;
   useLayoutEffect(() => {
     const element = criticalNoticesRef.current;
@@ -404,12 +401,6 @@ export default function App() {
     window.addEventListener("resize", measure);
     return () => { observer.disconnect(); window.removeEventListener("resize", measure); root?.style.removeProperty("--toast-top"); };
   }, []);
-  useEffect(() => {
-    const stopped = !!runner?.safetyStopped;
-    if (stopped && !safetyStopNotified.current && memorySafetyReason)
-      notify(memorySafetyReason, true);
-    safetyStopNotified.current = stopped;
-  }, [runner?.safetyStopped, memorySafetyReason, notify]);
   const { running, runnerReady, transitioning } = runnerControlState(
     runner,
     serviceStatus,
@@ -601,21 +592,6 @@ export default function App() {
       window.removeEventListener("hstudio-open-integrations", open);
     };
   }, [native, notify]);
-  useEffect(() => {
-    if (!memorySettingsRequested || page !== "settings" || !settingsReady || settingsDirty)
-      return;
-    const frame = window.requestAnimationFrame(() => {
-      const control = document.getElementById("vram-memory-reserve") || document.getElementById("system-memory-reserve");
-      if (!control) return;
-      control.closest(".panel")?.scrollIntoView({
-        block: "center",
-        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-      });
-      control.focus({ preventScroll: true });
-      setMemorySettingsRequested(false);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [memorySettingsRequested, page, settingsReady, settingsDirty]);
   const saveSettings = async (destination?: AppLocation) => {
     if (settingsApplyReason) return;
     const invalid = document.querySelector<HTMLInputElement>(".settings-layout input:invalid");
@@ -1003,11 +979,8 @@ export default function App() {
           <Presence show={desktopNeedsRestart} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart hStudio.</div></div></Presence>
           <Presence show={!!error} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>{error}</div><button className="icon-button" aria-label="Dismiss connection error" onClick={() => setError(null)}><Icon name="close" /></button></div></Presence>
           <Presence show={!!importantRunnerError} gap={10}><div className="notice warning critical-notice" role="alert">
-            <Icon name={runner?.safetyStopped ? "shield" : "alert"} />
-            <div className="memory-safety-content">
-              <span>{importantRunnerError}</span>
-              {runner?.safetyStopped && <Button small icon="settings" onClick={() => { setMemorySettingsRequested(true); navigate("settings"); }}>Memory settings</Button>}
-            </div>
+            <Icon name="alert" />
+            <div>{importantRunnerError}</div>
             <button className="icon-button" aria-label="Dismiss provider error" disabled={!!busy.dismissRunnerError} aria-busy={!!busy.dismissRunnerError}
               onClick={() => void action("dismissRunnerError", async () => {
                 if (!importantRunnerError) return;

@@ -224,7 +224,6 @@ impl Intel {
                         .then(|| super::c_string(&properties.core.name))
                         .flatten();
                     let mut reading = Reading {
-                        vendor: 0x8086,
                         pci: pci.clone(),
                         name,
                         kind,

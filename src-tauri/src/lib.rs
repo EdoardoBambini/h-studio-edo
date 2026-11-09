@@ -98,7 +98,6 @@ pub struct CoreState {
 struct RunnerObservation {
     running: bool,
     started: Option<Instant>,
-    safety_stopped: bool,
     pid: Option<u32>,
     endpoint: Option<String>,
     error: Option<String>,
@@ -112,7 +111,6 @@ impl RunnerObservation {
         Self {
             running,
             started: runner.started,
-            safety_stopped: !running && runner.memory_safety_blocked(),
             pid: runner.child.as_ref().map(|child| child.id()),
             endpoint: runner.endpoint.clone(),
             error: runner.last_error.clone(),
@@ -194,17 +192,6 @@ impl CoreState {
         }
         acceleration::cached_resources(&self.data_dir, &self.resources)
             .unwrap_or_else(|| self.resources.clone())
-    }
-    pub(crate) fn memory_safety_blocked(&self) -> bool {
-        if let Ok(configuration) = self.runner_configuration.lock() {
-            if let Some(observation) = configuration.as_ref() {
-                return observation.safety_stopped;
-            }
-        }
-        self.runner
-            .lock()
-            .map(|runner| runner.memory_safety_blocked())
-            .unwrap_or(true)
     }
     pub(crate) fn clear_runner_error(&self, expected: &str) -> Result<(), String> {
         self.runner
@@ -510,15 +497,13 @@ impl CoreState {
         let observation = self.observe_runner()?;
         let process_changed = provider_mutation::runtime_process_settings_changed(previous, next);
         let catalog_changed = provider_mutation::catalog_settings_changed(previous, next);
-        let memory_changed = provider_mutation::memory_settings_changed(previous, next);
         if process_changed && commit_files.is_some() {
             return Err("A file transaction cannot change provider process settings".into());
         }
         if observation.running && observation.pid.is_some() && process_changed {
             return Err("Stop the provider before changing its port or GPU runtime".into());
         }
-        let reconfigure =
-            observation.running && (process_changed || catalog_changed || memory_changed);
+        let reconfigure = observation.running && (process_changed || catalog_changed);
         let path = self.data_dir.join("settings.json");
         settings::save(&path, next)?;
         let result = if reconfigure {
@@ -533,7 +518,6 @@ impl CoreState {
                             &self.data_dir,
                             &self.resources,
                             catalog_changed,
-                            memory_changed,
                             commit,
                         ),
                         None => runner.reconfigure_settings(
@@ -542,7 +526,6 @@ impl CoreState {
                             &self.data_dir,
                             &self.resources,
                             catalog_changed,
-                            memory_changed,
                         ),
                     }
                 }
@@ -747,7 +730,6 @@ impl CoreState {
         let RunnerObservation {
             running,
             started,
-            safety_stopped,
             pid,
             endpoint,
             error,
@@ -972,7 +954,7 @@ impl CoreState {
             mutation["unknownActivity"] = json!(true);
         }
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"safetyStopped":safety_stopped,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"hstudioCpuPercent":system["hstudioCpuPercent"],"hstudioMemoryBytes":system["hstudioMemoryBytes"],"hstudioMemoryAccounting":system["hstudioMemoryAccounting"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"hstudioCpuPercent":system["hstudioCpuPercent"],"hstudioMemoryBytes":system["hstudioMemoryBytes"],"hstudioMemoryAccounting":system["hstudioMemoryAccounting"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
@@ -2432,9 +2414,7 @@ mod core_tests {
                 assert!(error.contains("Stop the provider"));
                 assert_eq!(state.settings_snapshot().unwrap(), previous);
             }
-            // Threshold edits reconfigure the existing monitor; they never
-            // replace the provider process or require administrative setup.
-            tokio::time::sleep(Duration::from_millis(350)).await;
+            // Budget edits for future loads keep the existing provider process.
             let pid = state.runner.lock().unwrap().child.as_ref().unwrap().id();
             for setting in ["ram-reserve", "ram-limit", "vram-limit"] {
                 let mut changed = previous.clone();

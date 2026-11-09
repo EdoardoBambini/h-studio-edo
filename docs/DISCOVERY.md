@@ -56,7 +56,7 @@ VRAM capacity  = total VRAM - max(0.5 GiB, 5% of total VRAM)
 available now  = capacity - current used memory, clamped to zero
 ```
 
-Capacity determines the estimate's compatibility label; current usage is displayed separately. A resident primary model should not make every replacement appear incompatible: the router unloads it before loading another. A current-headroom warning still identifies memory pressure; unrelated applications may need to release memory. The buffers and capacity reserves are conservative planning choices, not values supplied by LM Studio or measured allocations.
+Capacity determines the estimate's compatibility label. Current usage is displayed separately. If a new model needs memory occupied by a resident model, the router can unload the resident model once it is idle. A current-headroom warning shows when other applications may need to release memory. The buffers and capacity reserves are planning estimates.
 
 - **Green — Fits GPU/RAM capacity · estimate:** the metadata-based working set fits the relevant capacity under the selected full-GPU or CPU-only placement. Full-GPU guidance also reserves host staging headroom. This remains an estimate, not a successful load test.
 - **Amber:** incomplete state/auxiliary metadata, unknown GPU allocation, context beyond metadata, a Metal recommended-budget warning, or an estimate that needs less offload/context. Known explicit split allocations can receive a fit estimate after their separate RAM/VRAM requirements are checked. Automatic offload is not predicted from layer fractions.

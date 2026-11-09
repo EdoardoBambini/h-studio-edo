@@ -3,9 +3,14 @@
 //! additionally requires measurable headroom; otherwise only idle peers can
 //! be released, while generations already running are allowed to finish.
 use super::*;
+#[path = "provider_load_budget.rs"]
+mod load_budget;
+use load_budget::VramAdmission;
 use crate::settings::Settings;
 #[cfg(test)]
 use crate::settings::AUTO_CONTEXT;
+
+const INSUFFICIENT_RAM: &str = "Not enough available RAM to load this model safely. Use a smaller model, reduce context or close other applications.";
 
 #[derive(Clone, Default)]
 pub(super) struct Policy {
@@ -77,6 +82,9 @@ impl Policy {
             next.preset_lock=self.preset_lock.clone();next.fit=Some(fit);*self=next;
         } else {self.fit=Some(fit);}
         Ok(())
+    }
+    pub(super) fn recovery_enabled(&self) -> bool {
+        self.settings.as_ref().is_some_and(Settings::memory_protection_enabled)
     }
     pub(super) fn shared_memory_scheduling(&self) -> bool {
         !self.shared.is_empty()
@@ -240,7 +248,7 @@ fn can_share(policy: &Policy, rows: &[Value], alias: &str) -> bool {
     let gpu_margin = (u64::from(settings.memory_unified_device_margin_mib()) * 1024 * 1024).min(physical_total / 4);
     measured_sharing_fits(rows, alias, available, limit, &policy.metal, gpu_margin)
 }
-async fn get(client: &reqwest::Client, backend: &str, path: &str) -> Result<Value, String> {
+pub(super) async fn get(client: &reqwest::Client, backend: &str, path: &str) -> Result<Value, String> {
     let mut response = client
         .get(format!("{backend}{path}"))
         .timeout(Duration::from_secs(2))
@@ -356,7 +364,7 @@ pub(crate) struct LoadGuard {
     _waiting: Option<Waiting>,
     _lock: tokio::sync::OwnedMutexGuard<()>,
 }
-fn idle_action(admission: &Arc<Mutex<Admission>>, alias: &str) -> Result<ModelActionGuard, String> {
+pub(super) fn idle_action(admission: &Arc<Mutex<Admission>>, alias: &str) -> Result<ModelActionGuard, String> {
     let mut state = admission
         .lock()
         .map_err(|_| "Provider activity unavailable")?;
@@ -390,9 +398,14 @@ async fn refresh_cold_fit(live_policy: Arc<std::sync::RwLock<Policy>>, client: &
         // A cancelled earlier request can still be completing native teardown.
         // Never rewrite arguments for a child that already owns memory.
         if rows.iter().find(|row|row["id"]==alias).and_then(|row|row.pointer("/status/value")).and_then(Value::as_str)!=Some("unloaded") { return Ok(true); }
+        match load_budget::check_cold_load(&policy, rows, &alias) {
+            VramAdmission::Fits => {}
+            VramAdmission::AwaitingMeasurement | VramAdmission::NeedsIdleRelease(_) => return Ok(false),
+            VramAdmission::Reject(error) => return Err(error),
+        }
         let has_peers=rows.iter().any(|row|row["id"]!=alias && row["id"].as_str().is_some_and(|id|policy.shared.contains(id)) && matches!(row.pointer("/status/value").and_then(Value::as_str),Some("loaded"|"loading"|"unloading")));
         if has_peers && !can_share(&policy,rows,&alias) { return Ok(false); }
-        if !minimum_host_fits(&policy,rows,&alias) { return Err("Not enough available RAM to load this model safely. Use a smaller model, reduce context or close other applications.".into()); }
+        if !minimum_host_fits(&policy, rows, &alias)? { return Err(INSUFFICIENT_RAM.into()); }
         if !settings.effective_profiles().iter().any(|p|p.api_alias==alias && crate::library::profile_memory_fit_enabled(p,settings)) { return Ok(true); }
         let old = std::fs::read_to_string(&fit.path).map_err(|_| "The active model preset is unavailable")?;
         let plan = crate::runner::fit_plan::FitMemoryPlan::capture(fit.report.as_ref());
@@ -404,11 +417,22 @@ async fn refresh_cold_fit(live_policy: Arc<std::sync::RwLock<Policy>>, client: &
         let next = crate::runner::fit_plan::replace_section_value(&old, &alias, "fit-target", target)?;
         if next == old { return Ok(true); }
         crate::runner::catalog_updates::atomic_write(&fit.path,next.as_bytes())?;
-        let reload = runtime.block_on(get(&client,&backend,"/models?reload=1"));
-        if let Err(error) = reload {
-            crate::runner::catalog_updates::atomic_write(&fit.path,old.as_bytes())?;
-            runtime.block_on(get(&client,&backend,"/models?reload=1"))?;
-            return Err(error);
+        let updated = match runtime.block_on(get(&client, &backend, "/models?reload=1")) {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                crate::runner::catalog_updates::atomic_write(&fit.path, old.as_bytes())?;
+                runtime.block_on(get(&client, &backend, "/models?reload=1"))?;
+                return Err(error);
+            }
+        };
+        if load_budget::uses_fixed_dedicated_placement(&policy, &alias) {
+            if let Some(rows) = updated.get("data").or_else(|| updated.get("models")).and_then(Value::as_array) {
+                match load_budget::check_cold_load(&policy, rows, &alias) {
+                    VramAdmission::Fits => {}
+                    VramAdmission::AwaitingMeasurement | VramAdmission::NeedsIdleRelease(_) => return Ok(false),
+                    VramAdmission::Reject(error) => return Err(error),
+                }
+            }
         }
         Ok(true)
     }).await.map_err(|_| "The automatic model allocation check failed")?
@@ -417,15 +441,24 @@ async fn refresh_cold_fit(live_policy: Arc<std::sync::RwLock<Policy>>, client: &
 /// Native fitting reads current device free memory before the one inference
 /// request is forwarded. Host admission additionally checks
 /// the minimum host footprint so GPU spill cannot bypass physical RAM safety.
-fn minimum_host_fits(policy: &Policy, rows: &[Value], alias: &str) -> bool {
-    let Some(settings) = policy.settings.as_ref().filter(|s| s.memory_protection_enabled()) else { return true; };
-    let Some(budget) = crate::runner::admission_ram_budget(settings) else { return false; };
-    let Some(row) = rows.iter().find(|r| r["id"] == alias) else { return false; };
-    let memory = row.pointer("/memory/min").or_else(|| row.pointer("/memory/max"));
-    let Some(needed) = memory.and_then(|m| footprint(m,policy.metal.contains(alias))) else { return true; };
+fn minimum_host_fits(policy: &Policy, rows: &[Value], alias: &str) -> Result<bool, String> {
+    let Some(settings) = policy.settings.as_ref().filter(|s| s.memory_protection_enabled()) else {
+        return Ok(true);
+    };
+    let budget = crate::runner::admission_ram_budget(settings).ok_or(INSUFFICIENT_RAM)?;
+    let row = rows.iter().find(|r| r["id"] == alias).ok_or(INSUFFICIENT_RAM)?;
+    let memory = row.pointer("/memory/min").filter(|value| !value.is_null())
+        .or_else(|| row.pointer("/memory/max"));
+    let Some(needed) = memory.and_then(|m| footprint(m, policy.metal.contains(alias))) else {
+        return Ok(true);
+    };
     let available = budget.available_after_reserve_mib.saturating_mul(1024 * 1024);
     let limit = budget.process_limit_mib.saturating_mul(1024 * 1024);
-    needed <= available && needed <= limit
+    // Even releasing every peer cannot make this allocation fit the process budget.
+    if needed > limit {
+        return Err(INSUFFICIENT_RAM.into());
+    }
+    Ok(needed <= available)
 }
 pub(super) async fn acquire(
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -436,13 +469,26 @@ pub(super) async fn acquire(
     alias: &str,
     admitted: bool,
 ) -> Result<Option<LoadGuard>, String> {
+    acquire_with_status(gate, policy, admission, client, backend, alias, admitted)
+        .await.map(|(guard, _)| guard)
+}
+
+pub(super) async fn acquire_with_status(
+    gate: Arc<tokio::sync::Mutex<()>>,
+    policy: Arc<std::sync::RwLock<Policy>>,
+    admission: Arc<Mutex<Admission>>,
+    client: &reqwest::Client,
+    backend: &str,
+    alias: &str,
+    admitted: bool,
+) -> Result<(Option<LoadGuard>, bool), String> {
     let live_policy = policy.clone();
     let policy = policy
         .read()
         .map_err(|_| "Model loading policy unavailable")?
         .clone();
     if !policy.shared.contains(alias) {
-        return Ok(None);
+        return Ok((None, false));
     }
     // An already-ready request needs no placement lock. Its RequestAdmission
     // is already present, so an explicit idle eviction cannot race this read.
@@ -458,7 +504,7 @@ pub(super) async fn acquire(
             })
         })
     {
-        return Ok(None);
+        return Ok((None, true));
     }
     let waiting = if admitted {
         let mut state = admission
@@ -478,8 +524,13 @@ pub(super) async fn acquire(
             "Another model is still loading. Wait for it to finish before loading this model."
         })?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let mut measuring = false;
+    let mut last_peer_eviction = None;
     loop {
         if tokio::time::Instant::now() >= deadline {
+            if measuring {
+                return Err("The provider could not finish estimating this model's memory requirements.".into());
+            }
             return Err(
                 "Another model is still working. Wait for it to finish before loading this model."
                     .into(),
@@ -492,7 +543,14 @@ pub(super) async fn acquire(
             .or_else(|| catalog.get("models"))
             .and_then(Value::as_array)
             .ok_or("Invalid loaded model catalog")?;
-        if admitted && admission.lock().map_err(|_|"Provider activity unavailable")?.transitions.contains(alias) {
+        let transitioning = {
+            let state = admission.lock().map_err(|_| "Provider activity unavailable")?;
+            if state.recovering_model(alias) {
+                return Err(runtime_oom::RECOVERING.into());
+            }
+            admitted && state.transitions.contains(alias)
+        };
+        if transitioning {
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         }
@@ -503,7 +561,7 @@ pub(super) async fn acquire(
             .and_then(Value::as_str);
         if matches!(current,Some("loaded"|"sleeping")) {
             drop(waiting);
-            return Ok(None);
+            return Ok((None, current == Some("loaded")));
         }
         if matches!(current,Some("loading"|"unloading")) {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -520,116 +578,55 @@ pub(super) async fn acquire(
                 .then(|| (id.to_owned(), state.to_owned()))
             })
             .collect::<Vec<_>>();
-        if peers.is_empty() || can_share(&policy, rows, alias) {
-            if !minimum_host_fits(&policy, rows, alias) {
-                return Err("Not enough available RAM to load this model safely. Use a smaller model, reduce context or close other applications.".into());
+        measuring = false;
+        let vram_peers = match load_budget::check_cold_load(&policy, rows, alias) {
+            VramAdmission::Fits => None,
+            VramAdmission::AwaitingMeasurement => {
+                measuring = true;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
             }
+            VramAdmission::NeedsIdleRelease(aliases) => Some(aliases),
+            VramAdmission::Reject(_) if last_peer_eviction.is_some_and(
+                |time: tokio::time::Instant| time.elapsed() < Duration::from_millis(2100)
+            ) => {
+                // Some GPU counters are cached for two seconds after teardown.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            VramAdmission::Reject(error) => return Err(error),
+        };
+        let minimum_fits = minimum_host_fits(&policy, rows, alias)?;
+        if !minimum_fits && peers.is_empty() {
+            return Err(INSUFFICIENT_RAM.into());
+        }
+        let host_allows = minimum_fits && (peers.is_empty() || can_share(&policy, rows, alias));
+        if host_allows && vram_peers.is_none() {
             if !refresh_cold_fit(live_policy.clone(), client, backend, alias).await? { continue; }
-            return Ok(Some(LoadGuard {
+            return Ok((Some(LoadGuard {
                 _lock: lock,
                 _waiting: waiting,
-            }));
+            }), false));
         }
-        let mut pending = false;
         let mut evicted = false;
         for (peer, state) in peers {
-            if state != "loaded" {
-                pending = true;
+            if state != "loaded" || host_allows && vram_peers.as_ref().is_some_and(|aliases| !aliases.contains(&peer)) {
                 continue;
             }
             // Atomic alias exclusion prevents a new request racing the idle
             // check. A busy peer is queued behind, never forcefully unloaded.
-            let action = match idle_action(&admission, &peer) {
-                Ok(action) => action,
-                Err(_) => {
-                    pending = true;
-                    continue;
-                }
-            };
-            let mut attempt = 0;
-            let mut metrics = loop {
-                let response = client
-                    .get(format!("{backend}{}", query("/metrics", &peer)))
-                    .timeout(Duration::from_secs(2))
-                    .send()
-                    .await
-                    .map_err(|_| "Cannot verify whether the other model is idle")?;
-                if response.status().is_success() {
-                    break response;
-                }
-                if matches!(response.status().as_u16(), 404 | 502 | 503) && attempt < 5 {
-                    attempt += 1;
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-                return Err(format!(
-                    "Cannot verify whether the other model is idle (HTTP {})",
-                    response.status()
-                ));
-            };
-            let mut bytes = Vec::new();
-            while let Some(chunk) = metrics
-                .chunk()
-                .await
-                .map_err(|_| "Cannot read model activity")?
-            {
-                if bytes.len().saturating_add(chunk.len()) > 1024 * 1024 {
-                    return Err("Model activity response exceeded its size limit".into());
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            let text = String::from_utf8(bytes).map_err(|_| "Invalid model activity")?;
-            let mut active = None;
-            let mut deferred = None;
-            for line in text.lines().filter(|line| !line.starts_with('#')) {
-                let mut words = line.split_whitespace();
-                let name = words.next().unwrap_or("").split('{').next().unwrap_or("");
-                let value = words
-                    .next()
-                    .and_then(|word| word.parse::<f64>().ok())
-                    .filter(|value| value.is_finite() && *value >= 0.0);
-                match name {
-                    "llamacpp:requests_processing" => active = value,
-                    "llamacpp:requests_deferred" => deferred = value,
-                    _ => {}
-                }
-            }
-            let busy = active.ok_or("Cannot verify whether the other model is idle")? > 0.0
-                || deferred.ok_or("Cannot verify whether the other model is idle")? > 0.0;
-            if busy {
-                drop(action);
-                pending = true;
+            let Ok(action) = idle_action(&admission, &peer) else { continue; };
+            if native_model_busy(client, backend, &peer).await? {
                 continue;
             }
-            let unloaded = client
-                .post(format!("{backend}/models/unload"))
-                .json(&json!({"model":peer}))
-                .timeout(Duration::from_secs(30))
-                .send()
-                .await
-                .map_err(|_| "The idle model could not release its memory")?;
-            if !unloaded.status().is_success() {
-                return Err("The idle model could not release its memory".into());
-            }
-            wait_until_unloaded(
-                client,
-                backend,
-                &peer,
-                tokio::time::Instant::now() + Duration::from_secs(30),
-            )
-            .await?;
+            unload_idle_model(client, backend, &peer).await?;
+            last_peer_eviction = Some(tokio::time::Instant::now());
             drop(action);
             evicted = true;
+            break;
         }
-        if !pending {
-            if !evicted {
-                return Ok(Some(LoadGuard {
-                    _lock: lock,
-                    _waiting: waiting,
-                }));
-            }
-            // Re-read only after confirmed process release. The global loading
-            // lock stays held while asynchronous native teardown completes.
+        if evicted {
+            // Check the budget again after each confirmed native teardown.
             continue;
         }
         if tokio::time::Instant::now() >= deadline {
@@ -642,47 +639,77 @@ pub(super) async fn acquire(
     }
 }
 
-/// Pressure recovery owns one alias at a time and leaves the API/router alive.
-/// Idle children are preferred; an active child is interrupted only if no idle
-/// model can release memory. The generation is never replayed.
-pub(super) async fn release_for_pressure(admission: Arc<Mutex<Admission>>, client: &reqwest::Client, backend: &str, permitted: Arc<dyn Fn() -> bool + Send + Sync>) -> Result<String,String> {
-    if !permitted() { return Err("Memory recovery was cancelled".into()); }
-    let catalog = get(client,backend,"/models").await?;
-    let rows = catalog.get("data").or_else(||catalog.get("models")).and_then(Value::as_array).ok_or("Invalid loaded model catalog")?;
-    let (alias, action) = {
-        let mut state = admission.lock().map_err(|_|"Provider activity unavailable")?;
-        if !permitted() { return Err("Memory recovery was cancelled".into()); }
-        if state.updating { return Err("Model profiles are being updated".into()); }
-        let mut candidates = rows.iter().filter_map(|row| {
-            let alias = row["id"].as_str()?;
-            let status = row.pointer("/status/value")?.as_str()?;
-            if !matches!(status,"loaded"|"loading"|"sleeping") || state.transitions.contains(alias) { return None; }
-            let busy = state.active.contains_key("*") || state.active.get(alias).copied().unwrap_or(0) > state.waiting_load.get(alias).copied().unwrap_or(0);
-            let usage = footprint(&row["memory"]["effective"],true).unwrap_or(0);
-            // Sleeping children have already released their weights and KV
-            // cache. Keep them as a process-only fallback, behind any model
-            // that still has an allocation to release.
-            Some((status == "sleeping", busy, std::cmp::Reverse(usage), alias.to_owned()))
-        }).collect::<Vec<_>>();
-        candidates.sort();
-        let alias = candidates.first().map(|(_, _, _, alias)| alias.clone()).ok_or("No loaded model can release memory")?;
-        state.memory_epoch=state.memory_epoch.checked_add(1).ok_or("Memory status event sequence is exhausted")?;
-        let epoch=state.memory_epoch;
-        state.transitions.insert(alias.clone());
-        state.memory_interruptions.insert(alias.clone(),(epoch,"Generation interrupted by memory protection to release model memory. Use a smaller model, reduce context or adjust memory protection in Settings.".into(),false));
-        (alias.clone(),ModelActionGuard {admission:admission.clone(),alias})
+pub(super) async fn native_model_busy(client: &reqwest::Client, backend: &str, alias: &str) -> Result<bool, String> {
+    let mut attempt = 0;
+    let mut metrics = loop {
+        let response = client
+            .get(format!("{backend}{}", query("/metrics", alias)))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .map_err(|_| "Cannot verify whether the other model is idle")?;
+        if response.status().is_success() {
+            break response;
+        }
+        if matches!(response.status().as_u16(), 404 | 502 | 503) && attempt < 5 {
+            attempt += 1;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+        return Err(format!(
+            "Cannot verify whether the other model is idle (HTTP {})",
+            response.status()
+        ));
     };
-    if !permitted() { admission.lock().map_err(|_|"Provider activity unavailable")?.memory_interruptions.remove(&alias);return Err("Memory recovery was cancelled".into()); }
-    let response = client.post(format!("{backend}/models/unload")).json(&json!({"model":alias})).timeout(Duration::from_secs(2)).send().await;
-    if !response.as_ref().is_ok_and(|response|response.status().is_success()) {
-        // A rejected unload must not turn a healthy generation into an error.
-        admission.lock().map_err(|_|"Provider activity unavailable")?.memory_interruptions.remove(&alias);
-        return Err("The model could not release its memory".into());
+    let mut bytes = Vec::new();
+    while let Some(chunk) = metrics
+        .chunk()
+        .await
+        .map_err(|_| "Cannot read model activity")?
+    {
+        if bytes.len().saturating_add(chunk.len()) > 1024 * 1024 {
+            return Err("Model activity response exceeded its size limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
     }
-    if let Some(interruption)=admission.lock().map_err(|_|"Provider activity unavailable")?.memory_interruptions.get_mut(&alias) { interruption.2=true; }
-    wait_until_unloaded(client,backend,&alias,tokio::time::Instant::now()+Duration::from_secs(2)).await?;
-    drop(action);
-    Ok(alias)
+    let text = String::from_utf8(bytes).map_err(|_| "Invalid model activity")?;
+    let mut active = None;
+    let mut deferred = None;
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let mut words = line.split_whitespace();
+        let name = words.next().unwrap_or("").split('{').next().unwrap_or("");
+        let value = words
+            .next()
+            .and_then(|word| word.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0);
+        match name {
+            "llamacpp:requests_processing" => active = value,
+            "llamacpp:requests_deferred" => deferred = value,
+            _ => {}
+        }
+    }
+    Ok(active.ok_or("Cannot verify whether the other model is idle")? > 0.0
+        || deferred.ok_or("Cannot verify whether the other model is idle")? > 0.0)
+}
+
+pub(super) async fn unload_idle_model(client: &reqwest::Client, backend: &str, alias: &str) -> Result<(), String> {
+    let unloaded = client
+        .post(format!("{backend}/models/unload"))
+        .json(&json!({"model":alias}))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|_| "The idle model could not release its memory")?;
+    if !unloaded.status().is_success() {
+        return Err("The idle model could not release its memory".into());
+    }
+    wait_until_unloaded(
+        client,
+        backend,
+        alias,
+        tokio::time::Instant::now() + Duration::from_secs(30),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1042,7 +1069,7 @@ mod tests {
             {"id":"second","status":{"value":"unloaded"},"memory":{"min":host(),"max":host()}}
         ]}))}})).route("/metrics",get(||async{"llamacpp:requests_processing 0\nllamacpp:requests_deferred 0"})).route("/models/unload",post(move||{let resident=released.clone();async move{resident.store(false,Ordering::SeqCst);Json(json!({"success":true}))}}))).await.unwrap()});
         let mut settings=Settings {memory_protection_mode: crate::settings::MemoryProtectionMode::Custom, runner_memory_limit_mib:1024,model_profiles:["first","second"].into_iter().map(|alias|crate::settings::ModelProfile{api_alias:alias.into(),..Default::default()}).collect(),..Default::default()};
-        let policy=Arc::new(std::sync::RwLock::new(Policy::from_settings(&settings,"cpu")));let gate=Arc::new(tokio::sync::Mutex::new(()));let held=gate.clone().lock_owned().await;let admission=Arc::new(Mutex::new(Admission::default()));let working=admit(&admission,"first".into()).unwrap();let client=reqwest::Client::new();
+        let policy=Arc::new(std::sync::RwLock::new(Policy::from_settings(&settings,"cpu")));let gate=Arc::new(tokio::sync::Mutex::new(()));let held=gate.clone().lock_owned().await;let admission=Arc::new(Mutex::new(Admission::default()));let working=admit(&admission, "first".into(), false).unwrap();let client=reqwest::Client::new();
         let pending=acquire(gate,policy.clone(),admission,&client,&backend,"second",false);tokio::pin!(pending);
         assert!(tokio::time::timeout(Duration::from_millis(20),&mut pending).await.is_err());
         settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Custom;
@@ -1074,73 +1101,9 @@ mod tests {
         assert!(policy.shared.contains("gpu"));
         let host=|bytes|json!({"devices":[{"kind":"host","name":"CPU","model":bytes,"context":0,"compute":0}]});
         let row=|memory|vec![json!({"id":"gpu","memory":{"min":memory}})];
-        assert!(!minimum_host_fits(&policy,&row(host(u64::MAX)),"gpu"));
-        assert!(minimum_host_fits(&policy,&row(host(0)),"gpu"));
-        assert!(minimum_host_fits(&policy,&row(Value::Null),"gpu"),"Unknown footprint is not a fabricated refusal or proof of co-residency");
-    }
-
-    #[tokio::test]
-    async fn cancelled_pressure_recovery_never_contacts_the_old_backend() {
-        let admission=Arc::new(Mutex::new(Admission::default()));
-        let error=release_for_pressure(admission.clone(),&reqwest::Client::new(),"http://127.0.0.1:1",Arc::new(||false)).await.unwrap_err();
-        assert!(error.contains("cancelled"));assert!(admission.lock().unwrap().memory_interruptions.is_empty());
-    }
-
-    #[tokio::test]
-    async fn pressure_recovery_prefers_resident_models_and_skips_existing_transitions() {
-        use axum::{routing::{get, post}, Json, Router};
-
-        let model = |alias, status, used| {
-            json!({"id":alias,"status":{"value":status},"memory":{"effective":memory(used)}})
-        };
-        let rows = Arc::new(Mutex::new(vec![
-            // A previous allocation report may outlive the actual allocation.
-            model("sleeper", "sleeping", 7 * GIB),
-            model("working", "loaded", 3 * GIB),
-            model("idle", "loaded", GIB),
-            model("transitioning", "loading", 8 * GIB),
-        ]));
-        let catalog = rows.clone();
-        let unloads = Arc::new(Mutex::new(Vec::new()));
-        let recorded = unloads.clone();
-        let router = Router::new()
-            .route("/models", get(move || {
-                let catalog = catalog.clone();
-                async move { Json(json!({"data": *catalog.lock().unwrap()})) }
-            }))
-            .route("/models/unload", post(move |Json(body): Json<Value>| {
-                let rows = rows.clone();
-                let recorded = recorded.clone();
-                async move {
-                    let alias = body["model"].as_str().unwrap();
-                    recorded.lock().unwrap().push(alias.to_owned());
-                    let mut rows = rows.lock().unwrap();
-                    let row = rows.iter_mut().find(|row| row["id"] == alias).unwrap();
-                    row["status"]["value"] = json!("unloaded");
-                    Json(json!({"success":true}))
-                }
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let backend = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let admission = Arc::new(Mutex::new(Admission::default()));
-        admission.lock().unwrap().transitions.insert("transitioning".into());
-        let _working = admit(&admission, "working".into()).unwrap();
-
-        // Separate recovery attempts: first release idle resident memory,
-        // then the working resident, and only then the sleeping process.
-        for expected in ["idle", "working", "sleeper"] {
-            let released = release_for_pressure(admission.clone(), &client, &backend, Arc::new(|| true))
-                .await
-                .unwrap();
-            assert_eq!(released, expected);
-        }
-        assert_eq!(*unloads.lock().unwrap(), ["idle", "working", "sleeper"]);
-        let state = admission.lock().unwrap();
-        assert_eq!(state.transitions, BTreeSet::from(["transitioning".to_owned()]));
-        assert!(!state.memory_interruptions.contains_key("transitioning"));
-        server.abort();
+        assert!(minimum_host_fits(&policy, &row(host(u64::MAX)), "gpu").is_err());
+        assert_eq!(minimum_host_fits(&policy, &row(host(0)), "gpu"), Ok(true));
+        assert_eq!(minimum_host_fits(&policy, &row(Value::Null), "gpu"), Ok(true), "Unknown footprint is not a fabricated refusal or proof of co-residency");
     }
 
     #[test]
@@ -1186,7 +1149,7 @@ mod tests {
             .transitions
             .contains("first"));
         assert!(fixture.gate.try_lock().is_err());
-        assert!(admit(&fixture.admission, "first".into()).is_err());
+        assert!(admit(&fixture.admission, "first".into(), false).is_err());
         fixture.resident.store(false, Ordering::SeqCst);
         let guard = tokio::time::timeout(Duration::from_secs(2), load)
             .await
@@ -1207,7 +1170,7 @@ mod tests {
     #[tokio::test]
     async fn working_model_is_not_evicted_and_waiting_requests_do_not_deadlock_each_other() {
         let fixture = Fixture::new(true, true).await;
-        let working = admit(&fixture.admission, "first".into()).unwrap();
+        let working = admit(&fixture.admission, "first".into(), false).unwrap();
         let future = fixture.acquire("second", false);
         tokio::pin!(future);
         assert!(
@@ -1227,8 +1190,8 @@ mod tests {
         let fixture = Fixture::new(true, true).await;
         fixture.resident.store(false, Ordering::SeqCst);
         let held = fixture.gate.clone().lock_owned().await;
-        let first = admit(&fixture.admission, "first".into()).unwrap();
-        let second = admit(&fixture.admission, "second".into()).unwrap();
+        let first = admit(&fixture.admission, "first".into(), false).unwrap();
+        let second = admit(&fixture.admission, "second".into(), false).unwrap();
         let load_second = fixture.acquire("second", true);
         tokio::pin!(load_second);
         assert!(
@@ -1264,7 +1227,7 @@ mod tests {
     async fn ready_model_does_not_wait_for_another_models_loading_lock() {
         let fixture = Fixture::new(true, true).await;
         let held = fixture.gate.clone().lock_owned().await;
-        let request = admit(&fixture.admission, "first".into()).unwrap();
+        let request = admit(&fixture.admission, "first".into(), false).unwrap();
         let result =
             tokio::time::timeout(Duration::from_millis(500), fixture.acquire("first", true))
                 .await
@@ -1280,7 +1243,7 @@ mod tests {
     async fn cancelled_queued_load_releases_waiting_ownership() {
         let fixture = Fixture::new(true, true).await;
         let held = fixture.gate.clone().lock_owned().await;
-        let request = admit(&fixture.admission, "second".into()).unwrap();
+        let request = admit(&fixture.admission, "second".into(), false).unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(20), fixture.acquire("second", true))
                 .await

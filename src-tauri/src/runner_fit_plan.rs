@@ -1,6 +1,6 @@
 //! Automatic allocation plans. Catalog edits reuse their stable baseline; each
 //! actual cold load refreshes the target of that unloaded profile only.
-use super::{memory_guard, runtime_selection::RuntimeDevices};
+use super::{memory_budget, runtime_selection::RuntimeDevices};
 use crate::{library, settings::Settings};
 use std::collections::BTreeMap;
 use sysinfo::System;
@@ -24,7 +24,7 @@ impl FitMemoryPlan {
     pub(crate) fn capture(report: Option<&RuntimeDevices>) -> Self {
         let mut system = System::new();
         system.refresh_memory();
-        let mut plan = Self::from_capacity(system.total_memory(), super::memory_guard::available_memory(&system), report);
+        let mut plan = Self::from_capacity(system.total_memory(), super::memory_budget::available_memory(&system), report);
         if let Some(report) = report {
             let snapshots = crate::gpu_memory::sample();
             let dedicated = report.devices.iter().filter(|d| d.memory_kind == "dedicated").collect::<Vec<_>>();
@@ -69,12 +69,12 @@ impl FitMemoryPlan {
         }
     }
     fn target(&self, settings: &Settings, selected: &str) -> Option<Vec<u64>> {
-        let (reserve, limit) = memory_guard::fit_ram_budget(settings, self.total)?;
+        let (reserve, limit) = memory_budget::fit_ram_budget(settings, self.total)?;
         if selected == "none" {
             // Native CPU-only fit compares allocations against total RAM,
             // rather than currently available RAM. Translate both the process
             // budget and startup system headroom into that same reference.
-            let usable = self.available.saturating_sub(reserve).min(limit).saturating_sub(memory_guard::operating_headroom(self.total));
+            let usable = self.available.saturating_sub(reserve).min(limit).saturating_sub(memory_budget::operating_headroom(self.total));
             return Some(vec![self.total.saturating_sub(usable).div_ceil(MIB)]);
         }
         let devices = selected
@@ -90,8 +90,8 @@ impl FitMemoryPlan {
                 .map(|device| {
                     let native_total = device.total?;
                     let total = device.physical_total.unwrap_or(native_total);
-                    let (_, limit) = memory_guard::fit_vram_budget(settings, total)?;
-                    Some(native_total.saturating_sub(limit.saturating_sub(memory_guard::operating_headroom(total))).div_ceil(MIB))
+                    let (_, limit) = memory_budget::fit_vram_budget(settings, total)?;
+                    Some(native_total.saturating_sub(limit.saturating_sub(memory_budget::operating_headroom(total))).div_ceil(MIB))
                 })
                 .collect();
         }
@@ -105,7 +105,7 @@ impl FitMemoryPlan {
         // Metal's reported free capacity is its recommended working set minus
         // this process's allocations, NOT global free system RAM. Limit that
         // initial allowance against the independently measured RAM headroom.
-        let usable = self.available.saturating_sub(reserve).min(limit).saturating_sub(memory_guard::operating_headroom(self.total));
+        let usable = self.available.saturating_sub(reserve).min(limit).saturating_sub(memory_budget::operating_headroom(self.total));
         let target = device.free?.saturating_sub(usable);
         let gpu_margin = u64::from(settings.memory_unified_device_margin_mib()).min(self.total.div_ceil(MIB) / 4);
         Some(vec![target.div_ceil(MIB).max(gpu_margin)])
@@ -168,14 +168,37 @@ impl FitMemoryPlan {
 }
 
 fn physical_capacity(device: &super::runtime_selection::RuntimeDevice, native_count: usize, physical: &[&crate::gpu_memory::GpuMemorySnapshot]) -> Option<u64> {
-    fn unique<'a>(mut matches: impl Iterator<Item=&'a crate::gpu_memory::GpuMemorySnapshot>) -> Option<u64> {
-        let gpu=matches.next()?;if matches.next().is_some() {return None;}gpu.total_bytes
+    physical_device(device, native_count, physical)?.total_bytes
+}
+
+pub(crate) fn dedicated_device<'a>(
+    report: &RuntimeDevices,
+    native_id: &str,
+    snapshots: &'a [crate::gpu_memory::GpuMemorySnapshot],
+) -> Option<&'a crate::gpu_memory::GpuMemorySnapshot> {
+    let dedicated = report.devices.iter().filter(|device| device.memory_kind == "dedicated");
+    let device = dedicated.clone().find(|device| device.id == native_id)?;
+    let physical = snapshots
+        .iter()
+        .filter(|gpu| gpu.memory_kind == crate::gpu_memory::MemoryKind::Dedicated)
+        .collect::<Vec<_>>();
+    physical_device(device, dedicated.count(), &physical)
+}
+
+fn physical_device<'a>(
+    device: &super::runtime_selection::RuntimeDevice,
+    native_count: usize,
+    physical: &[&'a crate::gpu_memory::GpuMemorySnapshot],
+) -> Option<&'a crate::gpu_memory::GpuMemorySnapshot> {
+    fn unique<'a>(mut matches: impl Iterator<Item = &'a crate::gpu_memory::GpuMemorySnapshot>) -> Option<&'a crate::gpu_memory::GpuMemorySnapshot> {
+        let gpu = matches.next()?;
+        matches.next().is_none().then_some(gpu)
     }
     if let Some(pci)=device.hardware_id.as_deref().and_then(|id|id.strip_prefix("pci:")) {
-        if let Some(capacity)=unique(physical.iter().copied().filter(|gpu|gpu.id.rsplit('/').next().is_some_and(|id|id.eq_ignore_ascii_case(pci)))) {return Some(capacity);}
+        if let Some(gpu)=unique(physical.iter().copied().filter(|gpu|gpu.id.rsplit('/').next().is_some_and(|id|id.eq_ignore_ascii_case(pci)))) {return Some(gpu);}
     }
     unique(physical.iter().copied().filter(|gpu|gpu.name.eq_ignore_ascii_case(&device.name)))
-        .or_else(||(native_count==1 && physical.len()==1).then(||physical[0].total_bytes).flatten())
+        .or_else(||(native_count==1 && physical.len()==1).then(||physical[0]))
 }
 
 /// Replace one parameter in one section without regenerating other profiles.
@@ -431,10 +454,10 @@ mod native_audit {
 
     /// Real pinned engine, isolated presets/ports/cache. Run with
     /// HSTUDIO_AUDIT_BINARY=/.../llama-server HSTUDIO_AUDIT_MODEL=/.../small.gguf
-    /// cargo test --lib cold_fit_and_memory_release_native -- --ignored --nocapture
+    /// cargo test --lib cold_fit_preserves_resident_model_native -- --ignored --nocapture
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
     #[ignore="requires an explicit native runtime and small local GGUF"]
-    async fn cold_fit_and_memory_release_native() {
+    async fn cold_fit_preserves_resident_model_native() {
         let binary=PathBuf::from(std::env::var("HSTUDIO_AUDIT_BINARY").expect("HSTUDIO_AUDIT_BINARY"));
         let resources=binary.parent().unwrap().parent().unwrap();
         let model=std::env::var("HSTUDIO_AUDIT_MODEL").expect("HSTUDIO_AUDIT_MODEL");
@@ -469,25 +492,21 @@ mod native_audit {
         let loading_api=api.clone();let loading_backend=backend.clone();
         let cold=tokio::spawn(async move {loading_api.acquire_model_load(&loading_backend,"cold").await});
         let mut next=settings.clone();next.model_profiles[0].name="Renamed active".into();
-        runner.reconfigure_settings(&settings,&next,&directory,resources,true,false).unwrap();
+        runner.reconfigure_settings(&settings,&next,&directory,resources,true).unwrap();
         drop(cold.await.unwrap().unwrap());
         let current=std::fs::read_to_string(&path).unwrap();
         assert!(!current.contains("[cold]\nfit-target = 1\n"));
         let catalog:Value=client.get(format!("{backend}/models")).send().await.unwrap().json().await.unwrap();
         let active=catalog["data"].as_array().unwrap().iter().find(|r|r["id"]=="active").unwrap();
         assert_eq!(active["status"]["value"],"loaded");assert_eq!(active["status"]["args"],before);
-        let mut generation=client.post(format!("{endpoint}/completion")).json(&json!({"model":"active","prompt":"Count from 1 to 1000:","n_predict":512,"ignore_eos":true,"stream":true})).send().await.unwrap();
+        let generation = client.post(format!("{endpoint}/completion"))
+            .json(&json!({"model":"active","prompt":"Count from 1 to 100:","n_predict":32,"ignore_eos":true,"stream":true}))
+            .send().await.unwrap();
         assert!(generation.status().is_success());
-        let _=generation.chunk().await.unwrap();
-        let recovery_api=api.clone();let recovery_backend=backend.clone();
-        tokio::task::spawn_blocking(move || recovery_api.release_for_memory_pressure(&recovery_backend)).await.unwrap().unwrap();
-        let rest=generation.text().await.unwrap();assert!(rest.contains("memory_pressure"),"Interrupted generation must explain memory protection: {rest}");
+        let body = generation.text().await.unwrap();
+        assert!(body.contains(r#""stop":true"#), "{body}");
         assert!(client.get(format!("{endpoint}/health")).send().await.unwrap().status().is_success());
-        assert!(runner.running(),"Releasing a model must preserve the router/API");
-        let retry=client.post(format!("{endpoint}/completion")).json(&json!({"model":"active","prompt":"Hi","n_predict":1})).send().await.unwrap();
-        assert!(retry.status().is_success());let retry=retry.text().await.unwrap();assert!(!retry.contains("memory_pressure"),"Old interruptions cannot poison a new request");
-        let audit=json!({"catalogReloadPreservedActiveModel":true,"memoryReleaseKeptApiOnline":true,"interruptedStreamReportedError":true,"newRequestNotPoisoned":true});
-        println!("NATIVE_MEMORY_AUDIT {audit}");
+        assert!(runner.running());
         runner.stop().unwrap();drop(api);std::fs::remove_dir_all(directory).unwrap();
     }
 }

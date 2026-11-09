@@ -100,14 +100,12 @@ struct Sampler {
     // between polling threads without declaring a COM object Send.
     query: usize,
     adapter_counter: usize,
-    process_counter: usize,
     engine_counter: usize,
     sensors: sensors::Reader,
     adapters: Vec<Adapter>,
     inventory_at: Instant,
     sampled_at: Option<Instant>,
     gpus: Vec<GpuMemorySnapshot>,
-    owned_instances: Vec<(String, u32)>,
     engines: Vec<(String, f64)>,
     engines_complete: bool,
 }
@@ -121,14 +119,12 @@ impl Sampler {
         Self {
             query: query as usize,
             adapter_counter: add_counter(query, "\\GPU Adapter Memory(*)\\Dedicated Usage"),
-            process_counter: add_counter(query, "\\GPU Process Memory(*)\\Dedicated Usage"),
             engine_counter: add_counter(query, "\\GPU Engine(*)\\Utilization Percentage"),
             sensors: sensors::Reader::new(),
             adapters: inventory(),
             inventory_at: Instant::now(),
             sampled_at: None,
             gpus: vec![],
-            owned_instances: vec![],
             engines: vec![],
             engines_complete: false,
         }
@@ -149,11 +145,6 @@ impl Sampler {
             self.query != 0 && unsafe { PdhCollectQueryData(self.query as _) } == 0;
         let totals = if counters_ready {
             counter_array(self.adapter_counter)
-        } else {
-            vec![]
-        };
-        let processes = if counters_ready {
-            counter_array(self.process_counter)
         } else {
             vec![]
         };
@@ -188,15 +179,6 @@ impl Sampler {
                         validated_memory(gpu.total_bytes, used);
                 }
                 gpu
-            })
-            .collect();
-        self.owned_instances = processes
-            .into_iter()
-            .filter_map(|(name, value)| {
-                if value == 0 {
-                    return None;
-                }
-                Some((instance_luid(&name)?, instance_pid(&name)?))
             })
             .collect();
         self.engines = engines;
@@ -319,15 +301,6 @@ fn instance_luid(instance: &str) -> Option<String> {
     let end = instance[start..].find("_phys_").map(|n| start + n)?;
     Some(instance[start..end].to_string())
 }
-fn instance_pid(instance: &str) -> Option<u32> {
-    instance
-        .strip_prefix("pid_")?
-        .split('_')
-        .next()?
-        .parse()
-        .ok()
-}
-
 fn with_sampler<T>(read: impl FnOnce(&Sampler) -> T) -> Option<T> {
     static SAMPLER: OnceLock<Mutex<Sampler>> = OnceLock::new();
     let mut sampler = SAMPLER
@@ -340,21 +313,6 @@ fn with_sampler<T>(read: impl FnOnce(&Sampler) -> T) -> Option<T> {
 pub fn sample() -> Vec<GpuMemorySnapshot> {
     with_sampler(|s| s.gpus.clone()).unwrap_or_default()
 }
-pub fn sample_for_tree(tree: &HashSet<u32>) -> Vec<GpuMemorySnapshot> {
-    with_sampler(|s| {
-        s.gpus
-            .iter()
-            .filter(|gpu| {
-                s.owned_instances
-                    .iter()
-                    .any(|(id, pid)| id == &gpu.id && tree.contains(pid))
-            })
-            .cloned()
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
 pub fn sample_process_usage(tree: &HashSet<u32>) -> HashMap<String, ProcessGpuUsage> {
     with_sampler(|s| s.gpus.iter().map(|gpu| {
         let utilization_percent = s.engines_complete.then(|| windows_owned_engine_utilization(&gpu.id, &s.engines, tree)).flatten();
@@ -373,14 +331,12 @@ pub fn sample_process_usage(tree: &HashSet<u32>) -> HashMap<String, ProcessGpuUs
 mod tests {
     use super::*;
     #[test]
-    fn counter_instance_identity_does_not_confuse_pid_or_linked_nodes() {
+    fn counter_instance_identity_extracts_only_the_adapter_luid() {
         let name = "pid_4212_luid_0x00000000_0x0000a527_phys_0";
-        assert_eq!(instance_pid(name), Some(4212));
         assert_eq!(
             instance_luid(name).as_deref(),
             Some("luid_0x00000000_0x0000a527")
         );
-        assert_eq!(instance_pid("luid_0x00000000_0x0000a527_phys_0"), None);
         assert_eq!(instance_luid("pid_4212_others"), None);
     }
 }
