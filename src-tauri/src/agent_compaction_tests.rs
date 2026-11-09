@@ -95,7 +95,7 @@ async fn checkpoint_that_cannot_leave_room_to_continue_is_never_committed() {
                 } else {
                     assert!(!is_continuation(&request));
                     sse(vec![
-                        json!({"choices":[{"delta":{"reasoning_content":long_reasoning()}}]}),
+                        json!({"choices":[{"delta":{"reasoning_content":long_reasoning()}}],"timings":{"predicted_n":6_870}}),
                     ])
                 }
             }
@@ -314,7 +314,7 @@ async fn midstream_compaction_resumes_same_task_without_executing_partial_tool_c
                     json_response("Done", "stop")
                 } else {
                     sse(vec![
-                        json!({"choices":[{"delta":{"reasoning_content":long_reasoning(),"tool_calls":[{"index":0,"id":"never-write","function":{"name":"write_file","arguments":"{\"path\":\"must-not-exist.txt\",\"content\":\"unfinished"}}]}}]}),
+                        json!({"choices":[{"delta":{"reasoning_content":long_reasoning(),"tool_calls":[{"index":0,"id":"never-write","function":{"name":"write_file","arguments":"{\"path\":\"must-not-exist.txt\",\"content\":\"unfinished"}}]}}],"timings":{"predicted_n":6_870}}),
                         json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\",\"expectedContent\":\"\"}"}}]},"finish_reason":"tool_calls"}]}),
                     ])
                 }
@@ -366,6 +366,7 @@ async fn midstream_compaction_resumes_same_task_without_executing_partial_tool_c
         .any(|message| message.compaction_status.as_deref() == Some("completed")));
     let marker = saved.messages.iter().find(|message| message.role == "compaction").unwrap();
     assert_eq!(serde_json::to_value(marker).unwrap()["compactionTrigger"]["reason"], "output_threshold");
+    assert_eq!(marker.compaction_trigger.as_ref().unwrap().threshold_tokens, 8_192);
     let requests = captured.lock().unwrap();
     assert_eq!(
         requests.len(),
@@ -470,7 +471,7 @@ async fn http_and_stream_context_overflow_recovery_is_bounded() {
                 }
             }),
         );
-        let server = serve(router, 1322).await;
+        let server = serve_with_continuation_count(router, 1322, 800).await;
         let data = Temp::new();
         let manager = Arc::new(AgentManager::new(&data.0).unwrap());
         let session = start(&manager, "TASK_OVERFLOW");
@@ -479,7 +480,7 @@ async fn http_and_stream_context_overflow_recovery_is_bounded() {
             .run(None, &session.id, "run", target(&server), rx)
             .await
             .unwrap_err();
-        assert!(error.contains("context_length_exceeded"), "{error}");
+        assert!(error.contains("same step exhausted its context again"), "{error}");
         let saved = manager.get(&session.id).unwrap();
         assert_eq!(saved.messages[0].content, "TASK_OVERFLOW");
         assert!(saved.context_summary.contains("TASK_OVERFLOW"));
@@ -504,7 +505,7 @@ async fn failed_truncated_and_cancelled_summaries_keep_prior_checkpoint_and_raw_
             post(move |Json(request): Json<Value>| async move {
                 if !is_summary(&request) {
                     return sse(vec![
-                        json!({"choices":[{"delta":{"reasoning_content":long_reasoning()}}]}),
+                        json!({"choices":[{"delta":{"reasoning_content":long_reasoning()}}],"timings":{"predicted_n":6_870}}),
                     ]);
                 }
                 match failure {
@@ -801,6 +802,48 @@ async fn output_limit_never_executes_or_replays_an_incomplete_tool_call() {
 }
 
 #[tokio::test]
+async fn generation_passes_preventive_threshold_and_finishes_its_tool_call() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = attempts.clone();
+    let router = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+        let seen = seen.clone();
+        async move {
+            assert!(!is_summary(&request));
+            match seen.fetch_add(1, Ordering::SeqCst) {
+                0 => sse(vec![
+                    json!({"choices":[{"delta":{"reasoning_content":"I will write the note now."}}],"timings":{"predicted_n":7}}),
+                    json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"write-note","function":{"name":"write_file","arguments":"{\"path\":\"note.txt\",\"content\":\"complete"}}]}}],"timings":{"predicted_n":39}}),
+                    json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]},"finish_reason":"tool_calls"}],
+                        "usage":{"prompt_tokens":24_441,"completion_tokens":45}}),
+                ]),
+                1 => {
+                    assert!(request["messages"].as_array().unwrap().iter().any(|message| message["tool_call_id"] == "write-note"));
+                    json_response("Note complete.", "stop")
+                }
+                _ => panic!("unexpected generation after confirmed tool result"),
+            }
+        }
+    }));
+    let server = serve(router, 24_441).await;
+    let data = Temp::new();
+    let project = Temp::new();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = start(&manager, "Write the note after crossing the preventive threshold");
+    manager.update(&session.id, |session| {
+        session.project_directory = project.0.to_string_lossy().into_owned();
+        session.config.permission_mode = AgentPermissionMode::FullAccess;
+    }).unwrap();
+    let (_tx, cancel) = watch::channel(false);
+    let target = AgentTarget::internal(server.endpoint.clone(), "test".into(), 32_768);
+    manager.run(None, &session.id, "run", target, cancel).await.unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(std::fs::read_to_string(project.0.join("note.txt")).unwrap(), "complete");
+    let saved = manager.get(&session.id).unwrap();
+    assert!(saved.messages.iter().all(|message| message.role != "compaction"));
+    assert_eq!(saved.messages.last().unwrap().content, "Note complete.");
+}
+
+#[tokio::test]
 async fn output_limit_near_the_actual_context_limit_still_compacts() {
     let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
     let requests = captured.clone();
@@ -813,8 +856,9 @@ async fn output_limit_near_the_actual_context_limit_still_compacts() {
             } else if is_continuation(&request) {
                 json_response("Completed after freeing context.", "stop")
             } else {
-                sse(vec![json!({"choices":[{"delta":{"reasoning_content":"The current request has filled its actual context budget."},"finish_reason":"length"}],
-                    "usage":{"prompt_tokens":1_322,"completion_tokens":6_000,"completion_tokens_details":{"reasoning_tokens":6_000}}})])
+                sse(vec![json!({"choices":[{"delta":{"reasoning_content":"The current request has filled its actual context budget.",
+                    "tool_calls":[{"index":0,"id":"length-truncated-write","function":{"name":"write_file","arguments":"{\"path\":\"incomplete"}}]},"finish_reason":"length"}],
+                    "usage":{"prompt_tokens":1_322,"completion_tokens":6_742,"completion_tokens_details":{"reasoning_tokens":6_742}}})])
             }
         }
     }));
@@ -830,10 +874,17 @@ async fn output_limit_near_the_actual_context_limit_still_compacts() {
     assert_eq!(saved.messages.iter().filter(|message| message.role == "compaction").count(), 1);
     let marker = saved.messages.iter().find(|message| message.role == "compaction").unwrap();
     assert_eq!(serde_json::to_value(marker).unwrap()["compactionTrigger"]["reason"], "output_threshold");
+    assert_eq!(marker.compaction_trigger.as_ref().unwrap().threshold_tokens, 8_064);
+    assert!(saved.messages.iter().any(|message| {
+        message.tool_call_id.as_deref() == Some("length-truncated-write")
+            && message.content.contains("Not executed: generation paused for automatic compaction")
+    }));
     let requests = captured.lock().unwrap();
     assert_eq!(requests.len(), 3);
     assert_tools_free_summary(&requests[1]);
     assert!(is_continuation(&requests[2]));
+    assert!(requests[2]["messages"].as_array().unwrap().iter().all(|message|
+        message.get("tool_calls").is_none() && message["role"] != "tool"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -962,4 +1013,198 @@ async fn real_cold_auto_generation_exceeds_4096_without_compaction() {
     assert_eq!(reopened.usage.completion_tokens, 5_001);
     assert_eq!(reopened.messages.last().unwrap().content, "Native continuation completed.");
     assert!(reopened.messages.iter().any(|message| message.generation_finish_reason.as_deref() == Some("length")));
+}
+
+#[tokio::test]
+async fn repeated_compaction_preserves_recent_reads_and_resumes_pending_writes() {
+    fn wire_has(request: &Value, role: &str, text: &str) -> bool {
+        request["messages"].as_array().unwrap().iter().any(|message| {
+            message["role"] == role && message["content"].as_str().is_some_and(|content| content.contains(text))
+        })
+    }
+    fn call(id: &str, name: &str, arguments: Value) -> axum::response::Response {
+        sse(vec![json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,
+            "function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":"tool_calls"}]})])
+    }
+    let stage = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let completions = stage.clone();
+    let router = Router::new()
+        .route("/v1/chat/completions/input_tokens", post(|Json(request): Json<Value>| async move {
+            let pressure = wire_has(&request, "assistant", "ARCHIVED_FILLER")
+                || (wire_has(&request, "tool", "EVIDENCE_SIXTEEN")
+                    && !wire_has(&request, "user", "Second checkpoint"));
+            Json(json!({"input_tokens":if is_summary(&request) { 14_000 } else if pressure { 25_000 } else { 6_000 }}))
+        }))
+        .route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+            let stage = completions.clone();
+            async move {
+                match stage.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                    0 => {
+                        assert_tools_free_summary(&request);
+                        summary_response("First checkpoint. File 15 still needs its note.", "stop")
+                    }
+                    1 => {
+                        assert!(is_continuation(&request));
+                        assert!(wire_has(&request, "tool", "EVIDENCE_FIFTEEN"));
+                        assert!(!wire_has(&request, "assistant", "ARCHIVED_FILLER"));
+                        let messages = request["messages"].as_array().unwrap();
+                        let result = messages.iter().position(|m| m["tool_call_id"] == "read-15").unwrap();
+                        assert_eq!(messages[result - 1]["tool_calls"][0]["id"], "read-15");
+                        call("write-15", "write_file", json!({"path":"note15.md","content":"Notes from EVIDENCE_FIFTEEN","expectedContent":""}))
+                    }
+                    2 => {
+                        assert!(wire_has(&request, "tool", "\"written\":true"));
+                        call("read-16", "read_file", json!({"path":"corpus16.txt"}))
+                    }
+                    3 => {
+                        assert_tools_free_summary(&request);
+                        summary_response("Second checkpoint. File 16 still needs its note.", "stop")
+                    }
+                    4 => {
+                        assert!(wire_has(&request, "tool", "EVIDENCE_SIXTEEN"));
+                        let messages = request["messages"].as_array().unwrap();
+                        let result = messages.iter().position(|m| m["tool_call_id"] == "read-16").unwrap();
+                        assert_eq!(messages[result - 1]["tool_calls"][0]["id"], "read-16");
+                        assert!(wire_has(&request, "tool", "\"written\":true") || wire_has(&request, "user", "write-15"));
+                        call("write-16", "write_file", json!({"path":"note16.md","content":"Notes from EVIDENCE_SIXTEEN","expectedContent":""}))
+                    }
+                    5 => json_response("Notes 15 and 16 completed.", "stop"),
+                    other => panic!("unexpected repeated inference at stage {other}"),
+                }
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = Server {
+        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        task: tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
+    };
+    let data = Temp::new();
+    let project = Temp::new();
+    std::fs::write(project.0.join("corpus16.txt"), "EVIDENCE_SIXTEEN\n").unwrap();
+    let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+    let session = start(&manager, "Continue the pending corpus notes.");
+    manager.update(&session.id, |session| {
+        session.project_directory = project.0.to_string_lossy().into_owned();
+        session.config.permission_mode = AgentPermissionMode::FullAccess;
+        session.messages.push(AgentMessage::text("assistant", "ARCHIVED_FILLER ".repeat(5000)));
+        let mut read = AgentMessage::text("assistant", String::new());
+        read.tool_calls.push(ToolCall {
+            id: "read-15".into(),
+            name: "read_file".into(),
+            arguments: json!({"path":"corpus15.txt"}).to_string(),
+            presentation: None,
+        });
+        let mut result = AgentMessage::text("tool", format!("1: {} EVIDENCE_FIFTEEN", "recent detail ".repeat(400)));
+        result.tool_call_id = Some("read-15".into());
+        result.tool_name = Some("read_file".into());
+        session.messages.extend([read, result]);
+    }).unwrap();
+    let (_tx, rx) = watch::channel(false);
+    manager.run(None, &session.id, "run", AgentTarget::internal(server.endpoint.clone(), "test".into(), 32768), rx)
+        .await.unwrap();
+    assert_eq!(stage.load(std::sync::atomic::Ordering::SeqCst), 6);
+    assert_eq!(std::fs::read_to_string(project.0.join("note15.md")).unwrap(), "Notes from EVIDENCE_FIFTEEN");
+    assert_eq!(std::fs::read_to_string(project.0.join("note16.md")).unwrap(), "Notes from EVIDENCE_SIXTEEN");
+    let saved = manager.get(&session.id).unwrap();
+    assert_eq!(saved.messages.iter().filter(|message| message.compaction_status.as_deref() == Some("completed")).count(), 2);
+    assert_eq!(saved.messages.iter().filter(|message| message.tool_name.as_deref() == Some("write_file")).count(), 2);
+    assert_eq!(saved.messages.last().unwrap().content, "Notes 15 and 16 completed.");
+}
+
+#[tokio::test]
+async fn long_user_request_can_resume_with_measured_headroom_but_not_with_marginal_savings() {
+    for (before, after, succeeds) in [(26_000, 22_000, true), (24_500, 23_000, false)] {
+        let router = Router::new().route("/v1/chat/completions", post(|Json(request): Json<Value>| async move {
+            assert_tools_free_summary(&request);
+            summary_response("Preserve the original user request.", "stop")
+        }));
+        let server = serve_with_continuation_count(router, before, after).await;
+        let data = Temp::new();
+        let manager = AgentManager::new(&data.0).unwrap();
+        let session = start(&manager, "Keep this request verbatim.");
+        let (_tx, mut cancel) = watch::channel(false);
+        let result = manager.compact_conversation(
+            &session.id, &AgentTarget::internal(server.endpoint.clone(), "test".into(), 32768),
+            &reqwest::Client::new(), None, "run", &mut cancel,
+            Some(CompactionTrigger::input("input_threshold", 32768, before, false)),
+        ).await;
+        assert_eq!(result.is_ok(), succeeds, "before={before}, after={after}");
+    }
+}
+
+#[tokio::test]
+async fn context_recovery_rearms_only_after_new_work_and_requires_space() {
+    for (steps, repeat_read, resume_tokens) in [(10, false, 1800), (2, true, 1800), (0, false, 2200)] {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let router = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+            let seen = seen.clone();
+            async move {
+                if is_summary(&request) {
+                    return summary_response("Continue from the latest tool result.", "stop");
+                }
+                let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                let step = attempt / 2;
+                if attempt % 2 == 0 {
+                    if steps > 0 && step == steps && !repeat_read {
+                        return json_response("All steps completed.", "stop");
+                    }
+                    // Alternate both failure paths. The guard is shared.
+                    if steps == 0 || step % 2 == 1 || (repeat_read && step == 2) {
+                        return (axum::http::StatusCode::BAD_REQUEST,
+                            Json(json!({"error":{"code":"context_length_exceeded"}}))).into_response();
+                    }
+                    return sse(vec![json!({"choices":[{"delta":{"content":"Partial answer"},
+                        "finish_reason":"length"}],"usage":{"prompt_tokens":2000,"completion_tokens":6064}})]);
+                }
+                let path = if repeat_read { 0 } else { step };
+                let args = json!({"path":format!("step-{path}.txt")}).to_string();
+                sse(vec![json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":format!("read-{step}"),
+                    "function":{"name":"read_file","arguments":args}}]},"finish_reason":"tool_calls"}]})])
+            }
+        }));
+        let counter = requests.clone();
+        let router = router.route("/v1/chat/completions/input_tokens", post(move |Json(request): Json<Value>| {
+            let counter = counter.clone();
+            async move {
+                let count = if is_summary(&request) { 500 }
+                    else if counter.load(Ordering::SeqCst) % 2 == 1 { resume_tokens }
+                    else { 2500 };
+                Json(json!({"input_tokens":count}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = Server {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            task: tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
+        };
+        let data = Temp::new();
+        let project = Temp::new();
+        for step in 0..steps {
+            std::fs::write(project.0.join(format!("step-{step}.txt")), format!("evidence {step}")).unwrap();
+        }
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let session = start(&manager, "Read each step file.");
+        manager.update(&session.id, |session| {
+            session.project_directory = project.0.to_string_lossy().into_owned();
+        }).unwrap();
+        let (_tx, cancel) = watch::channel(false);
+        let result = manager.run(None, &session.id, "run", target(&server), cancel).await;
+        let saved = manager.get(&session.id).unwrap();
+        let compacted = saved.messages.iter().filter(|m| m.compaction_status.as_deref() == Some("completed")).count();
+        if steps == 0 {
+            assert!(result.unwrap_err().contains("did not free enough context"));
+            assert_eq!(compacted, 0);
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+        } else if repeat_read {
+            assert!(result.unwrap_err().contains("same step exhausted its context again"));
+            assert_eq!(compacted, 2);
+            assert_eq!(requests.load(Ordering::SeqCst), 5);
+        } else {
+            result.unwrap();
+            assert_eq!(compacted, 10);
+            assert_eq!(requests.load(Ordering::SeqCst), 21);
+            assert_eq!(saved.messages.last().unwrap().content, "All steps completed.");
+        }
+    }
 }

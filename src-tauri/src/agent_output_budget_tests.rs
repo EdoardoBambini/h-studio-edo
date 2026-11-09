@@ -207,13 +207,13 @@ async fn exact_prompt_progress_prevents_a_false_stream_compaction_without_fabric
             assert!(!is_summary(&request));
             sse(vec![
                 json!({"choices":[],"prompt_progress":{"total":100,"cache":50,"processed":100}}),
-                json!({"choices":[{"delta":{"content":"x".repeat(600)}}]}),
+                json!({"choices":[{"delta":{"content":"x".repeat(600)}}],"timings":{"predicted_n":2_300}}),
                 json!({"choices":[{"delta":{"content":" Complete."},"finish_reason":"stop"}]}),
             ])
         }
     }));
-    // The pre-request tokenizer result would cross the 6016 threshold after
-    // the output arrives. The runtime's prompt telemetry supplies the true 100.
+    // The pre-request count plus 2300 output tokens would exceed the allocated
+    // context. The runtime's prompt telemetry supplies the true 100.
     let server = serve(router, 5_900).await;
     let directory = Temp::new();
     let manager = Arc::new(AgentManager::new(&directory.0).unwrap());
@@ -247,7 +247,7 @@ async fn exact_prompt_progress_prevents_a_false_stream_compaction_without_fabric
     assert_eq!(saved.usage.reported_requests, 0);
     assert_eq!(saved.usage.unreported_requests, 1);
     assert_eq!(saved.usage.requests, 1);
-    assert_eq!(saved.usage.current_context_tokens, Some(304));
+    assert_eq!(saved.usage.current_context_tokens, Some(2_404));
     assert!(!saved.usage.last_usage_reported);
 }
 
@@ -262,7 +262,7 @@ async fn exact_prompt_progress_can_trigger_stream_compaction_without_becoming_re
             match attempt {
                 0 => sse(vec![
                     json!({"choices":[],"prompt_progress":{"total":6_000,"cache":5_000,"processed":6_000}}),
-                    json!({"choices":[{"delta":{"reasoning_content":"x".repeat(60)}}]}),
+                    json!({"choices":[{"delta":{"reasoning_content":"x".repeat(60)}}],"timings":{"predicted_n":2_192}}),
                     json!({"choices":[{"delta":{"content":"SHOULD_NOT_BE_CONSUMED"},"finish_reason":"stop"}]}),
                 ]),
                 1 => {
@@ -302,12 +302,10 @@ async fn exact_prompt_progress_can_trigger_stream_compaction_without_becoming_re
     let trigger = marker.compaction_trigger.as_ref().unwrap();
     assert_eq!(trigger.reason, "output_threshold");
     assert_eq!(trigger.input_tokens, 6_000);
-    assert_eq!(trigger.output_tokens, 20);
+    assert_eq!(trigger.output_tokens, 2_192);
     assert_eq!(trigger.context_tokens, 8_192);
-    assert!(
-        trigger.estimated,
-        "output remains estimated even when prompt telemetry is exact"
-    );
+    assert_eq!(trigger.threshold_tokens, 8_192);
+    assert!(!trigger.estimated, "native prompt and generation telemetry are exact");
     assert_eq!(
         saved.messages.last().unwrap().content,
         "Recovered after freeing context."

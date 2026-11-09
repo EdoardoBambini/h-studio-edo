@@ -73,7 +73,8 @@ impl CompactionTrigger {
     }
     fn response(reason: &str, context: u32, input: (u64, bool), response: &ResponseAccumulator) -> Self {
         let (output_tokens, estimated) = response.current_generated_tokens();
-        Self { reason: reason.into(), context_tokens: context, threshold_tokens: context_budget(context).1,
+        let threshold_tokens = if reason == "output_threshold" { output_compaction_threshold(context, response) } else { context };
+        Self { reason: reason.into(), context_tokens: context, threshold_tokens,
             input_tokens: if response.prompt_reported { response.prompt_tokens } else { input.0 },
             output_tokens, estimated: estimated || (!response.prompt_reported && input.1),
             finish_reason: response.finish_reason.clone() }
@@ -221,6 +222,57 @@ impl AgentMessage {
         value
     }
 }
+/// Project a single retained assistant exchange onto the model wire. Interrupted
+/// calls stay in the transcript and checkpoint as evidence, never as API calls.
+fn retained_context_unit(messages: &[AgentMessage]) -> Vec<Value> {
+    let Some(assistant) = messages.first().filter(|message| message.role == "assistant") else {
+        return Vec::new();
+    };
+    let results: Vec<_> = messages[1..].iter().filter(|message| message.role == "tool").collect();
+    let mut wire = assistant.wire();
+    let mut allowed = Vec::new();
+    for call in &assistant.tool_calls {
+        let mut matching = results.iter().copied().filter(|message| {
+            message.tool_call_id.as_deref() == Some(call.id.as_str())
+        });
+        let Some(result) = matching.next() else { continue };
+        let interrupted = serde_json::from_str::<Value>(&result.content).is_ok_and(|value| {
+            value["error"].as_str().is_some_and(|error| {
+                error.starts_with("Not executed: generation paused for automatic compaction")
+            })
+        });
+        if !call.id.is_empty()
+            && assistant.tool_calls.iter().filter(|other| other.id == call.id).count() == 1
+            && serde_json::from_str::<Value>(&call.arguments).is_ok_and(|value| value.is_object())
+            && matching.next().is_none()
+            && !interrupted
+        {
+            allowed.push(call.id.as_str());
+        }
+    }
+    let object = wire.as_object_mut().expect("assistant wire is an object");
+    if let Some(calls) = object.get_mut("tool_calls").and_then(Value::as_array_mut) {
+        calls.retain(|call| call["id"].as_str().is_some_and(|id| allowed.contains(&id)));
+        if calls.is_empty() {
+            object.remove("tool_calls");
+        }
+    }
+    if allowed.is_empty() {
+        // The summarizer has already seen this reasoning. Preserve original
+        // assistant text, and keep reasoning verbatim for valid tool exchanges
+        // whose templates may require it.
+        object.remove("reasoning_content");
+        if assistant.content.is_empty() {
+            return Vec::new();
+        }
+    }
+    std::iter::once(wire)
+        .chain(results.into_iter().filter(|message| {
+            message.tool_call_id.as_deref().is_some_and(|id| allowed.contains(&id))
+        }).map(AgentMessage::wire))
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentUsage {
@@ -411,18 +463,20 @@ pub struct AgentEstimate {
     pub tools: Vec<String>,
     pub feature_tokens: BTreeMap<String, u64>,
 }
+const CONTEXT_TOKEN_MARGIN: u32 = 128;
+
 /// Shared by inference, compaction and the passive context indicator.
 fn context_budget(context: u32) -> (u32, u32) {
     // Reserve space while compacting input; this is not a cap on generation.
     let output = (context / 4).clamp(256, 8192);
-    (output, context.saturating_sub(output + 128))
+    (output, context.saturating_sub(output + CONTEXT_TOKEN_MARGIN))
 }
 fn output_budget(context: u32, input_tokens: u64) -> u32 {
     if context == 0 {
         return 4096;
     }
     u64::from(context)
-        .saturating_sub(input_tokens.saturating_add(128))
+        .saturating_sub(input_tokens.saturating_add(u64::from(CONTEXT_TOKEN_MARGIN)))
         .max(1) as u32
 }
 fn generation_output_budget(target: &AgentTarget, input_tokens: u64) -> Option<u32> {
@@ -445,17 +499,34 @@ fn set_generation_output_budget(request: &mut Value, target: &AgentTarget, input
         object.remove("max_tokens");
     }
 }
-fn should_compact_output(context: u32, input_tokens: u64, response: &ResponseAccumulator) -> bool {
+fn output_compaction_threshold(context: u32, response: &ResponseAccumulator) -> u32 {
+    if response.finished {
+        context.saturating_sub(CONTEXT_TOKEN_MARGIN)
+    } else {
+        context
+    }
+}
+
+fn should_compact_output(context: u32, input: (u64, bool), response: &ResponseAccumulator) -> bool {
     if context == 0 {
         return false;
     }
-    let input = if response.prompt_reported {
-        response.prompt_tokens
+    let (input_tokens, input_estimated) = if response.prompt_reported {
+        (response.prompt_tokens, false)
     } else {
-        input_tokens
+        input
     };
-    input.saturating_add(response.current_generated_tokens().0)
-        >= u64::from(context_budget(context).1)
+    let (output_tokens, output_estimated) = response.current_generated_tokens();
+    if response.finished {
+        if response.finish_reason.as_deref() != Some("length") {
+            return false;
+        }
+    // Let the provider reach its requested output limit and send its finish
+    // event. Only verified exhaustion can interrupt a stream that is still open.
+    } else if input_estimated || output_estimated || output_tokens == 0 {
+        return false;
+    }
+    input_tokens.saturating_add(output_tokens) >= u64::from(output_compaction_threshold(context, response))
 }
 fn context_overflow_error(body: &str) -> bool {
     let body = body.to_ascii_lowercase();
@@ -1835,8 +1906,9 @@ impl AgentManager {
         if target.context_tokens == 0 && !target.supports("model-load-status") {
             emit(app, id, run_id, "notice", Some("Context limit is unknown. Automatic context compaction is unavailable; the provider will enforce its actual limit.".into()), None);
         }
-        let mut output_compactions = 0u32;
-        let mut overflow_recoveries = 0u32;
+        let mut recovered_step = false;
+        let mut completed_tools = std::collections::HashSet::new();
+        let repeated_context_error = "The same step exhausted its context again after automatic compaction. The conversation and completed work are saved. Continue with a larger context or a smaller step.";
         let mut output_continuations = 0u32;
         loop {
             cancelled(&cancel)?;
@@ -1906,9 +1978,11 @@ impl AgentManager {
                 }
                 if target.context_tokens > 0
                     && context_overflow_error(&body_text)
-                    && overflow_recoveries < 1
                 {
-                    overflow_recoveries += 1;
+                    if recovered_step {
+                        return Err(repeated_context_error.into());
+                    }
+                    recovered_step = true;
                     self.compact_conversation(id, &target, &client, app, run_id, &mut cancel,
                         Some(CompactionTrigger::input("provider_overflow", target.context_tokens, input_tokens, input_estimated)))
                         .await?;
@@ -1983,7 +2057,7 @@ impl AgentManager {
                         for value in decoder.push(&chunk) {
                             let value = value?;
                             consume_event(&value, &mut accumulator, &mut request_input)?;
-                            if !accumulator.finished && should_compact_output(target.context_tokens, request_input.0, &accumulator) {
+                            if !accumulator.finished && should_compact_output(target.context_tokens, request_input, &accumulator) {
                                 compact_after_response = true;
                                 return Ok(());
                             }
@@ -1991,7 +2065,7 @@ impl AgentManager {
                     }
                     for value in decoder.finish()? {
                         consume_event(&value, &mut accumulator, &mut request_input)?;
-                        if !accumulator.finished && should_compact_output(target.context_tokens, request_input.0, &accumulator) {
+                        if !accumulator.finished && should_compact_output(target.context_tokens, request_input, &accumulator) {
                             compact_after_response = true;
                             return Ok(());
                         }
@@ -2006,7 +2080,10 @@ impl AgentManager {
             }.await;
             self.transient_response(id, &message_id, &accumulator, request_input.0, request_input.1)?;
             let output_limited = accumulator.finish_reason.as_deref() == Some("length");
-            let calls_result = if compact_after_response || output_limited {
+            let compact_output = compact_after_response
+                || (response_result.is_ok() && output_limited
+                    && should_compact_output(target.context_tokens, request_input, &accumulator));
+            let calls_result = if compact_output || output_limited {
                 Ok(vec![])
             } else {
                 accumulator.calls()
@@ -2018,7 +2095,7 @@ impl AgentManager {
                     m.content = accumulator.content.clone();
                     m.reasoning = accumulator.reasoning.clone();
                     m.generation_finish_reason = accumulator.finish_reason.clone();
-                    m.tool_calls = if compact_after_response {
+                    m.tool_calls = if compact_output {
                         accumulator.tools.values().cloned().collect()
                     } else if completed {
                         calls_result.as_ref().cloned().unwrap_or_default()
@@ -2026,7 +2103,7 @@ impl AgentManager {
                         vec![]
                     };
                 }
-                if compact_after_response {
+                if compact_output {
                     close_unresolved_tools(&mut s.messages, "Not executed: generation paused for automatic compaction; a new structured call is required.");
                 }
                 update_request_usage(&mut s.usage, &accumulator, response_result.is_ok() && accumulator.finished);
@@ -2042,9 +2119,11 @@ impl AgentManager {
             if let Err(error) = response_result {
                 if target.context_tokens > 0
                     && context_overflow_error(&error)
-                    && overflow_recoveries < 1
                 {
-                    overflow_recoveries += 1;
+                    if recovered_step {
+                        return Err(repeated_context_error.into());
+                    }
+                    recovered_step = true;
                     self.compact_conversation(id, &target, &client, app, run_id, &mut cancel,
                         Some(CompactionTrigger::response("provider_overflow", target.context_tokens, request_input, &accumulator)))
                         .await?;
@@ -2052,13 +2131,11 @@ impl AgentManager {
                 }
                 return Err(target.redact_error(&error));
             }
-            if compact_after_response
-                || (output_limited && should_compact_output(target.context_tokens, request_input.0, &accumulator))
-            {
-                if output_compactions >= 8 {
-                    return Err("The turn reached its automatic compaction limit without finishing. The full conversation is saved; send a follow-up to continue or use a larger context.".into());
+            if compact_output {
+                if recovered_step {
+                    return Err(repeated_context_error.into());
                 }
-                output_compactions += 1;
+                recovered_step = true;
                 self.compact_conversation(id, &target, &client, app, run_id, &mut cancel,
                     Some(CompactionTrigger::response("output_threshold", target.context_tokens, request_input, &accumulator)))
                     .await?;
@@ -2114,6 +2191,16 @@ impl AgentManager {
                     Err(error) => json!({"error":error}).to_string(),
                 };
                 let output = truncate(&output, MAX_TOOL_BYTES);
+                // Only a new confirmed tool result moves the recovery boundary.
+                // Fresh call IDs or a repeated read of the same data do not.
+                if compaction::result_state(&output) == "result_received" {
+                    let arguments = serde_json::from_str::<Value>(&call.arguments)
+                        .unwrap_or(Value::Null);
+                    let evidence = json!([call.name, arguments, output]);
+                    if completed_tools.insert(Sha256::digest(evidence.to_string().as_bytes())) {
+                        recovered_step = false;
+                    }
+                }
                 let mut message = AgentMessage::text("tool", output.clone());
                 message.tool_call_id = Some(call.id.clone());
                 message.tool_name = Some(call.name.clone());
@@ -2164,6 +2251,52 @@ impl AgentManager {
         session.usage.context_usage_current = true;
         Ok(())
     }
+    fn retained_context_candidates(snapshot: &AgentSession, context: u32) -> Vec<usize> {
+        let messages = &snapshot.messages;
+        let start = messages.iter().rposition(|message| message.role == "user")
+            .map_or(snapshot.context_start, |index| snapshot.context_start.max(index + 1));
+        let mut end = messages.len();
+        let mut most_recent = end;
+        let mut preferred = end;
+        let mut most_recent_tool = end;
+        let mut used: u64 = 0;
+        let budget = u64::from(context_budget(context).1 / 3);
+        for index in (start..end).rev() {
+            if messages[index].role != "assistant" {
+                continue;
+            }
+            let unit = retained_context_unit(&messages[index..end]);
+            end = index;
+            if unit.is_empty() {
+                continue;
+            }
+            if most_recent == messages.len() {
+                most_recent = index;
+            }
+            if most_recent_tool == messages.len() && unit.len() > 1 {
+                most_recent_tool = index;
+            }
+            used = used.saturating_add(token_estimate(&serde_json::to_string(&unit).unwrap_or_default()));
+            if used > budget {
+                if most_recent_tool != messages.len() {
+                    break;
+                }
+            } else {
+                preferred = index;
+            }
+        }
+        // Use the estimate for selection and the full formatted request for
+        // admission. The most recent unit gets a chance even if it exceeded
+        // the soft tail budget on its own.
+        let mut candidates = vec![preferred, most_recent_tool, most_recent];
+        candidates.sort_unstable();
+        candidates.dedup();
+        if candidates.last() != Some(&messages.len()) {
+            candidates.push(messages.len());
+        }
+        candidates
+    }
+
     fn request_messages(&self, session: &AgentSession) -> Vec<Value> {
         let mut system = session_core_prompt(session);
         system.push_str(&self.skill_index_for(session));
@@ -2186,15 +2319,38 @@ impl AgentManager {
             .iter()
             .rposition(|m| m.role == "user")
             .unwrap_or(0);
+        let start = session.context_start.min(session.messages.len());
+        let retained_end = session.messages.iter().rposition(|message| {
+            message.role == "compaction" && message.compaction_status.as_deref() == Some("completed")
+        }).map_or(start, |index| index.max(start));
+        let retained = &session.messages[start..retained_end];
+        let mut units = retained.iter().enumerate().filter(|(_, message)| {
+            matches!(message.role.as_str(), "assistant" | "user")
+        }).map(|(index, _)| index).peekable();
+        while let Some(index) = units.next() {
+            let message = &retained[index];
+            if message.role == "user" {
+                messages.push(message.wire());
+                continue;
+            }
+            let end = units.peek().copied().unwrap_or(retained.len());
+            let mut unit = retained_context_unit(&retained[index..end]);
+            if start + index < current_turn {
+                if let Some(assistant) = unit.first_mut().and_then(Value::as_object_mut) {
+                    assistant.remove("reasoning_content");
+                }
+            }
+            messages.extend(unit);
+        }
         let continuing_output = session.messages.iter().enumerate().rev()
-            .find(|(index, message)| *index >= session.context_start.max(current_turn) && message.role == "assistant")
+            .find(|(index, message)| *index >= retained_end.max(current_turn) && message.role == "assistant")
             .is_some_and(|(_, message)| message.generation_finish_reason.as_deref() == Some("length"));
         messages.extend(
             session
                 .messages
                 .iter()
                 .enumerate()
-                .skip(session.context_start)
+                .skip(retained_end)
                 .filter(|(_, message)| {
                     !matches!(message.role.as_str(), "compaction" | "model_load" | "prompt_read")
                         && !(message.role == "assistant" && message.content.is_empty() && message.tool_calls.is_empty()
@@ -2219,7 +2375,7 @@ impl AgentManager {
             // the request. Qwen templates discard reasoning before the last
             // user message, so carry it once as explicitly quoted reference
             // data instead of silently losing a reasoning-only partial reply.
-            let reasoning = session.messages.iter().skip(session.context_start.max(current_turn))
+            let reasoning = session.messages.iter().skip(retained_end.max(current_turn))
                 .filter(|message| message.role == "assistant" && !message.reasoning.is_empty())
                 .map(|message| message.reasoning.as_str()).collect::<Vec<_>>();
             let content = if reasoning.is_empty() {
@@ -2285,7 +2441,12 @@ impl AgentManager {
         }
         cancelled(cancel)?;
         let snapshot = self.get(id)?;
-        let checkpoint_start = snapshot.messages.len();
+        let occupied_before = trigger.as_ref().map(|trigger| {
+            trigger.input_tokens.saturating_add(trigger.output_tokens)
+        });
+        let recovering = trigger.as_ref().is_some_and(|trigger| {
+            matches!(trigger.reason.as_str(), "provider_overflow" | "output_threshold")
+        });
         let mut marker = AgentMessage::text("compaction", String::new());
         marker.compaction_status = Some("running".into());
         marker.compaction_trigger = trigger;
@@ -2301,7 +2462,7 @@ impl AgentManager {
         };
         let mut response = ResponseAccumulator::default();
         let mut sent = false;
-        let result: Result<(String, u64, bool), String> = async {
+        let result: Result<(String, usize, u64, bool), String> = async {
           let mut summary_attempt=0;
           loop {
             cancelled(cancel)?;
@@ -2366,23 +2527,48 @@ impl AgentManager {
             }
             if response.finish_reason.as_deref() == Some("length") { return Err("The compaction summary reached its output limit after a shorter retry. Increase the context; the full conversation is saved.".into()); }
             if response.finish_reason.as_deref() == Some("content_filter") || !response.tools.is_empty() { return Err("The model did not return a usable compaction summary. No summary tool calls were executed.".into()); }
-            let checkpoint = compaction::validated_checkpoint(&response.content, &snapshot)?;
+            let soft_limit = u64::from(context_budget(target.context_tokens).1);
+            let continuation_room = u64::from((target.context_tokens / 8).clamp(256, 4096));
+            let resume_limit = soft_limit.saturating_sub(continuation_room);
+            let minimum_room = continuation_room.min(1024);
             let mut candidate = snapshot.clone();
-            candidate.context_summary = checkpoint.clone();
-            candidate.context_start = checkpoint_start;
-            let next_request = self.inference_request(&candidate, target);
-            let exact = if target.supports("input-tokens") {
-                tokio::select! {
-                    _=cancel.changed()=>return Err("Cancelled".into()),
-                    count=tokio::time::timeout(Duration::from_secs(15),native_input_tokens(client,target,&next_request,false))=>count.ok().flatten(),
+            let mut boundary = AgentMessage::text("compaction", String::new());
+            boundary.compaction_status = Some("completed".into());
+            candidate.messages.push(boundary);
+            let mut fallback = None;
+            for cut in Self::retained_context_candidates(&snapshot, target.context_tokens) {
+                cancelled(cancel)?;
+                candidate.context_summary = compaction::validated_checkpoint(&response.content, &snapshot, cut)?;
+                candidate.context_start = cut;
+                let next_request = self.inference_request(&candidate, target);
+                let exact = if target.supports("input-tokens") {
+                    tokio::select! {
+                        _=cancel.changed()=>return Err("Cancelled".into()),
+                        count=tokio::time::timeout(Duration::from_secs(15),native_input_tokens(client,target,&next_request,false))=>count.ok().flatten(),
+                    }
+                } else { None };
+                let count = exact.unwrap_or_else(|| request_token_estimate(&next_request));
+                if recovering && occupied_before.is_some_and(|before| {
+                    before.saturating_sub(count) < continuation_room / 2
+                }) {
+                    continue;
                 }
-            } else { None };
-            let count = exact.unwrap_or_else(|| request_token_estimate(&next_request));
-            let continuation_room = u64::from((target.context_tokens / 16).min(512));
-            if count > u64::from(context_budget(target.context_tokens).1).saturating_sub(continuation_room) {
-                return Err("Automatic compaction did not free enough context to continue. Increase the context; the previous checkpoint and full conversation are kept.".into());
+                if count <= resume_limit {
+                    return Ok((candidate.context_summary, cut, count, exact.is_none()));
+                }
+                // A long original request can consume much of the context
+                // by itself. Allow less headroom only if the new prompt still
+                // makes measurable progress and fits below the next trigger.
+                if fallback.is_none()
+                    && count <= soft_limit.saturating_sub(minimum_room)
+                    && occupied_before.is_some_and(|before| {
+                        before.saturating_sub(count) >= continuation_room / 2
+                    })
+                {
+                    fallback = Some((std::mem::take(&mut candidate.context_summary), cut, count, exact.is_none()));
+                }
             }
-            return Ok((checkpoint, count, exact.is_none()));
+            return fallback.ok_or_else(|| "Automatic compaction did not free enough context to continue. Increase the context; the previous checkpoint and full conversation are kept.".into());
           }
         }.await;
         if sent {
@@ -2391,7 +2577,7 @@ impl AgentManager {
             })?;
         }
         match result {
-            Ok((checkpoint, count, estimated)) => {
+            Ok((checkpoint, checkpoint_start, count, estimated)) => {
                 let saved = self.update(id, |session| {
                     if let Some(marker) = session
                         .messages
