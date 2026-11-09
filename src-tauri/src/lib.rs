@@ -2497,6 +2497,7 @@ mod core_tests {
             downloaded_bytes: model.size_bytes,
             total_bytes: model.size_bytes,
             bytes_per_second: 0.0,
+            verification: None,
             sha256: "a".repeat(64),
             error: None,
         };
@@ -2772,6 +2773,7 @@ mod core_tests {
             downloaded_bytes: 4096,
             total_bytes: 8192,
             bytes_per_second: 1024.0,
+            verification: None,
             sha256: String::new(),
             error: None,
         };

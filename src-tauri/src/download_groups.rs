@@ -313,6 +313,7 @@ pub(super) async fn start(
         downloaded_bytes: 0,
         total_bytes: total,
         bytes_per_second: 0.0,
+        verification: None,
         sha256: sha,
         error: None,
     };
@@ -593,6 +594,8 @@ fn safe_fingerprint(path: &Path) -> Option<FileFingerprint> {
 }
 
 async fn verify_member(
+    downloads: &Downloads,
+    job_id: &str,
     path: &Path,
     part: &Part,
     index: usize,
@@ -608,19 +611,7 @@ async fn verify_member(
             "A saved split shard has an unexpected size; remove this download and retry".into(),
         );
     }
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 1024 * 1024];
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            return Err("Split verification paused. Resume when ready".into());
-        }
-        let length = file.read(&mut buffer).await.map_err(|e| e.to_string())?;
-        if length == 0 {
-            break;
-        }
-        hash.update(&buffer[..length]);
-    }
-    if format!("{:x}", hash.finalize()) != part.sha256 {
+    if hash_with_progress(downloads, job_id, &mut file, part.size_bytes, cancel).await? != part.sha256 {
         return Err("A saved split shard does not match its published SHA-256; remove this download and retry".into());
     }
     check_partial_identity(path, identity)?;
@@ -716,12 +707,8 @@ async fn run_group_inner(
             )
             .await?;
         }
-        update(downloads, &job.id, |job| {
-            job.status = "verifying".into();
-            job.bytes_per_second = 0.0;
-        })?;
         let (fingerprint, bytes) =
-            verify_member(&path, part, index, group.parts.len(), cancel).await?;
+            verify_member(downloads, &job.id, &path, part, index, group.parts.len(), cancel).await?;
         header_bytes = header_bytes.saturating_add(bytes);
         if header_bytes > 512 * 1024 * 1024 {
             return Err("Split GGUF headers exceed the 512 MiB aggregate scan budget".into());
@@ -1118,6 +1105,7 @@ mod tests {
                 downloaded_bytes: 0,
                 total_bytes: total_size(&parts).unwrap(),
                 bytes_per_second: 0.0,
+                verification: None,
                 sha256: sha,
                 error: None,
             };

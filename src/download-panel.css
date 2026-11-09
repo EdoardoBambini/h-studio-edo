@@ -25,3 +25,5 @@
 @media(prefers-reduced-motion:reduce) { .downloads-popover { animation:none; } .compact-download .meter.is-indeterminate > i { animation:none; width:100%; opacity:.35; } }
 
 @media(prefers-reduced-motion:reduce) { .downloads-progress > span { transition:none; } .downloads-progress.is-indeterminate > span { animation:none; width:100% !important; opacity:.4; } }
+
+.compact-download-progress-label { text-align:right; font-variant-numeric:tabular-nums; }

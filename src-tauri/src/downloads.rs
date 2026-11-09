@@ -37,9 +37,19 @@ pub struct DownloadJob {
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub bytes_per_second: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<VerificationProgress>,
     pub sha256: String,
     pub error: Option<String>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationProgress {
+    processed_bytes: u64,
+    total_bytes: u64,
+    bytes_per_second: f64,
+}
+
 pub struct Downloads {
     pub file_gate: tokio::sync::Mutex<()>,
     pub jobs: Mutex<HashMap<String, DownloadJob>>,
@@ -203,6 +213,7 @@ impl Downloads {
             }
             for entry in journal.jobs {
                 let mut job = entry.job;
+                job.verification = None;
                 validate_job(&job)?;
                 if let Some(group) = entry.group {
                     group.validate(&job)?;
@@ -319,7 +330,7 @@ impl Downloads {
         let mut entries: Vec<_> = jobs
             .values()
             .map(|job| JournalEntry {
-                job: job.clone(),
+                job: DownloadJob { verification: None, ..job.clone() },
                 verified_file: verified.get(&job.id).cloned(),
                 group: groups.get(&job.id).cloned(),
             })
@@ -924,6 +935,9 @@ fn update(downloads: &Downloads, id: &str, f: impl FnOnce(&mut DownloadJob)) -> 
         let previous = job.status.clone();
         f(job);
         changed_state = previous != job.status;
+        if job.status != "verifying" {
+            job.verification = None;
+        }
         if changed_state && job.status == "completed" {
             if let Some(fingerprint) = FileFingerprint::read(Path::new(&job.destination)) {
                 downloads
@@ -1127,6 +1141,7 @@ async fn resume_existing(
     }
     let previous = job.clone();
     job.status = "verifying".into();
+    job.verification = None;
     job.downloaded_bytes = job.total_bytes;
     job.bytes_per_second = 0.0;
     job.error = None;
@@ -1290,6 +1305,7 @@ async fn start_inner(
         downloaded_bytes: partial_bytes,
         total_bytes: total,
         bytes_per_second: 0.0,
+        verification: None,
         sha256: expected.clone(),
         error: None,
     };
@@ -1430,6 +1446,46 @@ fn spawn_worker(
     });
 }
 
+async fn hash_with_progress(
+    downloads: &Downloads,
+    id: &str,
+    input: &mut tokio::fs::File,
+    total: u64,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let mut progress = VerificationProgress { processed_bytes: 0, total_bytes: total, bytes_per_second: 0.0 };
+    update(downloads, id, |job| {
+        job.status = "verifying".into();
+        job.bytes_per_second = 0.0;
+        job.verification = Some(progress.clone());
+    })?;
+    let started = Instant::now();
+    let mut last_sample = started;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Verification paused. Resume when ready".into());
+        }
+        let length = input.read(&mut buffer).await.map_err(|e| e.to_string())?;
+        if length == 0 {
+            break;
+        }
+        hash.update(&buffer[..length]);
+        progress.processed_bytes = progress.processed_bytes.saturating_add(length as u64);
+        if last_sample.elapsed() >= Duration::from_secs(1) || progress.processed_bytes >= total {
+            progress.bytes_per_second = progress.processed_bytes as f64 / started.elapsed().as_secs_f64().max(0.01);
+            // Verification restarts from byte zero after pause, so samples only
+            // need to be visible in memory.
+            if let Some(job) = downloads.jobs.lock().map_err(lock_err)?.get_mut(id) {
+                job.verification = Some(progress.clone());
+            }
+            last_sample = Instant::now();
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 async fn verify_existing(
     downloads: &Downloads,
     job: &DownloadJob,
@@ -1443,19 +1499,7 @@ async fn verify_existing(
     let mut input = tokio::fs::File::open(destination)
         .await
         .map_err(|e| e.to_string())?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 1024 * 1024];
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            return Err("Verification paused. Resume when ready".into());
-        }
-        let length = input.read(&mut buffer).await.map_err(|e| e.to_string())?;
-        if length == 0 {
-            break;
-        }
-        hash.update(&buffer[..length]);
-    }
-    if format!("{:x}", hash.finalize()) != job.sha256
+    if hash_with_progress(downloads, &job.id, &mut input, job.total_bytes, cancel).await? != job.sha256
         || FileFingerprint::read(destination).as_ref() != Some(&before)
     {
         return Err("The existing file does not match the pinned SHA-256 or changed during verification. It was kept unchanged".into());
@@ -1825,30 +1869,11 @@ async fn transfer_scoped(
             "Incomplete download ({position}/{total} bytes); retry to resume"
         ));
     }
-    update(downloads, id, |j| {
-        j.status = "verifying".into();
-        j.bytes_per_second = 0.0;
-    })?;
     partial_file
         .seek(std::io::SeekFrom::Start(0))
         .await
         .map_err(|e| e.to_string())?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 1024 * 1024];
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Verification paused; retry to resume".into());
-        }
-        let n = partial_file
-            .read(&mut buffer)
-            .await
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buffer[..n]);
-    }
-    let actual = format!("{:x}", hash.finalize());
+    let actual = hash_with_progress(downloads, id, &mut partial_file, total, cancel).await?;
     check_partial_identity(&partial, identity)?;
     if actual != expected {
         let quarantined = quarantine_partial(&partial).await?;
@@ -2035,6 +2060,7 @@ mod tests {
             downloaded_bytes: 1,
             total_bytes: 1024,
             bytes_per_second: 1_000_000.0,
+            verification: None,
             sha256: "b".repeat(64),
             error: None,
         }

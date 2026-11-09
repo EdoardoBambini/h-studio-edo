@@ -5,7 +5,7 @@ import { api } from "./lib/bridge";
 import type { DownloadJob } from "./lib/types";
 import { Button, Tooltip, bytes, transferRate } from "./ui";
 import { removeAppTransfer, useAppTransfers } from "./lib/transfers";
-import { isActiveDownload as active, overallDownloadProgress } from "./lib/downloadProgress";
+import { isActiveDownload as active, downloadPhase, overallDownloadProgress, remainingDownloadTime } from "./lib/downloadProgress";
 import "./download-panel.css";
 
 export function DownloadPanel({
@@ -214,6 +214,16 @@ export function DownloadPanel({
             {jobs.map((job) => {
               const cleaning = removing[job.id] !== undefined || job.state === "removing";
               const cleaningPartial = cleaning && job.state !== "completed";
+              const verifying = job.state === "verifying";
+              const progressing = verifying || job.state === "downloading";
+              const phase = downloadPhase(job);
+              const percent = phase && phase.totalBytes > 0
+                ? Math.min(progressing ? 99 : 100, Math.max(0, 100 * phase.processedBytes / phase.totalBytes))
+                : null;
+              const eta = !cleaning && progressing && phase
+                ? remainingDownloadTime(phase.processedBytes, phase.totalBytes, phase.bytesPerSecond)
+                : null;
+              const indeterminate = !cleaning && progressing && percent === null;
               return <article className="compact-download" key={job.id}>
                 <div className="compact-download-name">
                   <Icon name="model" />
@@ -239,15 +249,11 @@ export function DownloadPanel({
                     busy={cleaning} disabled={cleaning || !!pending[job.id] || !native || !ready || !!error}
                     onClick={() => void remove(job)} />}
                 </div>
-                <div className="meter" role={cleaningPartial ? "progressbar" : undefined}
-                  aria-label={cleaningPartial ? `Cleaning up ${job.file}` : undefined}
-                  aria-valuemin={cleaningPartial ? 0 : undefined} aria-valuemax={cleaningPartial ? 100 : undefined}
-                  aria-valuenow={cleaningPartial ? removing[job.id] || 0 : undefined}>
-                  <i
-                    style={{
-                      width: `${cleaningPartial ? removing[job.id] || 0 : job.totalBytes ? Math.min(100, (100 * job.downloadedBytes) / job.totalBytes) : 0}%`,
-                    }}
-                  />
+                <div className={`meter${indeterminate ? " is-indeterminate" : ""}`}
+                  role={cleaningPartial || progressing ? "progressbar" : undefined}
+                  aria-label={cleaningPartial ? `Cleaning up ${job.file}` : progressing ? `${verifying ? "Verifying SHA-256 for" : "Downloading"} ${job.file}` : undefined}
+                  aria-valuenow={cleaningPartial ? removing[job.id] || 0 : progressing && percent !== null ? Math.floor(percent) : undefined}>
+                  <i style={indeterminate ? undefined : {width: `${cleaningPartial ? removing[job.id] || 0 : percent ?? 0}%`}} />
                 </div>
                 <div className="compact-download-meta">
                   <span>
@@ -261,8 +267,12 @@ export function DownloadPanel({
                             ? "Failed"
                             : `${bytes(job.downloadedBytes)} / ${bytes(job.totalBytes)}`}
                   </span>
-                  <span>
-                    {cleaningPartial ? `${Math.round(removing[job.id] || 0)}%` : !cleaning && job.bytesPerSecond ? transferRate(job.bytesPerSecond) : ""}
+                  <span className="compact-download-progress-label">
+                    {cleaningPartial ? `${Math.round(removing[job.id] || 0)}%` : !cleaning && [
+                      progressing && percent !== null ? `${Math.floor(percent)}%` : null,
+                      !verifying && job.bytesPerSecond ? transferRate(job.bytesPerSecond) : null,
+                      eta,
+                    ].filter(Boolean).join(" · ")}
                   </span>
                 </div>
                 {job.error && !cleaning && <p className="download-failure">{job.error}</p>}
