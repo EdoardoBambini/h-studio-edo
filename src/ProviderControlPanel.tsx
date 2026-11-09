@@ -38,8 +38,18 @@ export function ProviderControlPanel({snapshot,settings,busy=false,onStart,onSto
   const listed=new Set(settings?.modelProfiles.map(profile=>profile.modelPath)||[]);
   const withoutProfile=settings?snapshot?.library?.filter(model=>!chatProfileModelReason(model)&&!listed.has(model.path))||[]:[];
   const providerAction=async(start:boolean)=>{
-    try{await(start?onStart():onStop());await refresh();await onRefresh?.();}
-    catch(reason){onNotify(String(reason),true);}
+    try {
+      await (start ? onStart() : onStop());
+    } catch (reason) {
+      onNotify(String(reason), true);
+      return;
+    }
+    try {
+      await onRefresh?.();
+      await refresh();
+    } catch {
+      // The panel polls the catalog and reports persistent read errors separately.
+    }
   };
   const requestStop=()=>{
     if(models?.models.some(model=>["loaded","loading","transitioning"].includes(model.state))||(snapshot?.runner.mutation?.activeRequests||0)>0) setConfirmStop(true);
@@ -60,7 +70,7 @@ export function ProviderControlPanel({snapshot,settings,busy=false,onStart,onSto
       <Button icon={running?"stop":"play"} busy={transitioning} disabled={Object.keys(working).length>0} disabledReason="Wait for the model operation to finish." onClick={()=>{if(running)requestStop();else void providerAction(true);}}>{running?"Stop provider":"Start provider"}</Button>
     </div>
     {models?.sharedMemoryScheduling&&<p className="form-help">Idle models may be released before loading another.</p>}
-    {error&&<p className="form-help" role="status">{error}</p>}
+    {error&&!transitioning&&<p className="form-help" role="status">{error}</p>}
     <div className="provider-control-models">
       {models?.models.map(model=>{
         const action=modelAction(model);const blocked=modelActionBlocked(model,running)|| (transitioning?"Wait for the provider to finish starting or stopping.":null);
