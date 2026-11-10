@@ -9,7 +9,6 @@ import { AUTO_CONTEXT, resolveContextSize } from "./modelContext";
 import {
   estimateCache,
   weightPlacement,
-  hybridState,
   type MemoryOptions,
 } from "./modelMemory";
 export type { MemoryOptions } from "./modelMemory";
@@ -201,7 +200,10 @@ export function modelFit(
               : "The model maximum is not available until its GGUF header is inspected.",
           paddedTokens: null,
         }
-      : estimateKvCache(metadata, contextTokens ?? 0, options);
+      : estimateKvCache(metadata, contextTokens ?? 0, {
+          ...options,
+          cacheGpuLayerIndices: options.backend === "unknown" ? null : distribution?.gpuLayerIndices ?? null,
+        });
   const recurrentStateBytes =
     "stateBytes" in kv ? kv.stateBytes : metadata?.hasRecurrentState ? null : 0;
   const ubatch = options.microBatchSize ?? 256;
@@ -217,7 +219,7 @@ export function modelFit(
     ...(metadata?.feedForwardLengths || [0]),
   );
   const scores =
-    options.flashAttention === "on"
+    options.flashAttention === "on" || kv.bytes === 0
       ? 0
       : heads * effectiveBatch * (contextTokens ?? 0) * 4;
   const activation = activationWidth * effectiveBatch * 4;
@@ -252,9 +254,6 @@ export function modelFit(
       draft: null,
       projector: null,
     };
-    const draftCache = draftContext
-      ? estimateCache(draft, draftContext, draftOptions)
-      : null;
     const draftPlacement = weightPlacement(
       draft,
       draftOptions.backend === "cpu"
@@ -262,6 +261,10 @@ export function modelFit(
         : (options.draft.gpuLayers ?? "auto"),
       draftOptions,
     );
+    const draftCache = draftContext ? estimateCache(draft, draftContext, {
+      ...draftOptions,
+      cacheGpuLayerIndices: draftOptions.backend === "unknown" ? null : draftPlacement?.gpuLayerIndices ?? null,
+    }) : null;
     if (
       !draft?.tensorFootprintComplete ||
       !positiveInteger(draft.tensorDataBytes) ||
@@ -302,7 +305,6 @@ export function modelFit(
         draftSplitReserve;
       if (draftPlacement && draftCache.layerBytes) {
         const indices = new Set(draftPlacement.gpuLayerIndices);
-        const draftState = hybridState(draft, draftCache.layerBytes.length);
         const gpuState =
           draftOptions.kvOffload === false
             ? 0
@@ -310,7 +312,7 @@ export function modelFit(
                 (sum, bytes, index) =>
                   sum +
                   (indices.has(index)
-                    ? bytes + (draftState?.layerBytes[index] || 0)
+                    ? bytes + (draftCache.stateLayerBytes?.[index] || 0)
                     : 0),
                 0,
               );
@@ -539,9 +541,6 @@ export function modelFit(
     auxiliaryRamBytes !== null &&
     auxiliaryVramBytes !== null
   ) {
-    const stateLayout = metadata
-      ? hybridState(metadata, kv.layerBytes.length)
-      : null;
     const gpuIndices = new Set(distribution.gpuLayerIndices);
     const gpuState =
       options.kvOffload === false
@@ -550,7 +549,7 @@ export function modelFit(
             (sum, bytes, index) =>
               sum +
               (gpuIndices.has(index)
-                ? bytes + (stateLayout?.layerBytes[index] || 0)
+                ? bytes + (kv.stateLayerBytes?.[index] || 0)
                 : 0),
             0,
           );
@@ -622,13 +621,21 @@ export function modelFit(
   if (estimatedBytes === null) {
     const capacityKnown = cpuOnly || sharedMemory || vram !== null;
     const exceeds = capacityKnown && weightsBytes > combinedUpperBound;
+    const stateFailure = "failure" in kv ? kv.failure : undefined;
+    const incompleteLabel = contextTokens === null
+      ? contextSize === AUTO_CONTEXT ? "Auto context · fit on load" : "Context size not reported"
+      : stateFailure === "layout" ? "State layout not modeled"
+      : stateFailure === "settings" ? "Cache settings need review"
+      : stateFailure === "metadata" ? "State metadata incomplete"
+      : auxiliaryBytes === null ? "Auxiliary memory uncertain"
+      : "Partial memory estimate";
     return {
       ...measured,
       tone: exceeds ? "error" : "warning",
       label: exceeds
         ? "Weights exceed memory capacity"
         : metadata
-          ? "State estimate unavailable"
+          ? incompleteLabel
           : vram !== null && weightsBytes < vram
             ? "GPU candidate · checking context"
             : weightsBytes < ram

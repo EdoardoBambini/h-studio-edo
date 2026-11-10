@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { modelCatalogAvailability } from "./lib/modelCatalog";
 import { Discover } from "./Discover";
+import { ImageDownloadDialog, InstalledImageModels } from "./ImageModels";
 import { CatalogAddMenu, CatalogHeader, CatalogItemMenu } from "./CatalogControls";
 import { CatalogSettings } from "./CatalogSettings";
 import {
@@ -30,6 +31,8 @@ export function Models({
   native,
   sidebarOpen,
   models,
+  imageModels = [],
+  imageRuntimeReady = false,
   settings,
   system,
   runtimeReport = null,
@@ -55,6 +58,8 @@ export function Models({
   native: boolean;
   sidebarOpen: boolean;
   models: ScannedModel[];
+  imageModels?: AppSnapshot["imageModels"];
+  imageRuntimeReady?: boolean;
   settings: Settings;
   system: AppSnapshot["system"] | null;
   runtimeReport?: RuntimeDeviceReport | null;
@@ -94,6 +99,9 @@ export function Models({
   const [hubStatus, setHubStatus] = useState("");
   const [review, setReview] = useState<MarketplaceEntry | null>(null),
     [installing, setInstalling] = useState(false);
+  const [imageReview, setImageReview] = useState<NonNullable<AppSnapshot["imageModels"]>[number] | null>(null);
+  const [imageDownloadRepo, setImageDownloadRepo] = useState<string | null>(null);
+  const installedImageRepos = new Set(imageModels.filter(item => !item.repairNeeded).map(item => item.repo));
   const request = useRef(0), catalogContext = useRef("");
   const searching = query.trim().length > 0;
   const effectiveFilter = searching ? "all" : filter;
@@ -208,8 +216,7 @@ export function Models({
       >
         <h2>Models</h2>
         <h3>On this computer</h3>
-        {models.length ? (
-          orderedModels.map((model) => (
+        {orderedModels.map((model) => (
             <button
               key={model.id}
               aria-current={selectedId === model.id ? "page" : undefined}
@@ -221,13 +228,16 @@ export function Models({
               <Icon name={model.isAuxiliary ? "plug" : "model"} />
               <span>{model.name}</span>
             </button>
-          ))
-        ) : (
+        ))}
+        {imageModels.map(model => <button type="button" key={model.id} onClick={() => setImageReview(model)}>
+          <Icon name="image" /><span>{model.name}</span>
+        </button>)}
+        {!models.length && !imageModels.length && (
           <span className="workspace-empty">No models added.</span>
         )}
       </aside>
       <div className="workspace-scroll" data-workspace-scroll="models">
-        <CatalogHeader title="Models" subtitle="Find GGUF models and manage the files on this computer" query={query} onQueryChange={setQuery} searchLabel="Search models" settingsLabel="Model folders and marketplaces" onSettings={()=>{setAddingMarketplace(false);setMarketplaces(true);}}>
+        <CatalogHeader title="Models" subtitle="Find and manage chat and image models" query={query} onQueryChange={setQuery} searchLabel="Search models" settingsLabel="Model folders and marketplaces" onSettings={()=>{setAddingMarketplace(false);setMarketplaces(true);}}>
           <CatalogAddMenu label="Add model or marketplace" items={[
             {id: "folder", label: choosingFolder ? "Select folders…" : "Model folder", icon: "folder", disabled: !native || foldersBusy || !!blockedReason, keepOpen: true, pending: choosingFolder,
               reason: !native ? "Open the desktop app to add model folders." : choosingFolder ? "Select folders in the system dialog." : blockedReason, onSelect: onAddFolders},
@@ -314,9 +324,17 @@ export function Models({
                 );
               })}
             </div>
-            {!local.length && <Empty icon="model" title="No matching models" />}
+            {!local.length && !(effectiveFilter === "downloaded" && imageModels.length) && <Empty icon="model" title="No matching models" />}
           </>
         )}
+        {native && (effectiveFilter !== "imported" || imageReview) && (
+          <InstalledImageModels query={query} installed={imageModels} review={imageReview} onReview={setImageReview}
+            runtimeReady={imageRuntimeReady} onRefresh={onRefresh} onNotify={onNotify} />
+        )}
+        {imageDownloadRepo && <ImageDownloadDialog key={imageDownloadRepo} repo={imageDownloadRepo}
+          installed={imageModels} runtimeReady={imageRuntimeReady} downloads={downloads}
+          downloadBlock={downloadError || (!downloadsReady ? "Wait for Downloads to finish loading." : undefined)}
+          onClose={() => setImageDownloadRepo(null)} onRefresh={onRefresh} onNotify={onNotify} />}
         {effectiveFilter === "all" && (
           <>
             <div className="catalog-section-heading">
@@ -352,6 +370,8 @@ export function Models({
             {sourcesReady && sourceOrder.filter(item => item.enabled && (!effectiveSource || item.id === effectiveSource)).map(item => item.id === "huggingface" ? (
               <Discover key={item.id}
                   localModels={models}
+                  onOpenImageRepository={setImageDownloadRepo}
+                  installedImageRepos={installedImageRepos}
                   embedded
                   onStatusChange={setHubStatus}
                   native={native}
@@ -374,30 +394,31 @@ export function Models({
             ) : entries.some(entry => entry.sourceId === item.id) ? (
               <div className="unified-model-grid marketplace-models" key={item.id}>
                 {entries.filter(entry => entry.sourceId === item.id).map((entry) => {
+                  const open = () => entry.imageRepository ? setImageDownloadRepo(entry.imageRepository) : setReview(entry);
                   const availability = modelCatalogAvailability(
                     entry.review.sha256,
                     models,
                     downloads,
                   );
-                  const isLocal = availability.blocked;
+                  const isLocal = entry.imageRepository ? installedImageRepos.has(entry.imageRepository) : availability.blocked;
                   return (
                     <article
                       className="unified-model"
                       key={`${entry.sourceId}:${entry.id}`} role="button" tabIndex={0} aria-label={`View files for ${entry.name}`}
-                      onClick={()=>setReview(entry)} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();setReview(entry);}}}
+                      onClick={open} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();open();}}}
                     >
                       <div className="unified-model-icon">
                         {marketplaceIcon(entry.icon) ? (
                           <img src={marketplaceIcon(entry.icon)} alt="" />
                         ) : (
-                          <Icon name="model" />
+                          <Icon name={entry.imageRepository ? "image" : "model"} />
                         )}
                       </div>
                       <div className="unified-model-copy">
                         <h3 className="unified-model-title">{entry.name}</h3>
                         <p>{entry.description}</p>
                       </div>
-                      {isLocal && <span className="unified-model-marker" title={availability.reason || availability.label}>{availability.label === "Downloading" ? <Spinner label="Downloading"/> : <Icon name="check"/>}</span>}
+                      {isLocal && <span className="unified-model-marker" title={entry.imageRepository ? "Downloaded" : availability.reason || availability.label}>{!entry.imageRepository && availability.label === "Downloading" ? <Spinner label="Downloading"/> : <Icon name="check"/>}</span>}
                     </article>
                   );
                 })}

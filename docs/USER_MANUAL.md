@@ -59,6 +59,25 @@ To receive a file, ask the agent to attach it to its reply. Images can appear
 inline, and the download button saves the original file. In Ask mode, review the
 attachment before it is shared with the conversation.
 
+### Generate and edit images
+
+1. In **Models**, search for an image model and open its repository. Choose a
+   model file and review the required components. The whole package appears as
+   one item in **Downloads**.
+2. Open **hChat** and choose the downloaded model in the model selector. Enter
+   a prompt describing the image. For a model marked **Image editing**, attach
+   a PNG or JPEG and describe the change.
+3. Send the prompt. The chat shows generation progress and displays the PNG
+   in the conversation. Use **Stop response** to cancel, or save a completed
+   image from its attachment.
+
+hStudio runs the image model on this computer, including when you send a
+prompt through Chat sharing. If the local provider has a request in progress,
+wait for it to finish before sending the image prompt. When more memory is
+needed, hStudio can release an idle chat model before starting the image job.
+The download dialog lists the files and their total size. An incomplete or
+ambiguous package shows what prevented the app from verifying it.
+
 ## Navigating the app
 
 The left navigation opens **Home**, **hChat**, **Models**, **Extensions**,

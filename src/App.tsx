@@ -1278,7 +1278,7 @@ export default function App() {
             section={location.section==="skills"?"skills":"plugins"} onNavigate={({section})=>navigate({page:"integrations",section})}
             onCreate={kind => { setChatCreationRequest({id: ++chatCreationSequence.current, text: `Help me create a ${kind}`}); navigate({page:"agent",chatId:null}); }}
             requestedCatalogId={requestedIntegration} onSetupRequestHandled={() => setRequestedIntegration(null)} /></Suspense>}
-          {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} settings={settings} system={snapshot?.system||null} runtimeReport={runtimeDevices.report}
+          {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} imageModels={snapshot?.imageModels} imageRuntimeReady={snapshot?.imageRuntimeReady} settings={settings} system={snapshot?.system||null} runtimeReport={runtimeDevices.report}
             downloads={snapshot?.downloads||[]} downloadsReady={snapshot?snapshot.downloadQueueReady??true:!native} downloadError={snapshot?.downloadQueueError}
             onNotify={notify} onRefresh={refresh}
             foldersBusy={!!busy.settings} choosingFolder={choosingModelFolders} blockedReason={!native?nativeReason:configReason} onAddFolders={addFolders} onRemoveFolder={removeFolder}
@@ -1289,7 +1289,7 @@ export default function App() {
             <Harness internalProfileEditBlockedReason={profileEditorBlockedReason}
               newChatRequest={chatCreationRequest} onNewChatRequestHandled={id => setChatCreationRequest(current => current?.id === id ? null : current)}
               onEditInternalModel={alias => { const profile = profiles.find(item => item.apiAlias === alias); if (profile && !profileEditorBlockedReason) setEditingProfile(profile); }}
-              runnerModels={snapshot?.models} deviceName={snapshot?.system.hostname} sidebarOpen={sidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
+              runnerModels={snapshot?.models} imageModels={snapshot?.imageModels} imageRuntimeReady={snapshot?.imageRuntimeReady} deviceName={snapshot?.system.hostname} sidebarOpen={sidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
               onRefreshRunner={refresh}
               runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("library")} onManageIntegrations={section=>navigate({page:"integrations",section})} navigationSessionId={location.chatId} onNavigateSession={visitChat} onChatRemotely={native ? () => setChatRemoteOpen(true) : undefined} />
             </Suspense>

@@ -357,6 +357,9 @@ pub(crate) struct AgentSessionPage {
 }
 
 impl AgentSession {
+    pub(crate) fn image_model_id(&self) -> Option<&str> {
+        self.external_model_id.is_none().then(|| self.profile_alias.strip_prefix(crate::image_tasks::ALIAS_PREFIX)).flatten()
+    }
     /// An unsaved composer: no session file, model load or execution.
     pub(crate) fn summary(&self) -> Self {
         Self {
@@ -605,6 +608,11 @@ pub struct AgentTarget {
     pub tool_calls: Option<bool>,
     pub external_model_id: Option<String>,
     pub headers: reqwest::header::HeaderMap,
+}
+
+enum TurnTarget {
+    Chat(AgentTarget),
+    Image { core: crate::CoreState, model: crate::downloads::images::InstalledImageModel },
 }
 impl AgentTarget {
     pub fn internal(endpoint: String, profile_alias: String, context_tokens: u32) -> Self {
@@ -1401,22 +1409,41 @@ impl AgentManager {
         self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, target: AgentTarget,
         uploads: Vec<crate::agent_attachments::AttachmentUpload>,
     ) -> Result<String, String> {
-        if app.is_some() && (self.handoff_pending() || self.service_owned.load(Ordering::Acquire)) {
-            return Err("Provider ownership is changing. Try sending again when setup finishes.".into(),
-            );
-        }
-        if (text.trim().is_empty() && uploads.is_empty()) || text.len() > 128 * 1024 {
-            return Err("Enter a message smaller than 128 KiB".into());
-        }
         if target.is_internal() {
             validate_local_endpoint(&target.endpoint)?;
         } else {
             crate::agent_providers::normalize_base_url(&target.endpoint)?;
         }
         if target.context_tokens != 0 && target.context_tokens < 1024 {
-            return Err(
-                "The profile's context is too small for the agent (minimum 1024 tokens).".into(),
+            return Err("The profile's context is too small for the agent (minimum 1024 tokens).".into());
+        }
+        self.send_turn(app, id, text, TurnTarget::Chat(target), uploads)
+    }
+
+    pub(crate) fn send_image(
+        self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, core: crate::CoreState,
+        model: crate::downloads::images::InstalledImageModel,
+        uploads: Vec<crate::agent_attachments::AttachmentUpload>,
+    ) -> Result<String, String> {
+        if text.trim().is_empty() || text.len() > 8 * 1024 {
+            return Err("Enter an image prompt between 1 and 8 KiB.".into());
+        }
+        if !uploads.is_empty() && (!model.supports_edit || uploads.len() > 1) {
+            return Err(if model.supports_edit { "Attach one image to edit." } else { "This model uses text prompts. Choose an image editing model to attach a photo." }.into());
+        }
+        self.send_turn(app, id, text, TurnTarget::Image { core, model }, uploads)
+    }
+
+    fn send_turn(
+        self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, target: TurnTarget,
+        uploads: Vec<crate::agent_attachments::AttachmentUpload>,
+    ) -> Result<String, String> {
+        if app.is_some() && (self.handoff_pending() || self.service_owned.load(Ordering::Acquire)) {
+            return Err("Provider ownership is changing. Try sending again when setup finishes.".into(),
             );
+        }
+        if (text.trim().is_empty() && uploads.is_empty()) || text.len() > 128 * 1024 {
+            return Err("Enter a message smaller than 128 KiB".into());
         }
         let mut runs = self.active.lock().map_err(|_| "Agent state unavailable")?;
         if runs.contains_key(&id) {
@@ -1426,9 +1453,12 @@ impl AgentManager {
             return Err("hStudio is preparing to quit".into());
         }
         let session = self.get(&id)?;
-        if target.external_model_id != session.external_model_id
-            || (target.is_internal() && target.profile_alias != session.profile_alias)
-        {
+        let selected = match &target {
+            TurnTarget::Chat(target) => target.external_model_id == session.external_model_id
+                && (!target.is_internal() || target.profile_alias == session.profile_alias),
+            TurnTarget::Image { model, .. } => session.image_model_id() == Some(model.id.as_str()),
+        };
+        if !selected {
             return Err("The selected profile changed. Choose it again.".into());
         }
         validate_config(&session.config)?;
@@ -1436,6 +1466,10 @@ impl AgentManager {
         let (cancel, receiver) = watch::channel(false);
         let started = std::time::Instant::now();
         let attachments = crate::agent_attachments::store_uploads(self.data_dir(), &id, uploads)?;
+        if matches!(target, TurnTarget::Image { .. }) && attachments.iter().any(|file| !matches!(file.mime_type.as_str(), "image/png" | "image/jpeg")) {
+            crate::agent_attachments::remove_uploads(self.data_dir(), &id, &attachments);
+            return Err("Attach a PNG or JPEG image to edit.".into());
+        }
         let title = if text.trim().is_empty() {
             attachments.first().map(|file| file.file_name.as_str()).unwrap_or("New session")
         } else { text.trim() }.chars().take(64).collect();
@@ -1465,7 +1499,10 @@ impl AgentManager {
         let this = Arc::clone(self);
         let returned = run_id.clone();
         tauri::async_runtime::spawn(async move {
-            let result = this.run(app.as_ref(), &id, &run_id, target, receiver).await;
+            let result = match target {
+                TurnTarget::Chat(target) => this.run(app.as_ref(), &id, &run_id, target, receiver).await,
+                TurnTarget::Image { core, model } => this.run_image(app.as_ref(), &id, &run_id, &core, model, receiver).await,
+            };
             let error = result.err();
             let cancelled = error.as_deref() == Some("Cancelled");
             let _ = this.update(&id, |s| {
@@ -1501,6 +1538,35 @@ impl AgentManager {
             );
         });
         Ok(returned)
+    }
+
+    async fn run_image(&self, app: Option<&AppHandle>, id: &str, run: &str, core: &crate::CoreState,
+        model: crate::downloads::images::InstalledImageModel, mut cancel: watch::Receiver<bool>,
+    ) -> Result<(), String> {
+        let session = self.get(id)?;
+        let user = session.messages.last().ok_or("Image prompt unavailable")?;
+        let input = user.attachments.first().map(|file| crate::agent_images::artifact_path(self.data_dir(), &file.id, Some(id))).transpose()?;
+        emit(app, id, run, "image_progress", Some("Generating image".into()), None);
+        let mut last_percent = 0;
+        let bytes = crate::image_tasks::generate(core, model, user.content.clone(), input, &mut cancel, |step, total| {
+            if total == 0 { return; }
+            let percent = step.saturating_mul(100).checked_div(total).unwrap_or(0).min(100);
+            if percent > last_percent {
+                last_percent = percent;
+                emit(app, id, run, "image_progress", Some(format!("Generating image · {percent}%")), None);
+            }
+        }).await?;
+        cancelled(&cancel)?;
+        let attachment = crate::agent_images::store_artifact(self.data_dir(), id, "generated-image.png", &bytes)?;
+        if let Err(error) = self.update(id, |session| {
+            let mut response = AgentMessage::text("assistant", String::new());
+            response.attachments.push(attachment.clone());
+            session.messages.push(response);
+        }) {
+            let _ = crate::agent_images::remove_artifact(self.data_dir(), id, &attachment.id);
+            return Err(error);
+        }
+        Ok(())
     }
     fn save(&self, session: &AgentSession) -> Result<(), String> {
         let bytes = serde_json::to_vec(session).map_err(|e| e.to_string())?;
@@ -4610,6 +4676,47 @@ impl AgentManager {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    #[ignore = "requires a prepared image engine and verified Stable Diffusion 1.5 checkpoint"]
+    async fn real_image_turn_creates_a_persistent_hchat_attachment() {
+        use crate::downloads::images::InstalledImageModel;
+        let resources = std::env::var_os("H_STUDIO_IMAGE_TEST_RESOURCES").expect("image runtime resource directory");
+        let weights = std::env::var_os("H_STUDIO_IMAGE_TEST_MODEL").expect("Stable Diffusion 1.5 checkpoint");
+        let data = Temp::new();
+        let core = crate::CoreState::new(data.0.clone(), resources.into()).unwrap();
+        if std::env::var_os("H_STUDIO_IMAGE_TEST_RELAXED").is_some() {
+            let mut settings = core.settings_snapshot().unwrap();
+            settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Relaxed;
+            core.persist_settings(settings).unwrap();
+        }
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let chat = manager.create(String::new(), "image:image-test".into()).unwrap();
+        let weights: PathBuf = weights.into();
+        manager.send_image(None, chat.id.clone(), "Watercolor of a mountain lake".into(), core.clone(),
+            InstalledImageModel {id:"image-test".into(), name:"Stable Diffusion 1.5".into(),
+                size_bytes:std::fs::metadata(&weights).unwrap().len(), weights, vae:None, clip_l:None, clip_g:None,
+                t5xxl:None, text_encoder:None, complete_checkpoint:true, width:256,height:256,steps:2,
+                guidance:7.0,supports_edit:true}, vec![]).unwrap();
+        let saved = tokio::time::timeout(Duration::from_secs(240), async {
+            loop {
+                let current = manager.get(&chat.id).unwrap();
+                if current.status != "running" { break current; }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(saved.status, "idle", "{:?}", saved.last_error);
+        let attachment = &saved.messages[1].attachments[0];
+        assert_eq!(attachment.mime_type, "image/png");
+        let (_, bytes) = crate::agent_images::read_artifact_bytes(&data.0, &attachment.id, Some(&chat.id)).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(!core.is_runner_running());
+        if let Ok(backend) = std::env::var("H_STUDIO_IMAGE_TEST_BACKEND") {
+            let state = core.snapshot().await.unwrap();
+            assert!(state["logs"].as_array().unwrap().iter().any(|row| row["message"].as_str().is_some_and(|text|
+                text == format!("Generating an image with Stable Diffusion 1.5 using {backend}"))), "{:?}", state["logs"]);
+        }
+    }
+
     #[tokio::test]
     async fn non_streaming_provider_response_is_not_subject_to_the_stream_event_limit() {
         use axum::{routing::get, Router};

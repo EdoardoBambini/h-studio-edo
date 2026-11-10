@@ -373,6 +373,16 @@ async fn send_request(
         return Err("hStudio is preparing to quit".into());
     }
     let session = manager.get(&id)?;
+    if let Some(image_id) = session.image_model_id() {
+        let manager = manager.clone();
+        let core = state.clone();
+        let image_id = image_id.to_owned();
+        return tauri::async_runtime::spawn_blocking(move || {
+            let settings = core.settings_snapshot()?;
+            let model = crate::downloads::images::library_resolve(&settings, &image_id)?;
+            manager.send_image(app, id, text, core, model, attachments)
+        }).await.map_err(|error| error.to_string())?;
+    }
     if let Some(external_id) = session.external_model_id.as_deref() {
         let mut model = manager.providers.get(external_id)?;
         if model.metadata.as_ref().and_then(|metadata| metadata.provider.as_ref()).is_none() {

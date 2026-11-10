@@ -1,8 +1,22 @@
 # Model discovery and memory guidance
 
-Discover searches public Hugging Face GGUF repositories after 300 ms without typing. The first page contains 24 repositories, sorted by downloads. **Load more repositories** follows the Hub's `Link: ... rel="next"` cursor; there is no 20-repository limit. New input invalidates old search results and pending pagination. Native requests already in flight have a 20-second timeout; stale results never replace a newer query.
+Discover searches public Hugging Face repositories for GGUF models and image generation models after 300 ms without typing. Results appear as each search returns. **Load more repositories** continues the search with the Hub's pagination cursors. New input invalidates old search results and pending pagination.
 
-Pagination URLs are accepted only for HTTPS `huggingface.co/api/models`, with the same search, GGUF filter, sort, direction and page size. Userinfo, fragments, alternate hosts/ports, unknown parameters and duplicate parameters are rejected. The cursor is not a general remote-fetch API.
+Pagination URLs are accepted only for HTTPS `huggingface.co/api/models`, with the same search, filter, sort, direction and page size. Userinfo, fragments, alternate hosts/ports, unknown parameters and duplicate parameters are rejected.
+
+## Image generation downloads
+
+Image repositories appear in the same results as chat models. Opening a
+repository checks the weight files and the components required by their
+architecture at a single pinned revision. The download dialog lists the complete
+package for the selected file. A package with missing or ambiguous required
+components is unavailable and shows a reason. A single checkpoint can already
+contain all the components. Files linked from another repository are outside
+that package.
+
+One queue entry covers all required files, with pause and resume. hStudio
+checks each file against its published SHA-256 and adds the model to the
+library once the verified package is complete.
 
 ## Disk size and memory are different
 
@@ -10,7 +24,7 @@ A file's **Disk** value is its published download size in decimal GB. It is not 
 
 - **Encoded weights:** the exact encoded byte total from supported GGUF tensor types and shapes. This excludes the header, file padding and unused inactive MTP blocks; GPU output aliases/copies are accounted for by placement. If the tensor directory is unavailable, the file size remains an explicitly labelled proxy. Runtime repacking, alignment and staging can still change actual allocation. All stored MoE experts are counted, regardless of how many experts run per token.
 - **KV cache:** calculated from inspected attention dimensions, context and the selected cache/Flash Attention configuration, for one sequence. The app currently configures f16 K/V; the estimator also supports the pinned runtime's listed quantized cache rows, including their block overhead.
-- **Recurrent state:** for supported Qwen3.5-family hybrid layouts, f32 state is counted separately for recurrent layers, with one sequence and no speculative rollback rows.
+- **Recurrent state:** f32 memory for supported convolution, recurrent, hybrid and compressed-attention layouts is counted separately. The estimate uses one sequence with no speculative rollback rows.
 - **Working buffers:** an explicit planning allowance for graphs, allocator overhead and other runtime memory. It is at least `max(1 GiB, 10% of weights) + 5% of known KV`, and no smaller than the largest model-derived attention/activation buffer. The allowance responds to batch/micro-batch and confirmed Flash Attention. A CPU/GPU split includes an allowance for each compute backend. This is not a measurement of llama.cpp's backend scratch space or repacking.
 - **Estimated working set:** the sum of these components. Unsupported cache/state/sharing layouts keep the total **Incomplete**. The app never treats unknown KV/state as zero to claim a complete fit.
 
@@ -18,9 +32,9 @@ For ordinary full attention, context is padded to 256 cache cells. K and V row b
 
 Supported layouts additionally include:
 
-- Sliding-window Gemma2/3/3n/4, Cohere2/2MoE, Olmo2 and Granite-SWA configurations with known masks/intervals. Sliding caches allocate `pad256(min(context, window + micro-batch))`, unless full-size SWA is selected. Gemma2's native 4096-cell default and Cohere2MoE's dense-first pattern are preserved. Gemma3n/Gemma4 shared-KV layers do not allocate duplicate cache rows.
-- Explicit compressed MLA metadata on supported DeepSeek2/2OCR/3.2 architectures: the compressed K-only cache uses the declared KV rank and RoPE dimensions. Older/ambiguous MLA metadata stays unknown.
-- Qwen3.5-family (`qwen35`, `qwen35moe`) hybrid layouts: the explicit recurrent mask or the pinned full-attention interval (default four) selects recurrent versus KV layers. Inactive MTP blocks are excluded. Recurrent state is `recurrent layers × 4 × ((conv kernel − 1) × (inner size + 2 × groups × state size) + state size × inner size)`.
+- Sliding-window architectures with known masks or intervals, including Gemma, GPT-OSS, Llama 4, Cohere, EXAONE, Olmo, Granite and LFM2. Sliding caches allocate `pad256(min(context, window + micro-batch))` unless full-size SWA is selected. The estimator uses the pinned runtime's architecture-specific masks and accounts for shared Gemma KV rows.
+- Compressed MLA and sparse attention, including DeepSeek V2/V3.2, GLM variants and Kimi Linear. The estimate uses declared KV rank, RoPE dimensions, indexer dimensions and sharing metadata. DeepSeek V4 and V4.1 use a separate calculation for compressed and raw sliding caches, compressor state, and V4.1 copies of shared cache across devices. With unresolved device placement, V4.1 uses an upper bound for those copies.
+- Recurrent and hybrid layouts, including Mamba, RWKV, Qwen3-Next and Qwen3.5, LFM2, LFM2 MoE and LFM3, Jamba, Falcon-H1, Nemotron-H, Granite Hybrid, Plamo2, Kimi Linear and GLM5-Next. Their convolution or recurrent state is counted on the layers that allocate it. Encoder-only layouts such as BERT and EmbeddingGemma have no autoregressive cache. Inactive MTP blocks are excluded from text generation state where the runtime omits them.
 
 Offload follows the pinned loader's actual tail indices, with input tensors on the CPU and output included in GPU layer numbering. It sums the encoded bytes of each selected layer/output rather than multiplying total file size by a layer fraction. Standard split GGUFs aggregate every verified shard, including later shards that omit architecture metadata and metadata-only first shards. No partial shard is treated as a complete model footprint.
 
@@ -36,7 +50,7 @@ incompatible quantization receives a red compatibility explanation rather than
 a capacity badge. Embedding/encoder files remain downloadable, but are marked
 as unsuitable for generative chat; dedicated auxiliaries need a primary model.
 
-Opening a repository queues file headers automatically, including complete split sets, including auxiliary candidates and obsolete-format filename hints, with two concurrent inspections and Q4_K_M priority. File rows immediately show provisional weight-capacity candidates, explicitly marked **checking context**; no unknown KV allocation is treated as zero for a complete estimate. Results replace those provisional badges per file. Failed inspections can be retried. No model weights are loaded: inspection requests a bounded header prefix rather than starting a full model download. Very small files may fit entirely inside that prefix. Results are cached for the immutable repository revision and file while the Discover view remains open. Selecting another file does not cancel the catalog inspection queue. Closing the dialog invalidates pending UI work; an in-flight native request remains bounded by its timeout.
+Opening a repository queues file headers automatically, including complete split sets, including auxiliary candidates and obsolete-format filename hints, with two concurrent inspections and Q4_K_M priority. File rows immediately show provisional weight-capacity candidates, explicitly marked **checking context**; no unknown KV allocation is treated as zero for a complete estimate. Results replace those provisional badges per file. If a calculation remains incomplete, the badge identifies why, such as **State metadata incomplete**, **State layout not modeled** or **Cache settings need review**. Failed inspections can be retried. No model weights are loaded: inspection requests a bounded header prefix rather than starting a full model download. Very small files may fit entirely inside that prefix. Results are cached for the immutable repository revision and file while the Discover view remains open. Selecting another file does not cancel the catalog inspection queue. Closing the dialog invalidates pending UI work; an in-flight native request remains bounded by its timeout.
 
 Inspection requires a pinned 40-character repository revision and an exact published file size. Requests go to a fixed Hugging Face resolve URL. The reader fetches incremental, non-overlapping byte ranges, starting at 1 MiB and stopping as soon as the bounded GGUF parser succeeds. It transfers at most **32 MiB total per selected file or complete split set**, with a 60-second overall timeout. Each response must be HTTP **206** with the exact requested `Content-Range`; HTTP 200 is rejected before the body is read. There is no fallback to downloading a whole model. Too-large or unsupported headers leave guidance incomplete and do not prevent downloading the model normally.
 
@@ -89,13 +103,15 @@ On Metal, `recommendedMaxWorkingSetSize` supplies a performance guideline for th
 
 ## How this compares with LM Studio
 
-[LM Studio's official load documentation](https://lmstudio.ai/docs/cli/local-models/load) exposes `lms load --estimate-only`, which estimates total and GPU memory for a model and load configuration, including context/GPU options. Its [open-source CLI implementation](https://github.com/lmstudio-ai/lms/blob/main/src/subcommands/load.ts) calls `estimateResourcesUsage`; the [SDK forwards this to the runtime's `estimateModelUsage` RPC](https://github.com/lmstudio-ai/lmstudio.js/blob/main/packages/lms-client/src/modelShared/ModelNamespace.ts). The actual runtime estimator and precise GUI badge thresholds are not specified by those sources. hStudio does not claim to reproduce them: its pre-download guidance is a transparent, limited metadata calculation and explicit reserve.
+[LM Studio's official load documentation](https://lmstudio.ai/docs/cli/local-models/load) exposes `lms load --estimate-only`, which estimates total and GPU memory for a model and load configuration, including context/GPU options. Its [open-source CLI implementation](https://github.com/lmstudio-ai/lms/blob/main/src/subcommands/load.ts) calls `estimateResourcesUsage`; the [SDK forwards this to the runtime's `estimateModelUsage` RPC](https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-client/src/modelShared/ModelNamespace.ts). The actual runtime estimator and precise GUI badge thresholds are not specified by those sources. hStudio does not claim to reproduce them: its pre-download guidance is a transparent, limited metadata calculation and explicit reserve.
 
-The encoded tensor sizes, offload indices, K/V and SWA dimensions follow the pinned runtime source; [llama.cpp's KV-cache implementation](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-kv-cache.cpp). Supported metadata keys are defined in [llama.cpp's GGUF constants](https://github.com/ggml-org/llama.cpp/blob/master/gguf-py/gguf/constants.py). The extra working-buffer reserve remains this app's heuristic; a runtime-specific allocation estimator would be needed for more precise backend-dependent guidance.
+The encoded tensor sizes, offload indices and state dimensions follow the pinned [llama.cpp KV-cache implementation](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/src/llama-kv-cache.cpp) and [GGUF constants](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/gguf-py/gguf/constants.py). The runtime's [no-allocation fitter](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/common/fit.cpp) can size a native graph with local model metadata. The Store only uses bounded header inspection. Its working-buffer reserve is an estimate and runtime placement, scratch memory and repacking can change the allocation.
+
+The regression fixtures contain metadata from 34 public GGUF files at pinned Hugging Face revisions. The estimated cache and state matched the native fitter at whole-MiB precision across 47 CPU measurements at 4,096, 8,192 and 32,768 tokens. A DeepSeek V4.1 partial Metal offload also matched the native CPU/GPU state totals in bytes. The measurements use one sequence and Flash Attention off. They validate cache and state geometry. Model weights and full inference allocations were outside those measurements.
 
 Other primary references: [Hugging Face Hub API](https://huggingface.co/docs/hub/api), [official pagination implementation](https://github.com/huggingface/huggingface_hub/blob/main/src/huggingface_hub/utils/_pagination.py), [GGUF metadata on the Hub](https://huggingface.co/docs/hub/gguf).
 
-When the optional KV-head count is absent, it defaults to the attention-head count (standard multi-head attention), as in llama.cpp. Unsupported attention/state layouts retain an explicit architecture-specific explanation instead of a fabricated KV estimate.
+When the optional KV-head count is absent, it defaults to the attention-head count (standard multi-head attention), as in llama.cpp. Unsupported attention and state layouts retain an explicit architecture-specific explanation.
 
 The public LM Studio catalog contract exposes an already computed `fitEstimation` with `fullGPUOffload`, `partialGPUOffload`, `fitWithoutGPU` or `willNotFit` for each download option ([SDK contract](https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-shared-types/src/repository/ModelSearch.ts)); the [CLI maps those values to badges](https://github.com/lmstudio-ai/lms/blob/main/src/subcommands/get.ts). Their underlying classifier is not in these public clients. hStudio follows the per-option, automatic presentation, but does not claim identical proprietary thresholds or replace unsupported state with an invented value.
 

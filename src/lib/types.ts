@@ -193,6 +193,20 @@ export interface ModelMemoryMetadata {
   ssmInnerSize?: number | null;
   ssmStateSize?: number | null;
   ssmGroupCount?: number | null;
+  shortConvCache?: number | null;
+  causalAttention?: boolean | null;
+  decisionBlockCount?: number | null;
+  wkvHeadSize?: number | null;
+  tokenShiftCount?: number | null;
+  attentionIndexerKeyLength?: number | null;
+  attentionIndexerPoolSize?: number | null;
+  attentionIndexerType?: number | null;
+  attentionIndexerTypes?: number[] | null;
+  attentionKvSourceMap?: number[] | null;
+  attentionKvSourceLayers?: number[] | null;
+  attentionIndexerSourceLayers?: number[] | null;
+  attentionCompressionRatios?: number[] | null;
+  kdaHeadDimension?: number | null;
   hasRecurrentState: boolean;
   hasPerLayerAttention: boolean;
 }
@@ -290,6 +304,7 @@ export interface DownloadJob {
 }
 export interface HubModel {
   id: string;
+  kind?: "image" | "text";
   downloads: number;
   likes: number;
   lastModified: string | null;
@@ -345,7 +360,27 @@ export interface LogEntry {
   level: string;
   message: string;
 }
+export interface ImageCatalogEntry {
+  id: string;
+  name: string;
+  family: string;
+  description: string;
+  repo: string;
+  file: string;
+  license: string;
+  sizeBytes: number;
+  supportsEdit: boolean;
+  repairNeeded?: boolean;
+  components: { name: string; kind: string; sizeBytes: number }[];
+}
+export interface ImageDownloadOption extends Pick<ImageCatalogEntry, "id" | "name" | "repo" | "file" | "sizeBytes" | "supportsEdit" | "components"> {
+  revision: string;
+  reason?: string | null;
+}
+
 export interface AppSnapshot {
+  imageModels?: ImageCatalogEntry[];
+  imageRuntimeReady?: boolean;
   timestamp: string;
   runner: {
     state: string;

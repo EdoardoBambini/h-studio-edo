@@ -89,6 +89,26 @@ fn control(core: &CoreState) -> Result<(model_api::ApiServer, String), String> {
         .model_control()
 }
 
+// Called only while holding the API's exclusive image admission. Native
+// activity is checked separately so a disconnected client cannot lose work.
+pub(crate) async fn release_for_image(backend: &str) -> Result<bool, String> {
+    if backend.is_empty() { return Ok(false); }
+    let catalog = request(backend, "/models", None).await?;
+    let mut released = false;
+    for row in rows(&catalog)? {
+        let Some(alias) = row["id"].as_str() else { continue };
+        match row.pointer("/status/value").and_then(Value::as_str) {
+            Some("loaded") if !native_busy(&request_text(backend, &query("/metrics", alias)).await?)? => {
+                unload(backend, alias).await?;
+                released = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    Ok(released)
+}
+
 pub(crate) async fn models(core: &CoreState) -> Result<Value, String> {
     let settings = core.settings_snapshot()?;
     let live = control(core).ok();

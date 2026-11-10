@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { cacheRowBytes, estimateCache, weightPlacement } from "./modelMemory";
 import { modelFit, type FitHardware } from "./discovery";
 import type { ModelMemoryMetadata } from "./types";
+import catalog from "./fixtures/gguf-cache-catalog.json";
 const G = 1024 ** 3;
 const base: ModelMemoryMetadata = {
   architecture: "llama",
@@ -45,6 +46,43 @@ const hardware: FitHardware = {
   },
 };
 describe("pinned runtime memory layouts", () => {
+  // Bounded Hugging Face GGUF prefixes parsed with hStudio's GGUF reader.
+  // The immutable revisions were measured with the pinned llama.cpp no-alloc
+  // fitter on CPU, Flash Attention off, batch 512 and micro-batch 256.
+  it.each(catalog)("matches the native cache and state for $repo", ({metadata, contextMiB}) => {
+    for (const [context, native] of Object.entries(contextMiB)) {
+      const estimate = estimateCache(metadata, Number(context), {flashAttention: "off"});
+      expect(estimate.bytes, estimate.reason).not.toBeNull();
+      expect(estimate.stateBytes, estimate.reason).not.toBeNull();
+      expect(Math.floor((estimate.bytes! + estimate.stateBytes!) / 1024 ** 2)).toBe(native);
+    }
+  });
+  it("matches V4.1 compressed-cache mirroring on a partial Metal offload", () => {
+    const metadata = catalog.find(({repo}) => repo.includes("DeepSeek-V4.1"))!.metadata;
+    // Pinned llama-server no-alloc measurement with Metal, 20 GPU layers
+    // including the output layer, 8k context and one sequence.
+    const gpuLayers = Array.from({length: 19}, (_, layer) => layer + 21);
+    const split = estimateCache(metadata, 8192, {
+      backend: "metal", flashAttention: "off", cacheGpuLayerIndices: gpuLayers,
+    });
+    const gpu = gpuLayers.reduce((sum, layer) => sum + split.layerBytes![layer] + split.stateLayerBytes![layer], 0);
+    expect(gpu).toBe(20447232);
+    expect(split.bytes! + split.stateBytes! - gpu).toBe(37253120);
+    const automatic = estimateCache(metadata, 8192, {backend: "metal", cacheGpuLayerIndices: null});
+    expect(automatic.bytes!).toBeGreaterThan(split.bytes!);
+    expect(automatic.reason).toContain("Upper bound");
+    expect(estimateCache({...metadata, attentionKvSourceLayers: []}, 8192).bytes).toBeNull();
+    expect(estimateCache({...metadata, attentionIndexerSourceLayers: [2]}, 8192).bytes).toBeNull();
+  });
+  it("follows the runtime's special handling of Phi-3 and noncausal LFM decision models", () => {
+    const reference = estimateCache(base, 8192);
+    expect(estimateCache({...base, architecture: "phi3", slidingWindow: 2048}, 8192).bytes).toBe(reference.bytes);
+    for (const architecture of ["lfm2", "lfm3"]) {
+      const decision = estimateCache({...base, architecture, causalAttention: false, decisionBlockCount: 2}, 8192);
+      expect(decision.bytes).toBe(0);
+      expect(decision.stateBytes).toBe(0);
+    }
+  });
   it("bounds malformed layer counts before allocating per-layer arrays", () => {
     expect(
       estimateCache({ ...base, blockCount: 2 ** 40 }, 8192).bytes,

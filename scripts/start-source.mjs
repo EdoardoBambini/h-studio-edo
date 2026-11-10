@@ -72,11 +72,19 @@ try {
   const verify = path.join(root, 'scripts', 'verify-runtime.mjs');
   const sourceArguments=process.argv.slice(2), buildRuntime=sourceArguments.includes('--build-runtime');
   const runtimeBackend=sourceArguments.find(argument=>argument.startsWith('--runtime-backend='));
+  const buildImageRuntime = sourceArguments.includes('--build-image-runtime');
+  const imageCpuOnly = sourceArguments.includes('--image-runtime-cpu-only');
   // Prepare the same small baseline as an installed app. Optional GPU
   // components are offered inside hStudio, never downloaded by source launch.
   console.log(buildRuntime?'Building the pinned provider runtime…':'Checking the bundled provider runtime…');
   await requireSuccess([path.join(root,'scripts','prepare-runtime.mjs'),buildRuntime?'--build':'--baseline',...(runtimeBackend?[`--backend=${runtimeBackend.slice(18)}`]:[])]);
   await requireSuccess([verify]);
+  if (buildImageRuntime) {
+    console.log('Preparing the pinned image generation runtime…');
+    await requireSuccess([path.join(root, 'scripts', 'prepare-image-runtime.mjs'), ...(imageCpuOnly ? ['--cpu-only'] : [])]);
+  } else if (!await available(path.join(root, 'src-tauri', 'resources', 'image-runtime', 'runtime-manifest.json'))) {
+    console.log('Image generation is unavailable in this source checkout. To prepare it, run npm start -- --build-image-runtime.');
+  }
   if (process.platform === 'darwin') {
     const verifyNetwork = path.join(root, 'scripts', 'verify-tailscale-runtime.mjs');
     if (await run([verifyNetwork], true) !== 0) {
@@ -86,7 +94,8 @@ try {
     }
   }
   console.log('Starting hStudio from source…');
-  process.exitCode = await run([cli, 'dev', '--no-watch', ...sourceArguments.filter(argument=>argument!=='--build-runtime'&&!argument.startsWith('--runtime-backend='))]);
+  const launchFlags = new Set(['--build-runtime', '--build-image-runtime', '--image-runtime-cpu-only']);
+  process.exitCode = await run([cli, 'dev', '--no-watch', ...sourceArguments.filter(argument=>!launchFlags.has(argument)&&!argument.startsWith('--runtime-backend='))]);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = interrupted ? 130 : 1;

@@ -339,10 +339,11 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
             Ok(Value::Null)
         }
         "search_models" => {
-            crate::downloads::search(
+            crate::downloads::search_scoped(
                 &state.client,
                 string_param(&request.params, "query")?,
                 request.params.get("cursor").and_then(Value::as_str),
+                request.params.get("scope").and_then(Value::as_str),
             )
             .await
         }

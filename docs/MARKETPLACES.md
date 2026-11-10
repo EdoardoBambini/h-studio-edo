@@ -4,7 +4,7 @@ hStudio subscribes to catalogs separately from installed models, plugins and ski
 
 The built-in sources are:
 
-- **Hugging Face**: public GGUF model repositories. Select a repository and then a file; the existing download queue handles pause, resume and verification.
+- **Hugging Face**: public GGUF and image generation repositories. Open a repository and choose a file. The download queue handles pause, resume and verification of the files required by that choice.
 - **MCP Registry**: public MCP server metadata, including supported HTTPS endpoints and version-pinned npm packages. Registry publication does not grant trust. Review the command or endpoint and configure the required credentials separately.
 - **OpenAI public plugins**: the public [`openai/plugins`](https://github.com/openai/plugins) repository. Portable skills and MCP configuration are supported. Packages that require ChatGPT-hosted app connections are marked incompatible; hStudio cannot supply those hosted services.
 - **OpenAI community plugins**: the public [`openai/community-plugins`](https://github.com/openai/community-plugins) repository. Package licenses and supporting files are preserved. Hooks, agents and command registration are not executed or imported.
@@ -165,7 +165,15 @@ Use this format for a custom model, plugin or skill catalog. The source's select
 }
 ```
 
-Replace the example checksums with the SHA-256 of each exact download. A model entry must use one `.gguf` filename; multi-file model downloads remain available through Hugging Face's existing repository workflow. A positive `sizeBytes` and checksum are required for direct model downloads so hStudio can reserve disk space and verify the file. Entries without a valid size remain visible with an explanation and cannot be downloaded.
+Replace the example checksums with the SHA-256 of each exact download. A direct
+model download uses one `.gguf` filename and requires a positive `sizeBytes`.
+Entries without a valid size remain visible with an explanation and cannot be
+downloaded.
+
+To list an image model from Hugging Face, use
+`"model": {"imageRepository": "publisher/repository"}` in the entry. Opening it
+uses the same file selection and package verification as Hugging Face search.
+Hugging Face supplies the file sizes and checksums for that package.
 
 A skill ZIP must contain `SKILL.md` at the selected package root. `package.path` selects a directory inside the ZIP; omit it if the package is at the archive root. Plugin skill paths are relative to the selected package root. A plugin containing only an HTTPS MCP configuration can omit `package` and `skills`.
 

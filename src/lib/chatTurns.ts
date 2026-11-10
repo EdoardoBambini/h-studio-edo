@@ -30,7 +30,7 @@ export function finalTurnMessage(
   if (status !== "idle") return undefined;
   const last = turn.messages.at(-1);
   return last?.role === "assistant" &&
-    last.content.trim() &&
+    (last.content.trim() || last.attachments?.length) &&
     !last.toolCalls?.length
     ? last
     : undefined;

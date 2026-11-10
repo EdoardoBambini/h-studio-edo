@@ -3,6 +3,8 @@ mod agent_commands;
 mod agent_providers;
 mod agent_attachments;
 mod agent_images;
+mod image_generation;
+mod image_tasks;
 mod system_skills;
 mod marketplaces;
 mod marketplace_commands;
@@ -85,6 +87,7 @@ pub struct CoreState {
     tray_available: Arc<std::sync::atomic::AtomicBool>,
     library_download_count: Arc<std::sync::atomic::AtomicUsize>,
     operation_gate: Arc<Mutex<()>>,
+    image_active: Arc<std::sync::atomic::AtomicBool>,
     scan_gate: Arc<Mutex<()>>,
     runner_transition: Arc<std::sync::atomic::AtomicU8>,
     gui_save_gate: Arc<tokio::sync::Mutex<()>>,
@@ -163,6 +166,7 @@ impl CoreState {
             tray_available: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             library_download_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             operation_gate: Arc::new(Mutex::new(())),
+            image_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scan_gate: Arc::new(Mutex::new(())),
             runner_transition: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             gui_save_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -398,6 +402,9 @@ impl CoreState {
         // Check ownership after acquiring the operation lock: a queued desktop
         // start must not outlive a completed switch to the boot service.
         check(&settings)?;
+        if self.image_active.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Wait for image generation to finish before starting the provider.".into());
+        }
         // An empty catalogue is a healthy provider state; no engine is needed.
         settings.validate()?;
         let mut owned = {
@@ -957,8 +964,12 @@ impl CoreState {
         if running && !health {
             mutation["unknownActivity"] = json!(true);
         }
+        let image_settings = settings.clone();
+        let image_models = tauri::async_runtime::spawn_blocking(move || downloads::images::library_installed(&image_settings))
+            .await.map_err(|error| error.to_string())?;
+        let image_runtime_ready = image_generation::runtime_available(&self.resources);
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"hstudioCpuPercent":system["hstudioCpuPercent"],"hstudioMemoryBytes":system["hstudioMemoryBytes"],"hstudioMemoryAccounting":system["hstudioMemoryAccounting"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"hstudioCpuPercent":system["hstudioCpuPercent"],"hstudioMemoryBytes":system["hstudioMemoryBytes"],"hstudioMemoryAccounting":system["hstudioMemoryAccounting"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"imageModels":image_models,"imageRuntimeReady":image_runtime_ready,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
@@ -1839,8 +1850,54 @@ async fn search_models(
     state: State<'_, CoreState>,
     query: String,
     cursor: Option<String>,
+    scope: Option<String>,
 ) -> Result<Value, String> {
-    downloads::search(&state.client, &query, cursor.as_deref()).await
+    downloads::search_scoped(&state.client, &query, cursor.as_deref(), scope.as_deref()).await
+}
+#[tauri::command]
+async fn image_model_options(
+    state: State<'_, CoreState>,
+    repo: String,
+) -> Result<Vec<downloads::images::ImageDownloadOption>, String> {
+    downloads::images::options(&state.client, &repo).await
+}
+#[tauri::command]
+async fn start_image_model_download(
+    state: State<'_, CoreState>,
+    repo: String,
+    file: String,
+    revision: String,
+    id: String,
+) -> Result<DownloadJob, String> {
+    if state.gui_exit_state.load(std::sync::atomic::Ordering::Acquire) != 0 {
+        return Err("hStudio is preparing to quit".into());
+    }
+    if !image_generation::runtime_available(&state.resources) {
+        return Err("This build does not have an image generation runtime.".into());
+    }
+    let directory = state.settings_snapshot()?.download_directory;
+    if directory.is_empty() {
+        return Err("Choose a download folder in Settings first".into());
+    }
+    downloads::images::start(
+        state.downloads.clone(),
+        state.client.clone(),
+        PathBuf::from(directory),
+        repo,
+        file,
+        revision,
+        id,
+    )
+    .await
+}
+#[tauri::command]
+async fn remove_image_model(state: State<'_, CoreState>, id: String) -> Result<(), String> {
+    let settings = state.settings_snapshot()?;
+    let _files = image_tasks::lock_model_files(&state, true)?;
+    let selected = id.clone();
+    let directory = tauri::async_runtime::spawn_blocking(move || downloads::images::library_removal_root(&settings, &selected).map(Path::to_path_buf))
+        .await.map_err(|error| error.to_string())??;
+    downloads::images::remove_install(&state.downloads, &directory, &id).await
 }
 #[tauri::command]
 async fn list_repository_files(state: State<'_, CoreState>, repo: String) -> Result<Value, String> {
@@ -2171,6 +2228,9 @@ pub fn run() {
             provider_control::unload_provider_model,
             dismiss_runner_error,
             search_models,
+            image_model_options,
+            start_image_model_download,
+            remove_image_model,
             list_repository_files,
             start_download,
             model_auxiliaries,

@@ -564,8 +564,11 @@ fn stage_runtime(
     }
     let chat_files = chat_asset_manifest(chat)?;
     let application = bundle::inspect(executable)?;
+    let resources = runtime_root.parent().ok_or("Bundled resources are unavailable")?;
+    let image_files = if application.is_none() { crate::image_generation::service_assets(resources)? } else { Default::default() };
     let mut stamp = source_stamp(executable, &bytes)?;
     stamp["chatFiles"] = serde_json::to_value(&chat_files).map_err(|error| error.to_string())?;
+    if !image_files.is_empty() { stamp["imageFiles"] = json!(&image_files); }
     if let Some(application) = &application { stamp["appBundle"] = application.stamp(); }
     let current = service.join("managed-runtime");
     let generations = service.join("runtime-generations");
@@ -596,6 +599,7 @@ fn stage_runtime(
                 && fs::read(target.join("resources/runtimes/runtime-manifest.json")).is_ok_and(|manifest| manifest == bytes)
                 && files.iter().all(|(name, hash)| hash.as_str().is_some_and(|hash| verified_staged_file(&target.join("resources/runtimes").join(name), hash, 4 * 1024 * 1024 * 1024)))
                 && chat_files.iter().all(|(name, hash)| verified_staged_file(&target.join("resources/chat").join(name), hash, 16 * 1024 * 1024))
+                && image_files.iter().all(|(name, hash)| verified_staged_file(&target.join("resources").join(name), hash, 128 * 1024 * 1024))
             {
                 return Ok((current.join("h-studio"), current.join("resources")));
             }
@@ -664,10 +668,17 @@ fn stage_runtime(
         for (name, hash) in &chat_files {
             copy_runtime_file(&chat.join(name), &generation.join("resources/chat").join(name), Some(hash), false)?;
         }
+        for (name, hash) in &image_files {
+            copy_runtime_file(&resources.join(name), &generation.join("resources").join(name), Some(hash), name.ends_with("/sd-cli"))?;
+        }
         }
         let mut after = source_stamp(executable, &bytes)?;
         after["chatFiles"] = serde_json::to_value(chat_asset_manifest(chat)?).map_err(|error| error.to_string())?;
         if let Some(application) = bundle::inspect(executable)? { after["appBundle"] = application.stamp(); }
+        else {
+            let latest = crate::image_generation::service_assets(resources)?;
+            if !latest.is_empty() { after["imageFiles"] = json!(latest); }
+        }
         if after != stamp {
             return Err("The source build changed during provider setup. Finish building before retrying setup.".into());
         }
@@ -713,7 +724,7 @@ fn generation_contains_only_managed_files(root: &Path) -> bool {
         PathBuf::from("h-studio"), PathBuf::from("source-stamp.json"),
         PathBuf::from("resources/runtimes/runtime-manifest.json"),
     ]);
-    for (base, names) in [("resources/runtimes", Some(files)), ("resources/chat", stamp["chatFiles"].as_object())] {
+    for (base, names) in [("resources/runtimes", Some(files)), ("resources/chat", stamp["chatFiles"].as_object()), ("resources", stamp["imageFiles"].as_object())] {
         if let Some(names) = names {
             if names.len() > 2048 { return false; }
             for name in names.keys() {
@@ -1315,6 +1326,18 @@ fn cleanup_private_installation(data_dir: &Path) -> Result<(), String> {
                 }
             }
             let chat = resources.join("chat");
+            let image = resources.join("image-runtime");
+            if owned_directory(&image) {
+                for file in ["runtime-manifest.json", "LICENSE", "THIRD-PARTY-NOTICES.txt"] { remove_file(&image.join(file))?; }
+                for backend in ["cpu", "metal"] {
+                    let directory = image.join(backend);
+                    if owned_directory(&directory) {
+                        remove_file(&directory.join("sd-cli"))?;
+                        let _ = fs::remove_dir(directory);
+                    }
+                }
+                let _ = fs::remove_dir(image);
+            }
             if owned_directory(&chat) {
                 let stamp = generation.join("source-stamp.json");
                 let recorded = fs::symlink_metadata(&stamp).ok().filter(|value| value.is_file() && !value.file_type().is_symlink() && value.uid() == uid() && value.len() <= 1024 * 1024)
@@ -1759,6 +1782,27 @@ mod tests {
             fs::read(runtime.parent().unwrap().join("private-model.gguf")).unwrap(),
             b"do not copy"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires the verified macOS image runtime in the source resources"]
+    fn source_service_stages_and_removes_its_image_runtime() {
+        let (root, executable, runtime) = staged_fixture();
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let files = crate::image_generation::service_assets(&bundled).unwrap();
+        assert!(!files.is_empty());
+        let source_resources = root.join("source/resources");
+        for (name, hash) in &files {
+            copy_runtime_file(&bundled.join(name), &source_resources.join(name), Some(hash), name.ends_with("/sd-cli")).unwrap();
+        }
+        let data = root.join("data");
+        let (installed, resources) = stage_runtime(&data, &executable, &runtime, &source_resources.join("chat")).unwrap();
+        let generation = fs::canonicalize(installed.parent().unwrap()).unwrap();
+        assert_eq!(crate::image_generation::service_assets(&resources).unwrap(), files);
+        assert!(generation_contains_only_managed_files(&generation));
+        cleanup_private_installation(&data).unwrap();
+        assert!(!generation.join("resources/image-runtime").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

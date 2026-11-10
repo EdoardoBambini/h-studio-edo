@@ -94,6 +94,9 @@ pub fn scan(settings: &Settings) -> ScanResult {
         .collect();
     for root in &settings.model_directories {
         let root_path = PathBuf::from(root);
+        if root_path.components().any(|component| component.as_os_str() == crate::downloads::images::ROOT_DIR) {
+            continue;
+        }
         if !root_path.is_dir() {
             warnings.push(format!("Folder is unavailable: {root}"));
             continue;
@@ -103,8 +106,10 @@ pub fn scan(settings: &Settings) -> ScanResult {
             .max_depth(12)
             .into_iter()
             .filter_entry(|entry| {
+                let name = entry.file_name().to_string_lossy();
                 !entry.file_type().is_dir()
-                    || !is_incomplete_split_directory(entry.file_name().to_string_lossy().as_ref())
+                    || (name != crate::downloads::images::ROOT_DIR
+                        && !is_incomplete_split_directory(&name))
             })
         {
             visited += 1;
@@ -665,8 +670,8 @@ fn lora_preset(primary: &gguf::Metadata, adapter: &crate::settings::LoraProfile)
 }
 
 fn validate_lora_dimensions(
-    primary: &HashMap<String, [u64; 2]>,
-    adapter: &HashMap<String, [u64; 2]>,
+    primary: &HashMap<String, [u64; 4]>,
+    adapter: &HashMap<String, [u64; 4]>,
 ) -> Result<(), String> {
     let mut has_weights = false;
     for (name, a) in adapter {
@@ -678,7 +683,7 @@ fn validate_lora_dimensions(
             let (dimensions, rank) = if embedding { ([b[1], a[1]], a[0]) } else { ([a[0], b[1]], a[1]) };
             // Some tensors are synthesized by the runtime (e.g. tied output
             // embeddings). Only reject shapes we can compare directly.
-            if rank != b[0] || primary.get(base).is_some_and(|shape| *shape != dimensions) {
+            if rank != b[0] || primary.get(base).is_some_and(|shape| shape[..2] != dimensions) {
                 return Err(format!("The LoRA tensor dimensions do not match {base} in the primary model"));
             }
         } else if let Some(base) = name.strip_suffix(".lora_b") {
@@ -964,10 +969,10 @@ mod tests {
         let base = "blk.0.attn_q.weight";
         let a = format!("{base}.lora_a");
         let b = format!("{base}.lora_b");
-        let primary = HashMap::from([(base.into(), [8, 16])]);
-        let mut adapter = HashMap::from([(a, [8, 2]), (b.clone(), [2, 16])]);
+        let primary = HashMap::from([(base.into(), [8, 16, 1, 1])]);
+        let mut adapter = HashMap::from([(a, [8, 2, 1, 1]), (b.clone(), [2, 16, 1, 1])]);
         assert!(validate_lora_dimensions(&primary, &adapter).is_ok());
-        adapter.insert(b.clone(), [2, 32]);
+        adapter.insert(b.clone(), [2, 32, 1, 1]);
         assert!(validate_lora_dimensions(&primary, &adapter).unwrap_err().contains("dimensions"));
         adapter.remove(&b);
         assert!(validate_lora_dimensions(&primary, &adapter).unwrap_err().contains("missing"));

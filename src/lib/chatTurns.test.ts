@@ -55,6 +55,15 @@ describe("conversation work turns", () => {
       )
     ).toBeUndefined();
   });
+  it("shows an image attachment as the final response without filler text", () => {
+    const image = {
+      ...message("image", "assistant", ""),
+      attachments: [{id: "png", fileName: "generated.png", mimeType: "image/png", sizeBytes: 1024}],
+    };
+    const [turn] = groupChatTurns([message("prompt", "user"), image]);
+    expect(finalTurnMessage(turn, "idle")).toBe(image);
+    expect(finalTurnMessage(turn, "cancelled")).toBeUndefined();
+  });
   it("supports old transcripts and formats real elapsed time", () => {
     expect(groupChatTurns([message("a", "assistant")])[0].user).toBeUndefined();
     expect(formatWorkDuration(0)).toBe("0s");

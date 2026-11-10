@@ -63,6 +63,8 @@ pub struct MarketplaceEntry {
     pub version: String,
     pub website: String,
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_repository: Option<String>,
     pub compatible: bool,
     pub setup_notes: String,
     pub revision: String,
@@ -744,6 +746,7 @@ fn new_entry(
         version: String::new(),
         website: source.location.clone(),
         icon: None,
+        image_repository: None,
         compatible: false,
         setup_notes: String::new(),
         revision: String::new(),
@@ -1512,6 +1515,57 @@ fn plugin_catalog_result(
 fn sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
+fn image_repository_entry(
+    public: &mut MarketplaceEntry,
+    repository: &str,
+) -> Result<Value, String> {
+    crate::downloads::validate_repo(repository)?;
+    public.image_repository = Some(repository.into());
+    public.compatible = true;
+    public.setup_notes =
+        "Choose a model file to review and verify its required files before downloading.".into();
+    public.review["kind"] = json!("image");
+    Ok(json!({"type":"imageRepository","repository":repository}))
+}
+
+fn manifest_model(public: &mut MarketplaceEntry, model: &Value) -> Result<Value, String> {
+    public.review = model.clone();
+    if let Some(repository) = model.get("imageRepository") {
+        let repository = repository
+            .as_str()
+            .ok_or("An image model entry needs a Hugging Face repository in owner/name format")?;
+        if ["url", "sha256", "fileName", "sizeBytes"]
+            .iter()
+            .any(|field| model.get(*field).is_some())
+        {
+            return Err(
+                "An image model repository cannot be combined with a direct file download".into(),
+            );
+        }
+        return image_repository_entry(public, repository);
+    }
+    public_url(value_string(model, "url"))?;
+    if !sha256(value_string(model, "sha256")) {
+        return Err("Model downloads require an SHA-256 checksum".into());
+    }
+    let name = value_string(model, "fileName");
+    crate::downloads::validate_file(name)?;
+    if name.contains(['/', '\\']) {
+        return Err("Use a single GGUF filename for marketplace model downloads".into());
+    }
+    public.compatible = model["sizeBytes"].as_u64().is_some_and(|size| size > 0);
+    public.setup_notes = if public.compatible {
+        "Downloads this GGUF file into the configured models folder and verifies its SHA-256 checksum."
+    } else {
+        "This model needs a published positive sizeBytes value before hStudio can reserve disk space and download it."
+    }.into();
+    if crate::library::is_split_gguf(name) {
+        public.compatible = false;
+        public.setup_notes = "Split GGUF downloads are not supported. Download every shard externally, then scan their complete folder.".into();
+    }
+    Ok(json!({"type":"model","model":model}))
+}
+
 fn own_manifest(
     source: &MarketplaceSource,
     manifest: &Value,
@@ -1553,26 +1607,7 @@ fn own_manifest(
             let model = record
                 .get("model")
                 .ok_or("Model entries need download metadata")?;
-            public_url(value_string(model, "url"))?;
-            if !sha256(value_string(model, "sha256")) {
-                return Err("Model downloads require an SHA-256 checksum".into());
-            }
-            let name = value_string(model, "fileName");
-            crate::downloads::validate_file(name)?;
-            if !name.to_ascii_lowercase().ends_with(".gguf")
-                || name.contains('/')
-                || name.contains('\\')
-            {
-                return Err("Use a single GGUF filename for marketplace model downloads".into());
-            }
-            public.compatible = model["sizeBytes"].as_u64().is_some_and(|size| size > 0);
-            public.review = model.clone();
-            public.setup_notes=if public.compatible{"Downloads this GGUF file into the configured models folder and verifies its SHA-256 checksum."}else{"This model needs a published positive sizeBytes value before hStudio can reserve disk space and download it."}.into();
-            if crate::library::is_split_gguf(name) {
-                public.compatible = false;
-                public.setup_notes="Split GGUF downloads are not supported. Download every shard externally, then scan their complete folder.".into();
-            }
-            package = json!({"type":"model","model":model});
+            package = manifest_model(&mut public, model)?;
         } else {
             if let Some(url) = package["url"].as_str() {
                 public_url(url)?;
@@ -2461,6 +2496,9 @@ async fn live_entries(
         let mut entries = vec![];
         for record in page["models"].as_array().into_iter().flatten() {
             let id = value_string(record, "id");
+            if crate::downloads::validate_repo(id).is_err() {
+                continue;
+            }
             let mut public = new_entry(source, id, id, "");
             public.compatible = true;
             public.website = format!("https://huggingface.co/{id}");
@@ -2468,7 +2506,12 @@ async fn live_entries(
                 "Choose a GGUF file from this repository before downloading.".into();
             public.review =
                 json!({"repository":id,"downloads":record["downloads"],"likes":record["likes"]});
-            entries.push(finish(public, json!({"type":"huggingface","repo":id}))?);
+            let package = if record["kind"] == "image" {
+                image_repository_entry(&mut public, id)?
+            } else {
+                json!({"type":"huggingface","repo":id})
+            };
+            entries.push(finish(public, package)?);
         }
         (entries, page["nextCursor"].clone())
     };
@@ -2598,6 +2641,9 @@ pub fn prepare_model(
     revision: &str,
 ) -> Result<Value, String> {
     let entry = selected(data_dir, source_id, entry_id, revision)?;
+    if entry.public.image_repository.is_some() {
+        return Err("Open the image model details to choose and verify its required files.".into());
+    }
     if entry.public.kind != "models" || entry.package["type"] != "model" {
         return Err("Choose a downloadable GGUF file from this marketplace".into());
     }
@@ -3858,6 +3904,44 @@ mod tests {
         assert!(own_manifest(&source,&json!({"schemaVersion":1,"entries":[{"id":"bad","name":"Bad","kind":"models","model":{"url":"https://example.com/a.gguf","fileName":"a.gguf"}}]}),None).is_err());
         fs::remove_dir_all(root).unwrap();
     }
+    #[tokio::test]
+    async fn image_marketplace_references_require_repository_review() {
+        let root = fixture();
+        let model = |metadata: Value| json!({"id":"image","kind":"models","name":"Image model","model":metadata});
+        let (data, source) = own_source(
+            &root,
+            "models",
+            json!([model(json!({"imageRepository":"publisher/model"}))]),
+        );
+        let (_tx, mut cancel) = watch::channel(false);
+        refresh(&data, &source.id, &mut cancel).await.unwrap();
+        let page = entries(&data, "models", "", Some(&source.id), None, &mut cancel)
+            .await
+            .unwrap();
+        let entry = &page["entries"][0];
+        assert_eq!(entry["imageRepository"], "publisher/model");
+        assert!(prepare_model(
+            &data,
+            &source.id,
+            "image",
+            entry["revision"].as_str().unwrap()
+        )
+        .unwrap_err()
+        .contains("required files"));
+        for metadata in [
+            json!({"imageRepository":"https://example.com/image"}),
+            json!({"imageRepository":"publisher/model","url":"https://example.com/image.gguf"}),
+        ] {
+            assert!(own_manifest(
+                &source,
+                &json!({"schemaVersion":1,"entries":[model(metadata)]}),
+                None
+            )
+            .is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn reviewed_skill_install_preserves_supporting_files_without_running_scripts_and_can_be_reinstalled(
     ) {

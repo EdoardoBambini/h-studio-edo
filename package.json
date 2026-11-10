@@ -14,11 +14,13 @@
     "check": "tsc -b --pretty false",
     "test": "vitest run",
     "tauri": "node scripts/tauri-cli.mjs",
-    "runtime:prepare": "node scripts/prepare-runtime.mjs && npm run tailscale:prepare",
+    "runtime:prepare": "node scripts/prepare-runtime.mjs && npm run tailscale:prepare && npm run image-runtime:prepare",
     "runtime:verify": "node scripts/verify-runtime.mjs && npm run tailscale:verify",
     "test:runtime": "node scripts/test-runtime.mjs",
     "tailscale:prepare": "node scripts/prepare-tailscale-runtime.mjs",
-    "tailscale:verify": "node scripts/verify-tailscale-runtime.mjs"
+    "tailscale:verify": "node scripts/verify-tailscale-runtime.mjs",
+    "image-runtime:prepare": "node scripts/prepare-image-runtime.mjs",
+    "image-runtime:verify": "node scripts/prepare-image-runtime.mjs --verify"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",

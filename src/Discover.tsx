@@ -51,6 +51,8 @@ interface DiscoverProps {
   onQueryChange?: (query: string) => void;
   repositoryId?: string | null;
   onNavigateRepository?: (id: string | null) => void;
+  onOpenImageRepository?: (repo: string) => void;
+  installedImageRepos?: ReadonlySet<string>;
   settings: Settings;
   system: AppSnapshot["system"] | null;
   runtimeReport?: RuntimeDeviceReport | null;
@@ -63,6 +65,64 @@ interface DiscoverProps {
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
+
+function useHubSearch(query: string, scope: "chat" | "image", enabled: boolean) {
+  const [models, setModels] = useState<HubModel[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [moreLoading, setMoreLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const request = useRef(new LatestRequest());
+  const signalRef = useRef<AbortSignal | null>(null);
+  const inFlight = useRef(false);
+
+  const fetchPage = async (signal: AbortSignal, next: string | null) => {
+    if (signal.aborted || inFlight.current) return;
+    inFlight.current = true;
+    setError(null);
+    if (next) setMoreLoading(true);
+    else setSearchLoading(true);
+    try {
+      const page = await api.searchModels(query, next, scope);
+      if (signal.aborted) return;
+      setModels(previous => next ? mergeRepositories(previous, page.models) : page.models);
+      setCursor(page.nextCursor === next ? null : page.nextCursor);
+    } catch (failure) {
+      if (!signal.aborted) setError(errorMessage(failure));
+    } finally {
+      if (!signal.aborted) {
+        inFlight.current = false;
+        setSearchLoading(false);
+        setMoreLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!enabled) return;
+    const signal = request.current.begin();
+    signalRef.current = signal;
+    inFlight.current = false;
+    setSearchLoading(true);
+    setMoreLoading(false);
+    setError(null);
+    setCursor(null);
+    setModels([]);
+    const timer = window.setTimeout(() => void fetchPage(signal, null), 300);
+    return () => {
+      window.clearTimeout(timer);
+      request.current.cancel();
+    };
+  }, [query, scope, enabled]);
+
+  const loadMore = () => {
+    if (signalRef.current && cursor) return fetchPage(signalRef.current, cursor);
+  };
+  useAutomaticReadRetry({enabled, identity: query, error, pending: searchLoading || moreLoading,
+    retry: () => { if (signalRef.current) return fetchPage(signalRef.current, cursor); }});
+  return {models, cursor, searchLoading, moreLoading, error, loadMore};
+}
+
 function downloadable(file: HubFile) {
   return !file.unsupportedReason && !!file.sha256;
 }
@@ -160,6 +220,8 @@ export function Discover({
   onQueryChange,
   repositoryId,
   onNavigateRepository,
+  onOpenImageRepository,
+  installedImageRepos,
   settings,
   system,
   runtimeReport = null,
@@ -172,18 +234,19 @@ export function Discover({
   const [localQuery, setLocalQuery] = useState("");
   const query = controlledQuery ?? localQuery;
   const setQuery = (value:string) => { setLocalQuery(value); onQueryChange?.(value); };
-  const [models, setModels] = useState<HubModel[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [moreLoading, setMoreLoading] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [searchAttempt, setSearchAttempt] = useState(0);
-  const [completedQuery, setCompletedQuery] = useState<string | null>(null);
-  const searchStatus = searchLoading ? "Searching Hugging Face…" : `${number(models.length)} ${models.length === 1 ? "repository" : "repositories"}${completedQuery ? ` for “${completedQuery}”` : " · Popular GGUF models"} · Sorted by downloads`;
+  const term = query.trim();
+  const chatSearch = useHubSearch(term, "chat", native);
+  const imageSearch = useHubSearch(term, "image", native);
+  const models = useMemo(() => mergeRepositories(imageSearch.models, chatSearch.models)
+    .sort((left, right) => right.downloads - left.downloads), [imageSearch.models, chatSearch.models]);
+  const hasMore = !!(chatSearch.cursor || imageSearch.cursor);
+  const searchLoading = chatSearch.searchLoading || imageSearch.searchLoading;
+  const moreLoading = chatSearch.moreLoading || imageSearch.moreLoading;
+  const searchErrors = [chatSearch.error, imageSearch.error];
+  const searchError = chatSearch.error && chatSearch.error === imageSearch.error ? chatSearch.error
+    : searchErrors.flatMap((error, index) => error ? [`${index ? "Image models" : "GGUF models"}: ${error}`] : []).join(" · ");
+  const searchStatus = searchLoading ? "Searching Hugging Face…" : `${number(models.length)} ${models.length === 1 ? "repository" : "repositories"}${term ? ` for “${term}”` : ""} · Sorted by downloads`;
   useEffect(()=>{onStatusChange?.(searchStatus);},[onStatusChange,searchStatus]);
-  const searchRequest = useRef(new LatestRequest());
-  const searchSignal = useRef<AbortSignal | null>(null);
-  const loadingMore = useRef(false);
   const [repository, setRepository] = useState<HubModel | null>(null);
   const [repoLoading, setRepoLoading] = useState(false);
   const [files, setFiles] = useState<HubFile[] | null>(null);
@@ -285,39 +348,6 @@ export function Discover({
     [defaultEstimateContext],
   );
 
-  useEffect(() => {
-    if (!native) return;
-    const signal = searchRequest.current.begin();
-    searchSignal.current = signal;
-    const term = query.trim();
-    setSearchLoading(true);
-    loadingMore.current = false;
-    setMoreLoading(false);
-    setSearchError(null);
-    setNextCursor(null);
-    // Old results are removed immediately so a model cannot be mistaken for a new query result.
-    setModels([]);
-    const timer = window.setTimeout(() => {
-      void api
-        .searchModels(term)
-        .then((page) => {
-          if (signal.aborted) return;
-          setModels(page.models);
-          setNextCursor(page.nextCursor);
-          setCompletedQuery(term);
-        })
-        .catch((error) => {
-          if (!signal.aborted) setSearchError(errorMessage(error));
-        })
-        .finally(() => {
-          if (!signal.aborted) setSearchLoading(false);
-        });
-    }, 300);
-    return () => {
-      window.clearTimeout(timer);
-      searchRequest.current.cancel();
-    };
-  }, [query, native, searchAttempt]);
   useEffect(
     () => () => {
       repoRequest.current.cancel();
@@ -378,34 +408,6 @@ export function Discover({
     return () => inspectionRequest.current.cancel();
   }, [native, repository, files, inspectionAttempt]);
 
-  const loadMore = async () => {
-    const signal = searchSignal.current;
-    if (
-      !nextCursor ||
-      !signal ||
-      signal.aborted ||
-      loadingMore.current ||
-      searchLoading
-    )
-      return;
-    const cursor = nextCursor;
-    loadingMore.current = true;
-    setMoreLoading(true);
-    setSearchError(null);
-    try {
-      const page = await api.searchModels(query.trim(), cursor);
-      if (signal.aborted) return;
-      setModels((previous) => mergeRepositories(previous, page.models));
-      setNextCursor(page.nextCursor === cursor ? null : page.nextCursor);
-    } catch (error) {
-      if (!signal.aborted) setSearchError(errorMessage(error));
-    } finally {
-      if (!signal.aborted) {
-        loadingMore.current = false;
-        setMoreLoading(false);
-      }
-    }
-  };
   const openRepository = (model: HubModel, fromNavigation = false) => {
     if (!fromNavigation) onNavigateRepository?.(model.id);
     const signal = repoRequest.current.begin();
@@ -438,8 +440,6 @@ export function Discover({
       }).finally(() => { if (!signal.aborted) setRepoLoading(false); });
   };
 
-  useAutomaticReadRetry({enabled: native, identity: query.trim(), error: searchError, pending: searchLoading || moreLoading,
-    retry: () => { if (models.length && nextCursor) return loadMore(); setSearchAttempt(value => value + 1); }});
   useAutomaticReadRetry({enabled: native && !!repository, identity: repository?.id || "", error: repoError, pending: repoLoading,
     retry: () => {if (repository) openRepository(repository, true);}});
   useAutomaticReadRetry({enabled: native && !!selectedKey, identity: selectedKey || "", error: inspectionError, pending: !!selectedKey && inspecting.has(selectedKey),
@@ -529,17 +529,14 @@ export function Discover({
     <>
       {!embedded && <><PageHeading
         title="Models"
-        description="Search public GGUF repositories on Hugging Face and download models and auxiliaries"
+        description="Search for GGUF and image models on Hugging Face"
       />
       <div className="discover-search live-search">
         <div className="search-field">
           <Icon name="search" />
           <input
             value={query}
-            onChange={(event) => {
-              searchRequest.current.cancel();
-              setQuery(event.target.value);
-            }}
+            onChange={(event) => setQuery(event.target.value)}
             placeholder="Search model family, publisher or owner/repository…"
             aria-label="Search Hugging Face models"
             maxLength={200} autoCorrect="off" autoCapitalize="none" spellCheck={false} autoComplete="off"
@@ -550,10 +547,7 @@ export function Discover({
             <button
               className="icon-button"
               aria-label="Clear search"
-              onClick={() => {
-                searchRequest.current.cancel();
-                setQuery("");
-              }}
+              onClick={() => setQuery("")}
             >
               <Icon name="close" />
             </button>
@@ -581,34 +575,36 @@ export function Discover({
               <>
                 <div className="discover-grid">
                   {models.map((model) => {
-                    const present=downloads.some(job=>job.repo===model.id&&job.state==="completed"&&(!localModels||localModels.some(local=>local.path===job.path||!!local.downloadSha256&&local.downloadSha256===job.sha256)));
+                    const imageModel = model.kind === "image";
+                    const open = () => imageModel && onOpenImageRepository ? onOpenImageRepository(model.id) : openRepository(model);
+                    const present = imageModel ? installedImageRepos?.has(model.id) : downloads.some(job=>job.repo===model.id&&job.state==="completed"&&(!localModels||localModels.some(local=>local.path===job.path||!!local.downloadSha256&&local.downloadSha256===job.sha256)));
                     return <article className="catalog-card model-repository-row" key={model.id} role="button" tabIndex={0} aria-label={`View files for ${model.id}`}
-                      onClick={()=>openRepository(model)} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();openRepository(model);}}}>
-                      <div className="unified-model-icon"><Icon name="model"/></div>
+                      onClick={open} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();open();}}}>
+                      <div className="unified-model-icon"><Icon name={imageModel ? "image" : "model"}/></div>
                       <div className="unified-model-copy"><h3 className="unified-model-title">{model.id.split("/").slice(1).join("/")||model.id}</h3>
-                        <p>{model.id.split("/")[0]} · {number(model.downloads)} downloads{model.tags.find(tag=>tag.startsWith("license:")) ? ` · ${model.tags.find(tag=>tag.startsWith("license:"))!.replace("license:","")}` : ""}</p>
+                        <p>{model.id.split("/")[0]} · {number(model.downloads)} downloads{imageModel ? " · Image model" : ""}{model.tags.find(tag=>tag.startsWith("license:")) ? ` · ${model.tags.find(tag=>tag.startsWith("license:"))!.replace("license:","")}` : ""}</p>
                       </div>
                       {present&&<span className="unified-model-marker" title="Downloaded"><Icon name="check"/></span>}
                     </article>;
                   })}
                 </div>
                 <div className="catalog-pagination">
-                  {nextCursor ? (
+                  {hasMore ? (
                     <Button
                       icon="plus"
                       busy={moreLoading}
-                      onClick={() => void loadMore()}
+                      onClick={() => { void chatSearch.loadMore(); void imageSearch.loadMore(); }}
                     >
                       Load more repositories
                     </Button>
-                  ) : (
+                  ) : !searchLoading && !searchError && (
                     <p className="form-help">End of results</p>
                   )}
                 </div>
               </>
             ) : !searchLoading && !searchError ? (
               <Panel>
-                <Empty icon="search" title="No GGUF repositories found">
+                <Empty icon="search" title="No model repositories found">
                   Try a model family, publisher or repository name.
                 </Empty>
               </Panel>
@@ -663,12 +659,13 @@ export function Discover({
               </p>
               <div className="file-options">
                 {visibleFiles?.map((file) => {
+                  const key = inspectionKey(repository.id, file);
                   const fit = modelFit(
                     file,
                     fitConfiguration.hardware,
                     estimateContext,
                     settings.gpuLayers,
-                    inspected[inspectionKey(repository.id, file)] || null,
+                    inspected[key] || null,
                     fitConfiguration.options,
                   );
                   const availability = downloadAvailability(
@@ -677,6 +674,10 @@ export function Discover({
                     downloads,
                   );
                   const quant = quantization(file.name);
+                  const headerUnavailable = !!inspectionErrors[key];
+                  const fitLabel = headerUnavailable
+                    ? fit.label.replace("checking context", "header unavailable")
+                    : fit.label;
                   const unavailable =
                     file.unsupportedReason ||
                     (!file.sha256
@@ -725,11 +726,11 @@ export function Discover({
                           </Tooltip>
                         )}
                         <Tooltip
-                          content={unavailable || fit.reason}
+                          content={unavailable || (headerUnavailable ? `Header unavailable. ${fit.reason}` : fit.reason)}
                           focusable
                           className="fit-explanation-trigger"
                         >
-                          <Badge tone={fit.tone}>{fit.label}</Badge>
+                          <Badge tone={fit.tone}>{fitLabel}</Badge>
                         </Tooltip>
                       </div>
                     </label>

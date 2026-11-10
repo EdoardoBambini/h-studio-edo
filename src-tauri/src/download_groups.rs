@@ -1,12 +1,12 @@
-//! One persistent transfer for a complete immutable GGUF shard set.
-//! The published directory appears only after every member passes SHA-256 and
-//! split.no/count checks; incomplete sets stay in an owned staging directory.
+//! One persistent transfer for a complete immutable model package.
+//! A publication appears only after every member passes SHA-256 and any
+//! format-specific checks. Partial packages stay in an owned staging directory.
 use super::*;
 
 const MAX_PARTS: usize = 1024;
 const MARKER: &str = ".hstudio-split.json";
 const RECEIPT_PART: &str = ".hstudio-split-receipt.part";
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Part {
     pub file: String,
@@ -19,6 +19,8 @@ pub(super) struct SplitGroup {
     pub parts: Vec<Part>,
     #[serde(default)]
     pub verified: Vec<Option<FileFingerprint>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_recipe: Option<images::Recipe>,
 }
 
 fn split_name(file: &str) -> Option<(&str, usize, usize)> {
@@ -97,6 +99,7 @@ fn group_from_row(row: &Value) -> Result<SplitGroup, String> {
     Ok(SplitGroup {
         verified: vec![None; parts.len()],
         parts,
+        image_recipe: None,
     })
 }
 pub(super) fn inspection_parts(row: &Value) -> Result<Vec<(String, u64)>, String> {
@@ -126,27 +129,44 @@ fn lock_path(job: &DownloadJob) -> Result<PathBuf, String> {
 }
 
 impl SplitGroup {
+    fn filename(&self, part: &Part) -> Result<String, String> {
+        if let Some(recipe) = &self.image_recipe {
+            let index = self.parts.iter().position(|candidate| candidate == part)
+                .ok_or("Unknown image download member")?;
+            return recipe.filename(index);
+        }
+        basename(part).map(str::to_owned)
+    }
+
     pub(super) fn validate(&self, job: &DownloadJob) -> Result<(), String> {
-        validate_parts(&self.parts)?;
+        if let Some(recipe) = &self.image_recipe {
+            images::validate_group(recipe, job, &self.parts)?;
+        } else {
+            validate_parts(&self.parts)?;
+            if job.marketplace_source_id.as_deref() == Some(images::SOURCE_ID)
+                || job.file != self.parts[0].file
+                || job.sha256 != manifest_hash(&job.repo, &job.revision, &self.parts)
+                || published_dir(job)?.file_name().and_then(|s| s.to_str())
+                    != Some(format!("split-{}", job.sha256).as_str())
+            {
+                return Err("The saved split download does not match its immutable manifest".into());
+            }
+        }
         if job.source_url.is_some()
-            || job.file != self.parts[0].file
-            || job.sha256 != manifest_hash(&job.repo, &job.revision, &self.parts)
             || job.total_bytes != total_size(&self.parts)?
-            || published_dir(job)?.file_name().and_then(|s| s.to_str())
-                != Some(format!("split-{}", job.sha256).as_str())
             || Path::new(&job.destination)
                 .file_name()
                 .and_then(|s| s.to_str())
                 != Some(basename(&self.parts[0])?)
             || self.verified.len() != self.parts.len()
         {
-            return Err("The saved split download does not match its immutable manifest".into());
+            return Err("The saved download does not match its immutable manifest".into());
         }
         Ok(())
     }
     pub(super) fn completed(&self, job: &DownloadJob) -> bool {
         if checked_parent(job).is_err()
-            || own_directory(published_dir(job).unwrap_or(Path::new("")), job, false).is_err()
+            || own_directory(published_dir(job).unwrap_or(Path::new("")), job, self, false).is_err()
         {
             return false;
         }
@@ -159,7 +179,7 @@ impl SplitGroup {
                         && safe_fingerprint(
                             &published_dir(job)
                                 .unwrap_or(Path::new(""))
-                                .join(basename(part).unwrap_or("")),
+                                .join(self.filename(part).unwrap_or_default()),
                         )
                         .as_ref()
                             == Some(expected)
@@ -171,16 +191,16 @@ impl SplitGroup {
             return 0;
         }
         let published = published_dir(job).unwrap_or(Path::new(""));
-        let stage = if own_directory(published, job, false).is_ok() {
+        let stage = if own_directory(published, job, self, false).is_ok() {
             published.to_path_buf()
         } else {
             staging_dir(job).unwrap_or_default()
         };
-        if own_directory(&stage, job, false).is_err() {
+        if own_directory(&stage, job, self, false).is_err() {
             return 0;
         }
         self.parts.iter().fold(0u64, |total, part| {
-            let path = stage.join(basename(part).unwrap_or(""));
+            let path = stage.join(self.filename(part).unwrap_or_default());
             let length = safe_fingerprint(&path)
                 .or_else(|| safe_fingerprint(&partial_path(&path, &part.sha256)))
                 .map(|m| m.size.min(part.size_bytes))
@@ -244,7 +264,12 @@ pub(super) fn catalog(files: Vec<Value>, repo: &str, revision: &str) -> Vec<Valu
 
 pub(super) fn restore_job(group: &SplitGroup, job: &mut DownloadJob) {
     job.bytes_per_second = 0.0;
-    if group.completed(job) {
+    let completed = if group.image_recipe.is_some() {
+        published_matches_receipt(job, group)
+    } else {
+        group.completed(job)
+    };
+    if completed {
         job.status = "completed".into();
         job.downloaded_bytes = job.total_bytes;
         job.error = None;
@@ -252,7 +277,7 @@ pub(super) fn restore_job(group: &SplitGroup, job: &mut DownloadJob) {
         job.downloaded_bytes = group.progress(job);
         if active(&job.status) || job.status == "completed" {
             job.status = "paused".into();
-            job.error = Some("Split download interrupted. Resume to verify saved shards and continue the same download".into());
+            job.error = Some("Download interrupted. Resume to verify saved files and continue the same download.".into());
         }
     }
 }
@@ -327,7 +352,7 @@ pub(super) async fn start(
     register_with_queue(downloads, client, job, group, false, options.allow_queue).await
 }
 
-fn create_safe_parent(root: &Path, parent: &Path) -> Result<(), String> {
+pub(super) fn create_safe_parent(root: &Path, parent: &Path) -> Result<(), String> {
     let mut current = root.to_path_buf();
     for component in parent
         .strip_prefix(root)
@@ -373,7 +398,7 @@ async fn register(
     register_with_queue(downloads, client, job, group, retry, false).await
 }
 
-async fn register_with_queue(
+pub(super) async fn register_with_queue(
     downloads: Arc<Downloads>,
     client: Client,
     mut job: DownloadJob,
@@ -389,9 +414,7 @@ async fn register_with_queue(
     let parent = checked_parent(&job)?;
     ensure_hard_link_support(&parent)?;
     if !retry && published_dir(&job)?.exists() && !empty_owned_publication(&job, &group)? {
-        return Err(
-            "The split model destination already exists; it will not be overwritten".into(),
-        );
+        return Err("The model destination already exists; it will not be overwritten".into());
     }
     let previous = {
         let jobs = downloads.jobs.lock().map_err(lock_err)?;
@@ -501,12 +524,41 @@ async fn register_with_queue(
     Ok(job)
 }
 
-fn marker(job: &DownloadJob) -> Vec<u8> {
-    json!({"version":1,"manifestSha256":job.sha256})
-        .to_string()
-        .into_bytes()
+const MARKER_LIMIT: u64 = 16 * 1024;
+fn marker(job: &DownloadJob, group: &SplitGroup) -> Vec<u8> {
+    let value = if let Some(recipe) = &group.image_recipe {
+        json!({"version":2,"manifestSha256":job.sha256,"imageRecipe":recipe})
+    } else {
+        json!({"version":1,"manifestSha256":job.sha256})
+    };
+    value.to_string().into_bytes()
 }
-fn real_directory(metadata: &std::fs::Metadata) -> bool {
+pub(super) fn image_marker(directory: &Path) -> Result<images::Recipe, String> {
+    if !real_directory(&std::fs::symlink_metadata(directory).map_err(|e| e.to_string())?)
+        || !real_directory(&std::fs::symlink_metadata(directory.parent().ok_or("Invalid image package folder")?).map_err(|e| e.to_string())?)
+    {
+        return Err("The image package is not in an ordinary directory.".into());
+    }
+    let bytes = read_marker(directory)?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid image package marker")?;
+    if value["version"] != 2 {
+        return Err("Unsupported image package marker version.".into());
+    }
+    serde_json::from_value(value["imageRecipe"].clone()).map_err(|_| "Invalid image package manifest".into())
+}
+fn read_marker(directory: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    read_regular(&directory.join(MARKER))?
+        .take(MARKER_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MARKER_LIMIT {
+        return Err("The package marker exceeds its size limit.".into());
+    }
+    Ok(bytes)
+}
+pub(super) fn real_directory(metadata: &std::fs::Metadata) -> bool {
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return false;
     }
@@ -522,7 +574,7 @@ fn real_directory(metadata: &std::fs::Metadata) -> bool {
     }
     true
 }
-fn own_directory(directory: &Path, job: &DownloadJob, create: bool) -> Result<(), String> {
+fn own_directory(directory: &Path, job: &DownloadJob, group: &SplitGroup, create: bool) -> Result<(), String> {
     if create {
         match std::fs::create_dir(directory) {
             Ok(()) => {
@@ -533,7 +585,7 @@ fn own_directory(directory: &Path, job: &DownloadJob, create: bool) -> Result<()
                     .open(directory.join(MARKER))
                     .map_err(|e| e.to_string())?;
                 marker_file
-                    .write_all(&marker(job))
+                    .write_all(&marker(job, group))
                     .and_then(|_| marker_file.sync_all())
                     .map_err(|e| e.to_string())?;
             }
@@ -545,14 +597,7 @@ fn own_directory(directory: &Path, job: &DownloadJob, create: bool) -> Result<()
     if !real_directory(&metadata) {
         return Err("The split staging folder changed to an unsupported filesystem object".into());
     }
-    let handle = read_regular(&directory.join(MARKER))?;
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    handle
-        .take(1024)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes != marker(job) {
+    if read_marker(directory)? != marker(job, group) {
         return Err("The split folder is not owned by this immutable download; its files were kept unchanged".into());
     }
     Ok(())
@@ -614,13 +659,112 @@ pub(super) fn safe_fingerprint(path: &Path) -> Option<FileFingerprint> {
     })
 }
 
+pub(super) fn published_matches_receipt(job: &DownloadJob, group: &SplitGroup) -> bool {
+    let inspect = || -> Option<bool> {
+        group.validate(job).ok()?;
+        checked_parent(job).ok()?;
+        let directory = published_dir(job).ok()?;
+        own_directory(directory, job, group, false).ok()?;
+        let receipt = Path::new(&job.destination).with_extension("gguf.source.json");
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        read_regular(&receipt)
+            .ok()?
+            .take(8193)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() > 8192 {
+            return Some(false);
+        }
+        let receipt: Value = serde_json::from_slice(&bytes).ok()?;
+        let fingerprints: Vec<_> = group
+            .parts
+            .iter()
+            .map(|part| {
+                let path = directory.join(group.filename(part).ok()?);
+                safe_fingerprint(&path).filter(|current| current.size == part.size_bytes)
+            })
+            .collect();
+        let digest = fingerprint_digest(&fingerprints)?;
+        Some(
+            fingerprints.iter().all(Option::is_some)
+                && receipt["repo"] == job.repo
+                && receipt["revision"] == job.revision
+                && receipt["file"] == job.file
+                && receipt["sha256"] == job.sha256
+                && receipt["sizeBytes"] == job.total_bytes
+                && receipt["verifiedPartsDigest"] == digest,
+        )
+    };
+    inspect().unwrap_or(false)
+}
+
+pub(super) fn repairable_publication(job: &DownloadJob, group: &SplitGroup) -> bool {
+    if published_matches_receipt(job, group) {
+        return false;
+    }
+    let inspect = || -> Result<bool, String> {
+        group.validate(job)?;
+        checked_parent(job)?;
+        let directory = published_dir(job)?;
+        own_directory(directory, job, group, false)?;
+        directory_files(directory, job, group)?;
+        // Removal atomically unpublishes into its owned staging path. A
+        // competing or unrecognized stage must never be replaced to do so.
+        Ok(std::fs::symlink_metadata(staging_dir(job)?)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound))
+    };
+    inspect().unwrap_or(false)
+}
+
+// Feed a verified local copy to the ordinary partial-file verifier. Never
+// share inodes between model packages or bypass hash/identity checks.
+async fn reuse_local_component(
+    source: &Path,
+    destination: &Path,
+    part: &Part,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let partial = partial_path(destination, &part.sha256);
+    let _lock = PartialFileLock::acquire(&partial.with_extension("part.lock"))?;
+    if partial.try_exists().map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let Ok(source) = read_regular(source) else {
+        return Ok(());
+    };
+    if source.metadata().map(|meta| meta.len()).ok() != Some(part.size_bytes) {
+        return Ok(());
+    }
+    let mut source = tokio::fs::File::from_std(source).take(part.size_bytes);
+    let mut destination = tokio::fs::File::from_std(open_download_file(&partial, true, false)?);
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Image model download paused.".into());
+        }
+        let count = source
+            .read(&mut buffer)
+            .await
+            .map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        destination
+            .write_all(&buffer[..count])
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    destination.sync_all().await.map_err(|error| error.to_string())
+}
+
 async fn verify_member(
     downloads: &Downloads,
     job_id: &str,
     path: &Path,
     part: &Part,
-    index: usize,
-    count: usize,
+    split: Option<(usize, usize)>,
+    image: Option<(&images::Recipe, usize)>,
     cancel: &AtomicBool,
 ) -> Result<(FileFingerprint, u64), String> {
     let handle = read_regular(path)?;
@@ -636,19 +780,30 @@ async fn verify_member(
         return Err("A saved split shard does not match its published SHA-256; remove this download and retry".into());
     }
     check_partial_identity(path, identity)?;
-    let header_path = path.to_path_buf();
-    let header = tokio::task::spawn_blocking(move || crate::gguf::read(&header_path))
-        .await
-        .map_err(|e| e.to_string())??;
-    header.validate_weight_span(part.size_bytes)?;
-    if header.split_index != Some(index as u64) || header.split_count != Some(count as u64) {
-        return Err("GGUF split.no/count do not match the complete numbered shard set".into());
-    }
+    let header_bytes = if let Some((index, count)) = split {
+        let header_path = path.to_path_buf();
+        let header = tokio::task::spawn_blocking(move || crate::gguf::read(&header_path))
+            .await
+            .map_err(|e| e.to_string())??;
+        header.validate_weight_span(part.size_bytes)?;
+        if header.split_index != Some(index as u64) || header.split_count != Some(count as u64) {
+            return Err("GGUF split.no/count do not match the complete numbered shard set".into());
+        }
+        header.header_bytes
+    } else if let Some((recipe, index)) = image {
+        let path = path.to_path_buf();
+        let recipe = recipe.clone();
+        tokio::task::spawn_blocking(move || images::verify_local(&path, &recipe, index))
+            .await
+            .map_err(|e| e.to_string())??
+    } else {
+        0
+    };
     check_partial_identity(path, identity)?;
     if safe_fingerprint(path).as_ref() != Some(&before) {
         return Err("The split shard changed during verification".into());
     }
-    Ok((before, header.header_bytes))
+    Ok((before, header_bytes))
 }
 
 async fn run_group(
@@ -688,7 +843,7 @@ async fn run_group_inner(
         already_published = false;
     }
     let directory = if already_published { published } else { &stage };
-    own_directory(directory, job, !already_published)?;
+    own_directory(directory, job, group, !already_published)?;
     // Never publish unknown files placed in an existing staging folder.
     directory_files(directory, job, group)?;
     let mut completed = 0u64;
@@ -701,7 +856,7 @@ async fn run_group_inner(
         if checked_parent(job)? != parent {
             return Err("The split download parent changed".into());
         }
-        let path = directory.join(basename(part)?);
+        let path = directory.join(group.filename(part)?);
         if !path.try_exists().map_err(|e| e.to_string())? {
             if already_published {
                 return Err("The published split model is incomplete. Its files were kept; move the damaged folder before downloading again".into());
@@ -712,6 +867,11 @@ async fn run_group_inner(
                 #[cfg(test)]
                 fixture_origin: fixture_origin.map(str::to_owned),
             };
+            if let Some(recipe) = &group.image_recipe {
+                if let Some(source) = images::reusable_component(job, recipe, index) {
+                    reuse_local_component(&source, &path, part, cancel).await?;
+                }
+            }
             transfer_scoped(
                 downloads,
                 &job.id,
@@ -728,8 +888,9 @@ async fn run_group_inner(
             )
             .await?;
         }
+        let split = group.image_recipe.is_none().then_some((index, group.parts.len()));
         let (fingerprint, bytes) =
-            verify_member(downloads, &job.id, &path, part, index, group.parts.len(), cancel).await?;
+            verify_member(downloads, &job.id, &path, part, split, group.image_recipe.as_ref().map(|recipe| (recipe, index)), cancel).await?;
         header_bytes = header_bytes.saturating_add(bytes);
         if header_bytes > 512 * 1024 * 1024 {
             return Err("Split GGUF headers exceed the 512 MiB aggregate scan budget".into());
@@ -745,7 +906,7 @@ async fn run_group_inner(
     save_receipt(directory, job, &verified).await?;
     let paths = directory_files(directory, job, group)?;
     for (part, expected) in group.parts.iter().zip(&verified) {
-        if safe_fingerprint(&directory.join(basename(part)?)).as_ref() != expected.as_ref() {
+        if safe_fingerprint(&directory.join(group.filename(part)?)).as_ref() != expected.as_ref() {
             return Err("A split shard changed before publication; retry verification".into());
         }
     }
@@ -753,7 +914,7 @@ async fn run_group_inner(
         return Err("Split download paused before publication".into());
     }
     checked_parent(job)?;
-    own_directory(directory, job, false)?;
+    own_directory(directory, job, group, false)?;
     if !already_published {
         // Old corrupt partials are queue-owned, but do not belong in the
         // published model. Reject unknown files; clean only verified candidates.
@@ -784,13 +945,13 @@ async fn run_group_inner(
 fn empty_owned_publication(job: &DownloadJob, group: &SplitGroup) -> Result<bool, String> {
     let directory = published_dir(job)?;
     for part in &group.parts {
-        match std::fs::symlink_metadata(directory.join(basename(part)?)) {
+        match std::fs::symlink_metadata(directory.join(group.filename(part)?)) {
             Ok(_) => return Ok(false),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
     }
-    own_directory(directory, job, false)?;
+    own_directory(directory, job, group, false)?;
     directory_files(directory, job, group)?;
     Ok(true)
 }
@@ -821,9 +982,14 @@ async fn save_receipt(directory: &Path, job: &DownloadJob, verified: &[Option<Fi
         {
             return Err("The split source receipt changed; its files were kept".into());
         }
+        if job.marketplace_source_id.as_deref() == Some(images::SOURCE_ID)
+            && value["verifiedPartsDigest"].as_str() != fingerprint_digest(verified).as_deref()
+        {
+            return Err("The image model receipt has changed. Remove the saved package and download it again.".into());
+        }
         return Ok(());
     }
-    let receipt = json!({"repo":job.repo,"file":job.file,"revision":job.revision,"sha256":job.sha256,"sizeBytes":job.total_bytes,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":"Hugging Face","marketplaceSourceId":"huggingface",
+    let receipt = json!({"repo":job.repo,"file":job.file,"revision":job.revision,"sha256":job.sha256,"sizeBytes":job.total_bytes,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":"Hugging Face","marketplaceSourceId":job.marketplace_source_id.as_deref().unwrap_or("huggingface"),
         "verifiedPartsDigest": fingerprint_digest(verified)});
     let temporary = directory.join(RECEIPT_PART);
     let handle = open_download_file(&temporary, true, false)?;
@@ -859,12 +1025,12 @@ fn directory_files(
             || name == RECEIPT_PART
             || name == receipt
             || group.parts.iter().any(|part| {
-                let Ok(base) = basename(part) else {
+                let Ok(base) = group.filename(part) else {
                     return false;
                 };
-                let final_path = directory.join(base);
+                let final_path = directory.join(&base);
                 let partial = partial_path(&final_path, &part.sha256);
-                name == base
+                name == std::ffi::OsStr::new(&base)
                     || Some(name.as_os_str()) == partial.file_name()
                     || Some(name.as_os_str()) == partial.with_extension("part.lock").file_name()
                     || name
@@ -914,7 +1080,7 @@ pub(super) fn cleanup(
         });
         return Ok(());
     }
-    own_directory(&stage, job, false)?;
+    own_directory(&stage, job, group, false)?;
     let mut files = directory_files(&stage, job, group)?;
     // Keep the ownership marker until all other files are removed. A retry
     // after an interrupted cleanup can still establish ownership.
@@ -937,6 +1103,31 @@ pub(super) fn cleanup(
     }
     std::fs::remove_dir(stage).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub(super) fn remove_publication(job: &DownloadJob, group: &SplitGroup) -> Result<(), String> {
+    group.validate(job)?;
+    let published = published_dir(job)?;
+    let stage = staging_dir(job)?;
+    match std::fs::symlink_metadata(published) {
+        Ok(_) => {
+            let _lock = PartialFileLock::acquire(&lock_path(job)?)?;
+            checked_parent(job)?;
+            own_directory(published, job, group, false)?;
+            directory_files(published, job, group)?;
+            publish_directory(published, &stage)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    match std::fs::symlink_metadata(&stage) {
+        Ok(metadata) if !real_directory(&metadata) => {
+            Err("The image staging folder contains an unsupported filesystem object.".into())
+        }
+        Ok(_) => cleanup(job, group, &|_| {}),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 pub(super) fn annotate(
@@ -1134,6 +1325,7 @@ mod tests {
             let group = SplitGroup {
                 parts,
                 verified: vec![None; 2],
+                image_recipe: None,
             };
             let queue = Arc::new(Downloads::load(&root.join("data")).unwrap());
             queue
@@ -1157,7 +1349,7 @@ mod tests {
         }
         fn stage(&self) -> PathBuf {
             let path = staging_dir(&self.job).unwrap();
-            own_directory(&path, &self.job, true).unwrap();
+            own_directory(&path, &self.job, &self.group, true).unwrap();
             path
         }
         fn seed_all(&self) -> PathBuf {
@@ -1924,4 +2116,21 @@ mod tests {
         assert!(restored.jobs.lock().unwrap().is_empty());
         assert!(staging_dir(&fixture.job).unwrap().exists());
     }
+}
+
+#[cfg(test)]
+pub(super) fn audit_stage_image_fixture(
+    root: &Path,
+    recipe: &images::Recipe,
+    fixture: &Path,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(root.join("data")).map_err(|error| error.to_string())?;
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    create_safe_parent(&root, &root.join(images::ROOT_DIR))?;
+    let job = recipe.job(&root);
+    let group = recipe.group();
+    let stage = staging_dir(&job)?;
+    own_directory(&stage, &job, &group, true)?;
+    std::fs::copy(fixture, stage.join(group.filename(&group.parts[0])?)).map_err(|error| error.to_string())?;
+    Ok(stage)
 }

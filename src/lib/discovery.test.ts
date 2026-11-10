@@ -206,6 +206,17 @@ describe("metadata-based memory guidance", () => {
       expect(fit.tone).toBe("warning");
     }
   });
+  it("explains partial estimates while preserving candidates during inspection", () => {
+    const status = (metadata: ModelMemoryMetadata | null, context = 8192) =>
+      modelFit(file(2), desktop, context, "all", metadata).label;
+    expect(status(null)).toBe("GPU candidate · checking context");
+    expect(status({...llama, architecture: "unknown-layout"})).toBe("State layout not modeled");
+    expect(status({...llama, blockCount: null})).toBe("State metadata incomplete");
+    expect(status(llama, AUTO_CONTEXT)).toBe("Auto context · fit on load");
+    expect(status({...llama, contextLength: null}, 0)).toBe("Context size not reported");
+    expect(modelFit(file(2), desktop, 8192, "all", llama, {cacheTypeV:"q8_0"}).label)
+      .toBe("Cache settings need review");
+  });
   it("counts shared Apple memory once and does not claim to know the Metal limit", () => {
     const mac = {
       ...desktop,

@@ -176,6 +176,7 @@ struct Gateway {
 #[derive(Default)]
 struct Admission {
     updating: bool,
+    generating_image: bool,
     active: BTreeMap<String, usize>,
     transitions: BTreeSet<String>,
     waiting_load: BTreeMap<String, usize>,
@@ -246,11 +247,18 @@ impl Drop for ModelActionGuard {
 }
 fn begin_model_action(admission:&Arc<Mutex<Admission>>,alias:&str)->Result<ModelActionGuard,String>{
     let mut state=admission.lock().map_err(|_|"Provider request activity unavailable")?;
+    if state.generating_image { return Err("Wait for image generation to finish".into()); }
     if state.recovering_model(alias) { return Err(runtime_oom::RECOVERING.into()); }
     if state.updating || state.transitions.contains(alias){return Err("Wait for the provider's current model operation to finish".into());}
     if state.active.contains_key("*") || state.active.get(alias).copied().unwrap_or(0)>0{return Err("Wait for this model's current requests to finish before unloading it".into());}
     state.transitions.insert(alias.into());
     Ok(ModelActionGuard{admission:admission.clone(),alias:alias.into()})
+}
+pub(crate) struct ImageAdmission(Arc<Mutex<Admission>>);
+impl Drop for ImageAdmission {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() { state.generating_image = false; }
+    }
 }
 pub struct CatalogUpdateGuard {
     admission: Arc<Mutex<Admission>>,
@@ -267,6 +275,9 @@ fn admit(admission: &Arc<Mutex<Admission>>, alias: String, existing_stream_contr
     let mut state = admission
         .lock()
         .map_err(|_| "Provider request activity unavailable")?;
+    if state.generating_image {
+        return Err("Image generation is using the local engine's memory. Retry when it finishes.".into());
+    }
     if state.updating {
         return Err("Model profiles are being updated. Retry the request shortly.".into());
     }
@@ -299,6 +310,15 @@ struct GatewayRoute {
     catalog: Arc<Value>,
 }
 impl ApiServer {
+    pub(crate) fn admit_image(&self) -> Result<ImageAdmission, String> {
+        let mut state = self.admission.lock().map_err(|_| "Provider request activity unavailable")?;
+        if state.generating_image || state.updating || !state.active.is_empty()
+            || !state.transitions.is_empty() || !state.waiting_load.is_empty() || state.oom_recovery.is_some() {
+            return Err("Wait for the provider's current requests or model operations to finish before generating an image.".into());
+        }
+        state.generating_image = true;
+        Ok(ImageAdmission(self.admission.clone()))
+    }
     pub(crate) fn set_runtime_logs(
         &self,
         logs: Arc<Mutex<std::collections::VecDeque<crate::runner::LogEntry>>>,
@@ -347,7 +367,7 @@ impl ApiServer {
             .admission
             .lock()
             .map_err(|_| "Provider request activity unavailable")?;
-        if state.updating || !state.transitions.is_empty() {
+        if state.updating || state.generating_image || !state.transitions.is_empty() {
             return Err("Wait for the provider's current model operation to finish".into());
         }
         if !affected.is_empty()
@@ -1004,6 +1024,20 @@ async fn live_catalog(state: &Gateway, route: &GatewayRoute) -> Value {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+
+    #[test]
+    fn image_generation_reserves_idle_provider_without_cancelling_text() {
+        let api = ApiServer::start_empty(TcpListener::bind("127.0.0.1:0").unwrap()).unwrap();
+        let text = admit(&api.admission, "chat".into(), false).unwrap();
+        assert!(api.admit_image().is_err());
+        drop(text);
+        let image = api.admit_image().unwrap();
+        assert!(admit(&api.admission, "chat".into(), false).is_err());
+        assert!(api.begin_model_action("chat").is_err());
+        assert!(api.begin_update(&BTreeSet::new()).is_err());
+        drop(image);
+        assert!(admit(&api.admission, "chat".into(), false).is_ok());
+    }
 
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
     async fn oversized_native_event_becomes_a_readable_sse_error_after_prior_valid_events() {

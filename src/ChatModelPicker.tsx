@@ -24,6 +24,7 @@ export interface ChatModelOption {
   provider?: string;
   contextSize?: number | null;
   autoContext?: boolean;
+  imageModel?: boolean;
   capabilities?: readonly string[];
 }
 
@@ -68,7 +69,7 @@ function ModelInfo({option, internalLabel}: {option: ChatModelOption; internalLa
     : option.autoContext ? AUTO_CONTEXT_STATUS : "Context limit not reported";
   return <div className="chat-model-info" role="presentation">
     <span>{option.provider || (option.source === "external" ? "Remote provider" : internalLabel)}</span>
-    <span>{context}</span>
+    {!option.imageModel && <span>{context}</span>}
     {!!option.capabilities?.length && <span>{option.capabilities.join(", ")}</span>}
   </div>;
 }
@@ -303,7 +304,7 @@ export function ChatModelPicker({
           }
         }}
       >
-        <Icon name="robot"/>
+        <Icon name={selected?.imageModel ? "image" : "robot"}/>
         <span>{selected?.label || value || "Select model"}</span>
         {selectedEffort && <small>{selectedEffort}</small>}
         <Icon name="chevronDown" />
@@ -397,7 +398,7 @@ export function ChatModelPicker({
                             option={option}
                             selected={option.alias === value}
                             onChoose={showModel}
-                            onEdit={onEditModel ? (alias) => { close(); onEditModel(alias); } : undefined}
+                            onEdit={onEditModel && !option.imageModel ? (alias) => { close(); onEditModel(alias); } : undefined}
                           />
                         ))}
                       {source === "internal" && onDownloadModel && (

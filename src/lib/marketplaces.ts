@@ -17,6 +17,7 @@ export interface MarketplaceSource {
 }
 export interface MarketplaceInput { id?: string; name: string; kind: MarketplaceKind; location: string; enabled: boolean }
 export interface MarketplaceEntry {
+  imageRepository?: string;
   id: string;
   sourceId: string;
   kind: MarketplaceKind;

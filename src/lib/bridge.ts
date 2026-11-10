@@ -16,6 +16,7 @@ import type {
   ProfileAuxiliaries,
   ModelHeaderInspection,
   DownloadJob,
+  ImageDownloadOption,
   LanAccessStatus,
   SystemServiceStatus,
   RemoteChatStatus,
@@ -45,6 +46,10 @@ export async function listenAgentEvents(handler: (event: AgentEvent) => void): P
   return () => stream.close();
 }
 export const api = {
+  imageModelOptions: (repo: string) => call<ImageDownloadOption[]>("image_model_options", {repo}),
+  startImageModelDownload: (repo: string, file: string, revision: string, id: string) =>
+    call<DownloadJob>("start_image_model_download", {repo, file, revision, id}),
+  removeImageModel: (id: string) => call<void>("remove_image_model", {id}),
   accelerationStatus: () => call<AccelerationStatus>("acceleration_status"),
   startAccelerationSetup: (candidateId: string) => call<AccelerationStatus>("start_acceleration_setup", {candidateId}),
   cancelAccelerationSetup: () => call<AccelerationStatus>("cancel_acceleration_setup"),
@@ -123,8 +128,8 @@ export const api = {
   unloadProviderModel: (alias:string) => call<void>("unload_provider_model", {alias}),
   startRunner: () => call<void>("start_runner"),
   stopRunner: () => call<void>("stop_runner"),
-  searchModels: (query: string, cursor: string | null = null) =>
-    call<HubSearchPage>("search_models", { query, cursor }),
+  searchModels: (query: string, cursor: string | null = null, scope?: "chat" | "image") =>
+    call<HubSearchPage>("search_models", { query, cursor, scope }),
   listRepositoryFiles: (repo: string) =>
     call<HubFile[]>("list_repository_files", { repo }),
   inspectRepositoryFile: (repo: string, file: string, revision: string) =>

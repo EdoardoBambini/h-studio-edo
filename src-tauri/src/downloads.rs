@@ -1,5 +1,7 @@
 #[path = "download_groups.rs"]
 mod groups;
+#[path = "download_images.rs"]
+pub mod images;
 #[path = "download_auxiliaries.rs"]
 pub mod auxiliaries;
 #[path = "download_removal.rs"]
@@ -11,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -253,8 +255,10 @@ impl Downloads {
                     }
                     continue;
                 }
-                if crate::library::is_split_gguf(&job.file) {
-                    return Err("Split download history is missing its manifest".into());
+                if crate::library::is_split_gguf(&job.file)
+                    || job.marketplace_source_id.as_deref() == Some(images::SOURCE_ID)
+                {
+                    return Err("Grouped download history is missing its manifest".into());
                 }
                 job.bytes_per_second = 0.0;
                 let destination = Path::new(&job.destination);
@@ -475,7 +479,11 @@ fn validate_job(job: &DownloadJob) -> Result<(), String> {
         crate::marketplaces::public_url(url)?;
     }
     validate_repo(&job.repo)?;
-    validate_file(&job.file)?;
+    if job.marketplace_source_id.as_deref() == Some(images::SOURCE_ID) {
+        images::validate_file(&job.file)?;
+    } else {
+        validate_file(&job.file)?;
+    }
     if uuid::Uuid::parse_str(&job.id).is_err()
         || job.marketplace_source_id.as_deref().is_some_and(|id| !valid_source_id(id))
         || job.revision.len() != 40
@@ -523,12 +531,16 @@ pub fn validate_repo(repo: &str) -> Result<(), String> {
     Ok(())
 }
 pub fn validate_file(file: &str) -> Result<(), String> {
+    validate_portable_file(file, &[".gguf"])
+}
+
+fn validate_portable_file(file: &str, extensions: &[&str]) -> Result<(), String> {
     if file.len() > 512
         || file.contains(['\\', '\0', '\n', '\r'])
         || Path::new(file)
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
-        || !file.to_lowercase().ends_with(".gguf")
+        || !extensions.iter().any(|extension| file.to_ascii_lowercase().ends_with(extension))
     {
         return Err("Select a valid GGUF file path from the repository".into());
     }
@@ -569,18 +581,66 @@ pub fn validate_file(file: &str) -> Result<(), String> {
 }
 
 const SEARCH_PAGE_SIZE: &str = "24";
+const IMAGE_SEARCH_PAGE_SIZE: &str = "8";
+const IMAGE_PIPELINES: [&str; 2] = ["text-to-image", "image-to-image"];
+const IMAGE_ENGINE_TAGS: [&str; 2] = ["sd.cpp", "stable-diffusion.cpp"];
+const SEARCH_LANES: [SearchLane; 5] = [
+    SearchLane::Chat,
+    SearchLane::ImageTask(IMAGE_PIPELINES[0]),
+    SearchLane::ImageTask(IMAGE_PIPELINES[1]),
+    SearchLane::ImageTag(IMAGE_ENGINE_TAGS[0]),
+    SearchLane::ImageTag(IMAGE_ENGINE_TAGS[1]),
+];
+const MAX_SEARCH_CURSOR_BYTES: usize = 8192;
 
-fn search_url(query: &str, cursor: Option<&str>) -> Result<url::Url, String> {
+#[derive(Clone, Copy)]
+enum SearchLane {
+    Chat,
+    ImageTask(&'static str),
+    ImageTag(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SearchScope {
+    Combined,
+    Chat,
+    Image,
+}
+
+impl SearchScope {
+    fn includes(self, lane: SearchLane) -> bool {
+        match self {
+            Self::Combined => true,
+            Self::Chat => matches!(lane, SearchLane::Chat),
+            Self::Image => !matches!(lane, SearchLane::Chat),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SearchCursor {
+    scope: SearchScope,
+    lanes: [Option<String>; SEARCH_LANES.len()],
+}
+
+fn search_url(query: &str, cursor: Option<&str>, lane: SearchLane) -> Result<url::Url, String> {
     let mut url = url::Url::parse("https://huggingface.co/api/models").unwrap();
+    let (filter, limit) = match lane {
+        SearchLane::Chat => (("filter", "gguf"), SEARCH_PAGE_SIZE),
+        SearchLane::ImageTask(task) => (("pipeline_tag", task), IMAGE_SEARCH_PAGE_SIZE),
+        SearchLane::ImageTag(tag) => (("filter", tag), IMAGE_SEARCH_PAGE_SIZE),
+    };
     let expected = [
         ("search", query),
-        ("filter", "gguf"),
-        ("limit", SEARCH_PAGE_SIZE),
+        filter,
+        ("limit", limit),
         ("sort", "downloads"),
         ("direction", "-1"),
     ];
     if let Some(cursor) = cursor {
-        if cursor.len() > 8192 {
+        if cursor.len() > MAX_SEARCH_CURSOR_BYTES {
             return Err("The catalog pagination cursor is invalid".into());
         }
         url = url::Url::parse(cursor).map_err(|_| "The catalog pagination cursor is invalid")?;
@@ -614,7 +674,11 @@ fn search_url(query: &str, cursor: Option<&str>) -> Result<url::Url, String> {
     Ok(url)
 }
 
-fn next_search_page(link: Option<&str>, query: &str) -> Result<Option<String>, String> {
+fn next_search_page(
+    link: Option<&str>,
+    query: &str,
+    lane: SearchLane,
+) -> Result<Option<String>, String> {
     let Some(link) = link else { return Ok(None) };
     for item in link.split(',') {
         let mut parts = item.trim().split(';');
@@ -626,20 +690,49 @@ fn next_search_page(link: Option<&str>, query: &str) -> Result<Option<String>, S
             .strip_prefix('<')
             .and_then(|s| s.strip_suffix('>'))
             .ok_or("The catalog returned an invalid pagination link")?;
-        return search_url(query, Some(address)).map(|url| Some(url.to_string()));
+        return search_url(query, Some(address), lane).map(|url| Some(url.to_string()));
     }
     Ok(None)
 }
 
-pub async fn search(client: &Client, query: &str, cursor: Option<&str>) -> Result<Value, String> {
-    if query.trim().len() > 200 {
-        return Err("Search query is too long".into());
+fn hub_pipeline<'a>(model: &'a Value, supported: &[&str]) -> Option<&'a str> {
+    if let Some(pipeline) = model["pipeline_tag"].as_str() {
+        return supported.contains(&pipeline).then_some(pipeline);
     }
-    let query = query.trim();
-    let url = search_url(query, cursor)?;
+    model["tags"].as_array()?.iter().find_map(|tag| {
+        tag.as_str()
+            .filter(|candidate| supported.contains(candidate))
+    })
+}
+
+pub(super) fn hub_is_image_model(model: &Value) -> bool {
+    hub_pipeline(model, &IMAGE_PIPELINES).is_some()
+        || (model["pipeline_tag"].as_str().is_none()
+            && model["tags"].as_array().is_some_and(|tags| {
+                tags.iter().any(|tag| {
+                    tag.as_str()
+                        .is_some_and(|tag| IMAGE_ENGINE_TAGS.contains(&tag))
+                })
+            }))
+}
+
+fn hub_is_video_model(model: &Value) -> bool {
+    hub_pipeline(
+        model,
+        &["text-to-video", "image-to-video", "video-to-video"],
+    )
+    .is_some()
+}
+
+async fn hub_search_page(
+    client: &Client,
+    query: &str,
+    url: url::Url,
+    lane: SearchLane,
+) -> Result<(Vec<Value>, Option<String>), String> {
     let r = client
         .get(url)
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(Duration::from_secs(20))
         .send()
         .await
         .map_err(|e| e.to_string())?
@@ -648,17 +741,140 @@ pub async fn search(client: &Client, query: &str, cursor: Option<&str>) -> Resul
     let next = next_search_page(
         r.headers().get(header::LINK).and_then(|v| v.to_str().ok()),
         query,
+        lane,
     )?;
     let data: Vec<Value> = r.json().await.map_err(|e| e.to_string())?;
-    let models = data.into_iter().map(|m|json!({"id":m["id"],"downloads":m["downloads"].as_u64().unwrap_or(0),"likes":m["likes"].as_u64().unwrap_or(0),"lastModified":m["lastModified"],"tags":m["tags"].as_array().cloned().unwrap_or_default(),"private":m["private"],"gated":m["gated"]})).collect::<Vec<_>>();
+    let models = data
+        .into_iter()
+        .filter(|m| match lane {
+            SearchLane::Chat => !hub_is_image_model(m) && !hub_is_video_model(m),
+            SearchLane::ImageTask(expected) => hub_pipeline(m, &IMAGE_PIPELINES) == Some(expected),
+            SearchLane::ImageTag(_) => hub_is_image_model(m),
+        })
+        .map(|m| {
+            let mut entry = json!({
+                "id": m["id"],
+                "downloads": m["downloads"].as_u64().unwrap_or(0),
+                "likes": m["likes"].as_u64().unwrap_or(0),
+                "lastModified": m["lastModified"],
+                "tags": m["tags"].as_array().cloned().unwrap_or_default(),
+                "private": m["private"],
+                "gated": m["gated"],
+            });
+            if !matches!(lane, SearchLane::Chat) {
+                entry["kind"] = json!("image");
+            }
+            entry
+        })
+        .collect();
+    Ok((models, next))
+}
+
+pub async fn search(client: &Client, query: &str, cursor: Option<&str>) -> Result<Value, String> {
+    search_scoped(client, query, cursor, None).await
+}
+
+pub async fn search_scoped(
+    client: &Client,
+    query: &str,
+    cursor: Option<&str>,
+    scope: Option<&str>,
+) -> Result<Value, String> {
+    let scope = match scope {
+        None => SearchScope::Combined,
+        Some("chat") => SearchScope::Chat,
+        Some("image") => SearchScope::Image,
+        Some(_) => return Err("Unknown model catalog scope".into()),
+    };
+    let query = query.trim();
+    if query.len() > 200 {
+        return Err("Search query is too long".into());
+    }
+    let cursors = cursor
+        .map(|value| {
+            if value.len() > SEARCH_LANES.len() * (MAX_SEARCH_CURSOR_BYTES + 8) + 64 {
+                return Err("The catalog pagination cursor is invalid");
+            }
+            let cursor = serde_json::from_str::<SearchCursor>(value)
+                .map_err(|_| "The catalog pagination cursor is invalid")?;
+            if cursor.scope != scope
+                || SEARCH_LANES
+                    .into_iter()
+                    .zip(&cursor.lanes)
+                    .any(|(lane, next)| next.is_some() && !scope.includes(lane))
+            {
+                return Err("The catalog pagination cursor does not match this search");
+            }
+            Ok(cursor)
+        })
+        .transpose()?;
+    let mut pages = Vec::new();
+    for (index, lane) in SEARCH_LANES
+        .into_iter()
+        .enumerate()
+        .filter(|(_, lane)| scope.includes(*lane))
+    {
+        let next = cursors
+            .as_ref()
+            .and_then(|cursor| cursor.lanes[index].as_deref());
+        if cursors.is_none() || next.is_some() {
+            let url = search_url(query, next, lane)?;
+            pages.push(async move { (index, hub_search_page(client, query, url, lane).await) });
+        }
+    }
+    let mut models = Vec::new();
+    let mut next: [Option<String>; SEARCH_LANES.len()] = Default::default();
+    let mut successes = 0;
+    let mut last_error = None;
+    for (index, page) in futures_util::future::join_all(pages).await {
+        match page {
+            Ok((entries, cursor)) => {
+                successes += 1;
+                next[index] = cursor;
+                models.extend(entries);
+            }
+            Err(error) => {
+                next[index] = cursors
+                    .as_ref()
+                    .and_then(|cursor| cursor.lanes[index].clone());
+                last_error = Some(error);
+            }
+        }
+    }
+    if successes == 0 {
+        return Err(last_error.unwrap_or_else(|| "The catalog pagination cursor is empty".into()));
+    }
+    models.sort_by_key(|model| std::cmp::Reverse(model["downloads"].as_u64().unwrap_or(0)));
+    let mut seen = HashSet::new();
+    models.retain(|model| {
+        model["id"]
+            .as_str()
+            .is_some_and(|id| seen.insert(id.to_ascii_lowercase()))
+    });
+    let next = next
+        .iter()
+        .any(Option::is_some)
+        .then(|| serde_json::to_string(&SearchCursor { scope, lanes: next }))
+        .transpose()
+        .map_err(|error| error.to_string())?;
     Ok(json!({"models":models,"nextCursor":next}))
 }
-pub async fn repository(
+
+const MAX_REPOSITORY_METADATA_BYTES: usize = 8 * 1024 * 1024;
+
+fn valid_hub_revision(revision: &str) -> bool {
+    revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub(super) async fn hub_repository(
     client: &Client,
     repo: &str,
     revision: Option<&str>,
 ) -> Result<Value, String> {
     validate_repo(repo)?;
+    if revision.is_some_and(|value| !valid_hub_revision(value)) {
+        return Err("Download must use the immutable revision returned by the catalog".into());
+    }
     let mut url = url::Url::parse("https://huggingface.co/api/models/").unwrap();
     {
         let mut seg = url.path_segments_mut().map_err(|_| "Invalid API URL")?;
@@ -671,22 +887,49 @@ pub async fn repository(
             seg.push(rev);
         }
     }
-    let r = client
+    let mut r = client
         .get(url)
         .query(&[("blobs", "true")])
         .timeout(std::time::Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    let m: Value = r
-        .error_for_status()
         .map_err(|e| e.to_string())?
-        .json()
-        .await
+        .error_for_status()
         .map_err(|e| e.to_string())?;
-    let revision = m["sha"]
+    let mut body = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > MAX_REPOSITORY_METADATA_BYTES - body.len() {
+            return Err("The repository returned too much catalog metadata".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let model: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let returned_revision = model["sha"]
         .as_str()
+        .filter(|value| valid_hub_revision(value))
         .ok_or("Repository response has no immutable revision")?;
+    if revision.is_some_and(|requested| requested != returned_revision) {
+        return Err("The repository returned a different revision".into());
+    }
+    Ok(model)
+}
+
+pub async fn repository(
+    client: &Client,
+    repo: &str,
+    revision: Option<&str>,
+) -> Result<Value, String> {
+    let m = hub_repository(client, repo, revision).await?;
+    let revision = m["sha"].as_str().expect("Hub revision was verified");
+    if hub_is_image_model(&m) {
+        return Err(
+            "Open this repository as an image model to download its required files together."
+                .into(),
+        );
+    }
+    if hub_is_video_model(&m) {
+        return Err("Video generation models are not supported.".into());
+    }
     let files=m["siblings"].as_array().ok_or("Repository response has no file list")?.iter().filter_map(|f|{
         let name=f["rfilename"].as_str()?; if !name.to_lowercase().ends_with(".gguf") {return None;}
         let split=crate::library::is_split_gguf(name);
@@ -754,7 +997,7 @@ impl Drop for HeaderScratch {
 #[cfg(test)]
 async fn inspect_header(client: &Client, url: url::Url, total: u64) -> Result<Value, String> {
     inspected_metadata(
-        inspect_header_metadata(client, url, total, MAX_INSPECTION_BYTES,1024*1024)
+        inspect_header_metadata(client, url, total, MAX_INSPECTION_BYTES, 1024 * 1024, false)
             .await?
             .0,
     )
@@ -764,7 +1007,8 @@ async fn inspect_header_metadata(
     url: url::Url,
     total: u64,
     budget: u64,
-    initial_bytes:u64,
+    initial_bytes: u64,
+    retain_dimensions: bool,
 ) -> Result<(crate::gguf::Metadata, u64), String> {
     if total < 24 {
         return Err("The file is too small to contain a GGUF header".into());
@@ -824,7 +1068,7 @@ async fn inspect_header_metadata(
         received = target;
         output.flush().await.map_err(|e| e.to_string())?;
         let header = path.clone();
-        match tokio::task::spawn_blocking(move || crate::gguf::read(&header))
+        match tokio::task::spawn_blocking(move || crate::gguf::read_metadata(&header, retain_dimensions))
             .await
             .map_err(|e| e.to_string())?
         {
@@ -915,6 +1159,7 @@ pub async fn inspect_repository_file(
                 *total,
                 MAX_INSPECTION_BYTES.saturating_sub(fetched),
                 if index==0 {1024*1024}else{64*1024},
+                false,
             )
             .await?;
             fetched = fetched
@@ -1011,7 +1256,7 @@ pub async fn start_custom(
         .filter(|value| *value > 0)
         .ok_or("A published model size is required")?;
     let source_id = descriptor["sourceId"].as_str().map(str::to_owned);
-    if source_id.as_deref().is_some_and(|id| !valid_source_id(id)) {
+    if source_id.as_deref().is_some_and(|id| !valid_source_id(id) || id == images::SOURCE_ID) {
         return Err("Invalid model marketplace identity".into());
     }
     let repo = format!(
@@ -2715,21 +2960,23 @@ mod tests {
 
     #[test]
     fn catalog_pagination_keeps_query_and_filter_and_rejects_untrusted_targets() {
-        let first = search_url("Qwen Coder", None).unwrap();
+        let lane = SearchLane::Chat;
+        let first = search_url("Qwen Coder", None, lane).unwrap();
         let mut next = first.clone();
         next.query_pairs_mut()
             .append_pair("cursor", "opaque+page/2=");
         let link = format!("<{}>; rel=\"next\"", next);
-        let parsed = next_search_page(Some(&link), "Qwen Coder")
+        let parsed = next_search_page(Some(&link), "Qwen Coder", lane)
             .unwrap()
             .unwrap();
-        assert_eq!(search_url("Qwen Coder", Some(&parsed)).unwrap(), next);
-        assert!(search_url("a different search", Some(&parsed)).is_err());
-        assert_eq!(next_search_page(None, "Qwen Coder").unwrap(), None);
+        assert_eq!(search_url("Qwen Coder", Some(&parsed), lane).unwrap(), next);
+        assert!(search_url("a different search", Some(&parsed), lane).is_err());
+        assert_eq!(next_search_page(None, "Qwen Coder", lane).unwrap(), None);
         assert_eq!(
             next_search_page(
                 Some("<https://huggingface.co/>; rel=\"prev\""),
-                "Qwen Coder"
+                "Qwen Coder",
+                lane,
             )
             .unwrap(),
             None
@@ -2746,17 +2993,53 @@ mod tests {
             format!("{parsed}&unexpected=true"),
             format!("{parsed}#fragment"),
         ] {
-            assert!(search_url("Qwen Coder", Some(&bad)).is_err(), "{bad}");
+            assert!(search_url("Qwen Coder", Some(&bad), lane).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn catalog_pagination_preserves_non_ascii_queries() {
-        let mut url = search_url("日本語 / coder", None).unwrap();
+        let lane = SearchLane::Chat;
+        let mut url = search_url("日本語 / coder", None, lane).unwrap();
         url.query_pairs_mut().append_pair("cursor", "next");
-        assert!(search_url("日本語 / coder", Some(url.as_str())).is_ok());
+        assert!(search_url("日本語 / coder", Some(url.as_str()), lane).is_ok());
         let malformed = format!("{}; rel=\"next\"", url);
-        assert!(next_search_page(Some(&malformed), "日本語 / coder").is_err());
+        assert!(next_search_page(Some(&malformed), "日本語 / coder", lane).is_err());
+    }
+
+    #[test]
+    fn image_search_pagination_is_bound_to_its_pipeline_and_query() {
+        let lane = SearchLane::ImageTask("text-to-image");
+        let mut url = search_url("model name", None, lane).unwrap();
+        url.query_pairs_mut().append_pair("cursor", "next");
+        let link = format!("<{url}>; rel=\"next\"");
+        assert_eq!(
+            next_search_page(Some(&link), "model name", lane).unwrap(),
+            Some(url.to_string())
+        );
+        for other in [
+            SearchLane::Chat,
+            SearchLane::ImageTask("image-to-image"),
+            SearchLane::ImageTag("sd.cpp"),
+        ] {
+            assert!(next_search_page(Some(&link), "model name", other).is_err());
+        }
+        assert!(next_search_page(Some(&link), "different name", lane).is_err());
+    }
+
+    #[test]
+    fn image_generation_metadata_does_not_match_vision_or_filenames() {
+        assert!(hub_is_image_model(&json!({"pipeline_tag":"text-to-image"})));
+        assert!(hub_is_image_model(&json!({"tags":["gguf","sd.cpp"]})));
+        assert!(!hub_is_image_model(
+            &json!({"pipeline_tag":"image-text-to-text","tags":["text-to-image"]})
+        ));
+        assert!(!hub_is_image_model(
+            &json!({"id":"owner/Flux-SDXL","tags":["gguf"]})
+        ));
+        assert!(!hub_is_image_model(
+            &json!({"pipeline_tag":"text-to-video"})
+        ));
     }
 
     #[test]
@@ -2764,15 +3047,85 @@ mod tests {
     fn live_catalog_pagination_follows_hub_links() {
         tauri::async_runtime::block_on(async {
             let client = Client::new();
-            let first = search(&client, "Qwen", None).await.unwrap();
-            assert_eq!(first["models"].as_array().unwrap().len(), 24);
+            let first = search_scoped(&client, "Qwen", None, Some("chat"))
+                .await
+                .unwrap();
+            let text_ids = |page: &Value| {
+                page["models"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|model| model["kind"] != "image")
+                    .map(|model| model["id"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            assert!((1..=24).contains(&text_ids(&first).len()));
             let next = first["nextCursor"].as_str().unwrap();
-            let second = search(&client, "Qwen", Some(next)).await.unwrap();
-            assert_eq!(second["models"].as_array().unwrap().len(), 24);
-            assert_ne!(first["models"][0]["id"], second["models"][0]["id"]);
+            let second = search_scoped(&client, "Qwen", Some(next), Some("chat"))
+                .await
+                .unwrap();
+            assert!((1..=24).contains(&text_ids(&second).len()));
+            assert_ne!(text_ids(&first)[0], text_ids(&second)[0]);
             assert!(second["nextCursor"].as_str().is_some());
+            let image_page = search_scoped(&client, "flux", None, Some("image"))
+                .await
+                .unwrap();
+            assert!(image_page["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|model| model["kind"] == "image"));
+            let native_example = "leejet/FLUX.1-schnell-gguf";
+            assert!(image_page["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|model| model["id"] == native_example));
+            let metadata = hub_repository(&client, native_example, None).await.unwrap();
+            assert!(hub_is_image_model(&metadata));
+            let revision = metadata["sha"].as_str().unwrap();
+            assert_eq!(
+                hub_repository(&client, native_example, Some(revision))
+                    .await
+                    .unwrap()["sha"],
+                revision
+            );
+            assert!(repository(&client, native_example, Some(revision))
+                .await
+                .unwrap_err()
+                .contains("image model"));
+            let cursor = image_page["nextCursor"].as_str().unwrap();
+            let parsed: SearchCursor = serde_json::from_str(cursor).unwrap();
+            for (lane, cursor) in SEARCH_LANES.into_iter().zip(parsed.lanes) {
+                match lane {
+                    SearchLane::Chat => assert!(cursor.is_none()),
+                    SearchLane::ImageTask(_) => {
+                        assert!(search_url("flux", Some(&cursor.unwrap()), lane).is_ok());
+                    }
+                    SearchLane::ImageTag(_) => {
+                        if let Some(cursor) = cursor {
+                            assert!(search_url("flux", Some(&cursor), lane).is_ok());
+                        }
+                    }
+                }
+            }
+            assert!(search_scoped(&client, "flux", Some(cursor), Some("chat"))
+                .await
+                .is_err());
+            let image_next = search_scoped(&client, "flux", Some(cursor), Some("image"))
+                .await
+                .unwrap();
+            for page in [image_page, image_next] {
+                let mut ids = HashSet::new();
+                assert!(page["models"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|model| ids.insert(model["id"].as_str().unwrap().to_ascii_lowercase())));
+            }
         });
     }
+
     #[test]
     fn rejects_traversal_and_untrusted_catalog_paths() {
         assert!(validate_repo("ggml-org/model-GGUF").is_ok());

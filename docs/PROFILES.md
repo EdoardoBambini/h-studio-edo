@@ -25,8 +25,10 @@ hStudio checks the projector’s GGUF header for a vision encoder. The engine
 checks compatibility with the selected language model when it loads. The
 provider advertises image input on configured profiles through
 `architecture.input_modalities` and the `h_studio` capability metadata.
-Vision lets a model read attached images. Native image generation requires a
-provider and model that support image output.
+Vision lets a chat model read attached images. To generate an image in hChat,
+download an image model from **Models** and choose it in the chat model selector.
+Image models use the bundled image runtime and are managed separately from
+text-inference API profiles.
 
 ## Context allocation
 

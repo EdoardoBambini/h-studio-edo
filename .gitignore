@@ -6,6 +6,9 @@ src-tauri/resources/runtimes/*
 !src-tauri/resources/runtimes/.gitkeep
 src-tauri/resources/tailscale/*
 !src-tauri/resources/tailscale/.gitkeep
+src-tauri/resources/image-runtime/*
+!src-tauri/resources/image-runtime/.gitkeep
+src-tauri/resources/.image-runtime-*/
 .runtime-build/
 artifacts/
 playwright-report/

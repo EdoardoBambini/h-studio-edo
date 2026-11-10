@@ -8,7 +8,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, u
 import { api, listenAgentEvents } from "./lib/bridge";
 import { copyText } from "./lib/remoteChatTransport";
 import { Tooltip } from "./Tooltip";
-import type { Settings, ScannedModel, BootIssue } from "./lib/types";
+import type { Settings, ScannedModel, BootIssue, ImageCatalogEntry } from "./lib/types";
 import type {
   AgentApproval,
   AgentConfig,
@@ -59,10 +59,12 @@ const SESSION_ATTACHMENTS = new Map<string, File[]>();
 const SESSION_SCROLL = new Map<string, {top: number; atBottom: boolean}>();
 const PROJECT_EXPANSION = new Map<string, boolean>();
 const NEW_CHAT_KEY = "__new_chat__";
+const IMAGE_MODEL_PREFIX = "image:";
 let pendingChatDraft: AgentSession | null = null;
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
 const isPhoto = (file: File) => file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|heic|heif|bmp|avif|tiff?|svg)$/i.test(file.name);
+const isImageEditInput = (file: File) => ["image/png", "image/jpeg"].includes(file.type) || /\.(png|jpe?g)$/i.test(file.name);
 function attachmentUpload(file: File) {
   return new Promise<{fileName: string; dataBase64: string}>((resolve, reject) => {
     const reader = new FileReader();
@@ -114,6 +116,8 @@ export function Harness({
   remoteControlsRef,
   onRemoteViewChange,
   runnerModels,
+  imageModels = [],
+  imageRuntimeReady = false,
   onManageIntegrations,
   navigationSessionId,
   onNavigateSession,
@@ -130,6 +134,8 @@ export function Harness({
   remoteControlsRef?: import("react").Ref<{newChat: () => void}>;
   onRemoteViewChange?: (view: {title: string; project: string; canCreate: boolean}) => void;
   runnerModels?: import("./lib/types").RunnerModel[];
+  imageModels?: ImageCatalogEntry[];
+  imageRuntimeReady?: boolean;
   onDiscover?: () => void;
   onEditInternalModel?: (alias: string) => void;
   internalProfileEditBlockedReason?: string;
@@ -197,10 +203,12 @@ export function Harness({
   useEffect(() => { pendingChatDraft = pendingChat; }, [pendingChat]);
   const draftTemplate = useRef<AgentSession | null>(null);
   const draftMode = useRef(routeControlled ? !navigationSessionId : preferDraft);
+  const defaultExternalModel = !pendingChat?.profileAlias && !profiles.length ? externalModels[0]?.id || null : null;
+  const availableImageModels = imageRuntimeReady ? imageModels.filter(model => !model.repairNeeded) : [];
   const session = selected ? savedSession : pendingChat && {
     ...pendingChat,
-    profileAlias: pendingChat.profileAlias || profiles[0]?.apiAlias || "",
-    externalModelId: pendingChat.externalModelId || (!profiles.length ? externalModels[0]?.id || null : null),
+    profileAlias: pendingChat.profileAlias || profiles[0]?.apiAlias || (!defaultExternalModel && availableImageModels[0] ? IMAGE_MODEL_PREFIX + availableImageModels[0].id : ""),
+    externalModelId: pendingChat.externalModelId || defaultExternalModel,
   };
   const selectedProject = selected ? session?.projectDirectory ?? sessions.find(item => item.id === selected)?.projectDirectory : undefined;
   useEffect(() => {
@@ -263,6 +271,8 @@ export function Harness({
     (item) => item.id === session?.externalModelId
   );
   const usesExternal = !!session?.externalModelId;
+  const usesImageModel = !usesExternal && !!session?.profileAlias.startsWith(IMAGE_MODEL_PREFIX);
+  const imageModel = usesImageModel ? availableImageModels.find(item => IMAGE_MODEL_PREFIX + item.id === session?.profileAlias) : undefined;
   const profile = usesExternal
     ? undefined
     : profiles.find((item) => item.apiAlias === session?.profileAlias);
@@ -286,8 +296,18 @@ export function Harness({
   const localImageInput = (projectorPath?: string | null) => !!projectorPath &&
     library.some(item => item.path === projectorPath && item.capabilities?.imageInput === true);
   const hasMessage = !!text.trim() || attachments.length > 0;
+  const imageSendBlock = !usesImageModel ? undefined
+    : !imageModel ? "Download this model again or select another model."
+    : !imageRuntimeReady ? "The image generation runtime is unavailable."
+    : attachments.length && !imageModel.supportsEdit ? "This model uses text prompts. Remove the attachment or select an image editing model."
+    : attachments.length > 1 || attachments.some(file => !isImageEditInput(file)) ? "Attach one PNG or JPEG to edit."
+    : !text.trim() ? "Enter an image prompt." : undefined;
   const addAttachments = (files: File[]) => {
     const all = [...(SESSION_ATTACHMENTS.get(attachmentKey) || []), ...files];
+    if (usesImageModel && (!imageModel?.supportsEdit || all.length > 1 || all.some(file => !isImageEditInput(file)))) {
+      onNotify(imageModel?.supportsEdit ? "Attach one PNG or JPEG to edit." : "This model uses text prompts.", true);
+      return;
+    }
     if (all.length > MAX_ATTACHMENTS || all.reduce((total, file) => total + file.size, 0) > MAX_ATTACHMENT_BYTES) {
       onNotify("Attach up to six files totaling 10 MiB per message.", true);
       return;
@@ -305,7 +325,7 @@ export function Harness({
     ].every((value) => typeof value === "boolean");
   const inferenceReady = running && !runnerBusy && !runnerOperation && ["ready", "running"].includes(runner?.state || "");
   const canInfer =
-    nativeToolsReady && (usesExternal ? !!externalModel : inferenceReady && !!profile);
+    usesImageModel ? !imageSendBlock : nativeToolsReady && (usesExternal ? !!externalModel : inferenceReady && !!profile);
   const refreshModels = useCallback(async () => {
     if (native) setExternalModels(await api.agentExternalModels());
   }, [native]);
@@ -494,6 +514,10 @@ export function Harness({
       if (selectedRef.current !== event.sessionId) {
         if (event.kind === "status" || event.kind === "error")
           void refreshList().catch(report);
+        return;
+      }
+      if (event.kind === "image_progress") {
+        setWorkingLabel(event.text || "Generating image");
         return;
       }
       if (
@@ -799,7 +823,7 @@ export function Harness({
           textRef.current = "";
           setText("");
           setApproval(null);
-          setWorkingLabel("Working");
+          setWorkingLabel(usesImageModel ? "Generating image" : "Working");
         }
         await refreshSession(target.id, false);
         await refreshList();
@@ -1031,7 +1055,7 @@ export function Harness({
                           </Button> : session.projectDirectory ? <Tooltip content={session.projectDirectory} focusable>
                             <span className="agent-project-readonly"><Icon name="folder"/><span className="agent-project-label">{sessionLabel(session)}</span></span>
                           </Tooltip> : null}
-                          <Button
+                          {!usesImageModel && <Button
                             small
                             icon="tools"
                             ariaLabel="Tools"
@@ -1042,7 +1066,7 @@ export function Harness({
                             <span className="agent-enabled-count">
                               {estimate?.tools.length || ""}
                             </span>
-                          </Button>
+                          </Button>}
                           {(showStartProvider || onChatRemotely) && (
                             <div className="agent-composer-runner">
                             {onChatRemotely && <Button small icon="chatSharing" onClick={onChatRemotely}>Chat sharing</Button>}
@@ -1084,7 +1108,7 @@ export function Harness({
                           }}
                           aria-label="Message the agent"
                           placeholder={
-                            session.projectDirectory
+                            usesImageModel ? "Describe an image…" : session.projectDirectory
                               ? "Describe a task for this project…"
                               : "Message the model…"
                           }
@@ -1121,7 +1145,7 @@ export function Harness({
                               icon="plus"
                               ariaLabel="Attach files"
                               title="Attach files"
-                              disabled={busy || isWorking || !native}
+                              disabled={busy || isWorking || !native || (usesImageModel && !imageModel?.supportsEdit)}
                               onClick={() => fileInput.current?.click()}
                             />
                             <ChatModelPicker
@@ -1152,6 +1176,14 @@ export function Harness({
                                         ?.reasoningEffortDefault,
                                   };
                                 }),
+                                ...availableImageModels.map(item => ({
+                                  alias: IMAGE_MODEL_PREFIX + item.id,
+                                  label: item.name,
+                                  source: "internal" as const,
+                                  imageModel: true,
+                                  capabilities: ["Image generation", ...(item.supportsEdit ? ["Image editing"] : [])],
+                                  efforts: [],
+                                })),
                                 ...externalModels.map((item) => ({
                                   alias: `external:${item.id}`,
                                   label: item.displayName,
@@ -1197,7 +1229,7 @@ export function Harness({
                               }}
                               onDownloadModel={onDiscover}
                             />
-                            <span className="agent-permission-select">
+                            {!usesImageModel && <span className="agent-permission-select">
                               <Select
                                 aria-label="Tool permissions"
                                 className="chat-permission-trigger"
@@ -1222,14 +1254,14 @@ export function Harness({
                                 <option value="ask">Ask for approval</option>
                                 <option value="fullAccess">Full access</option>
                               </Select>
-                            </span>
+                            </span>}
                           </div>
-                          <ContextUsage
+                          {!usesImageModel && <ContextUsage
                             context={context}
                             autoContext={autoContext}
                             usage={session.usage}
                             estimatedTokens={estimate?.requestTokens}
-                          />
+                          />}
                           {isWorking ? (
                             <Button
                               small
@@ -1255,7 +1287,7 @@ export function Harness({
                                 busy || !loaded || !hasMessage || !native || !canInfer
                               }
                               disabledReason={
-                                !usesExternal && !inferenceReady
+                                usesImageModel ? imageSendBlock : !usesExternal && !inferenceReady
                                   ? runnerBusy || runnerOperation === "starting" || runner?.state === "starting"
                                     ? "Wait for the provider to finish starting."
                                     : "Start the provider or select an external model"

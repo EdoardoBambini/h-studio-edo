@@ -39,7 +39,7 @@ pub struct Metadata {
     #[serde(skip)]
     pub adapter_type: Option<String>,
     #[serde(skip)]
-    pub(crate) tensor_dimensions: HashMap<String, [u64; 2]>,
+    pub(crate) tensor_dimensions: HashMap<String, [u64; 4]>,
     pub model_defaults: ModelDefaults,
     pub capabilities: ModelCapabilities,
     pub memory_metadata: MemoryMetadata,
@@ -720,6 +720,20 @@ pub struct MemoryMetadata {
     pub ssm_inner_size: Option<u64>,
     pub ssm_state_size: Option<u64>,
     pub ssm_group_count: Option<u64>,
+    pub short_conv_cache: Option<u64>,
+    pub causal_attention: Option<bool>,
+    pub decision_block_count: Option<u64>,
+    pub wkv_head_size: Option<u64>,
+    pub token_shift_count: Option<u64>,
+    pub attention_indexer_key_length: Option<u64>,
+    pub attention_indexer_pool_size: Option<u64>,
+    pub attention_indexer_type: Option<u64>,
+    pub attention_indexer_types: Option<Vec<u64>>,
+    pub attention_kv_source_map: Option<Vec<u64>>,
+    pub attention_kv_source_layers: Option<Vec<u64>>,
+    pub attention_indexer_source_layers: Option<Vec<u64>>,
+    pub attention_compression_ratios: Option<Vec<u64>>,
+    pub kda_head_dimension: Option<u64>,
     pub has_recurrent_state: bool,
     pub has_per_layer_attention: bool,
 }
@@ -1034,6 +1048,19 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
             ".ssm.inner_size",
             ".ssm.state_size",
             ".ssm.group_count",
+            ".shortconv.l_cache",
+            ".attention.causal",
+            ".decision.block_count",
+            ".wkv.head_size",
+            ".token_shift_count",
+            ".attention.indexer.key_length",
+            ".attention.indexer.kpool",
+            ".attention.indexer.types",
+            ".attention.kv_source_map",
+            ".attention.kv_source_layers",
+            ".attention.indexer.source_layers",
+            ".attention.compress_ratios",
+            ".kda.head_dim",
         ]
         .iter()
         .any(|suffix| key.ends_with(suffix));
@@ -1122,7 +1149,7 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
         layout.observe(&name);
         footprint.observe(&name, &shape, kind);
         if retain_dimensions {
-            let mut dimensions = [1; 2];
+            let mut dimensions = [1; 4];
             for (dimension, actual) in dimensions.iter_mut().zip(shape) {
                 *dimension = actual;
             }
@@ -1130,22 +1157,23 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
         }
     }
     let architecture = kv.get("general.architecture").cloned();
-    let architecture_number = |suffix: &str| {
+    let architecture_value = |suffix: &str| {
         architecture
             .as_ref()
             .and_then(|a| kv.get(&format!("{a}.{suffix}")))
-            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let architecture_number = |suffix: &str| {
+        architecture_value(suffix).and_then(|value| value.parse::<u64>().ok())
+    };
+    let architecture_bool = |suffix: &str| {
+        architecture_value(suffix).and_then(|value| value.parse::<bool>().ok())
     };
     let architecture_array = |suffix: &str| {
-        architecture
-            .as_ref()
-            .and_then(|a| kv.get(&format!("{a}.{suffix}")))
+        architecture_value(suffix)
             .and_then(|value| serde_json::from_str::<Vec<u64>>(value).ok())
     };
     let architecture_mask = |suffix: &str| {
-        architecture
-            .as_ref()
-            .and_then(|a| kv.get(&format!("{a}.{suffix}")))
+        architecture_value(suffix)
             .and_then(|value| {
                 let values = serde_json::from_str::<Vec<serde_json::Value>>(value).ok()?;
                 values
@@ -1214,6 +1242,22 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
         ssm_inner_size: architecture_number("ssm.inner_size"),
         ssm_state_size: architecture_number("ssm.state_size"),
         ssm_group_count: architecture_number("ssm.group_count"),
+        short_conv_cache: architecture_number("shortconv.l_cache"),
+        causal_attention: architecture_bool("attention.causal"),
+        decision_block_count: architecture_number("decision.block_count"),
+        wkv_head_size: architecture_number("wkv.head_size"),
+        token_shift_count: architecture_number("token_shift_count"),
+        attention_indexer_key_length: architecture_number("attention.indexer.key_length"),
+        attention_indexer_pool_size: architecture_number("attention.indexer.kpool"),
+        attention_indexer_type: architecture_number("attention.indexer.types")
+            .or_else(|| architecture_bool("attention.indexer.types").map(u64::from)),
+        attention_indexer_types: architecture_mask("attention.indexer.types")
+            .map(|values| values.into_iter().map(u64::from).collect()),
+        attention_kv_source_map: architecture_array("attention.kv_source_map"),
+        attention_kv_source_layers: architecture_array("attention.kv_source_layers"),
+        attention_indexer_source_layers: architecture_array("attention.indexer.source_layers"),
+        attention_compression_ratios: architecture_array("attention.compress_ratios"),
+        kda_head_dimension: architecture_number("kda.head_dim"),
         has_recurrent_state: recurrent,
         has_per_layer_attention: per_layer,
         tensor_data_bytes: weights_known.then_some(footprint.total),
@@ -2020,6 +2064,55 @@ mod tests {
         assert_eq!(m.ssm_state_size, Some(128));
         assert_eq!(m.nextn_predict_layers, Some(1));
         assert!(!m.has_per_layer_attention);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn reads_short_convolution_rwkv_and_sparse_attention_metadata() {
+        let mut mask = 7u32.to_le_bytes().to_vec();
+        mask.extend(3u64.to_le_bytes());
+        mask.extend([1, 0, 1]);
+        let mut sources = 4u32.to_le_bytes().to_vec();
+        sources.extend(2u64.to_le_bytes());
+        sources.extend(0u32.to_le_bytes());
+        sources.extend(2u32.to_le_bytes());
+        let path = fixture(vec![
+            ("general.architecture", 8, text("glm5-next")),
+            (
+                "glm5-next.shortconv.l_cache",
+                4,
+                3u32.to_le_bytes().to_vec(),
+            ),
+            ("glm5-next.wkv.head_size", 4, 64u32.to_le_bytes().to_vec()),
+            (
+                "glm5-next.token_shift_count",
+                4,
+                2u32.to_le_bytes().to_vec(),
+            ),
+            ("glm5-next.kda.head_dim", 4, 128u32.to_le_bytes().to_vec()),
+            (
+                "glm5-next.attention.indexer.key_length",
+                4,
+                128u32.to_le_bytes().to_vec(),
+            ),
+            (
+                "glm5-next.attention.indexer.kpool",
+                4,
+                4u32.to_le_bytes().to_vec(),
+            ),
+            ("glm5-next.attention.indexer.types", 9, mask),
+            ("glm5-next.attention.indexer.source_layers", 9, sources),
+            ("glm5-next.attention.causal", 7, vec![0]),
+        ]);
+        let memory = read(&path).unwrap().memory_metadata;
+        assert_eq!(memory.short_conv_cache, Some(3));
+        assert_eq!(memory.wkv_head_size, Some(64));
+        assert_eq!(memory.token_shift_count, Some(2));
+        assert_eq!(memory.kda_head_dimension, Some(128));
+        assert_eq!(memory.attention_indexer_key_length, Some(128));
+        assert_eq!(memory.attention_indexer_pool_size, Some(4));
+        assert_eq!(memory.attention_indexer_types, Some(vec![1, 0, 1]));
+        assert_eq!(memory.attention_indexer_source_layers, Some(vec![0, 2]));
+        assert_eq!(memory.causal_attention, Some(false));
         std::fs::remove_file(path).unwrap();
     }
     #[test]

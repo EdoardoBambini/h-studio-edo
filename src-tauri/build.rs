@@ -11,6 +11,21 @@ fn main() {
     }).unwrap_or_default();
     println!("cargo:rustc-env=H_STUDIO_TAILSCALE_MANIFEST_SHA256={manifest_digest}");
 
+    let image_manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("resources/image-runtime/runtime-manifest.json");
+    println!("cargo:rerun-if-changed={}", image_manifest.display());
+    let image_digest = std::fs::symlink_metadata(&image_manifest)
+        .ok()
+        .filter(|file| file.is_file() && file.len() <= 8192)
+        .and_then(|_| std::fs::read(&image_manifest).ok())
+        .filter(|bytes| bytes.len() <= 8192)
+        .map(|bytes| {
+            use sha2::{Digest, Sha256};
+            format!("{:x}", Sha256::digest(bytes))
+        })
+        .unwrap_or_default();
+    println!("cargo:rustc-env=H_STUDIO_IMAGE_MANIFEST_SHA256={image_digest}");
+
     tauri_build::build();
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")

@@ -40,6 +40,12 @@ Compiling llama.cpp itself is optional. On Windows/Linux,
 and requires CMake plus that backend's development dependencies.
 See [release builds](docs/RELEASES.md).
 
+Image generation is bundled in installed builds. To include it when running
+from source, use `npm start -- --build-image-runtime`. The first run builds
+the pinned image engine with CMake. Linux and Windows builds also use the
+Vulkan development SDK. Append `--image-runtime-cpu-only` on those platforms
+to build just the CPU engine.
+
 Keep the terminal open. Frontend changes update live; restart `npm start` for
 Rust changes. Stop the provider and close the previous app before rebuilding.
 If **Provider before login** is enabled, turn it off first so the old system
@@ -94,7 +100,8 @@ access, startup and troubleshooting.
 - Hardware-aware optional GPU acceleration, prepared from the app without a global SDK installation.
 - Folder scanning, including existing LM Studio model folders, without copying weights.
 - API profiles with context, sampling, supported reasoning defaults and optional draft models.
-- Hugging Face search, per-file memory guidance and resumable, verified downloads.
+- Hugging Face search for chat and image models, per-file memory guidance for
+  GGUF chat models and resumable, verified downloads.
 - On-demand loading, configurable model residency, manual Load/Unload and an adjustable inactivity timeout.
 - RAM/VRAM monitoring, memory protection, inference activity and runtime logs.
 - Chat with internal or external OpenAI-compatible models, project tools,
