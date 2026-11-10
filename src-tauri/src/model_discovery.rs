@@ -13,6 +13,26 @@ enum MetadataResponse {
     Unavailable,
     Denied,
 }
+
+#[cfg(test)]
+#[test]
+fn selected_model_distinguishes_image_input_output_and_unknown_metadata() {
+    let catalog = json!({"data":[
+        {"id":"vision","architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},
+            "supported_parameters":["temperature","tools"]},
+        {"id":"generator","architecture":{"input_modalities":["text"],"output_modalities":["image"]}},
+        {"id":"unknown"}
+    ]});
+    let vision = selected(&catalog, "vision").unwrap().capabilities;
+    assert_eq!(vision.image_input, Some(true));
+    assert_eq!(vision.image_output, Some(false));
+    assert_eq!(vision.tool_calls, Some(true));
+    let generator = selected(&catalog, "generator").unwrap().capabilities;
+    assert_eq!(generator.image_input, Some(false));
+    assert_eq!(generator.image_output, Some(true));
+    assert_eq!(generator.tool_calls, None);
+    assert!(selected(&catalog, "unknown").is_none());
+}
 async fn metadata_response(request: reqwest::RequestBuilder) -> MetadataResponse {
     let Ok(mut response) = request.send().await else {
         return MetadataResponse::Unavailable;
@@ -240,6 +260,19 @@ pub(super) fn selected(catalog: &Value, id: &str) -> Option<ModelDetails> {
     let cap = &mut details.capabilities;
     cap.reasoning = get_bool("reasoning", "reasoning").or(cap.reasoning);
     cap.tool_calls = get_bool("tool_calls", "toolCalls").or(cap.tool_calls);
+    let modality = |direction: &str| {
+        entry["architecture"][direction].as_array()
+            .or_else(|| entry[direction].as_array())
+            .filter(|values| !values.is_empty() && values.iter().all(Value::is_string))
+            .map(|values| values.iter().any(|value| value == "image"))
+    };
+    cap.image_input = get_bool("image_input", "imageInput")
+        .or_else(|| get_bool("vision", "vision"))
+        .or_else(|| modality("input_modalities"))
+        .or(cap.image_input);
+    cap.image_output = get_bool("image_output", "imageOutput")
+        .or_else(|| modality("output_modalities"))
+        .or(cap.image_output);
     cap.thinking_toggle = get_bool("thinking_toggle", "thinkingToggle").or(cap.thinking_toggle);
     cap.reasoning_effort = get_bool("reasoning_effort", "reasoningEffort").or(cap.reasoning_effort);
     let reasoning_disabled = cap.reasoning == Some(false);
@@ -344,6 +377,8 @@ pub(super) fn selected(catalog: &Value, id: &str) -> Option<ModelDetails> {
         && details.model_context_tokens.is_none()
         && cap.reasoning.is_none()
         && cap.tool_calls.is_none()
+        && cap.image_input.is_none()
+        && cap.image_output.is_none()
         && cap.thinking_toggle.is_none()
         && cap.reasoning_effort_levels.is_none()
         && details.architecture.is_none()
@@ -460,6 +495,7 @@ pub(super) fn selected_lmstudio(catalog: &Value, id: &str) -> Option<ModelDetail
     details.capabilities.tool_calls = entry
         .pointer("/capabilities/trained_for_tool_use")
         .and_then(Value::as_bool);
+    details.capabilities.image_input = entry.pointer("/capabilities/vision").and_then(Value::as_bool);
     let reasoning = &entry["capabilities"]["reasoning"];
     explicit_reasoning(
         &mut details.capabilities,
@@ -513,6 +549,7 @@ pub(super) fn selected_ollama(value: &Value) -> Option<ModelDetails> {
     {
         details.capabilities.tool_calls = Some(capabilities.iter().any(|value| value == "tools"));
         details.capabilities.reasoning = Some(capabilities.iter().any(|value| value == "thinking"));
+        details.capabilities.image_input = Some(capabilities.iter().any(|value| value == "vision"));
     }
     explicit_reasoning(
         &mut details.capabilities,

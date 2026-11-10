@@ -46,6 +46,19 @@ When a sent message wakes a model, the chat
 shows **Loading model name**, then **model name ready**. The same status is
 available for external hStudio providers that advertise model-loading support.
 
+### Attach files in hChat
+
+Use **+**, drop a file on the composer, or paste a photo. Each message accepts up
+to six files totaling 10 MiB. With a model that supports image input, hChat sends
+PNG, JPEG and WebP as visual input. Attachments are also available as files to
+enabled tools on the hStudio computer, including for models without vision.
+For example, an agent with a suitable image utility can resize a photo as a file.
+Other binary formats, such as PDFs, may require tools that can read the format.
+
+To receive a file, ask the agent to attach it to its reply. Images can appear
+inline, and the download button saves the original file. In Ask mode, review the
+attachment before it is shared with the conversation.
+
 ## Navigating the app
 
 The left navigation opens **Home**, **hChat**, **Models**, **Extensions**,
@@ -90,7 +103,7 @@ that the missing part costs no memory. Fit guidance does not predict response
 quality or generation speed. Models also need support from the bundled engine.
 
 Headers also identify auxiliary weights and incompatible quantizations. MTP
-heads, DFlash/EAGLE3 helpers, projectors and adapters are not standalone chat
+heads, DFlash/EAGLE3/DSpark helpers, projectors and adapters are not standalone chat
 models. A complete model containing MTP weights remains a normal primary model.
 Old repacked formats such as `Q4_0_8_8` are no longer supported: download `Q4_0`
 or another supported quantization instead. Renaming a GGUF does not convert its
@@ -99,6 +112,11 @@ hints. Embedding and encoder models are valid files, but cannot be used for
 generative chat profiles or speculative drafts.
 
 ### Manage downloads
+
+**Include vision** is selected by default when the model download identifies a
+matching projector. Compatible acceleration drafts are optional. You can add an
+auxiliary later from the model’s download options without downloading its weights
+again. The download dialog shows the extra disk space and reuses verified files.
 
 Downloads can be paused and resumed in the same download entry. The app keeps
 partial-download information across restarts; resume an unfinished item from its
@@ -131,7 +149,7 @@ Click a model card for its GGUF metadata. Its three-dot menu offers **Create API
 profile** and **Delete model**. Click a card under **Discover models** to choose
 downloadable files.
 Deletion permanently removes the model files and profiles that reference them,
-including draft references. Review the confirmation. An idle model is unloaded
+including draft, vision projector, and LoRA references. Review the confirmation. An idle model is unloaded
 before deletion; wait for any affected generation, loading or unloading to finish.
 Unrelated models can keep working.
 Removing a folder from scanning is the way to hide its models without deleting
@@ -166,7 +184,7 @@ another profile does not duplicate its model files.
 
 Create a profile from **API access → API profiles** or a model's **Create API profile** menu action.
 Choose its model, alias and settings, then enable it. Edit the profile when you
-want to change its context, sampling or draft settings.
+want to change its context, sampling, vision projector, or draft settings.
 
 You can add profiles while the provider is online. Editing an idle loaded
 profile unloads it; it loads again when a message uses it. Changes affecting an
@@ -196,13 +214,18 @@ Profile names, disabled profiles and unrelated files remain manageable.
 - **Reasoning:** supported effort choices come from recognized model metadata
   and templates. An effort in the profile is a fallback; a supporting harness
   can choose it for each request. Missing choices are not invented.
-- **Draft model:** a compatible helper can accelerate supported speculative
-  decoding. Choose ordinary drafting, DFlash, MTP or EAGLE3 to match the helper.
-  An ordinary draft can be a smaller complete language model. Dedicated helpers
-  must match their target; known architecture, layout and vocabulary mismatches
-  are rejected when saving. Missing metadata does not guarantee compatibility.
-  Select the main profile in your harness, not the helper. Main and draft files
-  can live in different scanned folders.
+- **Vision:** **Auto** uses the installed projector recommended for the model.
+  **Manual** lets you select a matching `mmproj` from any scanned model folder.
+  **Off** disables image input for the profile. hChat can still pass photos to
+  tools as file attachments.
+- **Acceleration:** choose **Auto** to use the installed recommendation, **Manual**
+  to choose a draft file and method, or **Off**. Compatible methods include a
+  smaller complete language model, MTP, DFlash, EAGLE3, and DSpark. Models with
+  **Built-in MTP** can enable it with a switch and use their existing weights.
+  Select **Use an external draft** to configure a separate file instead. Clients
+  use the primary profile's alias.
+- **LoRA:** choose an adapter published for the base model and set its strength.
+  The adapter changes the profile’s responses.
 
 **Memory estimate** previews the profile's effective context, device, offload,
 Flash Attention and auxiliary choices without loading its model. Expand it for
@@ -261,8 +284,10 @@ under **remote**. **Download model** opens Models. **Add model** connects an
 OpenAI-compatible server using its base URL, exact model ID and credentials if
 required. When the server exposes metadata for that ID, hStudio imports supported
 context and reasoning information. Only that model is added. Click a model's
-name to select it, or choose a reasoning level when available. Use the settings
-button beside an external model to edit its connection or delete it.
+name to select it, or choose a reasoning level when available. Hover over the
+current selection to see provider, context and declared capabilities and to
+change its reasoning level. Use the settings icon in a model row to edit its API profile
+or its saved connection.
 
 For minimal OpenAI-compatible catalogs, the app can also query LM Studio's or
 Ollama's native read-only metadata for the same exact model. This does not load
@@ -426,12 +451,8 @@ Use **Add → Create Skill** or **Add → Create Plugin** in the respective cata
 open a fresh hChat draft with a creation request ready to edit. The message is
 not sent automatically and does not start a model.
 
-The bundled system skills are **Create skill**, **Create plugin**, **Install skill**, **Review agent**,
-**hStudio Docs** and **Image generation**. Documentation is included with this app
-version and works offline. Review agent guides the selected model. Image generation
-requires a configured image provider; open that skill's details to configure its
-base URL, model ID and optional key. Generated images stay with their chat and are
-removed when that chat is permanently deleted.
+The bundled system skills are **Create skill**, **Create plugin**, **Install skill**, **Review agent**, and **hStudio Docs**. Documentation is included with this app
+version and works offline. Review agent guides the selected model.
 
 ## Context and token usage
 

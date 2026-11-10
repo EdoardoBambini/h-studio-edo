@@ -63,6 +63,7 @@ describe("model menu actions", () => {
     }));
     expect(html).toContain('role="menuitemradio" aria-checked="true"');
     expect(html).toContain('class="chat-model-edit" role="menuitem" aria-label="Edit Remote Qwen" aria-haspopup="dialog"');
+    expect(html).toContain('data-icon="settings"');
     expect(html.match(/<button/g)).toHaveLength(2);
   });
 });

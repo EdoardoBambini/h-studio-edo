@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::{
     body::Body,
-    extract::{ConnectInfo, DefaultBodyLimit, Path as RoutePath, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path as RoutePath, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{
@@ -894,7 +894,7 @@ fn router(server: HttpState) -> Router {
         )
         .route("/chat/", get(index))
         .route("/chat/assets/{*path}", get(asset))
-        .route("/chat/artifacts/{id}", get(generated_artifact))
+        .route("/chat/artifacts/{id}", get(chat_artifact))
         .route("/chat/pair", post(pair))
         .route("/chat/api/bootstrap", get(bootstrap))
         .route("/chat/api/{command}", post(rpc))
@@ -950,14 +950,51 @@ fn authenticate(
         .authenticate(token, transport)
         .ok_or_else(unauthorized)
 }
-async fn generated_artifact(State(server):State<HttpState>,ConnectInfo(peer):ConnectInfo<SocketAddr>,RoutePath(id):RoutePath<String>,headers:HeaderMap)->Result<Response,ApiError>{
-    authenticate(&server,&headers,ChatTransport::from_peer(peer.ip()))?;
-    if uuid::Uuid::parse_str(&id).is_err(){return Err(ApiError(StatusCode::NOT_FOUND,"Image unavailable".into()));}
-    let value=dispatch(&server.controller,"agent_read_artifact",json!({"id":id})).await?;
-    let mime=value["mimeType"].as_str().ok_or("Image unavailable".to_string())?;
-    if !["image/png","image/jpeg","image/webp"].contains(&mime){return Err("Unsupported image format".to_string().into());}
-    let bytes=base64::engine::general_purpose::STANDARD.decode(value["dataBase64"].as_str().ok_or("Image unavailable".to_string())?).map_err(|_|"Image unavailable".to_string())?;
-    Ok(([(header::CONTENT_TYPE,mime),(header::CACHE_CONTROL,"private, no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],Body::from(bytes)).into_response())
+#[derive(Deserialize)]
+struct ArtifactQuery {
+    download: Option<bool>,
+}
+
+async fn chat_artifact(
+    State(server): State<HttpState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    RoutePath(id): RoutePath<String>,
+    Query(query): Query<ArtifactQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let transport = ChatTransport::from_peer(peer.ip());
+    authenticate(&server, &headers, transport)?;
+    let unavailable = || ApiError(StatusCode::NOT_FOUND, "Attachment unavailable".into());
+    if uuid::Uuid::parse_str(&id).is_err() {
+        return Err(unavailable());
+    }
+    let manager = server.controller.manager.clone();
+    let _operation = manager.begin_local_operation()?;
+    let data = manager.data_dir().to_owned();
+    let (attachment, bytes) = blocking(move || crate::agent_images::read_artifact_bytes(&data, &id, None))
+        .await
+        .map_err(|_| unavailable())?;
+    authenticate(&server, &headers, transport)?;
+    let mime = attachment.mime_type.as_str();
+    let image = ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(&mime);
+    let mime = if image { mime } else { "application/octet-stream" };
+    let mut response = (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Body::from(bytes),
+    ).into_response();
+    if !image || query.download.unwrap_or(false) {
+        let encoded = url::form_urlencoded::byte_serialize(attachment.file_name.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20");
+        let disposition = HeaderValue::from_str(&format!("attachment; filename=\"attachment\"; filename*=UTF-8''{encoded}"))
+            .map_err(|_| unavailable())?;
+        response.headers_mut().insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    Ok(response)
 }
 fn check_listener(server: &HttpState) -> Result<(), ApiError> {
     if server.controller.server_epoch.load(Ordering::Acquire) != server.epoch {
@@ -1198,10 +1235,24 @@ async fn rpc(
     State(server): State<HttpState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     RoutePath(command): RoutePath<String>,
-    headers: HeaderMap,
-    Json(args): Json<Value>,
+    request: Request,
 ) -> HttpResult {
-    authenticate(&server, &headers, ChatTransport::from_peer(peer.ip()))?;
+    let transport = ChatTransport::from_peer(peer.ip());
+    let (parts, body) = request.into_parts();
+    authenticate(&server, &parts.headers, transport)?;
+    if !parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Err(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Expected JSON command arguments".into()));
+    }
+    let limit = if command == "agent_send" { crate::agent_attachments::ATTACHMENT_REQUEST_LIMIT } else { 2 * 1024 * 1024 };
+    let body = axum::body::to_bytes(body, limit).await
+        .map_err(|_| ApiError(StatusCode::PAYLOAD_TOO_LARGE, "Chat request exceeds its size limit".into()))?;
+    // Pairing or the listener can be revoked while a client uploads a file.
+    authenticate(&server, &parts.headers, transport)?;
+    let args: Value = serde_json::from_slice(&body)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid JSON command arguments".into()))?;
     if !args.is_object() {
         return Err("Expected command arguments".to_string().into());
     }
@@ -1250,8 +1301,6 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
         let id:String=field(&args,"id")?;
         return blocking(move||json_value(crate::agent_images::read_artifact(manager.data_dir(),&id)?)).await;
     }
-    if desktop && command=="image_provider_get" {return json_value(crate::agent_images::get(manager.data_dir())?);}
-    if desktop && command=="image_provider_save" {return json_value(crate::agent_images::save(manager.data_dir(),field(&args,"config")?)?);}
     if desktop { if let Some(result)=crate::marketplace_commands::dispatch(manager.clone(),command,args.clone()).await{return result;} }
     match command {
         "integration_catalog_entry" if desktop => {
@@ -1405,6 +1454,7 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
                 &manager,
                 field(&args, "id")?,
                 field(&args, "text")?,
+                optional(&args, "attachments")?,
             )
             .await?,
         ),
@@ -1563,7 +1613,6 @@ mod tests {
             ("marketplace_uninstall",json!({"sourceId":"blocked","entryId":"blocked"})),
             ("marketplace_detail",json!({"sourceId":"blocked","entryId":"blocked"})),
             ("marketplace_set_enabled",json!({"sourceId":"blocked","entryId":"blocked","enabled":false})),
-            ("image_provider_save",json!({"config":{"baseUrl":"http://127.0.0.1:1234/v1","modelId":"blocked"}})),
         ] {
             let error=dispatch_command(&owner,command,args,false).await.unwrap_err();
             assert_eq!(error,"This operation is unavailable in remote chat","{command}");
@@ -2026,7 +2075,9 @@ mod tests {
         assert!(decoded.devices.iter().all(|device| device.token_hash.is_empty()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-        let mock = Router::new().route("/v1/chat/completions", post(|| async {
+        let mock = Router::new().route("/v1/chat/completions", post(|Json(request): Json<Value>| async move {
+            let content = request["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
+            assert!(content.contains("snapshot.png") && content.contains("source path on host"));
             ([(header::CONTENT_TYPE, "text/event-stream")], concat!(
                 "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from boot\"},\"finish_reason\":null}]}\n\n",
                 "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":4}}\n\n",
@@ -2044,8 +2095,12 @@ mod tests {
         let bootstrap = client.get(format!("{origin}/chat/api/bootstrap")).header(header::COOKIE, &cookie).send().await.unwrap();
         assert_eq!(bootstrap.status(), 200);
         let cursor = agent::event_sequence();
+        let mut photo = b"\x89PNG\r\n\x1a\n".to_vec();
+        photo.resize(2 * 1024 * 1024 + 1, 0);
+        let upload = base64::engine::general_purpose::STANDARD.encode(&photo);
         let sent = client.post(format!("{origin}/chat/api/agent_send")).header(header::COOKIE, &cookie)
-            .header(header::ORIGIN, &origin).json(&json!({"id":session.id,"text":"Say hello"})).send().await.unwrap();
+            .header(header::ORIGIN, &origin).json(&json!({"id":session.id,"text":"Say hello",
+                "attachments":[{"fileName":"snapshot.png","dataBase64":upload}]})).send().await.unwrap();
         assert_eq!(sent.status(), 200, "{}", sent.text().await.unwrap());
         tokio::time::timeout(Duration::from_secs(6), async {
             while manager.get(&session.id).unwrap().status == "running" { tokio::time::sleep(Duration::from_millis(20)).await; }
@@ -2053,6 +2108,11 @@ mod tests {
         let completed = manager.get(&session.id).unwrap();
         assert_eq!(completed.status, "idle", "{:?}", completed.last_error);
         assert!(completed.messages.iter().any(|message| message.content == "Hello from boot"));
+        let attachment = &completed.messages[0].attachments[0];
+        let returned = client.get(format!("{origin}/chat/artifacts/{}?download=true", attachment.id))
+            .header(header::COOKIE, &cookie).send().await.unwrap();
+        assert_eq!(returned.status(), 200);
+        assert_eq!(&returned.bytes().await.unwrap()[..], photo.as_slice());
         let batch = dispatch_control(&owner, "agent_events", json!({"after":cursor})).await.unwrap();
         assert!(batch["events"].as_array().unwrap().iter().any(|event| event["event"]["sessionId"] == session.id && event["event"]["kind"] == "delta"));
         owner.shutdown().await;
@@ -2215,6 +2275,20 @@ mod tests {
         assert_eq!(response.headers()[header::CONTENT_TYPE],"image/png");
         assert!(response.headers()[header::CACHE_CONTROL].to_str().unwrap().contains("no-store"));
         assert_eq!(response.bytes().await.unwrap().as_ref(),image.as_slice());
+        let attachment = crate::agent_images::store_artifact(
+            &owner.core.data_dir, &uuid::Uuid::new_v4().to_string(), "summary example.pdf", b"%PDF-1.7",
+        ).unwrap();
+        let file_url = format!("{base}/artifacts/{}", attachment.id);
+        assert_eq!(client.get(&file_url).send().await.unwrap().status(), 401);
+        let response = client.get(&file_url).header(header::COOKIE, &cookie).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/octet-stream");
+        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(response.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().contains("summary%20example.pdf"));
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"%PDF-1.7");
+        let response = client.get(format!("{image_url}?download=true")).header(header::COOKIE, &cookie).send().await.unwrap();
+        assert!(response.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("attachment"));
+
         assert_eq!(
             client
                 .post(format!("{base}/pair"))

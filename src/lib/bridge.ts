@@ -1,6 +1,6 @@
 import { AUTO_CONTEXT } from "./modelContext";
 import type {AccelerationStatus} from "./acceleration";
-import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput, AgentEvent } from "./agent";
+import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput, AgentEvent, ChatAttachmentUpload } from "./agent";
 import type { RuntimeDeviceReport } from "./runtimeDevices";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -12,6 +12,8 @@ import type {
   ScannedModel,
   HubSearchPage,
   HubFile,
+  ModelAuxiliaries,
+  ProfileAuxiliaries,
   ModelHeaderInspection,
   DownloadJob,
   LanAccessStatus,
@@ -49,11 +51,10 @@ export const api = {
   accelerationPromptDismissed: () => call<boolean>("acceleration_prompt_dismissed"),
   setAccelerationPromptDismissed: (dismissed: boolean) => call<boolean>("set_acceleration_prompt_dismissed", {dismissed}),
   runtimeDevices: () => call<RuntimeDeviceReport>("runtime_devices"),
-  imageProviderGet: () => call<{baseUrl:string;modelId:string;hasApiKey:boolean}>("image_provider_get"),
-  imageProviderSave: (config:{baseUrl:string;modelId:string;apiKey?:string}) => call<{baseUrl:string;modelId:string;hasApiKey:boolean}>("image_provider_save",{config}),
   integrationChooseIcon: () => call<string|null>("integration_choose_icon"),
   marketplacesChooseFile: () => call<string|null>("marketplaces_choose_file"),
-  agentReadArtifact: (id:string) => call<{mimeType:string;dataBase64:string}>("agent_read_artifact",{id}),
+  agentReadArtifact: (id:string) => call<{mimeType:string;dataBase64:string;fileName:string}>("agent_read_artifact",{id}),
+  agentSaveArtifact: (id: string) => call<boolean>("agent_save_artifact", {id}),
   integrationSkills: () => call<(AgentSkill & {removable:boolean})[]>("integration_skills"),
   integrationImportSkill: (path:string) => call<(AgentSkill & {removable:boolean})[]>("integration_import_skill", {path}),
   integrationDeleteSkill: (id:string) => call<void>("integration_delete_skill", {id}),
@@ -97,7 +98,7 @@ export const api = {
   agentEstimate: (id: string | null, draft?: AgentSession) => call<AgentEstimate>("agent_estimate", {id, draft}),
   agentSkills: (id: string | null, draft?: AgentSession) => call<AgentSkill[]>("agent_skills", {id, draft}),
   agentPendingApproval: (id: string) => call<AgentApproval | null>("agent_pending_approval", {id}),
-  agentSend: (id: string, text: string) => call<string>("agent_send", {id, text}),
+  agentSend: (id: string, text: string, attachments?: ChatAttachmentUpload[]) => call<string>("agent_send", {id, text, attachments}),
   agentCancel: (id: string) => call<void>("agent_cancel", {id}),
   agentApprove: (id: string, approvalId: string, allow: boolean) => call<void>("agent_approve", {id, approvalId, allow}),
   chooseAgentDirectory: () => call<string | null>("choose_agent_directory"),
@@ -134,6 +135,12 @@ export const api = {
     }),
   startDownload: (repo: string, file: string, revision: string) =>
     call<DownloadJob>("start_download", { repo, file, revision }),
+  modelAuxiliaries: (repo: string, file: string, revision: string) =>
+    call<ModelAuxiliaries>("model_auxiliaries", { repo, file, revision }),
+  startModelDownload: (repo: string, file: string, revision: string, vision: string | null, acceleration: string | null) =>
+    call<void>("start_model_download", { repo, file, revision, vision, acceleration }),
+  profileAuxiliaries: (modelPath: string) =>
+    call<ProfileAuxiliaries>("profile_auxiliaries", { modelPath }),
   resumeDownload: (id: string) => call<DownloadJob>("resume_download", { id }),
   cancelDownload: (id: string) => call<void>("cancel_download", { id }),
   removeDownload: (id: string, onProgress: (progress: {completedFiles: number; totalFiles: number}) => void) => {

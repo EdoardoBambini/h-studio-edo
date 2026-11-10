@@ -5,7 +5,6 @@ import {
   useMemo,
   useEffect,
   useRef,
-  type MouseEvent,
   type ReactNode,
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -48,6 +47,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const components = useMemo<Components>(() => ({
     span: StreamingSpan,
     a: ({ children, href }) => {
+      const owned = artifactId(href);
+      if (owned) return <ChatArtifact id={owned} fileName={typeof children === "string" ? children : "Attachment"} />;
       const safe = href && safeExternalUrl(href);
       return safe ? (
         <a href={safe} target="_blank" rel="noopener noreferrer">
@@ -107,7 +108,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   }), [onCopy]);
   return (
     <StreamingContext.Provider value={{live: streaming, animateNewNodes: mounted.current || animateInitial}}>
-      <div className="agent-markdown chat-markdown" onMouseDown={containMessageSelection}>
+      <div className="agent-markdown chat-markdown">
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           rehypePlugins={hasStreamed.current
@@ -122,28 +123,3 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     </StreamingContext.Provider>
   );
 });
-
-/** Keep native triple-click paragraph selection inside the clicked message. */
-export function containMessageSelection(event: MouseEvent<HTMLElement>) {
-  if (event.button !== 0 || event.detail !== 3) return;
-  const target = event.target instanceof Element ? event.target : null;
-  if (
-    !target ||
-    target.closest(
-      "a, button, input, textarea, select, [role=button], [contenteditable=true]"
-    )
-  )
-    return;
-  const block = target.closest(
-    "p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, td, th"
-  );
-  const markdown = block?.closest(".chat-markdown");
-  if (!block || !markdown || !event.currentTarget.contains(markdown)) return;
-  const selection = block.ownerDocument.getSelection();
-  if (!selection) return;
-  event.preventDefault();
-  const range = block.ownerDocument.createRange();
-  range.selectNodeContents(block);
-  selection.removeAllRanges();
-  selection.addRange(range);
-}

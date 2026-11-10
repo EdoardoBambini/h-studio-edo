@@ -106,7 +106,7 @@ pub(super) fn inspection_parts(row: &Value) -> Result<Vec<(String, u64)>, String
         .map(|part| (part.file, part.size_bytes))
         .collect())
 }
-fn basename(part: &Part) -> Result<&str, String> {
+pub(super) fn basename(part: &Part) -> Result<&str, String> {
     part.file
         .rsplit('/')
         .next()
@@ -265,11 +265,18 @@ pub(super) async fn start(
     file: String,
     revision: String,
     local_models: Vec<crate::library::LocalModel>,
+    options: StartOptions<'_>,
 ) -> Result<DownloadJob, String> {
     if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("A split download requires an immutable repository revision".into());
     }
-    let metadata = repository(&client, &repo, Some(&revision)).await?;
+    let fetched;
+    let metadata = if let Some(metadata) = options.pinned_catalog {
+        metadata
+    } else {
+        fetched = repository(&client, &repo, Some(&revision)).await?;
+        &fetched
+    };
     if metadata["revision"] != revision {
         return Err("The repository returned a different revision".into());
     }
@@ -317,7 +324,7 @@ pub(super) async fn start(
         sha256: sha,
         error: None,
     };
-    register(downloads, client, job, group, false).await
+    register_with_queue(downloads, client, job, group, false, options.allow_queue).await
 }
 
 fn create_safe_parent(root: &Path, parent: &Path) -> Result<(), String> {
@@ -359,9 +366,20 @@ pub(super) async fn resume(
 async fn register(
     downloads: Arc<Downloads>,
     client: Client,
+    job: DownloadJob,
+    group: SplitGroup,
+    retry: bool,
+) -> Result<DownloadJob, String> {
+    register_with_queue(downloads, client, job, group, retry, false).await
+}
+
+async fn register_with_queue(
+    downloads: Arc<Downloads>,
+    client: Client,
     mut job: DownloadJob,
     group: SplitGroup,
     retry: bool,
+    allow_queue: bool,
 ) -> Result<DownloadJob, String> {
     group.validate(&job)?;
     let _registration = downloads.file_gate.lock().await;
@@ -407,7 +425,7 @@ async fn register(
         {
             return Err("This split model is already downloading".into());
         }
-        if jobs
+        if !allow_queue && jobs
             .values()
             .filter(|old| transfer_active(&old.status))
             .count()
@@ -462,7 +480,10 @@ async fn register(
     let worker_state = downloads.clone();
     let worker_job = job.clone();
     tauri::async_runtime::spawn(async move {
-        let result = run_group(&worker_state, &client, &worker_job, &group, &cancellation).await;
+        let result = async {
+            let _slot = transfer_slot(&worker_state, &cancellation).await?;
+            run_group(&worker_state, &client, &worker_job, &group, &cancellation).await
+        }.await;
         if let Err(error) = result {
             let paused = cancellation.load(Ordering::Acquire);
             let bytes = group.progress(&worker_job);
@@ -550,7 +571,7 @@ fn checked_parent(job: &DownloadJob) -> Result<PathBuf, String> {
     }
     Ok(parent.to_path_buf())
 }
-fn read_regular(path: &Path) -> Result<std::fs::File, String> {
+pub(super) fn read_regular(path: &Path) -> Result<std::fs::File, String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -574,7 +595,7 @@ fn read_regular(path: &Path) -> Result<std::fs::File, String> {
     check_download_handle(&file)?;
     Ok(file)
 }
-fn safe_fingerprint(path: &Path) -> Option<FileFingerprint> {
+pub(super) fn safe_fingerprint(path: &Path) -> Option<FileFingerprint> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return None;
@@ -721,7 +742,7 @@ async fn run_group_inner(
     }
     // Every receipt is part of the atomic directory publication, so a crash
     // cannot expose a complete set without its immutable source identity.
-    save_receipt(directory, job).await?;
+    save_receipt(directory, job, &verified).await?;
     let paths = directory_files(directory, job, group)?;
     for (part, expected) in group.parts.iter().zip(&verified) {
         if safe_fingerprint(&directory.join(basename(part)?)).as_ref() != expected.as_ref() {
@@ -774,7 +795,7 @@ fn empty_owned_publication(job: &DownloadJob, group: &SplitGroup) -> Result<bool
     Ok(true)
 }
 
-async fn save_receipt(directory: &Path, job: &DownloadJob) -> Result<(), String> {
+async fn save_receipt(directory: &Path, job: &DownloadJob, verified: &[Option<FileFingerprint>]) -> Result<(), String> {
     let path = directory
         .join(
             Path::new(&job.destination)
@@ -802,7 +823,8 @@ async fn save_receipt(directory: &Path, job: &DownloadJob) -> Result<(), String>
         }
         return Ok(());
     }
-    let receipt = json!({"repo":job.repo,"file":job.file,"revision":job.revision,"sha256":job.sha256,"sizeBytes":job.total_bytes,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":"Hugging Face","marketplaceSourceId":"huggingface"});
+    let receipt = json!({"repo":job.repo,"file":job.file,"revision":job.revision,"sha256":job.sha256,"sizeBytes":job.total_bytes,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":"Hugging Face","marketplaceSourceId":"huggingface",
+        "verifiedPartsDigest": fingerprint_digest(verified)});
     let temporary = directory.join(RECEIPT_PART);
     let handle = open_download_file(&temporary, true, false)?;
     let identity = download_file_identity(&handle)?;
@@ -1658,7 +1680,7 @@ mod tests {
     ) {
         let fixture = Fixture::new();
         let stage = fixture.seed_all();
-        save_receipt(&stage, &fixture.job).await.unwrap();
+        save_receipt(&stage, &fixture.job, &[]).await.unwrap();
         publish_directory(&stage, published_dir(&fixture.job).unwrap()).unwrap();
         let mut interrupted = fixture.job.clone();
         interrupted.status = "verifying".into();
@@ -1756,6 +1778,7 @@ mod tests {
             file.into(),
             revision.into(),
             vec![],
+            StartOptions::default(),
         )
         .await
         .unwrap();

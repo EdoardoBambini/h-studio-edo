@@ -408,6 +408,8 @@ impl ExternalModelStore {
             profile_alias: model.model_id.clone(),
             context_tokens: model.context_tokens.unwrap_or(0),
             context_limit_override: model.context_tokens.filter(|_| model.context_source.as_deref() != Some("provider")),
+            image_input: model.metadata.as_ref().and_then(|details| details.capabilities.image_input) == Some(true),
+            tool_calls: model.metadata.as_ref().and_then(|details| details.capabilities.tool_calls),
             external_model_id: Some(model.id.clone()),
             headers: model.request_headers()?,
         })

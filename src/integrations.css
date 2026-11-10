@@ -53,7 +53,7 @@
 .plugins-installed-navigation p { padding: 8px 12px; color: var(--muted); font-size: var(--font-caption); line-height: 1.6; }
 .plugins-installed-navigation .spinner { width: 13px; height: 13px; flex: none; margin-left: auto; }
 .plugins-source-row { display: flex; align-items: center; gap: 17px; margin-bottom: 24px; }
-.plugins-source-row .workspace-tabs { margin: 0; }
+.plugins-source-row .tabs { margin: 0; }
 .plugins-catalog-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; margin-bottom: 20px; }
 .plugin-catalog-card { display: flex; align-items: center; gap: 13px; min-width: 0; padding: 14px 10px; border: 1px solid transparent; border-radius: 13px; background: transparent; transition: background 160ms var(--ease-out), border-color 160ms var(--ease-out), opacity 160ms var(--ease-out); }
 .plugin-catalog-card:hover { background: var(--neutral-tint-06); }

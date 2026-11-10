@@ -14,7 +14,7 @@ fn effective_device_routes(settings: &Settings) -> Vec<String> {
         // The preset pins only this main model to CPU for host-memory fitting.
         // An unused global GPU default cannot require a Vulkan capability.
         if !cpu_auto_context { routes.push(original.to_owned()); }
-        if let Some(draft) = &profile.draft {
+        if let Some(draft) = profile.active_draft().filter(|draft| !draft.embedded) {
             let inherited = if cpu_auto_context {
                 // Mirror the draft's explicit restoration in the generated
                 // preset, before the main model's CPU override is applied.

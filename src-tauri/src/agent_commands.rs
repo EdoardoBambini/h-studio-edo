@@ -16,7 +16,7 @@ use tauri::{Manager, State};
 /// Passive chat inspection remains available while the optional boot provider
 /// is stopped. Mutations still belong to that provider until it is restarted.
 fn read_only_agent_command(command: &str) -> bool {
-    matches!(command, "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval" | "integrations_list" | "integration_skills" | "integration_catalog_entry" | "marketplaces_list" | "integration_skill_detail" | "marketplace_detail" | "marketplace_installed" | "image_provider_get" | "agent_read_artifact")
+    matches!(command, "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval" | "integrations_list" | "integration_skills" | "integration_catalog_entry" | "marketplaces_list" | "integration_skill_detail" | "marketplace_detail" | "marketplace_installed" | "agent_read_artifact")
 }
 pub(crate) async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command: &str, args: Value) -> Option<Result<T, String>> {
     if let Some(result) = crate::service::forward(manager.data_dir(), "agent_command", json!({"command":command,"args":args})).await {
@@ -330,9 +330,10 @@ pub async fn agent_send(
     manager: State<'_, Arc<AgentManager>>,
     id: String,
     text: String,
+    attachments: Option<Vec<crate::agent_attachments::AttachmentUpload>>,
 ) -> Result<String, String> {
-    if let Some(result) = forward_agent(&manager, "agent_send", json!({"id":id,"text":text})).await { return result; }
-    send_from_client(Some(app), &state, &manager, id, text).await
+    if let Some(result) = forward_agent(&manager, "agent_send", json!({"id":id,"text":text,"attachments":attachments})).await { return result; }
+    send_from_client(Some(app), &state, &manager, id, text, attachments).await
 }
 pub async fn send_from_client(
     app: Option<tauri::AppHandle>,
@@ -340,10 +341,11 @@ pub async fn send_from_client(
     manager: &Arc<AgentManager>,
     id: String,
     text: String,
+    attachments: Option<Vec<crate::agent_attachments::AttachmentUpload>>,
 ) -> Result<String, String> {
     let recorder = manager.clone();
     let failed_id = id.clone();
-    let result = send_request(app, state, manager, id, text).await;
+    let result = send_request(app, state, manager, id, text, attachments.unwrap_or_default()).await;
     if let Err(error) = &result {
         let error = error.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -360,6 +362,7 @@ async fn send_request(
     manager: &Arc<AgentManager>,
     id: String,
     text: String,
+    attachments: Vec<crate::agent_attachments::AttachmentUpload>,
 ) -> Result<String, String> {
     let _operation = if app.is_some() { Some(manager.begin_local_operation()?) } else { None };
     if state
@@ -385,14 +388,14 @@ async fn send_request(
             }
         }
         let target = manager.providers.target(external_id)?;
-        return manager.send(app, id, text, target);
+        return send_with_files(manager, app, id, text, target, attachments).await;
     }
     let owner = state.clone();
     let alias = session.profile_alias.clone();
     let config = session.config.clone();
     // Header reads and validation stay outside the UI thread. Request targets
     // cannot be supplied by a model or arbitrary webview input.
-    let (settings, profile, context) = tauri::async_runtime::spawn_blocking(move || {
+    let (settings, profile, context, image_input, tool_calls) = tauri::async_runtime::spawn_blocking(move || {
         let settings = owner.settings_snapshot()?;
         let profile = settings.effective_profiles().into_iter().find(|p| p.enabled && p.api_alias == alias).ok_or("Enable this API profile in Model library first")?;
         if let Some(issue) = crate::boot_diagnostics::current_access(&owner.data_dir, &settings, Some(&alias), vec![])
@@ -401,11 +404,10 @@ async fn send_request(
         }
         let metadata = crate::gguf::read(std::path::Path::new(&profile.model_path)).ok();
         validate_reasoning(&config, metadata.as_ref())?;
-        if metadata.as_ref().is_some_and(|m| m.capabilities.tool_calls == Some(false)) {
-            return Err("This model's template declares no tool support. Choose a profile with tool support for the agent.".into());
-        }
         let context = library::profile_context_size(&profile, settings.context_size, metadata.as_ref().and_then(|m| m.context_length)).unwrap_or(0);
-        Ok::<(settings::Settings, settings::ModelProfile, u32), String>((settings, profile, context))
+        let image_input = library::profile_image_input(&profile);
+        let tool_calls = metadata.and_then(|metadata| metadata.capabilities.tool_calls);
+        Ok::<_, String>((settings, profile, context, image_input, tool_calls))
     }).await.map_err(|error| error.to_string())??;
     let endpoint = format!("http://127.0.0.1:{}", settings.api_port);
     let response = state
@@ -418,12 +420,23 @@ async fn send_request(
     if !response.status().is_success() {
         return Err("The provider is not ready. Wait for startup to finish.".into());
     }
-    manager.send(
-        app,
-        id,
-        text,
-        AgentTarget::internal(endpoint, profile.api_alias, context),
-    )
+    let mut target = AgentTarget::internal(endpoint, profile.api_alias, context);
+    target.image_input = image_input;
+    target.tool_calls = tool_calls;
+    send_with_files(manager, app, id, text, target, attachments).await
+}
+
+async fn send_with_files(
+    manager: &Arc<AgentManager>,
+    app: Option<tauri::AppHandle>,
+    id: String,
+    text: String,
+    target: AgentTarget,
+    attachments: Vec<crate::agent_attachments::AttachmentUpload>,
+) -> Result<String, String> {
+    let manager = manager.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.send_with_attachments(app, id, text, target, attachments))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -651,17 +664,39 @@ pub async fn integration_catalog_entry(manager: State<'_,Arc<AgentManager>>,id:S
 }
 
 #[tauri::command]
-pub async fn image_provider_get(manager: State<'_, Arc<AgentManager>>) -> Result<crate::agent_images::ImageProvider,String> {
-    if let Some(result)=forward_agent(&manager,"image_provider_get",json!({})).await{return result;}
-    read_task(&manager,|manager|crate::agent_images::get(manager.data_dir())).await
-}
-#[tauri::command]
-pub async fn image_provider_save(manager: State<'_, Arc<AgentManager>>,config:crate::agent_images::ImageProviderInput)->Result<crate::agent_images::ImageProvider,String> {
-    if let Some(result)=forward_agent(&manager,"image_provider_save",json!({"config":config})).await{return result;}
-    task(&manager,move|manager|crate::agent_images::save(manager.data_dir(),config)).await
-}
-#[tauri::command]
 pub async fn agent_read_artifact(manager: State<'_, Arc<AgentManager>>,id:String)->Result<crate::agent_images::ArtifactData,String> {
     if let Some(result)=forward_agent(&manager,"agent_read_artifact",json!({"id":id})).await{return result;}
     read_task(&manager,move|manager|crate::agent_images::read_artifact(manager.data_dir(),&id)).await
+}
+
+
+#[tauri::command]
+pub async fn agent_save_artifact(
+    manager: State<'_, Arc<AgentManager>>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<bool, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use tauri_plugin_dialog::DialogExt;
+
+    let (name, bytes) = if let Some(result) =
+        forward_agent::<crate::agent_images::ArtifactData>(&manager, "agent_read_artifact", json!({"id":id})).await
+    {
+        let artifact = result?;
+        let bytes = STANDARD.decode(artifact.data_base64).map_err(|_| "Cannot read the attachment")?;
+        (artifact.file_name, bytes)
+    } else {
+        let (artifact, bytes) = read_task(&manager, move |manager| {
+            crate::agent_images::read_artifact_bytes(manager.data_dir(), &id, None)
+        }).await?;
+        (artifact.file_name, bytes)
+    };
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_title("Save attachment").set_file_name(name).save_file(move |file| {
+        let _ = send.send(file);
+    });
+    let Some(path) = receive.await.map_err(|error| error.to_string())? else { return Ok(false) };
+    let path = path.into_path().map_err(|error| error.to_string())?;
+    tokio::fs::write(path, bytes).await.map_err(|error| format!("Cannot save the attachment: {error}"))?;
+    Ok(true)
 }

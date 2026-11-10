@@ -828,7 +828,7 @@ export default function App() {
                           <tr>
                             <th>API alias</th>
                             <th>Context</th>
-                            <th>Draft</th>
+                            <th>Acceleration</th>
                             <th>Exposed</th>
                             <th />
                           </tr>
@@ -851,8 +851,8 @@ export default function App() {
                               </td>
                               <td>
                                 {profile.draft
-                                  ? `${draftMethodLabel(profile.draft.specType)} · ${profile.draft.draftMax}`
-                                  : "None"}
+                                  ? `${draftMethodLabel(profile.draft.specType)}${profile.draft.embedded ? " (built in)" : ""} · ${profile.draft.draftMax}`
+                                  : "Off"}
                               </td>
                               <td>
                                 <Switch
@@ -1406,7 +1406,7 @@ export default function App() {
                       onChange={() => void applyBootStartup(!settingsRef.current.runnerBeforeLogin)}
                     />
                   </Setting>
-                  <BootLimitations native={native} revision={`${settings.runnerBeforeLogin}:${settings.modelProfiles.map(profile => `${profile.modelPath}:${profile.draft?.modelPath || ""}`).join("|")}`} onNotify={notify} repairBlockedReason={bootStartupReason} onRepairStartup={() => applyBootStartup(true)}/>
+                  <BootLimitations native={native} revision={`${settings.runnerBeforeLogin}:${settings.modelProfiles.map(profile => `${profile.modelPath}:${profile.draft?.modelPath || ""}:${profile.projectorPath || ""}:${profile.lora?.modelPath || ""}`).join("|")}`} onNotify={notify} repairBlockedReason={bootStartupReason} onRepairStartup={() => applyBootStartup(true)}/>
                   {bootServiceIssue && (
                     <div className="startup-status-note">
                       <Notice tone="warning">
@@ -1895,6 +1895,7 @@ export default function App() {
           library={library}
           hardware={snapshot?.system ?? null}
           runtimeReport={runtimeDevices.report}
+          downloadQueueReady={snapshot?.downloadQueueReady ?? true}
           busy={!!busy.settings}
           saveBlockedReason={draft => !native ? nativeReason : configReason || profileUpdateReason(profiles.find(p => p.id === editingProfile.id), draft, runner, ownerUnavailableReason)}
           deleteBlockedReason={profileReason(profiles.find(p => p.id === editingProfile.id))}
@@ -1969,8 +1970,8 @@ export default function App() {
             <Notice tone="warning" icon="alert">
               Delete this model file
               {detail.split ? " and all of its GGUF shards" : ""} permanently?
-              API profiles that use it as their main or draft model will also be
-              removed. This cannot be undone.
+              API profiles that use it as a main model, vision projector,
+              draft, or LoRA adapter will also be removed. This cannot be undone.
             </Notice>
           )}
           <dl className="model-detail-grid">
@@ -2005,12 +2006,16 @@ export default function App() {
                   .filter(
                     (p) =>
                       p.modelPath === detail.path ||
-                      p.draft?.modelPath === detail.path,
+                      p.draft?.modelPath === detail.path ||
+                      p.projectorPath === detail.path ||
+                      p.lora?.modelPath === detail.path,
                   )
                   .map(
                     (p) =>
                       p.apiAlias +
-                      (p.draft?.modelPath === detail.path ? " (draft)" : ""),
+                      (p.draft?.modelPath === detail.path ? " (draft)" : "") +
+                      (p.projectorPath === detail.path ? " (vision projector)" : "") +
+                      (p.lora?.modelPath === detail.path ? " (LoRA adapter)" : ""),
                   )
                   .join(", ") || "None"}
               </dd>

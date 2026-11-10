@@ -6,9 +6,11 @@ import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { api } from "./lib/bridge";
 import type {
   AppSnapshot,
+  AuxiliaryChoice,
   DownloadJob,
   HubFile,
   HubModel,
+  ModelAuxiliaries,
   ModelHeaderInspection,
   Settings,
   ScannedModel,
@@ -32,6 +34,7 @@ import {
   PageHeading,
   Panel,
   Select,
+  Switch,
   Tooltip,
   bytes,
   number,
@@ -68,6 +71,84 @@ function inspectionKey(repo: string, file: HubFile) {
 function memoryBytes(value: number | null) {
   return value === null ? "Unknown" : `${(value / 1024 ** 3).toFixed(2)} GiB`;
 }
+
+const auxiliaryLabels: Record<AuxiliaryChoice["kind"], string> = {
+  vision: "Vision projector",
+  "draft-mtp": "MTP",
+  "draft-dflash": "DFlash",
+  "draft-eagle3": "EAGLE3",
+  "draft-dspark": "DSpark",
+  "draft-simple": "Draft model",
+};
+
+function auxiliarySize(choice: AuxiliaryChoice) {
+  return choice.embedded ? "Included in the model"
+    : choice.localPath ? "On disk" : `+${bytes(choice.sizeBytes)}`;
+}
+
+function DownloadAuxiliary({
+  label,
+  description,
+  choiceLabel,
+  enabled,
+  onToggle,
+  group,
+  selection,
+  onSelect,
+  disabled,
+}: {
+  label: string;
+  description: string;
+  choiceLabel: string;
+  enabled: boolean;
+  onToggle: () => void;
+  group: ModelAuxiliaries["vision"];
+  selection: AuxiliaryChoice | undefined;
+  onSelect: (id: string) => void;
+  disabled: boolean;
+}) {
+  if (!group.candidates.length) return null;
+  const detail = selection && enabled
+    ? `${auxiliaryLabels[selection.kind]} · ${auxiliarySize(selection)}`
+    : description;
+  return (
+    <div className="model-download-auxiliary">
+      <div className="model-download-auxiliary-row">
+        <div>
+          <h3>{label}</h3>
+          <p className="form-help">{detail}</p>
+        </div>
+        <Switch label={label} checked={enabled} onChange={onToggle} disabled={disabled} />
+      </div>
+      {enabled && (group.candidates.length > 1 || !selection) && (
+        <Select
+          aria-label={choiceLabel}
+          disabled={disabled}
+          value={selection?.id ?? ""}
+          onChange={({target}) => onSelect(target.value)}
+          optionDescriptions={Object.fromEntries(group.candidates.map(choice => [
+            choice.id,
+            [choice.id === group.recommended ? "Recommended" : "", auxiliarySize(choice)].filter(Boolean).join(" · "),
+          ]))}
+        >
+          <option value="" disabled hidden>{choiceLabel}</option>
+          {group.candidates.map(choice => (
+            <option key={choice.id} value={choice.id}>
+              {choice.kind === "vision" ? choice.id : choice.embedded ? choice.name : `${auxiliaryLabels[choice.kind]} · ${choice.id}`}
+            </option>
+          ))}
+        </Select>
+      )}
+    </div>
+  );
+}
+
+type AuxiliarySelection = {
+  visionEnabled?: boolean;
+  visionId?: string;
+  accelerationEnabled?: boolean;
+  accelerationId?: string;
+};
 
 export function Discover({
   native,
@@ -122,6 +203,12 @@ export function Discover({
   const repoSignal = useRef<AbortSignal | null>(null);
   const [pending, setPending] = useState<Set<string>>(new Set());
   const pendingRef = useRef(new Set<string>());
+  const [auxiliaryState, setAuxiliaryState] = useState<{
+    key: string;
+    plan: ModelAuxiliaries | null;
+    error: string | null;
+  } | null>(null);
+  const [auxiliarySelections, setAuxiliarySelections] = useState<Record<string, AuxiliarySelection>>({});
   const queueBlockReason = downloadError
     ? "Downloads are unavailable until their saved history can be loaded."
     : !downloadsReady
@@ -137,6 +224,45 @@ export function Discover({
     ? inspectionErrors[selectedKey] || null
     : null;
   const fitConfiguration = useMemo(() => memoryConfiguration(settings, null, runtimeReport, system), [settings, runtimeReport, system]);
+  const auxiliaryRepo = repository?.id;
+  const auxiliaryFile = selected?.name;
+  const auxiliaryRevision = selected?.revision;
+  const canPlanAuxiliaries = !!selectedKey && !!selected && downloadable(selected) &&
+    !selected.isAuxiliary && selected.role !== "embedding" && selected.localMatch !== "destination-conflict";
+  const currentAuxiliaryState = selectedKey === auxiliaryState?.key ? auxiliaryState : null;
+  const auxiliaryPlan = canPlanAuxiliaries ? currentAuxiliaryState?.plan : null;
+  const checkingAuxiliaries = canPlanAuxiliaries && !currentAuxiliaryState;
+  const options = (selectedKey && auxiliarySelections[selectedKey]) || {};
+  const selectAuxiliary = (patch: AuxiliarySelection) => {
+    if (selectedKey) setAuxiliarySelections(previous => ({
+      ...previous, [selectedKey]: {...previous[selectedKey], ...patch},
+    }));
+  };
+  const includeVision = !!auxiliaryPlan && (options.visionEnabled ?? !!auxiliaryPlan.vision.recommended);
+  const includeAcceleration = !!auxiliaryPlan && (options.accelerationEnabled ?? false);
+  const visionId = options.visionId ?? auxiliaryPlan?.vision.recommended;
+  const accelerationId = options.accelerationId ?? auxiliaryPlan?.acceleration.recommended;
+  const visionChoice = auxiliaryPlan?.vision.candidates.find(choice => choice.id === visionId);
+  const accelerationChoice = auxiliaryPlan?.acceleration.candidates.find(choice => choice.id === accelerationId);
+  const vision = includeVision ? visionChoice : undefined;
+  const acceleration = includeAcceleration ? accelerationChoice : undefined;
+  const unresolvedChoice = (includeVision && !vision) || (includeAcceleration && !acceleration);
+  const primaryAvailability = repository && selected
+    ? downloadAvailability(repository.id, selected, downloads) : null;
+  const primaryAvailableLocally = !!selected?.localPath && selected.localMatch !== "destination-conflict";
+  const canAddAuxiliary = primaryAvailableLocally && !!(vision || acceleration);
+  const downloadBlockReason = queueBlockReason ||
+    (!selected ? "Select a file first" : selected.unsupportedReason ||
+      (!selected.sha256 ? "A published SHA-256 is required" : undefined)) ||
+    (checkingAuxiliaries ? "Checking optional files." : undefined) ||
+    (unresolvedChoice ? "Choose a file for each enabled option." : undefined) ||
+    (primaryAvailability?.blocked && !canAddAuxiliary ? primaryAvailability.reason : undefined);
+  const additionalDownloadBytes = [vision, acceleration].reduce(
+    (total, choice) => total + (choice && !choice.embedded && !choice.localPath ? choice.sizeBytes : 0),
+    0,
+  );
+  const plannedDownloadBytes = primaryAvailableLocally
+    ? additionalDownloadBytes : (selected?.sizeBytes ?? 0) + additionalDownloadBytes;
   const selectedFit = useMemo(
     () =>
       selected
@@ -285,6 +411,8 @@ export function Discover({
     setRepoLoading(true);
     setFiles(null);
     setRepoError(null);
+    setAuxiliaryState(null);
+    setAuxiliarySelections({});
     selectFile("");
     void api
       .listRepositoryFiles(model.id)
@@ -298,7 +426,8 @@ export function Discover({
             /Q4_K_M/i.test(file.name),
         );
         setSelectedFile(
-          preferred?.name || result.find(downloadable)?.name || "",
+          preferred?.name || result.find(file => downloadable(file) && !file.isAuxiliary)?.name ||
+          result.find(downloadable)?.name || "",
         );
       })
       .catch((error) => {
@@ -336,10 +465,10 @@ export function Discover({
     try {
       await operation();
       onNotify(message);
-      await onRefresh();
     } catch (error) {
       onNotify(errorMessage(error), true);
     } finally {
+      await onRefresh().catch(() => {});
       pendingRef.current.delete(key);
       setPending(new Set(pendingRef.current));
     }
@@ -349,6 +478,16 @@ export function Discover({
     .map((job) => job.id)
     .sort()
     .join("|");
+  useEffect(() => {
+    if (!native || !canPlanAuxiliaries || !auxiliaryRepo || !auxiliaryFile || !auxiliaryRevision || !selectedKey) return;
+    let cancelled = false;
+    void api.modelAuxiliaries(auxiliaryRepo, auxiliaryFile, auxiliaryRevision).then(plan => {
+      if (!cancelled) setAuxiliaryState({key: selectedKey, plan, error: null});
+    }).catch(error => {
+      if (!cancelled) setAuxiliaryState({key: selectedKey, plan: null, error: errorMessage(error)});
+    });
+    return () => { cancelled = true; };
+  }, [native, canPlanAuxiliaries, auxiliaryRepo, auxiliaryFile, auxiliaryRevision, selectedKey, completedDownloads]);
   useEffect(() => {
     if (!native || !repository || !files) return;
     const signal = repoSignal.current;
@@ -365,25 +504,21 @@ export function Discover({
     // Refresh presence after a completed download, not on every telemetry tick.
   }, [native, repository, completedDownloads]);
   const startSelected = () => {
-    if (
-      !repository ||
-      !selected ||
-      !downloadsReady ||
-      !!downloadError ||
-      !downloadable(selected) ||
-      downloadAvailability(repository.id, selected, downloads).blocked
-    )
-      return;
+    if (!repository || !selected || downloadBlockReason) return;
     const repo = repository.id;
     const file = selected;
     const signal = repoSignal.current;
     void runOperation(
       "start",
       async () => {
-        await api.startDownload(repo, file.name, file.revision);
+        if (canPlanAuxiliaries && auxiliaryPlan) {
+          await api.startModelDownload(repo, file.name, file.revision, vision?.id ?? null, acceleration?.id ?? null);
+        } else {
+          await api.startDownload(repo, file.name, file.revision);
+        }
         if (signal && !signal.aborted) closeRepository();
       },
-      "Download started",
+      canAddAuxiliary && !additionalDownloadBytes ? "Model files linked" : "Download started",
     );
   };
 
@@ -487,7 +622,7 @@ export function Discover({
       {repository && (
         <Modal
           title={repository.id}
-          description="Choose a GGUF file to download."
+          description="Choose a model and optional files to download."
           onClose={() => closeRepository()}
           footer={
             <>
@@ -496,31 +631,12 @@ export function Discover({
                 variant="primary"
                 icon="download"
                 busy={pending.has("start")}
-                disabled={
-                  !!queueBlockReason ||
-                  !selected ||
-                  !downloadable(selected) ||
-                  downloadAvailability(repository.id, selected, downloads)
-                    .blocked
-                }
-                title={
-                  queueBlockReason ||
-                  (!selected
-                    ? "Select a file first"
-                    : downloadAvailability(repository.id, selected, downloads)
-                        .reason ||
-                      selected.unsupportedReason ||
-                      (!selected.sha256
-                        ? "A published SHA-256 is required"
-                        : undefined))
-                }
+                disabled={!!downloadBlockReason}
+                title={downloadBlockReason || undefined}
                 onClick={startSelected}
               >
-                {selected &&
-                downloadAvailability(repository.id, selected, downloads).blocked
-                  ? downloadAvailability(repository.id, selected, downloads)
-                      .label
-                  : "Download file"}
+                {canAddAuxiliary ? additionalDownloadBytes ? "Download auxiliaries" : "Use selected auxiliaries"
+                  : primaryAvailability?.label || (selected?.isAuxiliary ? "Download file" : "Download model")}
               </Button>
             </>
           }
@@ -617,6 +733,37 @@ export function Discover({
                   );
                 })}
               </div>
+              {checkingAuxiliaries && <p className="header-inspection-status model-download-auxiliary-status" role="status">
+                <Spinner /> Checking optional files…
+              </p>}
+              {canPlanAuxiliaries && currentAuxiliaryState?.error && (
+                <p className="form-help model-download-auxiliary-status" role="status">
+                  Could not check optional files. {currentAuxiliaryState.error}
+                </p>
+              )}
+              {auxiliaryPlan && !!(auxiliaryPlan.vision.candidates.length || auxiliaryPlan.acceleration.candidates.length) && (
+                <section className="model-download-auxiliaries" aria-label="Optional model files">
+                  <DownloadAuxiliary
+                    label="Include vision" description="Let the model interpret images."
+                    choiceLabel="Choose a vision projector" enabled={includeVision} group={auxiliaryPlan.vision}
+                    selection={visionChoice} onToggle={() => selectAuxiliary({visionEnabled: !includeVision})}
+                    onSelect={visionId => selectAuxiliary({visionId})}
+                    disabled={pending.has("start")}
+                  />
+                  <DownloadAuxiliary
+                    label="Include acceleration" description="Use a compatible draft to speed up generation."
+                    choiceLabel="Choose a draft" enabled={includeAcceleration} group={auxiliaryPlan.acceleration}
+                    selection={accelerationChoice} onToggle={() => selectAuxiliary({accelerationEnabled: !includeAcceleration})}
+                    onSelect={accelerationId => selectAuxiliary({accelerationId})}
+                    disabled={pending.has("start")}
+                  />
+                  {plannedDownloadBytes > 0 && (
+                    <p className="form-help model-download-auxiliary-total">
+                      {primaryAvailableLocally ? "Additional download" : "Download size"} <strong>{bytes(plannedDownloadBytes)}</strong>
+                    </p>
+                  )}
+                </section>
+              )}
               {selectedFit && selected && (
                 <section
                   className="memory-estimate"
@@ -634,8 +781,8 @@ export function Discover({
                             : `GPU layers: ${settings.gpuLayers}`}
                       </p>
                     </div>
-                    <label className="estimate-context">
-                      Context tokens
+                    <div className="estimate-context">
+                      <label htmlFor="estimate-context">Context tokens</label>
                       <Select
                         id="estimate-context"
                         value={estimateContext}
@@ -648,7 +795,7 @@ export function Discover({
                           <option key={tokens} value={tokens}>{number(tokens)} tokens</option>
                         ))}
                       </Select>
-                    </label>
+                    </div>
                   </div>
                   {!selected.isAuxiliary && !selected.unsupportedReason && (
                     <div className="memory-inspection">
@@ -686,6 +833,7 @@ export function Discover({
                       )}
                     </div>
                   )}
+                  {(vision || acceleration) && <p>Estimate for the selected GGUF. Optional files may require additional memory.</p>}
                   {inspectionError && (
                     <Notice tone="warning" icon="alert">
                       {inspectionError}

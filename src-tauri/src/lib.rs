@@ -1,6 +1,7 @@
 mod agent;
 mod agent_commands;
 mod agent_providers;
+mod agent_attachments;
 mod agent_images;
 mod system_skills;
 mod marketplaces;
@@ -1893,6 +1894,44 @@ async fn start_download(
     .await
 }
 #[tauri::command]
+async fn model_auxiliaries(
+    state: State<'_, CoreState>,
+    repo: String,
+    file: String,
+    revision: String,
+) -> Result<Value, String> {
+    let settings = state.settings_snapshot()?;
+    let models = state.library.lock().map_err(|_| "Library state unavailable")?.clone();
+    downloads::auxiliaries::discover(&state.downloads, &state.client, Path::new(&settings.download_directory), &repo, &file, &revision, &models).await
+}
+#[tauri::command]
+async fn start_model_download(
+    state: State<'_, CoreState>,
+    repo: String,
+    file: String,
+    revision: String,
+    vision: Option<String>,
+    acceleration: Option<String>,
+) -> Result<(), String> {
+    if state.gui_exit_state.load(std::sync::atomic::Ordering::Acquire) != 0 {
+        return Err("hStudio is preparing to quit".into());
+    }
+    let directory = state.settings_snapshot()?.download_directory;
+    if directory.is_empty() {
+        return Err("Choose a download folder in Settings first".into());
+    }
+    let models = state.library.lock().map_err(|_| "Library state unavailable")?.clone();
+    downloads::auxiliaries::start_bundle(state.downloads.clone(), state.client.clone(), PathBuf::from(directory),
+        repo, file, revision, vision, acceleration, models).await
+}
+#[tauri::command]
+async fn profile_auxiliaries(state: State<'_, CoreState>, model_path: String) -> Result<Value, String> {
+    let downloads = state.downloads.clone();
+    let models = state.library.lock().map_err(|_| "Library state unavailable")?.clone();
+    tauri::async_runtime::spawn_blocking(move || downloads::auxiliaries::profile(&downloads, &model_path, &models))
+        .await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
 async fn cancel_download(state: State<'_, CoreState>, id: String) -> Result<(), String> {
     state.downloads.pause(&id).await
 }
@@ -2134,6 +2173,9 @@ pub fn run() {
             search_models,
             list_repository_files,
             start_download,
+            model_auxiliaries,
+            start_model_download,
+            profile_auxiliaries,
             cancel_download,
             resume_download,
             remove_download,
@@ -2173,9 +2215,8 @@ pub fn run() {
             marketplace_commands::integration_set_enabled,
             marketplace_commands::marketplaces_choose_file,
             marketplace_commands::integration_choose_icon,
-            agent_commands::image_provider_get,
-            agent_commands::image_provider_save,
             agent_commands::agent_read_artifact,
+            agent_commands::agent_save_artifact,
             agent_commands::integrations_authenticate,
             agent_commands::integrations_search_catalog,
             agent_commands::integrations_list,

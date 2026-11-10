@@ -24,7 +24,7 @@ Supported layouts additionally include:
 
 Offload follows the pinned loader's actual tail indices, with input tensors on the CPU and output included in GPU layer numbering. It sums the encoded bytes of each selected layer/output rather than multiplying total file size by a layer fraction. Standard split GGUFs aggregate every verified shard, including later shards that omit architecture metadata and metadata-only first shards. No partial shard is treated as a complete model footprint.
 
-The profile preview uses its effective context, device, GPU layers, Flash Attention and draft choices. Inherited context is capped at a known smaller model limit; explicit context overrides remain deliberate. Physical device identities are resolved before assigning a memory pool, and DFlash's implicit Flash Attention default matches the generated preset. A regular draft has independent native f16 cache defaults and its own planning allowance; its configured CPU/GPU placement is included when known. Automatic draft offload, DFlash/EAGLE/MTP sharing, and input-dependent projector activations remain explicitly incomplete/uncertain. The Store preview uses provider defaults and does not invent an auxiliary selection. These previews do not load a model or change settings. Context beyond the model's published training context receives a warning; available memory does not establish extended-context support.
+The profile preview uses its effective context, device, GPU layers, Flash Attention and draft choices. Inherited context is capped at a known smaller model limit; explicit context overrides remain deliberate. Physical device identities are resolved before assigning a memory pool, and DFlash's implicit Flash Attention default matches the generated preset. A regular draft has independent native f16 cache defaults and its own planning allowance; its configured CPU/GPU placement is included when known. Automatic draft offload, DFlash/EAGLE/MTP sharing, and input-dependent projector activations remain explicitly incomplete/uncertain. The Store previews the selected GGUF with provider defaults and shows optional download sizes separately. These previews do not load a model or change settings. Context beyond the model's published training context receives a warning; available memory does not establish extended-context support.
 
 ## Inspecting a file
 
@@ -45,6 +45,24 @@ Header inspection and local profile preflight also validate the known tensor geo
 One persistent download entry coordinates all members sequentially. Pause, resume and app restart retain that entry and its completed/partial shards; reopening never resumes network traffic automatically. Every member passes SHA-256, GGUF payload-span and zero-based `split.no`/`split.count` checks. A same-filesystem staging folder stays outside model scans until the complete verified directory and aggregate source receipt are published atomically without replacing any existing destination. A crash after publication is recovered by local verification rather than redownloading the set. A damaged published set is preserved and reported as a destination conflict.
 
 The queue reserves space for all remaining members and other active jobs plus the 2 GiB disk margin. Removing an unfinished set cleans only its owned staging files and reports progress; completed models remain when their history entry is removed. Unrecognized files, links, changed identities or another app instance's transfer lock prevent cleanup/publication rather than being overwritten. Custom marketplace manifests currently describe single files; import a complete local split folder for those sources.
+
+## Optional model files
+
+Select a primary GGUF in a Hugging Face repository to see available vision
+projectors and acceleration drafts. Discovery checks headers from the selected
+repository revision. Folder proximity and quantization help rank compatible
+candidates. When the result is ambiguous, choose a file explicitly.
+
+- **Include vision** starts on when hStudio can recommend a projector. Turn it off to download the model for text use.
+- **Include acceleration** starts off. Enable it to choose a compatible draft. Embedded MTP uses the weights already in the primary GGUF.
+
+The download size includes missing selected files. When the model is already on
+disk, **Download auxiliaries** adds the missing files and **Use selected
+auxiliaries** links a selection already on disk. A matching local file can be
+reused after verification. Downloaded components can be paused or resumed in
+the download queue. You can also select and download an auxiliary file by itself.
+The linked files become available to the profile's automatic mode after
+verification. Choose **Manual** or **Off** in the API profile to override it.
 
 ## Capacity and current usage
 
@@ -87,6 +105,6 @@ After deletion, reopening the repository checks the filesystem again and re-enab
 
 ## Deleting a local model
 
-Use the model row's actions menu, then **Delete model**. The confirmation displays the file path and associated API profiles and states that deletion is permanent. Unrelated files and idle loaded models can be deleted while the provider remains online; an idle affected model is unloaded first. Deletion is disabled while the affected model is loading, unloading or serving a request, and while its catalog is changing. Deleting removes profiles referencing the file as either their main model or draft, including disabled profiles. A split model deletes its complete shard set. Only a model in the current scanned library is accepted, with size and modification-time checks to reject stale confirmations.
+Use the model row's actions menu, then **Delete model**. The confirmation displays the file path and associated API profiles and states that deletion is permanent. Unrelated files and idle loaded models can be deleted while the provider remains online; an idle affected model is unloaded first. Deletion is disabled while the affected model is loading, unloading or serving a request, and while its catalog is changing. Deleting removes profiles referencing the file as their main model, vision projector, draft, or LoRA adapter, including disabled profiles. A split model deletes its complete shard set. Only a model in the current scanned library is accepted, with size and modification-time checks to reject stale confirmations.
 
 Files are staged by same-filesystem rename before saving the updated profiles. A failed settings save restores the staged files; if the filesystem prevents restoration, the error identifies the retained staging path. Rollback does not replace a new file created at the original name. Successful deletion removes the files and download receipts; any disk-cleanup failure is reported with its remaining staging path. A model already removed externally is not treated as present by stale receipt or job history.

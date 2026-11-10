@@ -24,6 +24,16 @@ export interface AgentToolCall {
   presentation?: AgentToolPresentation;
 }
 export type ActiveWork = { kind: "reasoning" | "response" | "tool" | "idle"; callId?: string };
+export interface ChatAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+export interface ChatAttachmentUpload {
+  fileName: string;
+  dataBase64: string;
+}
 export interface AgentMessage {
   createdAtMs?: number;
   turnStartedAtMs?: number;
@@ -33,6 +43,7 @@ export interface AgentMessage {
   id: string;
   role: string;
   content: string;
+  attachments?: ChatAttachment[];
   compactionStatus?: "running" | "completed" | "failed" | "cancelled";
   compactionTrigger?: {reason: string; contextTokens: number; thresholdTokens: number; inputTokens: number; outputTokens: number; estimated: boolean; finishReason?: string};
   generationFinishReason?: string;

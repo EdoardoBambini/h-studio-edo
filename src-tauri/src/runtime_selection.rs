@@ -347,7 +347,7 @@ pub(crate) fn resolve_settings_devices(settings: &Settings, report: &RuntimeDevi
     for profile in &mut resolved.model_profiles {
         if !profile.enabled { continue; }
         if let Some(device) = &profile.device { profile.device = Some(resolve_device_identities(device,&profile.device_identities,report)?); }
-        if let Some(draft) = &mut profile.draft {
+        if let Some(draft) = profile.active_draft_mut().filter(|draft| !draft.embedded) {
             if let Some(device) = &draft.device { draft.device = Some(resolve_device_identities(device,&draft.device_identities,report)?); }
         }
     }

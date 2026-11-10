@@ -12,6 +12,22 @@ or singular “Edit profile” action. Edit or enable the specific profile inste
 A draft model belongs to the profile that uses it; it is not selected as a separate
 chat model in a coding client.
 
+## Vision input
+
+In **Models**, **Include vision** is selected when the catalog identifies a matching
+`mmproj` GGUF. Downloads reuse a verified local copy when available. New API profiles
+use the installed recommendation when vision was included. In the profile, **Vision**
+offers **Auto**, **Manual**, and **Off**. Choose **Manual** to use a projector from
+any scanned model folder. Downloading a projector separately leaves it available
+for manual selection.
+
+hStudio checks the projector’s GGUF header for a vision encoder. The engine
+checks compatibility with the selected language model when it loads. The
+provider advertises image input on configured profiles through
+`architecture.input_modalities` and the `h_studio` capability metadata.
+Vision lets a model read attached images. Native image generation requires a
+provider and model that support image output.
+
 ## Context allocation
 
 The provider default is **Auto**. New profiles use **Provider default**. Auto
@@ -171,11 +187,22 @@ adapters and dedicated drafts. A Qwen model with embedded MTP weights is still a
 primary model; an MTP-only head is auxiliary. File names provide fallback hints,
 not proof of role. An ordinary small language model can also serve as a draft.
 
-Choose **Draft**, **DFlash**, **MTP** or **EAGLE3** for the matching helper. Pair
-validation checks known architecture, hidden widths, extraction layers and token
-assignments, with the separate EAGLE3 vocabulary-mapping rules. Unknown metadata
-does not certify a pair: the native runtime still performs its final load checks.
-Primary and helper files may live in different scanned folders.
+**Acceleration** is off by default. When the model download offers a compatible
+draft, you can opt in and use that recommendation for new profiles. **Auto** uses
+the installed recommendation. **Manual** offers a classic **Draft model** or a
+matching **MTP**, **DFlash**, **EAGLE3**, or **DSpark** file. Primary and helper
+files may live in different scanned folders. For models with **Built-in MTP**,
+the profile shows an on/off switch and a separate action to choose an external
+draft. Built-in MTP uses the primary GGUF and requires no extra download.
+
+Pair validation checks known architecture, hidden widths, extraction layers and
+token assignments, with separate vocabulary-mapping rules for EAGLE3. The engine
+performs the final load checks. Speed and memory use depend on the model, draft,
+hardware, and input.
+
+**LoRA** is a separate manual option. Select a GGUF adapter trained for the base
+model and set its strength. A strength of 1 applies the adapter at its published
+strength. The adapter changes how the profile responds.
 
 Removed repacked tensor formats such as `Q4_0_8_8` and `IQ4_NL_8_8` are rejected
 before inference. Obtain standard `Q4_0`/`IQ4_NL` or another supported conversion;

@@ -30,10 +30,10 @@ export type PluginNavigation = {section: PluginSection; selectedId?: string};
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const needsSignIn = (result: IntegrationCheckResult) => result.integration.status === "needsAuth" && (!result.failure || /authenticat|authoriz|sign[ -]?in|\b401\b/i.test(result.failure));
 const openLink = (url?: string) => url && /^https:\/\//i.test(url) ? url : undefined;
-const skillName = (skill: InstalledSkill) => skill.displayName || ({"create-skill": "Create skill", "create-plugin": "Create plugin", "install-skill": "Install skill", "review-agent": "Review agent", "hstudio-docs": "hStudio Docs", "image-generation": "Image generation"}[skill.name] || skill.name);
+const skillName = (skill: InstalledSkill) => skill.displayName || ({"create-skill": "Create skill", "create-plugin": "Create plugin", "install-skill": "Install skill", "review-agent": "Review agent", "hstudio-docs": "hStudio Docs"}[skill.name] || skill.name);
 
 function skillIcon(skill: AgentSkill): IconName {
-  const icons: Record<string, IconName> = {"create-skill": "compose", "create-plugin": "blocks", "install-skill": "download", "review-agent": "check", "hstudio-docs": "help", "image-generation": "image"};
+  const icons: Record<string, IconName> = {"create-skill": "compose", "create-plugin": "blocks", "install-skill": "download", "review-agent": "check", "hstudio-docs": "help"};
   return skill.id.startsWith("builtin:") ? icons[skill.id.slice(8)] || "file" : "file";
 }
 
@@ -287,7 +287,6 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const [packageDetails, setPackageDetails] = useState<MarketplaceEntry | null>(null);
   const [skillDetails, setSkillDetails] = useState<InstalledSkill | null>(null);
   const [skillParent, setSkillParent] = useState<MarketplaceEntry | null>(null);
-  const [imageProvider, setImageProvider] = useState<{baseUrl: string; modelId: string; hasApiKey: boolean; apiKey: string; removeKey: boolean} | null>(null);
   const openedSelection = useRef<string | undefined>(undefined);
   const [items, setItems] = useState<McpIntegration[]>([]);
   const [skills, setSkills] = useState<InstalledSkill[]>([]);
@@ -640,7 +639,6 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       else setConnectionDetailsId(target.id);
     }
   };
-  const configureImage = () => void operation("image-provider", async () => { const value = await api.imageProviderGet(); setImageProvider({...value, apiKey: "", removeKey: false}); });
   const installPackage = () => {
     if (!reviewEntry || !trustedEntry || packageDetailLoading || packageDetailError || inspectedEntries.current.get(`${reviewEntry.sourceId}:${reviewEntry.id}`)?.revision !== reviewEntry.revision || transferPending(`marketplace:${reviewEntry.sourceId}:${reviewEntry.id}`)) return;
     const entry = reviewEntry, id = `marketplace:${entry.sourceId}:${entry.id}`, key = `package-install:${entry.sourceId}:${entry.id}`, kind = entry.kind === "skills" ? "skill" as const : "plugin" as const;
@@ -769,7 +767,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
             {id: "marketplace", label: "Marketplace", icon: "globe", disabled: !native, reason: "Open the desktop app to add a marketplace.", onSelect: () => {setMarketplaceOpen(true);setMarketplaceAdding(true);}},
           ]}/>
         </CatalogHeader>
-        {!isSearching && <div className="plugins-source-row"><div className="workspace-tabs" role="tablist" aria-label="Catalog filters">{extensionFilters(activeSection).map(value => <button key={value} role="tab" aria-selected={activeFilter === value} onClick={() => setFilter(value)}>{{all: "All", public: "Public", system: "System", custom: "Custom"}[value]}</button>)}</div></div>}
+        {!isSearching && <div className="plugins-source-row"><div className="tabs" role="tablist" aria-label="Catalog filters">{extensionFilters(activeSection).map(value => <button key={value} type="button" role="tab" aria-selected={activeFilter === value} onClick={() => setFilter(value)}>{{all: "All", public: "Public", system: "System", custom: "Custom"}[value]}</button>)}</div></div>}
         {(loading || (activeSection === "skills" && skillsLoading)) && <div className="integration-loading"><Spinner/>Loading {activeSection}…</div>}
         {searchLoading && <div className="plugins-catalog-status" role="status"><Spinner/>Searching marketplaces…</div>}
         {registryQueryPending && <div className="plugins-catalog-status" role="status">Type at least 3 characters to search the MCP Registry.</div>}
@@ -836,19 +834,9 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       <ExtensionIdentity icon={marketplaceIcon(skillDetails.icon) ? <img src={marketplaceIcon(skillDetails.icon)} alt=""/> : <Icon name={skillIcon(skillDetails)}/>} description={skillDetails.shortDescription || skillDetails.description}/>
       <dl className="plugin-review-metadata"><div><dt>Source</dt><dd>{skillDetails.id.startsWith("builtin:") ? "Included with hStudio" : skillDetails.source}</dd></div><div><dt>When loaded</dt><dd>≈{number(skillDetails.estimatedLoadTokens)} tokens</dd></div></dl>
       {skillDetails.requirement && <p className="form-help">{skillDetails.requirement}</p>}
-      {(skillDetails.id.endsWith(":image-generation") || skillDetails.name === "image-generation") && <Button icon="settings" busy={!!busy["image-provider"]} onClick={() => { closeSkill(); configureImage(); }}>Configure image provider</Button>}
       {skillDetailLoading ? <p className="plugins-catalog-status" role="status"><Spinner/>Reading skill…</p> : skillDetailError ? <div className="integration-search-error"><span>{skillDetailError}</span></div> : skillDetails.content && <div className="extension-content extension-skill-source" tabIndex={0} role="region" aria-label="Skill instructions"><ChatMarkdown text={skillDetails.content} onCopy={copy}/></div>}
     </Modal>}
     {credentialsDraft && <ConnectionCredentialsEditor draft={credentialsDraft} setDraft={setCredentialsDraft} busy={!!busy.credentials} onSave={saveCredentials} onClose={closeCredentials}/>}
-    {imageProvider && <Modal title="Image generation" className="integration-editor" onClose={() => { if (!busy["image-save"]) setImageProvider(null); }} footer={<><Button disabled={!!busy["image-save"]} onClick={() => setImageProvider(null)}>Cancel</Button><Button variant="primary" busy={!!busy["image-save"]} validate
-      onClick={() => void operation("image-save", async () => { await api.imageProviderSave({baseUrl: imageProvider.baseUrl.trim(), modelId: imageProvider.modelId.trim(), ...(imageProvider.apiKey ? {apiKey: imageProvider.apiKey} : imageProvider.removeKey ? {apiKey: ""} : {})}); await refreshSkills(); setImageProvider(null); window.dispatchEvent(new Event("hstudio-integrations-changed")); onNotify("Image provider saved."); })}>Save provider</Button></>}>
-      <fieldset className="integration-editor-fields" disabled={!!busy["image-save"]}>
-        <Field label="Base URL" help="An image generation service with an OpenAI-compatible API."><input id="image-provider-url" className="text-input" type="url" required value={imageProvider.baseUrl} onChange={event => setImageProvider({...imageProvider, baseUrl: event.target.value})} placeholder="https://example.com/v1"/></Field>
-        <Field label="Model ID"><input id="image-provider-model" className="text-input" required value={imageProvider.modelId} onChange={event => setImageProvider({...imageProvider, modelId: event.target.value})}/></Field>
-        <Field label="API key" help={imageProvider.hasApiKey ? "A key is saved. Leave blank to keep it for the same provider." : "Optional if the provider does not require authentication."}><input id="image-provider-key" className="text-input" type="password" autoComplete="new-password" value={imageProvider.apiKey} placeholder={imageProvider.hasApiKey ? "Saved key" : "Optional"} onChange={event => setImageProvider({...imageProvider, apiKey: event.target.value, removeKey: false})}/></Field>
-        {imageProvider.hasApiKey && !imageProvider.apiKey && <label className="integration-trust"><input type="checkbox" checked={imageProvider.removeKey} onChange={event => setImageProvider({...imageProvider, removeKey: event.target.checked})}/><span>Remove saved key</span></label>}
-      </fieldset>
-    </Modal>}
     {draft && <IntegrationEditor draft={draft} onBack={connectionParent ? backFromConnection : undefined} backLabel={connectionParent ? `Back to ${packageName(connectionParent)}` : undefined} setDraft={setDraft} busy={!!busy.editor || !!busy["choose-icon"] || !!(draft.id && busy[draft.id])} onSave={save} onClose={closeEditor}
       connection={items.find(item => item.id === draft.id)} checking={draft.id ? connectionProbes[draft.id] : false}
       onAuthenticate={() => { const item = items.find(item => item.id === draft.id); if (item) authenticateConnection(item); }}

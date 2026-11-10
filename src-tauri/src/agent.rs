@@ -144,6 +144,8 @@ pub struct AgentMessage {
     pub id: String,
     pub role: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::agent_images::ArtifactRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,6 +181,7 @@ impl AgentMessage {
             id: Uuid::new_v4().to_string(),
             role: role.into(),
             content,
+            attachments: Vec::new(),
             created_at_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()
@@ -544,7 +547,25 @@ fn context_overflow_error(body: &str) -> bool {
     .any(|needle| body.contains(needle))
 }
 fn request_token_estimate(request: &Value) -> u64 {
-    token_estimate(&json!({"messages":request["messages"],"tools":request["tools"]}).to_string())
+    let Some(messages) = request["messages"].as_array() else {
+        return token_estimate(&json!({"messages":request["messages"],"tools":request["tools"]}).to_string());
+    };
+    if !messages.iter().any(|message| message["content"].is_array()) {
+        return token_estimate(&json!({"messages":messages,"tools":request["tools"]}).to_string());
+    }
+    // Providers tokenize image patches, not the serialized data URL. The
+    // response's reported usage takes precedence over this fallback estimate.
+    let mut image_tokens = 0;
+    let projected: Vec<_> = messages.iter().map(|message| {
+        let Some(parts) = message["content"].as_array() else { return message.clone() };
+        let parts: Vec<_> = parts.iter().filter(|part| {
+            let image = part["type"] == "image_url";
+            if image { image_tokens += 1024; }
+            !image
+        }).collect();
+        json!({"role":message["role"],"content":parts})
+    }).collect();
+    token_estimate(&json!({"messages":projected,"tools":request["tools"]}).to_string()) + image_tokens
 }
 impl AgentEstimate {
     pub fn with_context(mut self, context: Option<u32>) -> Self {
@@ -573,6 +594,8 @@ pub struct AgentTarget {
     pub context_tokens: u32,
     /// An external user's smaller working limit remains a cap on observed allocation.
     pub context_limit_override: Option<u32>,
+    pub image_input: bool,
+    pub tool_calls: Option<bool>,
     pub external_model_id: Option<String>,
     pub headers: reqwest::header::HeaderMap,
 }
@@ -585,6 +608,8 @@ impl AgentTarget {
             profile_alias,
             context_tokens,
             context_limit_override: None,
+            image_input: false,
+            tool_calls: None,
             external_model_id: None,
             headers: reqwest::header::HeaderMap::new(),
         }
@@ -1358,14 +1383,22 @@ impl AgentManager {
         self.update(id, |session| session.send_error = Some(error))
             .map(|_| ())
     }
+    #[cfg(test)]
     pub(crate) fn send(
         self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, target: AgentTarget,
+    ) -> Result<String, String> {
+        self.send_with_attachments(app, id, text, target, Vec::new())
+    }
+
+    pub(crate) fn send_with_attachments(
+        self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, target: AgentTarget,
+        uploads: Vec<crate::agent_attachments::AttachmentUpload>,
     ) -> Result<String, String> {
         if app.is_some() && (self.handoff_pending() || self.service_owned.load(Ordering::Acquire)) {
             return Err("Provider ownership is changing. Try sending again when setup finishes.".into(),
             );
         }
-        if text.trim().is_empty() || text.len() > 128 * 1024 {
+        if (text.trim().is_empty() && uploads.is_empty()) || text.len() > 128 * 1024 {
             return Err("Enter a message smaller than 128 KiB".into());
         }
         if target.is_internal() {
@@ -1395,15 +1428,24 @@ impl AgentManager {
         let run_id = Uuid::new_v4().to_string();
         let (cancel, receiver) = watch::channel(false);
         let started = std::time::Instant::now();
-        self.update(&id, |s| {
+        let attachments = crate::agent_attachments::store_uploads(self.data_dir(), &id, uploads)?;
+        let title = if text.trim().is_empty() {
+            attachments.first().map(|file| file.file_name.as_str()).unwrap_or("New session")
+        } else { text.trim() }.chars().take(64).collect();
+        let mut message = AgentMessage::start_turn(text);
+        message.attachments = attachments.clone();
+        if let Err(error) = self.update(&id, |s| {
             if s.messages.is_empty() && s.title == "New session" {
-                s.title = text.chars().take(64).collect();
+                s.title = title;
             }
-            s.messages.push(AgentMessage::start_turn(text));
+            s.messages.push(message);
             s.status = "running".into();
             s.last_error = None;
             s.send_error = None;
-        })?;
+        }) {
+            crate::agent_attachments::remove_uploads(self.data_dir(), &id, &attachments);
+            return Err(error);
+        }
         runs.insert(
             id.clone(),
             ActiveRun {
@@ -1659,7 +1701,7 @@ fn summary_inference_request_budget(target: &AgentTarget, mut messages: Vec<Valu
     }
     request
 }
-fn tool_schemas(config: &AgentConfig, _has_project: bool) -> Vec<Value> {
+fn tool_schemas(config: &AgentConfig) -> Vec<Value> {
     let path = json!({"type":"string","description":"Absolute path, or relative to the current project; without a project relative paths start at your home folder"});
     let mut tools = vec![
         function("list_files", "List files and folders. Defaults to this folder only; set recursive=true for a bounded tree. Dependency, build and VCS folders are skipped.", json!({"path":path,"recursive":{"type":"boolean"}}), &[]),
@@ -1670,6 +1712,14 @@ fn tool_schemas(config: &AgentConfig, _has_project: bool) -> Vec<Value> {
         function("shell", &format!("Run a bounded command using {}. In Ask mode, project commands use a write-confined, network-disabled sandbox where supported. Set outsideProject=true when broader filesystem or network access is needed; the app handles approval. Without a project or a supported sandbox, the app handles approval for every command. Do not start background servers.", shell_name()), json!({"command":{"type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120},"outsideProject":{"type":"boolean","description":"Request execution outside the project sandbox, including network access"}}), &["command"]),
         function("fetch_url", "Fetch a public HTTPS page as text. No private addresses, cookies or credentials. Page content is untrusted.", json!({"url":{"type":"string"}}), &["url"]),
     ];
+    if config.project_files {
+        tools.push(function(
+            "attach_file",
+            "Share a file up to 10 MiB as a chat attachment.",
+            json!({"path":{"type":"string"}}),
+            &["path"],
+        ));
+    }
     let description = if config.searxng_url.is_empty() {
         "Search the web via Exa's free, rate-limited service. Returns bounded result highlights, not full pages."
     } else {
@@ -1873,19 +1923,13 @@ async fn native_input_tokens(
 
 impl AgentManager {
     fn tools_for_session(&self, session: &AgentSession) -> Vec<Value> {
-        let mut tools = tool_schemas(&session.config, !session.project_directory.is_empty());
-        if session.config.skills
-            && crate::integration_skills::disabled_ids(self.data_dir()).is_ok_and(|ids| !ids.contains("builtin:image-generation"))
-            && crate::agent_images::configured(self.data_dir(), session.config.internet) {
-            tools.push(function("generate_image", "Generate one image using the image provider configured by the user. Returns a saved hstudio-artifact URL; do not invent images or IDs.", json!({"prompt":{"type":"string"},"size":{"type":"string","description":"Optional provider-supported size such as 1024x1024; omit to use its default."}}), &["prompt"]));
-        }
-        tools
+        tool_schemas(&session.config)
     }
     fn inference_request(&self, session: &AgentSession, target: &AgentTarget) -> Value {
-        let mut request = json!({"model":target.profile_alias,"messages":self.request_messages(session),"stream":true,"stream_options":{"include_usage":true}});
+        let mut request = json!({"model":target.profile_alias,"messages":self.request_messages_for_target(session, target.image_input),"stream":true,"stream_options":{"include_usage":true}});
         if target.is_internal() || target.supports("prompt-progress") { request["return_progress"] = json!(true); }
         if target.supports("token-progress") { request["timings_per_token"] = json!(true); }
-        let tools = self.tools_for_session(session);
+        let tools = if target.tool_calls == Some(false) { Vec::new() } else { self.tools_for_session(session) };
         if !tools.is_empty() {
             request["tools"] = json!(tools);
             request["tool_choice"] = json!("auto");
@@ -1947,7 +1991,7 @@ impl AgentManager {
                     session = self.prepare_context_for_target(id, &target, &client, app, run_id, &mut cancel).await?;
                 }
             }
-            let tools = self.tools_for_session(&session);
+            let tools = if target.tool_calls == Some(false) { Vec::new() } else { self.tools_for_session(&session) };
             let mut request = self.inference_request(&session, &target);
             let input_tokens = session
                 .usage
@@ -2321,6 +2365,10 @@ impl AgentManager {
     }
 
     fn request_messages(&self, session: &AgentSession) -> Vec<Value> {
+        self.request_messages_for_target(session, false)
+    }
+
+    fn request_messages_for_target(&self, session: &AgentSession, image_input: bool) -> Vec<Value> {
         let mut system = session_core_prompt(session);
         system.push_str(&self.skill_index_for(session));
         // A deliberately blank prompt sends no system message. Optional skill
@@ -2343,6 +2391,30 @@ impl AgentManager {
             .rposition(|m| m.role == "user")
             .unwrap_or(0);
         let start = session.context_start.min(session.messages.len());
+        let mut attachments = crate::agent_attachments::RequestAttachments::new(image_input);
+        for message in session.messages[current_turn.min(start)..].iter().rev().filter(|m| m.role == "user") {
+            for file in &message.attachments {
+                attachments.consider(file);
+            }
+        }
+        let project_user = |message: &AgentMessage| {
+            let mut wire = message.wire();
+            if !message.attachments.is_empty() {
+                wire["content"] = crate::agent_attachments::user_content(
+                    self.data_dir(), &session.id, &message.content, &message.attachments, &attachments,
+                );
+            }
+            wire
+        };
+        // The active user request is quoted in the checkpoint, but its files
+        // are still needed after resuming the same turn.
+        if current_turn < start && !session.messages[current_turn].attachments.is_empty() {
+            let content = crate::agent_attachments::user_content(
+                self.data_dir(), &session.id, "Attachments for the current request",
+                &session.messages[current_turn].attachments, &attachments,
+            );
+            messages.push(json!({"role":"user","content":content}));
+        }
         let retained_end = session.messages.iter().rposition(|message| {
             message.role == "compaction" && message.compaction_status.as_deref() == Some("completed")
         }).map_or(start, |index| index.max(start));
@@ -2353,7 +2425,7 @@ impl AgentManager {
         while let Some(index) = units.next() {
             let message = &retained[index];
             if message.role == "user" {
-                messages.push(message.wire());
+                messages.push(project_user(message));
                 continue;
             }
             let end = units.peek().copied().unwrap_or(retained.len());
@@ -2381,6 +2453,9 @@ impl AgentManager {
                                 && message.generation_finish_reason.as_deref() == Some("length"))))
                 })
                 .map(|(index, message)| {
+                    if message.role == "user" {
+                        return project_user(message);
+                    }
                     let mut wire = message.wire();
                     // Keep reasoning for an unfinished tool loop when its template
                     // requires it; completed turns retain it only in the transcript.
@@ -2434,7 +2509,11 @@ impl AgentManager {
             };
             if native_count.is_some() { self.model_ready(id, app, run)?; }
             let count = native_count.unwrap_or_else(|| request_token_estimate(&request));
-            if target.context_tokens == 0 || count <= budget {
+            // On the first request there is no earlier work to summarize. Use
+            // the remaining space for generation if the input itself fits.
+            let first_input_fits = count + u64::from(CONTEXT_TOKEN_MARGIN) + 128 <= u64::from(target.context_tokens)
+                && session.messages.iter().filter(|message| matches!(message.role.as_str(), "user" | "assistant" | "tool")).count() == 1;
+            if target.context_tokens == 0 || count <= budget || first_input_fits {
                 return self.begin_context_request(id, count, native_count.is_none());
             }
             if attempt == 1 {
@@ -2665,8 +2744,8 @@ impl AgentManager {
             "Install these skill instructions for future chats. The package is copied without running scripts or granting tool permissions.".into()
         } else if tool == "search_skill_marketplace" {
             "Search enabled skill marketplaces. Your query and public IP address may be shared with their servers. This only retrieves package metadata.".into()
-        } else if tool == "generate_image" {
-            "Send this prompt to the configured image provider and generate one image. The service may charge for this request.".into()
+        } else if tool == "attach_file" {
+            "Attach this file to the chat. People with access to the conversation can download it.".into()
         } else if tool == "search_integrations" {
             "Search enabled plugin marketplaces, including the MCP Registry when enabled. Your query and public IP address may be shared with their servers. This only retrieves metadata; it does not install or connect anything.".into()
         } else if tool == "search_web" {
@@ -2771,7 +2850,7 @@ impl AgentManager {
         let mut approval_arguments = arguments.clone();
         let mut file_guard = None;
         let mut approved_integration_revision = None;
-        let mut approved_image_revision = None;
+        let mut attachment = None;
         let mut approved_skill_revision = None;
         let mut scoped_shell = false;
         let needs_approval = match tool {
@@ -2830,9 +2909,27 @@ impl AgentManager {
                 )?;
                 true
             }
-            "generate_image" => {
-                approved_image_revision = Some(crate::agent_images::revision(self.data_dir())?);
-                approval_arguments["provider"] = serde_json::to_value(crate::agent_images::get(self.data_dir())?).map_err(|_| "Cannot inspect image provider")?;
+            "attach_file" => {
+                let path = arg_string(&arguments, "path")?.to_owned();
+                let root = root.clone();
+                let data = self.data_dir().to_owned();
+                let (source, name, bytes) = tokio::task::spawn_blocking(move || {
+                    let source = filesystem_path(&root, &path, false)?;
+                    let data = data.canonicalize().map_err(|_| "Attachment storage is unavailable")?;
+                    if source.starts_with(&data) || source.components().any(|component| {
+                        matches!(component, Component::Normal(name) if blocked_name(&name.to_string_lossy()))
+                    }) {
+                        return Err("Application data and common credential files cannot be attached".to_owned());
+                    }
+                    let name = source.file_name().and_then(|value| value.to_str())
+                        .ok_or("The attachment must have a valid file name")?.to_owned();
+                    let bytes = crate::agent_images::read_attachment_file(&source)?;
+                    Ok::<_, String>((source, name, bytes))
+                }).await.map_err(|error| error.to_string())??;
+                approval_arguments["resolvedPath"] = json!(source.to_string_lossy());
+                approval_arguments["fileName"] = json!(&name);
+                approval_arguments["sizeBytes"] = json!(bytes.len());
+                attachment = Some((name, bytes));
                 asks
             }
             "call_integration_tool" => {
@@ -2996,12 +3093,15 @@ impl AgentManager {
                 });
                 Ok(json!({"status":"installed","skill":skill}).to_string())
             }
-            "generate_image" => {
-                let expected=approved_image_revision.as_deref().ok_or("Image provider approval state is unavailable")?;
-                let result=crate::agent_images::generate(self.data_dir(),id,arg_string(&arguments,"prompt")?,arguments["size"].as_str(),expected,cancel,
-                ).await;
-                cancelled(cancel)?;
-                result.map(|result|result.to_string())
+            "attach_file" => {
+                let (name, bytes) = attachment.ok_or("The attachment was not prepared")?;
+                let data = self.data_dir().to_owned();
+                let session_id = id.to_owned();
+                let file = tokio::task::spawn_blocking(move || {
+                    crate::agent_images::store_artifact(&data, &session_id, &name, &bytes)
+                }).await.map_err(|error| error.to_string())??;
+                Ok(json!({"artifactId":file.id,"fileName":file.file_name,"mimeType":file.mime_type,
+                    "sizeBytes":file.size_bytes,"url":format!("hstudio-artifact:{}",file.id)}).to_string())
             }
             "search_skills" => {
                 let query = arguments["query"].as_str().unwrap_or("").to_lowercase();
@@ -4494,8 +4594,7 @@ impl AgentManager {
         let files = self.skill_files(session);
         if files.is_empty() { return String::new(); }
         let lines = files.iter().take(12)
-            .map(|s| format!("{} — {}{}", s.info.id, s.info.description,
-                if s.info.id == "builtin:image-generation" && !crate::agent_images::configured(self.data_dir(), session.config.internet) { " (requires image-provider setup, or Internet for a configured external provider)" } else { "" }))
+            .map(|s| format!("{} — {}", s.info.id, s.info.description))
             .collect::<Vec<_>>();
         format!(
             "\nAvailable skills (showing {} of {}; search_skills finds all installed skills, load_skill reads one by id only when relevant):\n{}",
@@ -4571,6 +4670,56 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+    #[test]
+    fn attached_photos_are_tool_files_even_without_vision_and_visual_across_turns() {
+        let data = Temp::new();
+        let manager = AgentManager::new(&data.0).unwrap();
+        let mut session = manager.create(String::new(), "fixture".into()).unwrap();
+        session.config.skills = false;
+        let upload = |name| serde_json::from_value(json!({
+            "fileName": name, "dataBase64": "iVBORw0KGgo="
+        })).unwrap();
+        for name in ["first.png", "second.png"] {
+            let mut message = AgentMessage::start_turn("Resize this".into());
+            message.attachments = crate::agent_attachments::store_uploads(
+                &data.0, &session.id, vec![upload(name)],
+            ).unwrap();
+            session.messages.push(message);
+        }
+
+        let text_only = manager.request_messages_for_target(&session, false);
+        assert_eq!(text_only.len(), 2);
+        for (message, name) in text_only.iter().zip(["first.png", "second.png"]) {
+            let content = message["content"].as_str().unwrap();
+            assert!(content.contains(name) && content.contains("source path on host"));
+            assert!(!content.contains("iVBORw0KGgo"));
+        }
+        let visual = manager.request_messages_for_target(&session, true);
+        for message in &visual {
+            assert_eq!(message["content"][1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
+            assert!(message["content"][0]["text"].as_str().unwrap().contains("source path on host"));
+        }
+
+        session.context_start = session.messages.len();
+        session.context_summary = "Continue resizing the second image".into();
+        let compacted = manager.request_messages_for_target(&session, true);
+        let attachment = compacted.last().unwrap()["content"].as_array().unwrap();
+        assert!(attachment[0]["text"].as_str().unwrap().contains("second.png"));
+        assert!(!attachment[0]["text"].as_str().unwrap().contains("first.png"));
+        assert_eq!(attachment[1]["type"], "image_url");
+    }
+
+    #[test]
+    fn rejected_upload_batch_removes_already_stored_files() {
+        let data = Temp::new();
+        let chat = Uuid::new_v4().to_string();
+        let uploads = serde_json::from_value(json!([
+            {"fileName": "test.txt", "dataBase64": "dGVzdA=="},
+            {"fileName": "broken.txt", "dataBase64": "??"}
+        ])).unwrap();
+        assert!(crate::agent_attachments::store_uploads(&data.0, &chat, uploads).is_err());
+        assert_eq!(std::fs::read_dir(data.0.join("agent/artifacts")).unwrap().count(), 0);
     }
     #[test]
     fn service_handoff_blocks_active_turns_and_reloads_the_current_owner_store() {
@@ -4895,7 +5044,7 @@ for line in sys.stdin:
         let manager = AgentManager::new(&temp.0).unwrap();
         let mut draft = AgentSession::draft();
         let base = manager.estimate_session(&draft).unwrap();
-        assert_eq!(base.tools.len(), 17);
+        assert_eq!(base.tools.len(), 18);
         assert!(!base.exact);
         for key in ["projectFiles", "editFiles", "shell", "internet", "skills", "integrations",
         ] {
@@ -4934,7 +5083,7 @@ for line in sys.stdin:
             integrations: false,
             ..Default::default()
         };
-        let names: Vec<_> = tool_schemas(&config, false)
+        let names: Vec<_> = tool_schemas(&config)
             .iter()
             .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
             .collect();
@@ -5051,7 +5200,7 @@ for line in sys.stdin:
             assert!(enabled.tools.iter().any(|tool| tool == name));
         }
         // Only generic routing schemas enter the request, never server inventories.
-        let schemas = tool_schemas(&session.config, false);
+        let schemas = tool_schemas(&session.config);
         assert!(schemas.iter().all(|schema| schema["function"]["name"] != "search_docs"), "Server-specific tools must be loaded only after discovery");
         session.config.integrations = false;
         let disabled = manager.estimate_session(&session).unwrap();
@@ -5126,10 +5275,10 @@ for line in sys.stdin:
         assert_eq!(tool["inputSchema"]["$defs"]["limit"]["minimum"],1);
     }
     #[test]
-    fn system_skills_and_image_capabilities_are_real_lazy_and_fully_estimated() {
+    fn system_skills_are_real_lazy_and_fully_estimated() {
         let data=Temp::new();let manager=AgentManager::new(&data.0).unwrap();let mut draft=AgentSession::draft();
         let skills=manager.skills_for_session(&draft);
-        assert_eq!(skills.len(),6);
+        assert_eq!(skills.len(),crate::system_skills::SKILLS.len());
         assert!(skills.iter().any(|skill|skill.id=="builtin:create-skill"));
         assert!(skills.iter().any(|skill|skill.id=="builtin:create-plugin"));
         assert!(skills.iter().any(|skill|skill.id=="builtin:hstudio-docs"));
@@ -5137,14 +5286,12 @@ for line in sys.stdin:
         assert!(manager.load_skill(&draft,"builtin:hstudio-docs",Some("references/agent.md")).unwrap().contains(env!("CARGO_PKG_VERSION")));
         assert!(manager.load_skill(&draft,"builtin:review-agent",None).unwrap().contains("does not launch another agent"));
         assert!(!manager.estimate_session(&draft).unwrap().tools.contains(&"generate_image".into()));
-        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();listener.set_nonblocking(true).unwrap();
-        crate::agent_images::save(&data.0,serde_json::from_value(json!({"baseUrl":format!("http://{}/v1",listener.local_addr().unwrap()),"modelId":"actual-image-model"})).unwrap()).unwrap();
-        let estimate=manager.estimate_session(&draft).unwrap();assert!(estimate.tools.contains(&"generate_image".into()));
-        assert!(matches!(listener.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock),"Estimation must not load or contact a backend");
-        let expected=token_estimate(&json!({"tools":manager.tools_for_session(&draft)}).to_string());assert_eq!(estimate.tool_tokens,expected);
-        draft.config.internet=false;assert!(manager.estimate_session(&draft).unwrap().tools.contains(&"generate_image".into()));
+        let estimate = manager.estimate_session(&draft).unwrap();
+        let expected = token_estimate(&json!({"tools":manager.tools_for_session(&draft)}).to_string());
+        assert_eq!(estimate.tool_tokens, expected);
+        draft.config.internet = false;
         assert!(!manager.estimate_session(&draft).unwrap().tools.contains(&"search_skill_marketplace".into()));
-        draft.config.skills=false;let disabled=manager.estimate_session(&draft).unwrap();for tool in ["generate_image","import_skill","install_skill","load_skill","search_skills",
+        draft.config.skills=false;let disabled=manager.estimate_session(&draft).unwrap();for tool in ["import_skill","install_skill","load_skill","search_skills",
         ]{assert!(!disabled.tools.contains(&tool.into()));}
         assert_eq!(disabled.skill_index_tokens,0);
     }
@@ -5276,14 +5423,6 @@ for line in sys.stdin:
         assert!(!found.contains("builtin:review-agent"));
         crate::integration_skills::set_enabled(&manager,"builtin:review-agent",true).unwrap();
         assert!(manager.load_skill(&chat,"builtin:review-agent",None).is_ok());
-        crate::agent_images::save(&data.0,serde_json::from_value(json!({"baseUrl":"http://127.0.0.1:9/v1","modelId":"configured-image-model"}),
-            )
-            .unwrap(),
-        ).unwrap();
-        assert!(manager.estimate_session(&chat).unwrap().tools.contains(&"generate_image".into()));
-        crate::integration_skills::set_enabled(&manager,"builtin:image-generation",false).unwrap();
-        assert!(!manager.estimate_session(&chat).unwrap().tools.contains(&"generate_image".into()));
-        assert!(manager.execute(None,&chat.id,"test",&chat,("generate_image",json!({"prompt":"Do not send"})),&mut cancel).await.unwrap_err().contains("not enabled"));
         let settings=data.0.join("agent/skill-settings.json");std::fs::write(&settings,"invalid settings").unwrap();
         assert!(manager.skills_for_session(&chat).is_empty());assert!(manager.skill_index_for(&chat).is_empty());
         assert!(manager.load_skill(&chat,"builtin:hstudio-docs",None).is_err());
@@ -5330,7 +5469,7 @@ for line in sys.stdin:
             internet: true,
             ..Default::default()
         };
-        let defaults = tool_schemas(&default, false);
+        let defaults = tool_schemas(&default);
         let search = defaults
             .iter()
             .find(|tool| tool["function"]["name"] == "search_web")
@@ -5345,7 +5484,7 @@ for line in sys.stdin:
             ..Default::default()
         };
         assert!(validate_config(&config).is_ok());
-        let names = tool_schemas(&config, false)
+        let names = tool_schemas(&config)
             .iter()
             .map(|t| t["function"]["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
@@ -5981,7 +6120,7 @@ for line in sys.stdin:
         assert_eq!(output["exitCode"], 0);
         assert_eq!(output["stdout"], "caffè 日本語 🦙");
         assert_eq!(output["stderr"], "");
-        let schema = tool_schemas(&AgentConfig::default(), false)
+        let schema = tool_schemas(&AgentConfig::default())
             .into_iter()
             .find(|tool| tool["function"]["name"] == "shell")
             .unwrap();
@@ -6412,6 +6551,121 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn attaching_a_file_without_a_project_shares_only_the_approved_snapshot() {
+        let data = Temp::new();
+        let project = Temp::new();
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let chat = manager.create(String::new(), "test".into()).unwrap();
+        let id = chat.id.clone();
+        let report = project.0.join("report.pdf");
+        std::fs::write(&report, b"%PDF-1.7 approved").unwrap();
+        std::fs::write(project.0.join(".env"), b"secret").unwrap();
+        std::fs::write(data.0.join("private.txt"), b"secret").unwrap();
+        let (tx, mut cancel) = watch::channel(false);
+        for path in [project.0.join(".env"), data.0.join("private.txt")] {
+            assert!(manager
+                .execute(None, &id, "run", &chat, ("attach_file", json!({"path":path})), &mut cancel)
+                .await.is_err());
+        }
+        manager.active.lock().unwrap().insert(id.clone(), ActiveRun {
+            id: "run".into(), cancel: tx, approval: None,
+        });
+        let worker = manager.clone();
+        let worker_id = id.clone();
+        let file_path = report.clone();
+        let task = tokio::spawn(async move {
+            worker.execute(None, &worker_id, "run", &chat,
+                ("attach_file", json!({"path":file_path})), &mut cancel).await
+        });
+        let approval = await_test_approval(&manager, &id).await;
+        assert_eq!(approval.tool_name, "attach_file");
+        assert_eq!(approval.arguments["fileName"], "report.pdf");
+        assert_eq!(approval.arguments["resolvedPath"], json!(report.canonicalize().unwrap()));
+        assert!(!data.0.join("agent/artifacts").exists());
+        std::fs::write(&report, b"%PDF-1.7 changed").unwrap();
+        manager.approve(&id, &approval.id, true).unwrap();
+        let result: Value = serde_json::from_str(&task.await.unwrap().unwrap()).unwrap();
+        assert_eq!(result["mimeType"], "application/pdf");
+        let artifact_id = result["artifactId"].as_str().unwrap();
+        let (file, bytes) = crate::agent_images::read_artifact_bytes(&data.0, artifact_id, Some(&id)).unwrap();
+        assert_eq!(file.file_name, "report.pdf");
+        assert_eq!(bytes, b"%PDF-1.7 approved");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn text_only_provider_transforms_an_upload_and_returns_the_photo() {
+        use axum::{routing::post, Json, Router};
+
+        let data = Temp::new();
+        let project = Temp::new();
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let chat = manager.create(project.0.to_string_lossy().into_owned(), "fixture".into()).unwrap();
+        let config = AgentConfig { permission_mode: AgentPermissionMode::FullAccess, ..chat.config };
+        manager.configure(&chat.id, "fixture".into(), config).unwrap();
+        let fixture = Router::new().route("/v1/chat/completions", post(|Json(request): Json<Value>| async move {
+            let messages = request["messages"].as_array().unwrap();
+            let content = messages.iter().filter(|message| message["role"] == "user").map(|user| {
+                user["content"].as_str().expect("A text-only model must receive no visual input")
+            }).find(|content| content.starts_with("Resize the image")).unwrap();
+            let path: String = serde_json::from_str(content.rsplit_once("source path on host for tools: ").unwrap().1.strip_suffix(']').unwrap()).unwrap();
+            let tool_results: Vec<_> = messages.iter().filter(|message| message["role"] == "tool").collect();
+            let event = match tool_results.as_slice() {
+                [] => {
+                    let escaped = path.replace('\'', "'\\''");
+                    let command = format!("/usr/bin/sips -s format png -z 2 2 '{escaped}' --out resized.png");
+                    fixture_tool("resize", "shell", json!({"command":command}))
+                }
+                [shell] => {
+                    let result: Value = serde_json::from_str(shell["content"].as_str().unwrap()).unwrap();
+                    assert_eq!(result["exitCode"], 0);
+                    fixture_tool("attach", "attach_file", json!({"path":"resized.png"}))
+                }
+                [_, attachment] => {
+                    let result: Value = serde_json::from_str(attachment["content"].as_str().unwrap()).unwrap();
+                    assert_eq!(result["fileName"], "resized.png");
+                    assert_eq!(result["mimeType"], "image/png");
+                    json!({"choices":[{"delta":{"content":"Resized the image and attached it."},"finish_reason":"stop"}]})
+                }
+                _ => panic!("The fixture model should complete after two tools"),
+            };
+            ([("content-type", "text/event-stream")], format!("data: {event}\n\ndata: [DONE]\n\n"))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+        let upload = serde_json::from_value(json!({"fileName":"input.png",
+            "dataBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="})).unwrap();
+        manager.send_with_attachments(None, chat.id.clone(), "Resize the image to 2×2 and attach it.".into(),
+            AgentTarget::internal(format!("http://{address}"), "fixture".into(), 32768), vec![upload]).unwrap();
+        let saved = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let saved = manager.get(&chat.id).unwrap();
+                if saved.status != "running" {
+                    break saved;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(saved.status, "idle", "{:?}", saved.last_error);
+        assert_eq!(saved.messages.last().unwrap().content, "Resized the image and attached it.");
+        let user = saved.messages.iter().find(|message| message.role == "user").unwrap();
+        let uploaded = &user.attachments[0];
+        let attached = saved.messages.iter().find(|message| message.tool_name.as_deref() == Some("attach_file")).unwrap();
+        let result: Value = serde_json::from_str(&attached.content).unwrap();
+        let artifact_id = result["artifactId"].as_str().unwrap();
+        assert_ne!(artifact_id, uploaded.id);
+        let (_, bytes) = crate::agent_images::read_artifact_bytes(&data.0, artifact_id, Some(&chat.id)).unwrap();
+        assert_eq!(&bytes[16..24], &[0, 0, 0, 2, 0, 0, 0, 2]);
+        server.abort();
+
+        fn fixture_tool(id: &str, name: &str, arguments: Value) -> Value {
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":name,
+                "arguments":arguments.to_string()}}]},"finish_reason":"tool_calls"}]})
+        }
+    }
+
+    #[tokio::test]
     async fn ask_external_or_no_project_writes_and_each_web_call_wait_for_approval() {
         let data = Temp::new();
         let outside = Temp::new();
@@ -6633,10 +6887,10 @@ for line in sys.stdin:
             .unwrap();
         assert!(mode_guidance.len() < 160);
         assert_eq!(
-            tool_schemas(&ask.config, true),
-            tool_schemas(&full.config, true)
+            tool_schemas(&ask.config),
+            tool_schemas(&full.config)
         );
-        for tool in tool_schemas(&full.config, true) {
+        for tool in tool_schemas(&full.config) {
             let description = tool["function"]["description"]
                 .as_str()
                 .unwrap()
@@ -6655,7 +6909,7 @@ for line in sys.stdin:
         );
         assert_eq!(
             estimate.tool_tokens,
-            token_estimate(&json!({"tools":tool_schemas(&full.config,true)}).to_string())
+            token_estimate(&json!({"tools":tool_schemas(&full.config)}).to_string())
         );
     }
     #[test]
@@ -6865,7 +7119,7 @@ for line in sys.stdin:
         assert_eq!(plain[0]["role"], "user");
         assert_eq!(plain[0]["content"], "Read my desktop");
         assert_eq!(prompt_token_estimate(&chat), 0);
-        assert!(!tool_schemas(&chat.config, false).is_empty());
+        assert!(!tool_schemas(&chat.config).is_empty());
         assert_eq!(chat.config.permission_mode, AgentPermissionMode::Ask);
         chat.config.skills = true;
         chat.context_summary = "Earlier user asked for a review.".into();
@@ -6924,7 +7178,7 @@ for line in sys.stdin:
         assert_eq!(
             estimate.feature_tokens["skills"],
             estimate.tool_tokens.saturating_sub(token_estimate(
-                &json!({"tools":tool_schemas(&AgentConfig { skills:false, ..Default::default() }, false)}).to_string()
+                &json!({"tools":tool_schemas(&AgentConfig { skills:false, ..Default::default() })}).to_string()
             )) + estimate.skill_index_tokens
                 + delta
         );
@@ -7149,7 +7403,7 @@ for line in sys.stdin:
             .unwrap();
         assert!(removed.project_directory.is_empty());
         assert_eq!(removed.messages.len(), 2);
-        assert!(tool_schemas(&removed.config, false)
+        assert!(tool_schemas(&removed.config)
             .iter()
             .any(|tool| tool["function"]["name"] == "shell"));
     }

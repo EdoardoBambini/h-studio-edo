@@ -194,8 +194,8 @@ available; otherwise it uses the profile/model default.
 
 ## Skills
 
-Five system skills ship with the app: **Create skill**, **Install skill**,
-**Review agent**, **hStudio Docs** and **Image generation**. They use the
+Five system skills ship with the app: **Create skill**, **Create plugin**, **Install skill**,
+**Review agent**, and **hStudio Docs**. They use the
 [Agent Skills format](https://agentskills.io/specification), with `SKILL.md`
 frontmatter and optional supporting resources. Full bodies load only when needed.
 Review agent is a review pass by the current model; it does not spawn another agent.
@@ -210,15 +210,14 @@ in Full access. Packages are copied without executing scripts or install hooks;
 changed packages must be reviewed again. Loading a skill grants no additional
 filesystem, network or command permissions.
 
-**Image generation** requires a configured OpenAI-compatible image API base URL
-and model ID in Skills; a text model does not acquire image generation from a
-skill. HTTP is allowed only on localhost, otherwise HTTPS is required. API keys
-are stored privately and never returned to the model or edit form. The generation
-tool appears only when configured and Skills is enabled; an external backend also
-requires Internet. Ask mode confirms each generation; a configured service can
-charge for it. Real PNG, JPEG or WebP results are stored privately, displayed in
-the chat through authenticated artifact reads and removed when that chat is
-permanently deleted. Backend errors never produce placeholder images.
+## Returning files
+
+`attach_file` copies an existing file into the conversation so the user can
+download it. Image attachments preview inline. Relative paths start in the
+project folder or the user's home folder. Ask mode requests confirmation before
+making the file available in the chat. Each file can be up to 10 MiB.
+Attachments are stored privately and removed when their chat is deleted.
+Historical generated images remain available in their conversations.
 
 ## Prompt weight and context
 

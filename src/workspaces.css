@@ -20,10 +20,6 @@
 .workspace-heading h1 { font-size:var(--font-page-title); }
 .workspace-heading p { margin-top:9px; color:var(--muted); font-size:var(--font-body); line-height:1.6; }
 .workspace-heading-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.workspace-tabs { display:flex; align-items:center; gap:5px; margin:0 0 24px; }
-.workspace-tabs button { border:0; padding:9px 15px; border-radius:999px; background:transparent; color:var(--muted); font-size:var(--font-control); transition:background 160ms ease,color 160ms ease; }
-.workspace-tabs button:hover { background:var(--surface-hover); color:var(--text); }
-.workspace-tabs button[aria-selected=true] { background:var(--neutral-tint-0c); color:var(--text); }
 .catalog-section-heading { display:flex; align-items:center; justify-content:space-between; gap:14px; margin:8px 0 18px; }
 .catalog-section-heading h2 { font-size:var(--font-section-title); }
 .catalog-section-heading > span { color:var(--muted); font-size:var(--font-caption); }

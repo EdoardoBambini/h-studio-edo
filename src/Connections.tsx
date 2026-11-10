@@ -593,20 +593,19 @@ export function Connections({
                   >
                     <div
                       className="tabs connection-client-tabs"
+                      role="group"
                       aria-label="SSH command shell"
                     >
                       <button
-                        className={`tab ${
-                          clientOs !== "windows" ? "active" : ""
-                        }`}
+                        type="button"
+                        aria-pressed={clientOs !== "windows"}
                         onClick={() => setClientOs("mac")}
                       >
                         macOS / Linux
                       </button>
                       <button
-                        className={`tab ${
-                          clientOs === "windows" ? "active" : ""
-                        }`}
+                        type="button"
+                        aria-pressed={clientOs === "windows"}
                         onClick={() => setClientOs("windows")}
                       >
                         Windows PowerShell
@@ -635,7 +634,7 @@ export function Connections({
                     n={clientSettingsStep}
                     title="Use these settings on the client"
                   >
-                    <div className="tabs connection-modes" aria-label="Client">
+                    <div className="tabs" role="group" aria-label="Client">
                       {(
                         [
                           ["opencode", "OpenCode"],
@@ -646,7 +645,8 @@ export function Connections({
                       ).map(([id, label]) => (
                         <button
                           key={id}
-                          className={`tab ${harness === id ? "active" : ""}`}
+                          type="button"
+                          aria-pressed={harness === id}
                           onClick={() => setHarness(id)}
                         >
                           {label}
@@ -908,20 +908,19 @@ export function Connections({
                             </p>
                             <div
                               className="tabs connection-client-tabs"
+                              role="group"
                               aria-label="Command shell"
                             >
                               <button
-                                className={`tab ${
-                                  clientOs !== "windows" ? "active" : ""
-                                }`}
+                                type="button"
+                                aria-pressed={clientOs !== "windows"}
                                 onClick={() => setClientOs("mac")}
                               >
                                 macOS / Linux shell
                               </button>
                               <button
-                                className={`tab ${
-                                  clientOs === "windows" ? "active" : ""
-                                }`}
+                                type="button"
+                                aria-pressed={clientOs === "windows"}
                                 onClick={() => setClientOs("windows")}
                               >
                                 Windows PowerShell

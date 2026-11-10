@@ -43,6 +43,9 @@ describe("model mutation policy", () => {
     expect(profileUpdateReason(saved, {...saved, apiAlias: "new-alias"}, runner)).toMatch(/processing a request/);
     expect(profileUpdateReason(saved, {...saved, enabled: false}, runner)).toMatch(/processing a request/);
     expect(profileUpdateReason(saved, {...saved, contextSize: 4096}, runner)).toMatch(/processing a request/);
+    expect(profileUpdateReason(saved, {...saved, projectorPath: "/vision.gguf"}, runner)).toMatch(/processing a request/);
+    expect(profileUpdateReason(saved, {...saved, lora: {modelPath: "/lora.gguf", scale: 1}}, runner)).toMatch(/processing a request/);
+    expect(profileUpdateReason(saved, {...saved, projectorPath: null, lora: null, accelerationMode: "off"}, runner)).toBeUndefined();
     expect(profileUpdateReason({...saved, enabled: false}, {...saved, contextSize: 4096}, runner)).toBeUndefined();
     expect(profileUpdateReason(saved, {...saved, contextSize: 4096}, engine())).toBeUndefined();
   });
@@ -75,11 +78,12 @@ describe("model mutation policy", () => {
 
   it("keeps unrelated files deletable and protects primary, draft and split-shard references", () => {
     const a = profile("a", "/models/main-00001-of-00003.gguf");
-    const b = {...profile("b"), draft: {modelPath: "/models/aux.gguf", specType: "draft-simple" as const, draftMax: 5, gpuLayers: null, device: null, sampling: "greedy" as const}};
+    const b = {...profile("b"), lora: {modelPath: "/models/lora.gguf", scale: 1}, draft: {modelPath: "/models/aux.gguf", specType: "draft-simple" as const, draftMax: 5, gpuLayers: null, device: null, sampling: "greedy" as const}};
     const runner = engine({busyAliases: ["a", "b"], activeRequests: 2});
     expect(modelDeletionReason({path: "/models/unrelated.gguf"}, [a, b], runner)).toBeUndefined();
     expect(modelDeletionReason({path: "/models/main-00002-of-00003.gguf"}, [a, b], runner)).toMatch(/a is processing/);
     expect(modelDeletionReason({path: "/models/aux.gguf"}, [a, b], runner)).toMatch(/b is processing/);
+    expect(modelDeletionReason({path: "/models/lora.gguf"}, [a, b], runner)).toMatch(/b is processing/);
     expect(modelDeletionReason({path: "/models/aux.gguf"}, [{...b, enabled: false}], runner)).toBeUndefined();
     expect(modelDeletionReason({path: a.modelPath}, [a], engine())).toBeUndefined();
   });

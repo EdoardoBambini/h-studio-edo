@@ -620,12 +620,10 @@ Provider health fixtures distinguish initial gateway/connection failures from
 persistent startup failures, failures after readiness and late probes belonging
 to a replaced process. Startup does not create a misleading 502/503 notice.
 
-Image-generation tests use an actual isolated HTTP image endpoint, validate the
-saved artifact and remove it through permanent chat deletion. Paired HTTP tests
-verify image authentication, safe content headers and denial of desktop-only
-marketplace/provider configuration. Browser checks render app-owned image artifacts
-and keep arbitrary external image URLs as links. Skill imports/installations bind
-approval to reviewed content and remain desktop-only administrative operations.
+Chat attachment fixtures cover private storage, chat ownership, deletion,
+and compatibility with historical generated images. Paired HTTP tests verify
+authentication and safe download headers. Skill imports and installations
+bind approval to reviewed content and remain desktop-only administrative operations.
 
 Custom GGUF files use the persistent download queue, resume path and SHA checks.
 Native tests and a real pinned download exercised checked partial handles,

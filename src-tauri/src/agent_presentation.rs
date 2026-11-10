@@ -35,7 +35,6 @@ impl AgentManager {
                     "install-skill" => "download",
                     "review-agent" => "check",
                     "hstudio-docs" => "help",
-                    "image-generation" => "image",
                     _ => "file",
                 };
                 (
@@ -78,7 +77,6 @@ impl AgentManager {
                 .ok()?;
                 (entry.name, entry.icon, "download")
             }
-            "generate_image" => ("Image generation".into(), None, "image"),
             _ => return None,
         };
         let icon = icon.and_then(|icon| crate::integration_icons::validate(&icon).ok());

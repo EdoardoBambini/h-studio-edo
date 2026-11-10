@@ -7,7 +7,8 @@ import {
   groupChatTurns,
   type ChatTurn,
 } from "./lib/chatTurns";
-import { ChatMarkdown, containMessageSelection } from "./ChatMarkdown";
+import { ChatArtifact, artifactId } from "./ChatArtifact";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { Disclosure } from "./Disclosure";
 import { Icon } from "./icons";
 import { Spinner } from "./Spinner";
@@ -67,6 +68,19 @@ export function ChatTranscript({
     </>
   );
 }
+function attachedResult(message: AgentMessage) {
+  if (message.role !== "tool" || message.toolName !== "attach_file") return null;
+  try {
+    const value = JSON.parse(message.content);
+    const id = typeof value?.artifactId === "string" && artifactId(`hstudio-artifact:${value.artifactId}`);
+    return id && typeof value.fileName === "string" && typeof value.mimeType === "string"
+      ? {id, fileName: value.fileName as string, mimeType: value.mimeType as string,
+        sizeBytes: Number.isFinite(value.sizeBytes) ? Number(value.sizeBytes) : undefined}
+      : null;
+  } catch {
+    return null;
+  }
+}
 const Turn = memo(function Turn({
   turn,
   status,
@@ -100,6 +114,8 @@ const Turn = memo(function Turn({
     return () => clearInterval(timer);
   }, [active, turn.user?.turnStartedAtMs]);
   const final = finalTurnMessage(turn, status);
+  const attachments = new Map(turn.messages.map(attachedResult).filter(attachment => attachment !== null)
+    .map(attachment => [attachment.id, attachment]));
   const elapsed =
     active && turn.user?.turnStartedAtMs != null
       ? now - turn.user.turnStartedAtMs
@@ -207,7 +223,7 @@ const Turn = memo(function Turn({
     }
     if (message.content.trim()) {
       flushSteps(true);
-      if (message !== final) flow.push(<article key={`${message.id}:content`} className="agent-message assistant agent-commentary" onMouseDown={containMessageSelection}>
+      if (message !== final) flow.push(<article key={`${message.id}:content`} className="agent-message assistant agent-commentary">
         <ChatMarkdown text={message.content} onCopy={onCopy} streaming={message === liveMessage} animateInitial={!baseline.get(message.id)?.content} />
       </article>);
     }
@@ -262,6 +278,9 @@ const Turn = memo(function Turn({
           <Message message={final} onCopy={onCopy} />
         </div>
       )}
+      {attachments.size > 0 && <div className="agent-message-attachments">
+        {[...attachments.values()].map(attachment => <ChatArtifact key={attachment.id} {...attachment} />)}
+      </div>}
       {status === "cancelled" ? (
         <TurnError neutral text="Conversazione interrotta dall'utente" />
       ) : failure && <TurnError text={failure} />}
@@ -362,6 +381,7 @@ function toolPresentation(call: AgentToolCall, result: AgentMessage | undefined,
 }
 
 function toolCategory(name: string): string {
+  if (name === "attach_file") return "Attached files";
   return ({shell: "Ran commands", read_file: "Read files", write_file: "Wrote files", edit_file: "Edited files", list_files: "Listed files", search_files: "Searched files", search_web: "Searched the web", fetch_url: "Opened pages", load_skill: "Loaded skills", search_skills: "Found skills", import_skill: "Imported skills", install_skill: "Installed skills", search_skill_marketplace: "Searched skill marketplaces", generate_image: "Generated images", search_integrations: "Found plugins", list_integration_tools: "Found plugin tools", call_integration_tool: "Used plugins", request_integration_setup: "Requested plugin setup"} as Record<string, string>)[name] || humanTool(name);
 }
 function reasoningSummary(text: string): string {
@@ -397,14 +417,16 @@ function Message({
   return (
     <article
       className={`agent-message ${message.role}`}
-      onMouseDown={containMessageSelection}
     >
       {message.content && (
         <ChatMarkdown text={message.content} onCopy={onCopy} />
       )}
-      {message.content && (
+      {!!message.attachments?.length && <div className="agent-message-attachments">
+        {message.attachments.map(attachment => <ChatArtifact key={attachment.id} {...attachment} />)}
+      </div>}
+      {(message.content || message.attachments?.length) ? (
         <div className="agent-message-actions">
-          <Button
+          {message.content && <Button
             small
             icon="copy"
             ariaLabel={
@@ -412,7 +434,7 @@ function Message({
             }
             title="Copy message"
             onClick={() => onCopy(message.content)}
-          />
+          />}
           {validDate && (
             <time
               className="agent-message-time"
@@ -429,7 +451,7 @@ function Message({
             </time>
           )}
         </div>
-      )}
+      ) : null}
     </article>
   );
 }

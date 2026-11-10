@@ -22,6 +22,8 @@ export interface MemoryOptions {
   unifiedMemory?: boolean;
   useMmap?: boolean;
   mtpEnabled?: boolean;
+  embeddedMtp?: boolean;
+  lora?: boolean;
   draft?: {
     metadata: ModelMemoryMetadata | null;
     contextTokens?: number;

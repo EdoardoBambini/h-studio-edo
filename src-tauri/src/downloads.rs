@@ -1,5 +1,7 @@
 #[path = "download_groups.rs"]
 mod groups;
+#[path = "download_auxiliaries.rs"]
+pub mod auxiliaries;
 #[path = "download_removal.rs"]
 mod removal;
 use futures_util::StreamExt;
@@ -58,6 +60,10 @@ pub struct Downloads {
     journal_gate: Mutex<Option<Instant>>,
     verified_files: Mutex<HashMap<String, FileFingerprint>>,
     groups: Mutex<HashMap<String, groups::SplitGroup>>,
+    auxiliary_selections: Mutex<Vec<auxiliaries::Selection>>,
+    auxiliary_cache: Mutex<Vec<auxiliaries::CachedPlan>>,
+    auxiliary_gate: tokio::sync::Mutex<()>,
+    transfer_slots: tokio::sync::Semaphore,
     closing: AtomicBool,
     ready: AtomicBool,
     pub restore_warning: Option<String>,
@@ -72,6 +78,10 @@ impl Default for Downloads {
             journal_gate: Mutex::new(None),
             verified_files: Mutex::new(HashMap::new()),
             groups: Mutex::new(HashMap::new()),
+            auxiliary_selections: Mutex::new(Vec::new()),
+            auxiliary_cache: Mutex::new(Vec::new()),
+            auxiliary_gate: tokio::sync::Mutex::new(()),
+            transfer_slots: tokio::sync::Semaphore::new(2),
             closing: AtomicBool::new(false),
             ready: AtomicBool::new(true),
             restore_warning: None,
@@ -107,6 +117,10 @@ impl FileFingerprint {
     }
 }
 
+fn fingerprint_digest(fingerprints: &(impl Serialize + ?Sized)) -> Option<String> {
+    serde_json::to_vec(fingerprints).ok().map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JournalEntry {
@@ -120,6 +134,8 @@ struct JournalEntry {
 struct Journal {
     version: u32,
     jobs: Vec<JournalEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    auxiliary_selections: Vec<auxiliaries::Selection>,
 }
 
 impl Downloads {
@@ -143,6 +159,7 @@ impl Downloads {
         *self.verified_files.lock().map_err(lock_err)? =
             loaded.verified_files.into_inner().map_err(lock_err)?;
         *self.groups.lock().map_err(lock_err)? = loaded.groups.into_inner().map_err(lock_err)?;
+        *self.auxiliary_selections.lock().map_err(lock_err)? = loaded.auxiliary_selections.into_inner().map_err(lock_err)?;
         *self.journal_gate.lock().map_err(lock_err)? =
             loaded.journal_gate.into_inner().map_err(lock_err)?;
         self.ready.store(true, Ordering::Release);
@@ -211,6 +228,8 @@ impl Downloads {
                     "Download history has an unsupported format or too many entries".into(),
                 );
             }
+            *downloads.auxiliary_selections.lock().map_err(lock_err)? = journal.auxiliary_selections
+                .into_iter().filter(auxiliaries::Selection::valid).take(MAX_JOBS).collect();
             for entry in journal.jobs {
                 let mut job = entry.job;
                 job.verification = None;
@@ -302,6 +321,7 @@ impl Downloads {
             downloads.jobs.lock().map_err(lock_err)?.clear();
             downloads.verified_files.lock().map_err(lock_err)?.clear();
             downloads.groups.lock().map_err(lock_err)?.clear();
+            downloads.auxiliary_selections.lock().map_err(lock_err)?.clear();
             downloads.restore_warning = Some(format!(
                 "{error}. The history was preserved at {}; partial model files were kept",
                 quarantine.display()
@@ -339,6 +359,7 @@ impl Downloads {
         let bytes = serde_json::to_vec(&Journal {
             version: 1,
             jobs: entries,
+            auxiliary_selections: self.auxiliary_selections.lock().map_err(lock_err)?.clone(),
         })
         .map_err(|e| e.to_string())?;
         drop(groups);
@@ -957,6 +978,12 @@ struct CustomDownload {
     sha256: String,
     source_id: Option<String>,
 }
+
+#[derive(Default, Clone, Copy)]
+struct StartOptions<'a> {
+    pinned_catalog: Option<&'a Value>,
+    allow_queue: bool,
+}
 /// Reviewed marketplace GGUF files share the persistent queue and verification path.
 pub async fn start_custom(
     downloads: Arc<Downloads>,
@@ -1008,6 +1035,7 @@ pub async fn start_custom(
             sha256,
             source_id,
         }),
+        StartOptions::default(),
     )
     .await
 }
@@ -1031,6 +1059,7 @@ pub async fn start(
         local_models,
         None,
         None,
+        StartOptions::default(),
     )
     .await
 }
@@ -1086,6 +1115,7 @@ pub async fn resume(
             local_models,
             Some(job),
             Some(source),
+            StartOptions::default(),
         )
         .await;
     }
@@ -1110,6 +1140,7 @@ pub async fn resume(
         local_models,
         Some(job),
         None,
+        StartOptions::default(),
     )
     .await
 }
@@ -1181,6 +1212,7 @@ async fn start_inner(
     local_models: Vec<crate::library::LocalModel>,
     retry: Option<DownloadJob>,
     custom: Option<CustomDownload>,
+    options: StartOptions<'_>,
 ) -> Result<DownloadJob, String> {
     downloads.require_ready()?;
     if downloads.closing.load(Ordering::Acquire) {
@@ -1202,6 +1234,7 @@ async fn start_inner(
             file,
             revision,
             local_models,
+            options,
         )
         .await;
     }
@@ -1211,7 +1244,16 @@ async fn start_inner(
     let (total, expected) = if let Some(source) = &custom {
         (source.total, source.sha256.clone())
     } else {
-        let metadata = repository(&client, &repo, Some(&revision)).await?;
+        let fetched;
+        let metadata = if let Some(metadata) = options.pinned_catalog {
+            metadata
+        } else {
+            fetched = repository(&client, &repo, Some(&revision)).await?;
+            &fetched
+        };
+        if metadata["revision"] != revision {
+            return Err("The repository returned a different revision".into());
+        }
         let info = metadata["files"]
             .as_array()
             .and_then(|a| a.iter().find(|v| v["name"] == file))
@@ -1326,7 +1368,7 @@ async fn start_inner(
         {
             return Err("This model is already downloading".into());
         }
-        if jobs.values().filter(|j| active(&j.status)).count() >= 2 {
+        if !options.allow_queue && jobs.values().filter(|j| active(&j.status)).count() >= 2 {
             return Err("Wait for one of the two active downloads to finish".into());
         }
         if !jobs.contains_key(&job.id) && jobs.len() >= MAX_JOBS {
@@ -1390,7 +1432,9 @@ fn spawn_worker(
     tauri::async_runtime::spawn(async move {
         let id = job.id.clone();
         let destination = Path::new(&job.destination);
-        let result = if let Some(client) = &client {
+        let result = async {
+        let _slot = transfer_slot(&state, &cancellation).await?;
+        if let Some(client) = &client {
             transfer(
                 &state,
                 &id,
@@ -1407,7 +1451,8 @@ fn spawn_worker(
             .await
         } else {
             verify_existing(&state, &job, &cancellation).await
-        };
+        }
+        }.await;
         if let Err(error) = result {
             let progress_path = if client.is_some() {
                 partial_path(destination, &job.sha256)
@@ -1444,6 +1489,17 @@ fn spawn_worker(
             cancellations.remove(&id);
         }
     });
+}
+
+async fn transfer_slot<'a>(
+    state: &'a Downloads,
+    cancellation: &AtomicBool,
+) -> Result<tokio::sync::SemaphorePermit<'a>, String> {
+    tokio::select! {
+        biased;
+        _ = cancelled(cancellation) => Err("Download paused while queued. Resume when ready".into()),
+        slot = state.transfer_slots.acquire() => slot.map_err(|_| "Download queue is unavailable".into()),
+    }
 }
 
 async fn hash_with_progress(
@@ -1940,7 +1996,7 @@ async fn write_receipt(
     marketplace_source_id: Option<&str>,
 ) {
     let source_id = marketplace_source_id.or_else(|| source_url.is_none().then_some("huggingface"));
-    let receipt = json!({"repo":repo,"file":file,"revision":revision,"sha256":expected,"sizeBytes":total,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":if source_url.is_some(){"Marketplace"}else{"Hugging Face"},"marketplaceSourceId":source_id});
+    let receipt = json!({"repo":repo,"file":file,"revision":revision,"sha256":expected,"sizeBytes":total,"downloadedAt":chrono::Utc::now().to_rfc3339(),"source":if source_url.is_some(){"Marketplace"}else{"Hugging Face"},"marketplaceSourceId":source_id,"verifiedFile":groups::safe_fingerprint(destination)});
     if let Ok(mut receipt_file) = tokio::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -2103,7 +2159,9 @@ mod tests {
             .unwrap();
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if restored.jobs.lock().unwrap()[&job.id].status == "completed" {
+                if restored.jobs.lock().unwrap()[&job.id].status == "completed"
+                    && !restored.cancellations.lock().unwrap().contains_key(&job.id)
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

@@ -55,7 +55,7 @@ pub(crate) fn enabled_profiles_changed(previous: &Settings, next: &Settings) -> 
     enabled(previous) != enabled(next)
 }
 
-/// Every profile referencing the selected files, including drafts and disabled
+/// Every profile referencing the selected files, including auxiliaries and disabled
 /// profiles. Deletion must remove these references even when a different model
 /// is loaded. Expand complete shard sets just as StagedDeletion does.
 pub(crate) fn aliases_using_files(settings: &Settings, files: &[PathBuf]) -> Vec<String> {
@@ -67,16 +67,11 @@ pub(crate) fn aliases_using_files(settings: &Settings, files: &[PathBuf]) -> Vec
         .effective_profiles()
         .into_iter()
         .filter_map(|profile| {
-            let referenced = std::iter::once(Path::new(&profile.model_path)).chain(
-                profile
-                    .draft
-                    .as_ref()
-                    .map(|draft| Path::new(&draft.model_path)),
-            );
-            referenced
+            profile.required_files()
+                .map(Path::new)
                 .flat_map(dependency_files)
                 .any(|path| targets.contains(&path))
-                .then_some(profile.api_alias)
+                .then(|| profile.api_alias.clone())
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -292,13 +287,14 @@ mod tests {
     }
 
     #[test]
-    fn deletion_dependencies_include_every_primary_draft_and_split_reference() {
+    fn deletion_dependencies_include_primary_draft_projector_and_split_references() {
         let root = Directory::new();
         let first = root.0.join("weights-00001-of-00003.gguf");
         let second = root.0.join("weights-00002-of-00003.gguf");
         let third = root.0.join("weights-00003-of-00003.gguf");
         let other = root.0.join("other.gguf");
-        for path in [&first, &second, &third, &other] {
+        let projector = root.0.join("vision.gguf");
+        for path in [&first, &second, &third, &other, &projector] {
             std::fs::write(path, []).unwrap();
         }
         let mut primary = profile("primary", &first);
@@ -313,6 +309,7 @@ mod tests {
         });
         let mut disabled = profile("disabled", &second);
         disabled.enabled = false;
+        disabled.projector_path = Some(projector.to_string_lossy().into());
         let settings = Settings {
             model_profiles: vec![primary, draft, disabled, profile("unrelated", &other)],
             ..Default::default()
@@ -326,6 +323,7 @@ mod tests {
             aliases_using_files(&settings, std::slice::from_ref(&third)),
             expected
         );
+        assert_eq!(aliases_using_files(&settings, &[projector]), vec!["disabled"]);
         assert_eq!(aliases_using_files(&settings, &[]), Vec::<String>::new());
         // Missing files still retain exact references for stale-profile cleanup.
         std::fs::remove_file(&second).unwrap();

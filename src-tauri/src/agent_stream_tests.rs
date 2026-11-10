@@ -301,7 +301,7 @@ fn every_tool_validates_its_declared_schema_before_execution() {
         skills: true,
         ..Default::default()
     };
-    let tools = tool_schemas(&config, false);
+    let tools = tool_schemas(&config);
     let arguments = [
         ("list_files", json!({})),
         (
@@ -309,6 +309,7 @@ fn every_tool_validates_its_declared_schema_before_execution() {
             json!({"path":"x","startLine":1,"lineCount":400}),
         ),
         ("search_files", json!({"query":"x"})),
+        ("attach_file", json!({"path":"report.pdf"})),
         (
             "write_file",
             json!({"path":"x","content":"x","expectedContent":""}),

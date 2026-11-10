@@ -37,14 +37,14 @@ export function profileMutationReason(profile: ModelProfile | undefined, runner:
 const PROFILE_RUNTIME_FIELDS = [
   "apiAlias", "modelPath", "enabled", "contextSize", "reasoning", "reasoningBudget",
   "reasoningEffort", "temperature", "topP", "topK", "minP", "repeatPenalty",
-  "gpuLayers", "device", "draft", "flashAttention", "fit",
+  "gpuLayers", "device", "draft", "projectorPath", "lora", "flashAttention", "fit",
 ] as const;
 
 /** Display metadata can change without reloading the alias, even during inference. */
 export function profileUpdateReason(previous: ModelProfile | undefined, next: ModelProfile, runner: Runner, ownerUnavailableReason?: string): string | undefined {
   if (runner?.mutation?.catalogUpdating) return "The model catalog is updating.";
   if (!previous?.enabled) return undefined;
-  if (!PROFILE_RUNTIME_FIELDS.some(field => JSON.stringify(previous[field]) !== JSON.stringify(next[field]))) return undefined;
+  if (!PROFILE_RUNTIME_FIELDS.some(field => JSON.stringify(previous[field] ?? null) !== JSON.stringify(next[field] ?? null))) return undefined;
   return profileMutationReason(previous, runner, ownerUnavailableReason);
 }
 
@@ -135,11 +135,13 @@ function modelFileFamily(path: string) {
   return value;
 }
 
-/** A split model's other shards and any primary/draft use belong to the same operation. */
+/** A split model's other shards and any primary or auxiliary use belong to the same operation. */
 export function profilesUsingModel(model: Pick<ScannedModel, "path">, profiles: ModelProfile[]) {
   const family = modelFileFamily(model.path);
   return profiles.filter(profile => modelFileFamily(profile.modelPath) === family ||
-    (profile.draft && modelFileFamily(profile.draft.modelPath) === family));
+    (profile.draft?.modelPath && modelFileFamily(profile.draft.modelPath) === family) ||
+    (profile.projectorPath && modelFileFamily(profile.projectorPath) === family) ||
+    (profile.lora && modelFileFamily(profile.lora.modelPath) === family));
 }
 
 export function modelDeletionReason(model: Pick<ScannedModel, "path"> | null, profiles: ModelProfile[], runner: Runner, ownerUnavailableReason?: string): string | undefined {

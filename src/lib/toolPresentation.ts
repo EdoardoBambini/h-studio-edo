@@ -34,6 +34,7 @@ export function workflowToolLabel(call: AgentToolCall, phase: Phase): string {
     case "install_skill": label = `${complete ? "Installed" : "Installing"} skill${target ? ` · ${target}` : ""}`; break;
     case "import_skill": label = `${complete ? "Imported" : "Importing"} skill`; break;
     case "search_skill_marketplace": label = `${complete ? "Searched" : "Searching"} skill marketplaces${text(args.query) ? ` · ${text(args.query)}` : ""}`; break;
+    case "attach_file": label = complete ? "Attached file" : "Attaching file"; break;
     case "generate_image": label = complete ? "Generated image" : "Generating image"; break;
     default: {
       const verbs: Record<string, [string, string]> = {read_file:["Read","Reading"],write_file:["Wrote","Writing"],edit_file:["Edited","Editing"],list_files:["Listed files in","Listing files in"],search_files:["Searched for","Searching for"],shell:["Ran","Running"],search_web:["Searched the web for","Searching the web for"],fetch_url:["Opened","Opening"],search_skills:["Found skills for","Finding skills for"],search_integrations:["Found plugins for","Finding plugins for"]};
@@ -47,7 +48,7 @@ export function workflowToolLabel(call: AgentToolCall, phase: Phase): string {
   return phase === "failed" ? `${label.replace(/^(?:Loading|Finding|Using|Waiting for|Installing|Importing|Searching|Generating)/, "").trim()} · Failed`
     : phase === "unconfirmed" ? `${label} · No confirmed result` : label;
 }
-const icons: Record<string, IconName> = {read_file:"file",write_file:"file",edit_file:"file",list_files:"folder",search_files:"search",shell:"terminal",search_web:"search",fetch_url:"globe",load_skill:"file",search_skills:"file",search_skill_marketplace:"search",install_skill:"download",import_skill:"file",generate_image:"image",search_integrations:"plug",list_integration_tools:"plug",call_integration_tool:"plug",request_integration_setup:"plug"};
+const icons: Record<string, IconName> = {read_file:"file",write_file:"file",edit_file:"file",list_files:"folder",search_files:"search",shell:"terminal",search_web:"search",fetch_url:"globe",load_skill:"file",search_skills:"file",search_skill_marketplace:"search",install_skill:"download",import_skill:"file",generate_image:"image",attach_file:"file",search_integrations:"plug",list_integration_tools:"plug",call_integration_tool:"plug",request_integration_setup:"plug"};
 const presentationIcons = new Set<IconName>(["file","plug","compose","download","check","help","image"]);
 export function workflowToolIcon(call: AgentToolCall, snapshots?: Record<string, string>): {name: IconName; src?: string} {
   const proposed = call.presentation?.iconName as IconName | undefined;

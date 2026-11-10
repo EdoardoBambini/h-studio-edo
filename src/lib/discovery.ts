@@ -268,7 +268,8 @@ export function modelFit(
       draftCache?.bytes == null ||
       draftCache.stateBytes == null ||
       options.draft.mode === "draft-mtp" ||
-      options.draft.mode === "draft-eagle3"
+      options.draft.mode === "draft-eagle3" ||
+      options.draft.mode === "draft-dspark"
     ) {
       auxiliaryBytes = null;
       auxiliaryRamBytes = auxiliaryVramBytes = null;
@@ -352,6 +353,12 @@ export function modelFit(
     auxiliaryRamBytes = auxiliaryVramBytes = null;
     auxiliaryReason +=
       " Projector weights are known when inspected; image/audio activation memory depends on the input and is not fully estimated.";
+  }
+  if (options.embeddedMtp || options.lora) {
+    auxiliaryBytes = null;
+    auxiliaryRamBytes = auxiliaryVramBytes = null;
+    if (options.embeddedMtp) auxiliaryReason += " Built-in MTP weights are part of the model; extra speculative buffers are not fully estimated.";
+    if (options.lora) auxiliaryReason += " The LoRA adapter's runtime allocation is not fully estimated.";
   }
   const splitCpuReserve =
     distribution &&

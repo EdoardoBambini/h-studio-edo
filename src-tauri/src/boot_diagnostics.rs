@@ -299,17 +299,15 @@ fn resource_access(
         .into_iter()
         .filter(|p| p.enabled && selected_profile.is_none_or(|alias| alias == p.api_alias))
     {
-        for path in
-            std::iter::once(profile.model_path).chain(profile.draft.map(|draft| draft.model_path))
-        {
-            if !seen.insert(path.clone()) {
+        for path in profile.required_files() {
+            if !seen.insert(path.to_owned()) {
                 continue;
             }
-            if let Err(error) = readable_file(Path::new(&path)) {
+            if let Err(error) = readable_file(Path::new(path)) {
                 issues.push(inaccessible(
                     format!("model-unavailable-{}", issues.len()),
                     BootScope::Models,
-                    Path::new(&path),
+                    Path::new(path),
                     &host,
                     &error,
                     startup,
@@ -533,8 +531,7 @@ async fn linux_inspect(
             .effective_profiles()
             .into_iter()
             .filter(|p| p.enabled)
-            .flat_map(|p| std::iter::once(p.model_path).chain(p.draft.map(|d| d.model_path)))
-            .map(Into::into),
+            .flat_map(|p| p.required_files().map(PathBuf::from).collect::<Vec<_>>()),
     );
     paths.extend(settings.model_directories.iter().map(Into::into));
     paths.extend(projects.iter().map(Into::into));
@@ -879,8 +876,7 @@ fn windows_inspect(
             .effective_profiles()
             .into_iter()
             .filter(|p| p.enabled)
-            .flat_map(|p| std::iter::once(p.model_path).chain(p.draft.map(|d| d.model_path)))
-            .map(|p| (p, BootScope::Models)),
+            .flat_map(|p| p.required_files().map(|path| (path.to_owned(), BootScope::Models)).collect::<Vec<_>>()),
     );
     paths.extend(projects.iter().map(|p| (p.clone(), BootScope::Projects)));
     let mut seen = HashSet::new();

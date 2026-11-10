@@ -166,13 +166,8 @@ pub fn list(manager: &AgentManager) -> Result<Value, String> {
                 value[key] = entry.clone();
             }
             if skill.source == "hStudio" {
-                let metadata = crate::system_skills::metadata(
-                    &skill.name,
-                    crate::agent_images::configured(manager.data_dir(), true),
-                );
-                for (key, entry) in metadata.as_object().into_iter().flatten() {
-                    value[key] = entry.clone();
-                }
+                value["builtin"] = json!(true);
+                value["availability"] = json!("ready");
             }
             value
         })
@@ -341,7 +336,6 @@ pub(crate) fn skill_presentation(skill: &crate::agent::AgentSkill) -> Value {
             "install-skill" => "Install skill",
             "review-agent" => "Review agent",
             "hstudio-docs" => "hStudio documentation",
-            "image-generation" => "Image generation",
             _ => &skill.name,
         }
         .into();

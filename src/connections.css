@@ -1,12 +1,5 @@
 .connections-layout.api-connection-guide { grid-template-columns: minmax(0, 1fr); gap: 20px; }
 
-.connection-modes {
-  flex-wrap: wrap;
-  margin-bottom: 18px;
-}
-.connection-client-tabs {
-  margin: 14px 0 20px;
-}
 .connection-profile-picker {
   margin: 22px 0;
 }

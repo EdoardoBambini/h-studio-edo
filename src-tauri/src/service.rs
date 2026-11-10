@@ -771,7 +771,7 @@ mod unix {
         };
         let result = async {
             let bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
-            write_frame(&mut stream, &bytes, REQUEST_LIMIT).await?;
+            write_frame(&mut stream, &bytes, request.size_limit()).await?;
             let bytes = read_frame(&mut stream, RESPONSE_LIMIT).await?;
             let reply: Reply = serde_json::from_slice(&bytes)
                 .map_err(|e| format!("Invalid service reply: {e}"))?;
@@ -1598,7 +1598,7 @@ mod linux {
             .arg(executable)
             .arg(resources)
             .arg(&state.data_dir)
-            .args(state.settings_snapshot()?.effective_profiles().into_iter().filter(|profile| profile.enabled).flat_map(|profile| std::iter::once(profile.model_path).chain(profile.draft.map(|draft| draft.model_path))))
+            .args(state.settings_snapshot()?.effective_profiles().iter().filter(|profile| profile.enabled).flat_map(|profile| profile.required_files()))
             .args(state.settings_snapshot()?.model_directories)
             .args(crate::boot_diagnostics::configured_project_directories(&state.data_dir))
             .kill_on_drop(true);

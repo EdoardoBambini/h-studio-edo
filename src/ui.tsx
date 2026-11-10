@@ -435,13 +435,15 @@ export function LockedSection({
 export function Field({
   label,
   help,
+  htmlFor,
   children,
 }: {
   label: string;
   help?: string;
+  htmlFor?: string;
   children: ReactNode;
 }) {
-  const id = (isValidElement<{id?: string}>(children) ? children.props.id : undefined) || label.toLowerCase().replaceAll(" ", "-");
+  const id = htmlFor || (isValidElement<{id?: string}>(children) ? children.props.id : undefined) || label.toLowerCase().replaceAll(" ", "-");
   return (
     <div className="form-field">
       <label htmlFor={id}>{label}</label>

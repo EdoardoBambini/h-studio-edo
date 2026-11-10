@@ -17,8 +17,8 @@ export function CatalogSettings({kind, native, onNotify, onClose, onSourcesChang
   return <Modal title={`${label} settings`} className="catalog-settings" onClose={() => { if (!closingBlocked) onClose(); }}
     footer={<Button disabled={closingBlocked} disabledReason="Wait for the settings update to finish." onClick={onClose}>Done</Button>}>
     {folders && <div className="tabs catalog-settings-tabs" role="tablist" aria-label="Model settings">
-      <button type="button" className={`tab${tab === "folders" ? " active" : ""}`} role="tab" aria-selected={tab === "folders"} aria-controls="catalog-folders" id="catalog-folders-tab" onClick={() => setTab("folders")}>Folders</button>
-      <button type="button" className={`tab${tab === "marketplaces" ? " active" : ""}`} role="tab" aria-selected={tab === "marketplaces"} aria-controls="catalog-marketplaces" id="catalog-marketplaces-tab" onClick={() => setTab("marketplaces")}>Marketplaces</button>
+      <button type="button" role="tab" aria-selected={tab === "folders"} aria-controls="catalog-folders" id="catalog-folders-tab" onClick={() => setTab("folders")}>Folders</button>
+      <button type="button" role="tab" aria-selected={tab === "marketplaces"} aria-controls="catalog-marketplaces" id="catalog-marketplaces-tab" onClick={() => setTab("marketplaces")}>Marketplaces</button>
     </div>}
     {folders && <div className="catalog-settings-tab-panel" role="tabpanel" id="catalog-folders" aria-labelledby="catalog-folders-tab" hidden={tab !== "folders"}><section className="catalog-settings-section">
       <header className="catalog-settings-heading"><h2>Model folders</h2><Button icon="plus" disabled={!native || folders.busy || !!folders.blockedReason}

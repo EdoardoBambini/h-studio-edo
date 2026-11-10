@@ -9,12 +9,25 @@
   --control-radius: 11px;
   --glass-blur: blur(22px) saturate(110%);
   --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --selection-highlight: #36546f;
 }
+:root[data-theme="light"] { --selection-highlight: #c5dcf5; }
 * {
   box-sizing: border-box;
 }
 body {
   margin: 0;
+}
+:root[data-text-selection-highlight]::selection,
+:root[data-text-selection-highlight] ::selection {
+  background-color: transparent;
+  color: var(--text);
+}
+:root[data-text-selection-highlight] button::selection,
+:root[data-text-selection-highlight] button ::selection,
+::highlight(hstudio-text-selection) {
+  background-color: var(--selection-highlight);
+  color: var(--text);
 }
 button,
 input,
@@ -902,21 +915,26 @@ body,
 .tabs {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 23px;
+  margin: 0 0 24px;
 }
-.tab {
-  padding: 11px 15px;
+.tabs > button {
+  border: 0;
+  padding: 9px 15px;
+  border-radius: 999px;
+  background: transparent;
   font-size: var(--font-control);
+  line-height: normal;
   color: var(--muted);
-  border-bottom: 2px solid transparent;
+  transition: background 160ms ease, color 160ms ease;
 }
-.tab.active {
+.tabs > button:hover {
+  background: var(--surface-hover);
   color: var(--text);
-  border-color: var(--control-fill);
 }
-.tab:hover {
+.tabs > button:is([aria-selected="true"], [aria-pressed="true"]) {
+  background: var(--neutral-tint-0c);
   color: var(--text);
 }
 .folders {
@@ -1792,15 +1810,6 @@ select {
   .toolbar .search-field {
     width: 100%;
   }
-  .tabs {
-    gap: 0;
-    overflow: auto;
-  }
-  .tab {
-    font-size: var(--font-control);
-    padding: 10px 12px;
-    white-space: nowrap;
-  }
   .setting-row {
     padding: 17px;
     gap: 20px;
@@ -2064,8 +2073,8 @@ select {
   flex: 0 0 14px;
   color: var(--muted);
 }
-.select-trigger:hover:not(:disabled) {
-  border-color: var(--neutral-tint-36);
+/* A label can make its associated button match :hover without hovering its wrapper. */
+:where(.select-control:hover) > .select-trigger:hover:not(:disabled) {
   background: var(--neutral-tint-08);
 }
 .select-trigger[aria-expanded="true"] {
@@ -2115,10 +2124,27 @@ select {
   color: var(--text-subtle);
   cursor: default;
 }
+.select-option > span {
+  min-width: 0;
+}
+.select-option-description {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.select-option[aria-disabled="true"] .select-option-description {
+  color: inherit;
+}
 .select-option > svg {
   width: 14px;
   height: 14px;
   flex: 0 0 14px;
+}
+.select-option:has(.select-option-description) > svg {
+  align-self: start;
+  margin-top: 3px;
 }
 input[type="number"] {
   appearance: textfield;
@@ -2254,6 +2280,38 @@ input[type="number"]::-webkit-outer-spin-button {
   color: var(--muted);
   font-size: var(--font-caption);
   line-height: 1.7;
+}
+.profile-auxiliary-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.profile-auxiliary-fields .form-field {
+  min-width: 0;
+  margin: 0;
+}
+.profile-auxiliary-fields .form-help {
+  overflow-wrap: anywhere;
+}
+.profile-auxiliary-fields .setting-row {
+  padding: 0;
+  gap: 16px;
+}
+.profile-auxiliary-fields > .setting-row:not(:last-child)::after {
+  content: none;
+}
+.profile-auxiliary-fields > .button {
+  justify-self: start;
+}
+.profile-auxiliary-fields .form-row {
+  align-items: stretch;
+}
+.profile-auxiliary-fields .form-row > .button {
+  height: auto;
+  flex: none;
+}
+.profile-auxiliary-fields .two-col-fields {
+  row-gap: 16px;
 }
 .sampling-intro {
   color: var(--muted);
@@ -2521,10 +2579,7 @@ input[type="number"]::-webkit-outer-spin-button {
 .agent-loading { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: var(--font-caption); }
 
 .memory-protection-panel { margin-top: 20px; }
-.memory-protection-mode-menu .select-option { align-items: flex-start; }
 .memory-protection-mode-menu .select-option > span { display: block; flex: 1; min-width: 0; max-width: 320px; white-space: normal; }
-.memory-protection-mode-menu .select-option-description { display: block; margin-top: 3px; color: var(--muted); font-size: var(--font-caption); line-height: 1.5; }
-.memory-protection-mode-menu .select-option > svg { margin-top: 3px; }
 .memory-protection-group + .memory-protection-group {
   border-top: 1px solid var(--border);
   margin-top: 20px;
@@ -2656,7 +2711,6 @@ textarea:not(:disabled),
   box-shadow: none;
 }
 .text-input[aria-invalid="true"], .select-trigger[aria-invalid="true"] { outline-color: var(--danger); }
-.select-trigger:hover:not(:disabled) { border-color: transparent; }
 
 /* Item separators stay inside their card; headers/major section rules retain
    their full width. Match each list's own content padding. */

@@ -5,7 +5,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 use walkdir::WalkDir;
@@ -605,6 +605,139 @@ pub(crate) fn profile_uses_cpu_auto_context(profile: &ModelProfile, settings: &S
         && profile.gpu_layers.as_deref().unwrap_or(&settings.gpu_layers) == "0"
 }
 
+fn validate_vision_projector(path: &str) -> Result<(), String> {
+    let file = Path::new(path);
+    let size = file.metadata().ok().filter(|file| file.is_file())
+        .ok_or_else(|| format!("Vision projector is unavailable: {}", file.display()))?.len();
+    let header = gguf::read(file)?;
+    if is_split_gguf(path) || header.split_count.is_some_and(|count| count > 1) {
+        return Err("The runtime requires the vision projector in a single GGUF file".into());
+    }
+    if header.role != gguf::ModelRole::Projector || header.capabilities.image_input != Some(true) {
+        return Err("Select a GGUF projector with a vision encoder".into());
+    }
+    if let Some(error) = header.compatibility_error {
+        return Err(error);
+    }
+    header.validate_weight_span(size)
+}
+
+pub(crate) fn profile_image_input(profile: &ModelProfile) -> bool {
+    profile.active_projector().is_some_and(|path| validate_vision_projector(path).is_ok())
+}
+
+fn lora_preset(primary: &gguf::Metadata, adapter: &crate::settings::LoraProfile) -> Result<(&'static str, String), String> {
+    let path = Path::new(&adapter.model_path);
+    let bytes = path.metadata().ok().filter(|metadata| metadata.is_file())
+        .ok_or("The LoRA adapter file is unavailable")?.len();
+    let metadata = gguf::read_metadata(path, true)?;
+    if is_split_gguf(&adapter.model_path) || metadata.split_count.is_some_and(|count| count > 1) {
+        return Err("The runtime requires the LoRA adapter in a single GGUF file".into());
+    }
+    if metadata.role != gguf::ModelRole::Adapter || metadata.role_source != "gguf.type"
+        || metadata.adapter_type.as_deref() != Some("lora")
+    {
+        return Err("Choose a GGUF LoRA adapter".into());
+    }
+    if primary.architecture.is_none() || metadata.architecture != primary.architecture {
+        return Err("The LoRA adapter architecture does not match the primary model".into());
+    }
+    if let Some(error) = metadata.compatibility_error {
+        return Err(error);
+    }
+    metadata.validate_weight_span(bytes)?;
+    validate_lora_dimensions(&primary.tensor_dimensions, &metadata.tensor_dimensions)?;
+    let (key, value) = if adapter.scale == 1.0 {
+        ("lora", adapter.model_path.clone())
+    } else {
+        let path = scaled_lora_path(&adapter.model_path)?;
+        ("lora-scaled", format!("{path}:{}", adapter.scale))
+    };
+    if value.contains(['#', ';', '\n', '\r', '\0']) {
+        return Err("The LoRA path contains characters that the runtime cannot use".into());
+    }
+    let value = if value.contains([',', '"']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value
+    };
+    Ok((key, value))
+}
+
+fn validate_lora_dimensions(
+    primary: &HashMap<String, [u64; 2]>,
+    adapter: &HashMap<String, [u64; 2]>,
+) -> Result<(), String> {
+    let mut has_weights = false;
+    for (name, a) in adapter {
+        if let Some(base) = name.strip_suffix(".lora_a") {
+            has_weights = true;
+            let b = adapter.get(&format!("{base}.lora_b"))
+                .ok_or_else(|| format!("The LoRA adapter is missing the tensor paired with {name}"))?;
+            let embedding = base.ends_with("token_embd.weight");
+            let (dimensions, rank) = if embedding { ([b[1], a[1]], a[0]) } else { ([a[0], b[1]], a[1]) };
+            // Some tensors are synthesized by the runtime (e.g. tied output
+            // embeddings). Only reject shapes we can compare directly.
+            if rank != b[0] || primary.get(base).is_some_and(|shape| *shape != dimensions) {
+                return Err(format!("The LoRA tensor dimensions do not match {base} in the primary model"));
+            }
+        } else if let Some(base) = name.strip_suffix(".lora_b") {
+            if !adapter.contains_key(&format!("{base}.lora_a")) {
+                return Err(format!("The LoRA adapter is missing the tensor paired with {name}"));
+            }
+        } else if !name.ends_with("_norm.weight") {
+            return Err(format!("The LoRA adapter contains an unsupported tensor: {name}"));
+        }
+    }
+    if !has_weights {
+        return Err("The LoRA adapter has no weight pairs".into());
+    }
+    Ok(())
+}
+
+fn scaled_lora_path(path: &str) -> Result<String, String> {
+    if !path.contains(':') {
+        return Ok(path.into());
+    }
+    // llama.cpp's scaled-adapter parser uses a colon separator. Resolve
+    // ordinary Windows drive paths to the equivalent volume GUID path.
+    #[cfg(windows)]
+    {
+        if let Some(path) = windows_volume_path(Path::new(path)) {
+            if !path.contains(':') {
+                return Ok(path);
+            }
+        }
+    }
+    Err("Use LoRA strength 1 or move this adapter to a path the runtime can use with custom strength".into())
+}
+
+#[cfg(windows)]
+fn windows_volume_path(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    let canonical = path.canonicalize().ok()?;
+    let canonical = canonical.as_os_str();
+    let canonical_text = canonical.to_str()?;
+    if !canonical_text.contains(':') {
+        return Some(canonical_text.into());
+    }
+    let path: Vec<u16> = canonical.encode_wide().chain(std::iter::once(0)).collect();
+    let mut mount = vec![0u16; 32_768];
+    let mut volume = [0u16; 128];
+    // The vectors are NUL-terminated and remain allocated for both calls.
+    if unsafe { GetVolumePathNameW(path.as_ptr(), mount.as_mut_ptr(), mount.len() as u32) } == 0
+        || unsafe { GetVolumeNameForVolumeMountPointW(mount.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) } == 0
+    {
+        return None;
+    }
+    let from_wide = |text: &[u16]| String::from_utf16(&text[..text.iter().position(|&c| c == 0)?]).ok();
+    let mount = from_wide(&mount)?;
+    let volume = from_wide(&volume)?;
+    let suffix = canonical_text.get(mount.len()..)?;
+    canonical_text.get(..mount.len())?.eq_ignore_ascii_case(&mount).then(|| format!("{volume}{suffix}"))
+}
+
 pub fn generate_preset(settings: &Settings) -> Result<String, String> {
     generate_preset_with_auto_device(settings, None)
 }
@@ -624,7 +757,7 @@ pub(crate) fn generate_preset_with_auto_device(settings: &Settings, auto_device:
     let fit_headroom = if unified_backend(global_device) { settings.memory_unified_device_margin_mib() } else { settings.memory_gpu_fit_margin_mib() };
     let global_context = if settings.context_size == AUTO_CONTEXT { 0 } else { settings.context_size };
     let global_fit = if settings.context_size == AUTO_CONTEXT || settings.gpu_layers == "auto" { "on" } else { "off" };
-    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = {}\nfit-target = {}\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\njinja = true\nskip-chat-parsing = false\n",global_context,settings.gpu_layers,global_fit,fit_headroom);
+    let mut ini=format!("[*]\nctx-size = {}\nn-gpu-layers = {}\nparallel = 1\nbatch-size = 512\nubatch-size = 256\ncache-type-k = f16\ncache-type-v = f16\nfit = {}\nfit-target = {}\nflash-attn = auto\nmetrics = true\nslots = true\nload-on-startup = false\nmmproj-auto = false\njinja = true\nskip-chat-parsing = false\n",global_context,settings.gpu_layers,global_fit,fit_headroom);
     let timeout = if settings.model_idle_timeout_seconds == 0 {
         -1
     } else {
@@ -640,12 +773,27 @@ pub(crate) fn generate_preset_with_auto_device(settings: &Settings, auto_device:
         let cpu_auto_context = profile_uses_cpu_auto_context(&p, settings);
         let original_device = p.device.as_deref().filter(|value| !value.is_empty())
             .unwrap_or_else(|| if settings.device.is_empty() {auto_device.unwrap_or("")} else {&settings.device}).to_owned();
-        let primary = validated_profile_metadata(&p.model_path, false)
+        let primary = validated_profile_metadata(&p.model_path, false, p.lora.is_some())
             .map_err(|e| format!("Profile {}: {e}", p.api_alias))?;
         ini.push_str(&format!(
             "\n[{}]\nmodel = {}\nreasoning = {}\n",
             p.api_alias, p.model_path, p.reasoning
         ));
+        if let Some(path) = p.active_projector() {
+            validate_vision_projector(path)
+                .map_err(|error| format!("Vision projector for {}: {error}", p.api_alias))?;
+            // Global presets disable implicit projector discovery while
+            // allowing an explicitly chosen projector for this profile.
+            ini.push_str(&format!("mmproj-auto = true\nmmproj = {path}\n"));
+            if original_device == "none" || p.gpu_layers.as_deref().unwrap_or(&settings.gpu_layers) == "0" {
+                ini.push_str("mmproj-offload = false\n");
+            }
+        }
+        if let Some(adapter) = &p.lora {
+            let (key, value) = lora_preset(&primary, adapter)
+                .map_err(|error| format!("LoRA for {}: {error}", p.api_alias))?;
+            ini.push_str(&format!("{key} = {value}\n"));
+        }
         let profile_margin = if unified_backend(&original_device) { settings.memory_unified_device_margin_mib() } else { settings.memory_gpu_fit_margin_mib() };
         if profile_margin != fit_headroom { ini.push_str(&format!("fit-target = {profile_margin}\n")); }
         // Resolve each profile independently. Zero asks the engine to derive
@@ -662,7 +810,7 @@ pub(crate) fn generate_preset_with_auto_device(settings: &Settings, auto_device:
         if let Some(value) = p.reasoning_budget {
             ini.push_str(&format!("reasoning-budget = {value}\n"));
         }
-        if let Some(value) = p.reasoning_effort {
+        if let Some(value) = &p.reasoning_effort {
             ini.push_str(&format!("reasoning-effort = {value}\n"));
         }
         if p.reasoning == "off" {
@@ -681,37 +829,47 @@ pub(crate) fn generate_preset_with_auto_device(settings: &Settings, auto_device:
         if let Some(value) = p.top_k {
             ini.push_str(&format!("top-k = {value}\n"));
         }
-        if let Some(value) = p.gpu_layers {
+        if let Some(value) = &p.gpu_layers {
             ini.push_str(&format!("n-gpu-layers = {value}\n"));
         }
         if cpu_auto_context {
             // Zero offloaded layers is CPU placement. Explicitly select CPU so
             // native fit measures host context instead of an unused GPU pool.
             ini.push_str("device = none\n");
-        } else if let Some(value) = p.device {
+        } else if let Some(value) = &p.device {
             ini.push_str(&format!("device = {value}\n"));
         }
         if let Some(value) = &p.flash_attention {
             ini.push_str(&format!("flash-attn = {value}\n"));
         }
-        if let Some(d) = p.draft {
-            let draft = validated_profile_metadata(&d.model_path, true)
+        if let Some(d) = p.active_draft() {
+            ini.push_str(&format!("spec-type = {}\nspec-draft-n-max = {}\nspec-draft-sampling = {}\n", d.spec_type, d.draft_max, d.sampling));
+            if d.embedded {
+                if primary.capabilities.embedded_mtp != Some(true) {
+                    return Err(format!("Profile {} has no verified embedded MTP weights", p.api_alias));
+                }
+                // llama.cpp creates the MTP context from the primary GGUF
+                // when the method is enabled without a separate draft path.
+                continue;
+            }
+            let draft = validated_profile_metadata(&d.model_path, true, false)
                 .map_err(|e| format!("Draft for {}: {e}", p.api_alias))?;
-            if Path::new(&d.model_path).canonicalize().ok()
-                == Path::new(&p.model_path).canonicalize().ok()
-            {
+            if Path::new(&d.model_path).canonicalize().ok() == Path::new(&p.model_path).canonicalize().ok() {
                 return Err("Draft and primary paths resolve to the same file".into());
             }
             gguf::validate_draft_compatibility(&primary, &draft, &d.spec_type)
                 .map_err(|e| format!("Draft for {}: {e}", p.api_alias))?;
-            ini.push_str(&format!("spec-type = {}\nmodel-draft = {}\nspec-draft-n-max = {}\nspec-draft-sampling = {}\n",d.spec_type,d.model_path,d.draft_max,d.sampling));
-            if d.spec_type == "draft-dflash" && p.flash_attention.is_none() {
+            ini.push_str(&format!("model-draft = {}\n", d.model_path));
+            if matches!(d.spec_type.as_str(), "draft-dflash" | "draft-dspark") && p.flash_attention.is_none() {
                 ini.push_str("flash-attn = on\n");
             }
-            if let Some(value) = d.gpu_layers {
+            if d.spec_type == "draft-dspark" && !draft.draft_metadata.dspark_has_confidence_head {
+                ini.push_str("spec-draft-p-min = 0\n");
+            }
+            if let Some(value) = &d.gpu_layers {
                 ini.push_str(&format!("spec-draft-ngl = {value}\n"));
             }
-            if let Some(value) = d.device.filter(|value| !value.is_empty()) {
+            if let Some(value) = d.device.as_deref().filter(|value| !value.is_empty()) {
                 ini.push_str(&format!("spec-draft-device = {value}\n"));
             } else if cpu_auto_context && !original_device.is_empty() {
                 // Preserve the draft's previous inheritance before pinning
@@ -726,9 +884,13 @@ pub(crate) fn generate_preset_with_auto_device(settings: &Settings, auto_device:
 }
 #[cfg(test)]
 fn validate_profile_file(path: &str, allow_auxiliary: bool) -> Result<(), String> {
-    validated_profile_metadata(path, allow_auxiliary).map(|_| ())
+    validated_profile_metadata(path, allow_auxiliary, false).map(|_| ())
 }
-fn validated_profile_metadata(path: &str, allow_auxiliary: bool) -> Result<gguf::Metadata, String> {
+fn validated_profile_metadata(
+    path: &str,
+    allow_auxiliary: bool,
+    retain_dimensions: bool,
+) -> Result<gguf::Metadata, String> {
     let path = Path::new(path);
     if !path.is_file() {
         return Err(format!("Model is unavailable: {}", path.display()));
@@ -746,7 +908,7 @@ fn validated_profile_metadata(path: &str, allow_auxiliary: bool) -> Result<gguf:
     let mut first = None;
     let mut header_bytes = 0u64;
     for (index, file) in files.iter().enumerate() {
-        let metadata = gguf::read(file)?;
+        let metadata = gguf::read_metadata(file, retain_dimensions)?;
         header_bytes = header_bytes.saturating_add(metadata.header_bytes);
         if header_bytes > 512 * 1024 * 1024 {
             return Err("Split GGUF headers exceed the 512 MiB aggregate scan budget".into());
@@ -781,6 +943,7 @@ fn validated_profile_metadata(path: &str, allow_auxiliary: bool) -> Result<gguf:
             first
                 .memory_metadata
                 .merge_tensor_footprint(&metadata.memory_metadata);
+            first.tensor_dimensions.extend(metadata.tensor_dimensions);
         }
     }
     let mut first = first.ok_or_else(|| "The model has no GGUF files".to_string())?;
@@ -797,6 +960,20 @@ fn validated_profile_metadata(path: &str, allow_auxiliary: bool) -> Result<gguf:
 mod tests {
     use super::*;
     #[test]
+    fn lora_weights_check_direct_targets_and_each_tensor_pair() {
+        let base = "blk.0.attn_q.weight";
+        let a = format!("{base}.lora_a");
+        let b = format!("{base}.lora_b");
+        let primary = HashMap::from([(base.into(), [8, 16])]);
+        let mut adapter = HashMap::from([(a, [8, 2]), (b.clone(), [2, 16])]);
+        assert!(validate_lora_dimensions(&primary, &adapter).is_ok());
+        adapter.insert(b.clone(), [2, 32]);
+        assert!(validate_lora_dimensions(&primary, &adapter).unwrap_err().contains("dimensions"));
+        adapter.remove(&b);
+        assert!(validate_lora_dimensions(&primary, &adapter).unwrap_err().contains("missing"));
+    }
+
+    #[test]
     fn only_owned_incomplete_split_staging_directories_are_hidden() {
         let owned = format!(".hstudio-split-{}.partial", "a".repeat(64));
         assert!(is_incomplete_split_directory(&owned));
@@ -810,10 +987,13 @@ mod tests {
         assert!(!is_incomplete_split_directory(&format!("{owned}.backup")));
     }
     fn tensor_header(kind: u32, arch: Option<&str>) -> Vec<u8> {
+        tensor_header_with_vision(kind, arch, None)
+    }
+    fn tensor_header_with_vision(kind: u32, arch: Option<&str>, vision: Option<bool>) -> Vec<u8> {
         let mut bytes = b"GGUF".to_vec();
         bytes.extend(3u32.to_le_bytes());
         bytes.extend(1u64.to_le_bytes());
-        bytes.extend(u64::from(arch.is_some()).to_le_bytes());
+        bytes.extend((u64::from(arch.is_some()) + u64::from(vision.is_some())).to_le_bytes());
         let text = |text: &str| {
             let mut b = (text.len() as u64).to_le_bytes().to_vec();
             b.extend(text.as_bytes());
@@ -823,6 +1003,11 @@ mod tests {
             bytes.extend(text("general.architecture"));
             bytes.extend(8u32.to_le_bytes());
             bytes.extend(text(arch));
+        }
+        if let Some(vision) = vision {
+            bytes.extend(text("clip.has_vision_encoder"));
+            bytes.extend(7u32.to_le_bytes());
+            bytes.push(u8::from(vision));
         }
         bytes.extend(text("blk.0.ffn_down.weight"));
         bytes.extend(1u32.to_le_bytes());
@@ -868,6 +1053,58 @@ mod tests {
             .contains("Q4_0_8_8"));
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn image_input_is_advertised_only_with_a_valid_explicit_vision_projector() {
+        let (root, _) = deletion_fixture();
+        let base = root.join("model.gguf");
+        let projector = root.join("renamed projector.gguf");
+        let audio = root.join("mmproj-audio.gguf");
+        std::fs::write(&base, tensor_header(2, Some("llama"))).unwrap();
+        std::fs::write(&projector, tensor_header_with_vision(2, Some("clip"), Some(true))).unwrap();
+        std::fs::write(&audio, tensor_header_with_vision(2, Some("clip"), Some(false))).unwrap();
+        let profile = ModelProfile {
+            id: "model".into(),
+            api_alias: "model".into(),
+            model_path: base.to_string_lossy().into(),
+            ..Default::default()
+        };
+        let mut settings = Settings {
+            model_profiles: vec![profile],
+            ..Default::default()
+        };
+        let preset = generate_preset(&settings).unwrap();
+        assert!(preset.contains("mmproj-auto = false"));
+        assert!(!preset.contains("mmproj ="));
+        assert_eq!(crate::model_api::catalog(&settings)["data"][0]["architecture"]["input_modalities"],
+            serde_json::json!(["text"]));
+
+        settings.model_profiles[0].projector_path = Some(projector.to_string_lossy().into());
+        let preset = generate_preset(&settings).unwrap();
+        assert!(preset.contains(&format!("mmproj-auto = true\nmmproj = {}", projector.display())));
+        let entry = &crate::model_api::catalog(&settings)["data"][0];
+        assert_eq!(entry["architecture"]["input_modalities"], serde_json::json!(["text", "image"]));
+        assert_eq!(entry["architecture"]["output_modalities"], serde_json::json!(["text"]));
+        assert_eq!(entry["h_studio"]["model"]["capabilities"]["imageInput"], true);
+
+        settings.model_profiles[0].projector_path = Some(audio.to_string_lossy().into());
+        assert!(!profile_image_input(&settings.model_profiles[0]));
+        assert!(generate_preset(&settings).unwrap_err().contains("vision encoder"));
+
+        let profile = &mut settings.model_profiles[0];
+        profile.vision_mode = Some(crate::settings::AuxiliaryMode::Off);
+        profile.acceleration_mode = Some(crate::settings::AuxiliaryMode::Off);
+        profile.draft = Some(crate::settings::DraftProfile {
+            model_path: root.join("missing-draft.gguf").to_string_lossy().into(),
+            ..Default::default()
+        });
+        assert_eq!(profile.required_files().collect::<Vec<_>>(), vec![profile.model_path.as_str()]);
+        let preset = generate_preset(&settings).unwrap();
+        assert!(!preset.contains("mmproj ="));
+        assert!(!preset.contains("model-draft ="));
+        assert!(preset.contains("spec-type = none"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn projectors_cannot_become_primary_or_speculative_draft_profiles() {
         let (root, _) = deletion_fixture();

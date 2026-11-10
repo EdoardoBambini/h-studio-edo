@@ -92,6 +92,45 @@
 .fit-explanation {
   margin-top: 16px;
 }
+.model-download-auxiliary-status {
+  margin: 14px 0 0;
+  overflow-wrap: anywhere;
+}
+.model-download-auxiliaries {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 13px;
+  background: var(--surface-inset);
+}
+.model-download-auxiliary {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.model-download-auxiliary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.model-download-auxiliary-row h3 {
+  margin: 0;
+  font-size: var(--font-control);
+}
+.model-download-auxiliary-row p {
+  margin: 3px 0 0;
+}
+.model-download-auxiliary-total {
+  margin: 0;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.model-download-auxiliary-total strong {
+  margin-inline-start: 5px;
+  color: var(--text);
+}
 .memory-estimate {
   margin-top: 18px;
   padding: 16px;

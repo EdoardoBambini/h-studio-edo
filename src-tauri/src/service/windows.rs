@@ -3,7 +3,7 @@
 //! controls that service only while startup before login is enabled. Otherwise
 //! inference belongs to the ordinary desktop process, without administration.
 use super::control::{
-    self, read_frame, write_frame, ControlState, Reply, Request, IPC_VERSION, REQUEST_LIMIT,
+    self, read_frame, write_frame, ControlState, Reply, Request, ATTACHMENT_REQUEST_LIMIT, IPC_VERSION,
     REQUEST_TIMEOUT, RESPONSE_LIMIT,
 };
 use super::{RemovalError, SystemServiceStatus};
@@ -876,7 +876,7 @@ async fn forward_transport<T: DeserializeOwned>(
     };
     let operation = async {
         let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
-        write_frame(&mut pipe, &bytes, REQUEST_LIMIT).await?;
+        write_frame(&mut pipe, &bytes, request.size_limit()).await?;
         let bytes = read_frame(&mut pipe, RESPONSE_LIMIT).await?;
         let reply: Reply = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Invalid Windows service reply: {error}"))?;
@@ -941,12 +941,12 @@ async fn serve_client(
     // Read the request before asking Windows for its client security context.
     // ImpersonateNamedPipeClient identifies the most recently read message.
     let mut pipe = pipe;
-    let bytes = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut pipe, REQUEST_LIMIT))
+    let bytes = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut pipe, ATTACHMENT_REQUEST_LIMIT))
         .await
         .map_err(|_| "The service request was not received in time")??;
     authenticate_client(&pipe, &owner)?;
     let mut stop = false;
-    let result = match serde_json::from_slice::<Request>(&bytes) {
+    let result = match control::decode_request(&bytes) {
         Ok(request) => {
             stop = matches!(request.method.as_str(), "stop_runner" | "shutdown_owner");
             tokio::time::timeout(REQUEST_TIMEOUT, control::dispatch(control.clone(), request))
@@ -955,7 +955,7 @@ async fn serve_client(
                     Err("The service operation timed out; check Activity before retrying".into())
                 })
         }
-        Err(error) => Err(format!("Invalid service request: {error}")),
+        Err(error) => Err(error),
     };
     let reply = match result {
         Ok(result) => Reply {

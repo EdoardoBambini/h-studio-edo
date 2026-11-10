@@ -27,7 +27,7 @@ export function ProfileMemoryPreview({profile, settings, library, hardware, runt
       : `${amount(fit.ramEstimateBytes ?? (fit.placement === "cpu" ? fit.estimatedBytes : null))} RAM${fit.placement === "cpu" ? "" : ` · ${amount(fit.vramEstimateBytes)} VRAM`}`}</span>
   </>}>
     <dl className="profile-memory-values">
-      {[["Weights", fit.weightsBytes], ["KV cache", fit.kvCacheBytes], ["Working buffers", fit.runtimeReserveBytes], ...(profile.draft ? [["Draft", fit.auxiliaryBytes]] : [])].map(([label, value]) => <div key={String(label)}><dt>{String(label)}</dt><dd>{amount(value as number | null)}</dd></div>)}
+      {[["Weights", fit.weightsBytes], ["KV cache", fit.kvCacheBytes], ["Working buffers", fit.runtimeReserveBytes], ...(profile.draft || profile.projectorPath || profile.lora ? [["Auxiliaries", fit.auxiliaryBytes]] : [])].map(([label, value]) => <div key={String(label)}><dt>{String(label)}</dt><dd>{amount(value as number | null)}</dd></div>)}
     </dl>
     <p className="form-help">{fit.reason}</p>
   </Disclosure>;

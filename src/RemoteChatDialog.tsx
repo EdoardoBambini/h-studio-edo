@@ -235,15 +235,17 @@ export function RemoteChatDialog({
       className="remote-chat-dialog"
       onClose={onClose}
     >
-      {enabled && <div className="tabs remote-chat-tabs">
+      {enabled && <div className="tabs remote-chat-tabs" role="group" aria-label="Chat sharing connection">
         <button
-          className={`tab ${!remote ? "active" : ""}`}
+          type="button"
+          aria-pressed={!remote}
           onClick={() => select("lan")}
         >
           LAN
         </button>
         <button
-          className={`tab ${remote ? "active" : ""}`}
+          type="button"
+          aria-pressed={remote}
           onClick={() => select("tailscale")}
         >
           Remote · Tailscale

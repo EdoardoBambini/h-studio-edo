@@ -15,4 +15,4 @@ Use this workflow when the user needs a reusable skill. Skills are instructions 
 6. For a local package prepared or selected by the user, call `import_skill` with its folder instead. Do not fetch or execute an arbitrary installer to avoid the review flow.
 7. Only report successful installation after the tool returns success. Use the returned skill ID with `load_skill`, then continue the user's original task using available tools and current permissions.
 
-If a package requires an unavailable plugin or image-generation backend, guide the user to its setup. Never ask the model to receive or store a secret in chat. Do not install a different skill after a declined confirmation.
+If a package requires an unavailable plugin, guide the user to its setup. Never ask the model to receive or store a secret in chat. Do not install a different skill after a declined confirmation.

@@ -112,6 +112,8 @@ pub fn catalog(settings: &Settings) -> Value {
             details.parameter_count = m.parameter_count;
             if let Some(n) = m.memory_metadata.embedding_length { meta["n_embd"] = json!(n); }
         }
+        let vision = library::profile_image_input(p);
+        details.capabilities.image_input = Some(vision);
         let d = &mut details.defaults;
         if p.temperature.is_some() || p.top_p.is_some() || p.top_k.is_some() || p.min_p.is_some() || p.repeat_penalty.is_some() { d.source = "profile".into(); }
         d.temperature = p.temperature.or(d.temperature);
@@ -136,7 +138,12 @@ pub fn catalog(settings: &Settings) -> Value {
             ("thinking_toggle", details.capabilities.thinking_toggle), ("reasoning_effort", details.capabilities.reasoning_effort)] {
             if let Some(value) = value { capabilities[key] = json!(value); }
         }
+        capabilities["image_input"] = json!(vision);
         entry["capabilities"] = capabilities;
+        entry["architecture"] = json!({
+            "input_modalities": if vision { vec!["text", "image"] } else { vec!["text"] },
+            "output_modalities": ["text"],
+        });
         entry
     }).collect();
     json!({"object":"list","data":data})

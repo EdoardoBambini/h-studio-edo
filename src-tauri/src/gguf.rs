@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufReader, Read},
     path::Path,
 };
 
@@ -36,6 +36,10 @@ pub struct Metadata {
     pub compatibility_error: Option<String>,
     #[serde(skip)]
     pub draft_metadata: DraftMetadata,
+    #[serde(skip)]
+    pub adapter_type: Option<String>,
+    #[serde(skip)]
+    pub(crate) tensor_dimensions: HashMap<String, [u64; 2]>,
     pub model_defaults: ModelDefaults,
     pub capabilities: ModelCapabilities,
     pub memory_metadata: MemoryMetadata,
@@ -58,10 +62,16 @@ impl Metadata {
     }
     /// Only call after every member of a split set has been verified/merged.
     pub fn finalize_split_role(&mut self) {
+        self.update_split_role();
+        self.set_draft_method();
+        self.set_embedded_mtp_capability();
+    }
+
+    fn update_split_role(&mut self) {
         if self.role_source == "gguf.type"
             || !matches!(
                 self.architecture.as_deref(),
-                Some("qwen35" | "qwen35moe" | "qwen3next")
+                Some("qwen35" | "qwen35moe" | "qwen3next" | "qwen4exp")
             )
             || !self.memory_metadata.tensor_footprint_complete
         {
@@ -85,9 +95,41 @@ impl Metadata {
                 {
                     self.role = ModelRole::Draft;
                     self.role_source = "gguf.tensorLayout".into();
+                    self.capabilities.draft_method = Some("draft-mtp".into());
                 }
             }
         }
+    }
+
+    fn set_embedded_mtp_capability(&mut self) {
+        let memory = &self.memory_metadata;
+        let verified = self.role == ModelRole::Primary
+            && matches!(self.architecture.as_deref(), Some(
+                "qwen35" | "qwen35moe" | "qwen3next" | "qwen4exp" | "deepseek2" | "deepseek32"
+                | "deepseek4" | "glm4moe" | "glm5-next" | "glm-dsa" | "cohere2moe"
+                | "bailingmoe3" | "mimo2" | "mellum" | "nemotron_h_moe" | "hy_v3" | "step35"
+            ))
+            && memory.has_native_mtp_projection
+            && memory.nextn_predict_layers.zip(memory.block_count)
+                .is_some_and(|(nextn, blocks)| nextn > 0 && blocks > nextn)
+            && memory.tensor_layer_footprints.iter().any(|layer| layer.index == 0);
+        self.capabilities.embedded_mtp = verified.then_some(true);
+    }
+
+    fn set_draft_method(&mut self) {
+        let memory = &self.memory_metadata;
+        self.capabilities.draft_method = match self.architecture.as_deref() {
+            Some("dflash") if memory.dspark_markov_w1 && memory.dspark_markov_w2 => Some("draft-dspark"),
+            Some("dflash") if memory.dspark_markov_w1 || memory.dspark_markov_w2 => {
+                self.compatibility_error.get_or_insert_with(|| "The DSpark GGUF has an incomplete Markov head".into());
+                None
+            }
+            Some("dflash") => Some("draft-dflash"),
+            Some("eagle3") => Some("draft-eagle3"),
+            Some("gemma4-assistant") => Some("draft-mtp"),
+            _ if self.role == ModelRole::Draft && memory.has_native_mtp_projection => Some("draft-mtp"),
+            _ => None,
+        }.map(str::to_owned);
     }
 }
 
@@ -97,6 +139,8 @@ pub struct DraftMetadata {
     pub embedding_length_out: Option<u64>,
     pub target_embedding_length: Option<u64>,
     pub target_layers: Option<Vec<i64>>,
+    pub dspark_block_size: Option<u64>,
+    pub dspark_has_confidence_head: bool,
     pub tokenizer_model: Option<String>,
     pub bos_token_id: Option<u64>,
     pub eos_token_id: Option<u64>,
@@ -192,10 +236,11 @@ pub fn filename_role(name: &str) -> ModelRole {
         ModelRole::Projector
     } else if [
         "mtp-", "mtp_", "mtp-only", "dflash-", "dflash_", "drafter-", "drafter_",
+        "eagle3-", "eagle3_", "dspark-", "dspark_",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
-        || matches!(name, "dflash.gguf" | "drafter.gguf")
+        || matches!(name, "dflash.gguf" | "drafter.gguf" | "dspark.gguf" | "eagle3.gguf")
     {
         ModelRole::Draft
     } else if name.starts_with("projector-") || name.starts_with("projector_") {
@@ -264,6 +309,7 @@ pub fn validate_draft_compatibility(
     }
     let architecture = draft.architecture.as_deref();
     if let Some(required) = match architecture {
+        Some("dflash") if draft.capabilities.draft_method.as_deref() == Some("draft-dspark") => Some("draft-dspark"),
         Some("dflash") => Some("draft-dflash"),
         Some("eagle3") => Some("draft-eagle3"),
         Some("gemma4-assistant") => Some("draft-mtp"),
@@ -276,12 +322,13 @@ pub fn validate_draft_compatibility(
             return Err(format!("This auxiliary requires the {required} draft type"));
         }
     }
-    if matches!(mode, "draft-dflash" | "draft-eagle3") {
-        let required = if mode == "draft-dflash" {
-            "dflash"
-        } else {
-            "eagle3"
-        };
+    if mode == "draft-dspark" && (draft.capabilities.draft_method.as_deref() != Some("draft-dspark")
+        || draft.draft_metadata.dspark_block_size.is_none_or(|size| !(2..=128).contains(&size)))
+    {
+        return Err("DSpark requires a GGUF with the Markov head and a valid draft block size".into());
+    }
+    if matches!(mode, "draft-dflash" | "draft-dspark" | "draft-eagle3") {
+        let required = if mode == "draft-eagle3" { "eagle3" } else { "dflash" };
         if architecture.is_some_and(|arch| arch != required) {
             return Err(format!(
                 "{mode} requires an auxiliary with the {required} architecture"
@@ -310,7 +357,7 @@ pub fn validate_draft_compatibility(
                 return Err("The auxiliary refers to target layers outside the primary model; choose an auxiliary trained for this model".into());
             }
             let expected_width = draft.draft_metadata.target_embedding_length.or_else(|| {
-                (mode == "draft-dflash")
+                (required == "dflash")
                     .then_some(draft.memory_metadata.embedding_length)
                     .flatten()
             });
@@ -333,7 +380,7 @@ pub fn validate_draft_compatibility(
     if mode == "draft-mtp" {
         let target_arch = match architecture {
             Some("gemma4-assistant") => Some("gemma4"),
-            Some("qwen35" | "qwen35moe" | "qwen3next" | "deepseek2" | "deepseek3") => architecture,
+            Some("qwen35" | "qwen35moe" | "qwen3next" | "qwen4exp" | "deepseek2" | "deepseek3" | "deepseek32") => architecture,
             _ => None,
         };
         if let (Some(expected), Some(actual)) = (target_arch, primary.architecture.as_deref()) {
@@ -436,16 +483,24 @@ struct TensorLayout {
     blocks: HashSet<u64>,
     has_legacy_mtp: bool,
     has_mtp_projection: bool,
+    mtp_projection_layers: HashSet<u64>,
+    dspark_markov_w1: bool,
+    dspark_markov_w2: bool,
 }
 impl TensorLayout {
     fn observe(&mut self, name: &str) {
         if let Some((index, _)) = name.strip_prefix("blk.").and_then(|s| s.split_once('.')) {
             if let Ok(index) = index.parse() {
                 self.blocks.insert(index);
+                if name.ends_with(".nextn.eh_proj.weight") {
+                    self.mtp_projection_layers.insert(index);
+                }
             }
         }
         self.has_legacy_mtp |= name.starts_with("mtp.");
         self.has_mtp_projection |= name.contains(".nextn.") || name.contains(".eh_proj.");
+        self.dspark_markov_w1 |= name == "markov_w1.weight";
+        self.dspark_markov_w2 |= name == "markov_w2.weight";
     }
 }
 
@@ -510,7 +565,7 @@ fn model_role(
         .unwrap_or(1)
         <= 1
         && !crate::library::is_split_gguf(&path.to_string_lossy());
-    if single_file && matches!(arch, "qwen35" | "qwen35moe" | "qwen3next") {
+    if single_file && matches!(arch, "qwen35" | "qwen35moe" | "qwen3next" | "qwen4exp") {
         if let (Some(blocks), Some(nextn)) = (number("block_count"), number("nextn_predict_layers"))
         {
             if nextn > 0 && blocks > nextn {
@@ -582,6 +637,14 @@ pub struct ModelCapabilities {
     pub reasoning_effort_levels: Option<Vec<String>>,
     pub reasoning_effort_default: Option<String>,
     pub tool_calls: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_output: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedded_mtp: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_method: Option<String>,
     pub source: String,
 }
 impl Default for ModelCapabilities {
@@ -593,6 +656,10 @@ impl Default for ModelCapabilities {
             reasoning_effort_levels: None,
             reasoning_effort_default: None,
             tool_calls: None,
+            image_input: None,
+            image_output: None,
+            embedded_mtp: None,
+            draft_method: None,
             source: "unavailable".into(),
         }
     }
@@ -623,6 +690,12 @@ pub struct MemoryMetadata {
     pub output_embedding_tied: Option<bool>,
     pub tensor_footprint_complete: bool,
     pub has_mtp_projection: bool,
+    #[serde(skip)]
+    pub has_native_mtp_projection: bool,
+    #[serde(skip)]
+    pub dspark_markov_w1: bool,
+    #[serde(skip)]
+    pub dspark_markov_w2: bool,
     pub attention_head_counts: Option<Vec<u64>>,
     pub attention_head_counts_kv: Option<Vec<u64>>,
     pub attention_key_lengths: Option<Vec<u64>>,
@@ -726,6 +799,9 @@ impl MemoryMetadata {
         self.tensor_footprint_complete &=
             other.tensor_footprint_complete && self.tensor_data_bytes.is_some();
         self.has_mtp_projection |= other.has_mtp_projection;
+        self.has_native_mtp_projection |= other.has_native_mtp_projection;
+        self.dspark_markov_w1 |= other.dspark_markov_w1;
+        self.dspark_markov_w2 |= other.dspark_markov_w2;
         self.output_embedding_tied = self
             .tensor_input_embedding_bytes
             .zip(self.tensor_output_projection_bytes)
@@ -736,7 +812,7 @@ impl MemoryMetadata {
 const MAX_HEADER_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_METADATA_ITEMS: u64 = 1_000_000;
 struct HeaderReader {
-    file: File,
+    file: BufReader<File>,
     size: u64,
     position: u64,
     items: u64,
@@ -792,9 +868,7 @@ fn skip(f: &mut HeaderReader, n: u64) -> Result<(), String> {
     if end > MAX_HEADER_BYTES {
         return Err("GGUF header exceeds the 32 MiB scan budget".into());
     }
-    f.file
-        .seek(SeekFrom::Start(end))
-        .map_err(|e| e.to_string())?;
+    f.file.seek_relative(n as i64).map_err(|e| e.to_string())?;
     f.position = end;
     Ok(())
 }
@@ -831,7 +905,6 @@ fn value(
         9 => {
             let item = u32le(f)?;
             let n = u64le(f)?;
-            f.add_items(n)?;
             if n > MAX_METADATA_ITEMS {
                 return Err("GGUF metadata array is too large".into());
             }
@@ -843,6 +916,7 @@ fn value(
                 _ => None,
             };
             if capture && depth == 0 && n <= 4096 && matches!(item, 4 | 5 | 7 | 10 | 11) {
+                f.add_items(n)?;
                 let mut values = Vec::new();
                 for _ in 0..n {
                     values.push(value(f, item, depth + 1, true)?.unwrap_or_default());
@@ -850,8 +924,11 @@ fn value(
                 return Ok(Some(format!("[{}]", values.join(","))));
             }
             if let Some(w) = width {
+                // Fixed-width arrays skipped by one seek count against the
+                // byte budget, not the per-element parsing budget.
                 skip(f, n.checked_mul(w).ok_or("GGUF array overflow")?)?;
             } else {
+                f.add_items(n)?;
                 for _ in 0..n {
                     value(f, item, depth + 1, false)?;
                 }
@@ -869,10 +946,14 @@ fn value(
 }
 
 pub fn read(path: &Path) -> Result<Metadata, String> {
+    read_metadata(path, false)
+}
+
+pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Metadata, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
     let mut f = HeaderReader {
-        file,
+        file: BufReader::new(file),
         size,
         position: 0,
         items: 0,
@@ -905,6 +986,9 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
             "general.name"
                 | "general.architecture"
                 | "general.type"
+                | "adapter.type"
+                | "dflash.block_size"
+                | "dflash.has_confidence_head"
                 | "general.file_type"
                 | "general.alignment"
                 | "split.count"
@@ -921,7 +1005,7 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
                 | "general.sampling.min_p"
                 | "general.sampling.penalty_repeat"
                 | "tokenizer.chat_template"
-        ) || [
+        ) || (key == "clip.has_vision_encoder" && kind == 7) || [
             ".context_length",
             ".block_count",
             ".embedding_length",
@@ -982,6 +1066,7 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
     let mut expected_offset = Some(0u64);
     let mut largest_end = 0u64;
     let mut tensor_names = HashSet::new();
+    let mut tensor_dimensions = HashMap::new();
     let mut compatibility_error = None;
     f.add_items(tensors)?;
     for _ in 0..tensors {
@@ -1036,6 +1121,13 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
         }
         layout.observe(&name);
         footprint.observe(&name, &shape, kind);
+        if retain_dimensions {
+            let mut dimensions = [1; 2];
+            for (dimension, actual) in dimensions.iter_mut().zip(shape) {
+                *dimension = actual;
+            }
+            tensor_dimensions.insert(name, dimensions);
+        }
     }
     let architecture = kv.get("general.architecture").cloned();
     let architecture_number = |suffix: &str| {
@@ -1151,6 +1243,12 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
             .then_some(!footprint.has_output && footprint.input_embedding > 0),
         tensor_footprint_complete: weights_known,
         has_mtp_projection: layout.has_mtp_projection,
+        has_native_mtp_projection: architecture_number("block_count")
+            .zip(architecture_number("nextn_predict_layers"))
+            .and_then(|(blocks, nextn)| blocks.checked_sub(nextn))
+            .is_some_and(|layer| layout.mtp_projection_layers.contains(&layer)),
+        dspark_markov_w1: layout.dspark_markov_w1,
+        dspark_markov_w2: layout.dspark_markov_w2,
         attention_head_counts: architecture_array("attention.head_count"),
         attention_head_counts_kv: architecture_array("attention.head_count_kv"),
         attention_key_lengths: architecture_array("attention.key_length"),
@@ -1193,10 +1291,13 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
     {
         model_defaults.source = "gguf".into();
     }
-    let capabilities = kv
+    let mut capabilities = kv
         .get("tokenizer.chat_template")
         .map(|template| crate::template::capabilities(template))
         .unwrap_or_default();
+    capabilities.image_input = kv
+        .get("clip.has_vision_encoder")
+        .and_then(|value| value.parse().ok());
     let file_type = kv.get("general.file_type").and_then(|v| v.parse().ok());
     // GGUF file_type and GGML tensor type are different enumerations. In
     // particular file_type=32 is BF16 and file_type=36/37 are valid TQ formats.
@@ -1262,6 +1363,8 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
             .as_ref()
             .and_then(|a| kv.get(&format!("{a}.target_layers")))
             .and_then(|v| serde_json::from_str(v).ok()),
+        dspark_block_size: integer("dflash.block_size"),
+        dspark_has_confidence_head: boolean("dflash.has_confidence_head") == Some(true),
         tokenizer_model: kv.get("tokenizer.ggml.model").cloned(),
         bos_token_id: integer("tokenizer.ggml.bos_token_id"),
         eos_token_id: integer("tokenizer.ggml.eos_token_id"),
@@ -1269,7 +1372,7 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
         add_eos_token: boolean("tokenizer.ggml.add_eos_token"),
         vocab,
     };
-    Ok(Metadata {
+    let mut metadata = Metadata {
         header_bytes: f.position,
         name: kv.get("general.name").cloned(),
         context_length,
@@ -1289,16 +1392,91 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
         tensor_span_error,
         compatibility_error,
         draft_metadata,
+        adapter_type: kv.get("adapter.type").cloned(),
+        tensor_dimensions,
         model_defaults,
         capabilities,
         memory_metadata,
-    })
+    };
+    if metadata.split_count.is_none_or(|count| count <= 1)
+        && !crate::library::is_split_gguf(&path.to_string_lossy())
+    {
+        metadata.set_draft_method();
+        metadata.set_embedded_mtp_capability();
+    }
+    Ok(metadata)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn gemma4_vocabulary_fits_when_fixed_width_arrays_are_skipped() {
+        let array = |kind: u32, count: u64, width: usize| {
+            let mut bytes = kind.to_le_bytes().to_vec();
+            bytes.extend(count.to_le_bytes());
+            bytes.resize(bytes.len() + count as usize * width, 0);
+            bytes
+        };
+        let path = fixture(vec![
+            ("general.architecture", 8, text("gemma4-assistant")),
+            ("tokenizer.ggml.tokens", 9, array(8, 262_144, 8)),
+            ("tokenizer.ggml.token_type", 9, array(5, 262_144, 4)),
+            ("tokenizer.ggml.scores", 9, array(6, 262_144, 4)),
+            ("tokenizer.ggml.merges", 9, array(8, 514_906, 8)),
+        ]);
+        let metadata = read(&path).unwrap();
+        assert_eq!(metadata.draft_metadata.vocab.unwrap().token_count, 262_144);
+        assert_eq!(metadata.capabilities.draft_method.as_deref(), Some("draft-mtp"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn embedded_mtp_requires_both_trunk_and_native_nextn_weights() {
+        for (tensors, expected) in [
+            (&[("blk.0.attn_q.weight", 2), ("blk.2.nextn.eh_proj.weight", 2)][..], Some(true)),
+            (&[("blk.0.attn_q.weight", 2)][..], None),
+            (&[("blk.2.nextn.eh_proj.weight", 2)][..], None),
+        ] {
+            let path = tensor_fixture(vec![
+                ("general.architecture", 8, text("qwen35")),
+                ("qwen35.block_count", 4, 3u32.to_le_bytes().to_vec()),
+                ("qwen35.nextn_predict_layers", 4, 1u32.to_le_bytes().to_vec()),
+            ], tensors);
+            let metadata = read(&path).unwrap();
+            assert_eq!(metadata.capabilities.embedded_mtp, expected);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn dspark_requires_both_markov_tensors_and_cannot_be_loaded_as_dflash() {
+        let layers = {
+            let mut value = 5u32.to_le_bytes().to_vec();
+            value.extend(2u64.to_le_bytes());
+            value.extend(0i32.to_le_bytes());
+            value.extend(1i32.to_le_bytes());
+            value
+        };
+        let entries = vec![
+            ("general.architecture", 8, text("dflash")),
+            ("dflash.block_size", 4, 7u32.to_le_bytes().to_vec()),
+            ("dflash.target_layers", 9, layers),
+        ];
+        let path = tensor_fixture(entries.clone(), &[("markov_w1.weight", 2), ("markov_w2.weight", 2)]);
+        let draft = read(&path).unwrap();
+        let primary = Metadata::default();
+        assert_eq!(draft.capabilities.draft_method.as_deref(), Some("draft-dspark"));
+        assert!(validate_draft_compatibility(&primary, &draft, "draft-dspark").is_ok());
+        assert!(validate_draft_compatibility(&primary, &draft, "draft-dflash").is_err());
+        std::fs::remove_file(path).unwrap();
+        let path = tensor_fixture(entries, &[("markov_w1.weight", 2)]);
+        assert!(read(&path).unwrap().compatibility_error.unwrap().contains("incomplete Markov"));
+        std::fs::remove_file(path).unwrap();
+    }
+
     fn fixture(entries: Vec<(&str, u32, Vec<u8>)>) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("h-studio-metadata-{}", uuid::Uuid::new_v4()));
         let mut bytes = b"GGUF".to_vec();

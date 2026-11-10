@@ -7,6 +7,8 @@ import {
   usesModelSamplingDefaults,
   initialCustomSampling,
   samplingProfileForSave,
+  profileAuxiliaryModes,
+  recommendedDraft,
 } from "./ProfileEditor";
 import { AUTO_CONTEXT } from "./lib/modelContext";
 import { DEFAULT_SETTINGS } from "./lib/bridge";
@@ -96,6 +98,25 @@ describe("new API profile allocation", () => {
       profile.repeatPenalty,
       profile.reasoningEffort,
     ]).toEqual([null, null, null, null, null, null]);
+  });
+});
+
+describe("auxiliary profile choices", () => {
+  it("keeps existing explicit files manual and keeps new acceleration off", () => {
+    const profile = newProfile(model(32768));
+    expect(profileAuxiliaryModes(profile)).toEqual({ vision: "off", acceleration: "off" });
+    const legacy = { ...profile, visionMode: undefined, accelerationMode: undefined, projectorPath: "/models/projector.gguf",
+      draft: recommendedDraft({ id: "mtp", name: "MTP", kind: "draft-mtp", sizeBytes: 1, localPath: "/models/mtp.gguf" }) };
+    expect(profileAuxiliaryModes(legacy)).toEqual({ vision: "manual", acceleration: "manual" });
+    expect(profileAuxiliaryModes({ ...legacy, visionMode: "auto", accelerationMode: "off" })).toEqual({ vision: "auto", acceleration: "off" });
+  });
+
+  it("uses built-in MTP without an external path and keeps prior Auto when the recommendation is unavailable", () => {
+    const embedded = recommendedDraft({ id: "embedded", name: "Built-in MTP", kind: "draft-mtp", sizeBytes: 0, embedded: true });
+    expect(embedded).toMatchObject({ specType: "draft-mtp", embedded: true, modelPath: "" });
+    expect(recommendedDraft({ id: "draft", name: "DSpark", kind: "draft-dspark", sizeBytes: 1 }, embedded)).toBe(embedded);
+    expect(recommendedDraft({ id: "draft", name: "DSpark", kind: "draft-dspark", sizeBytes: 1, localPath: "/models/dspark.gguf" }, embedded))
+      .toMatchObject({ specType: "draft-dspark", embedded: false, modelPath: "/models/dspark.gguf" });
   });
 });
 

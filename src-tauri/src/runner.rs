@@ -111,7 +111,7 @@ impl Runner {
         let needs_auto_draft_device = self.auto_device.is_some() && resolved.device.is_empty()
             && resolved.effective_profiles().iter().any(|profile| library::profile_uses_cpu_auto_context(profile, &resolved)
                 && profile.device.as_deref().is_none_or(str::is_empty)
-                && profile.draft.as_ref().is_some_and(|draft| draft.device.as_deref().is_none_or(str::is_empty)));
+                && profile.active_draft().is_some_and(|draft| !draft.embedded && draft.device.as_deref().is_none_or(str::is_empty)));
         let mut ini = if resolved.device != settings.device || resolved.model_profiles != settings.model_profiles || needs_auto_draft_device {
             library::generate_preset_with_auto_device(&resolved,self.auto_device.as_deref())?
         } else { ini };
@@ -354,7 +354,6 @@ impl Runner {
                 "--metrics",
                 "--slots",
                 "--offline",
-                "--no-mmproj",
                 "--no-ui",
                 "--log-colors",
                 "off",

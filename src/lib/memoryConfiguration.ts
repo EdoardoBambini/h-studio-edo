@@ -19,7 +19,7 @@ export function memoryConfiguration(
   const backend = device === "none" ? "cpu" : devices.length === 1 ? devices[0].backend : !device ? report?.recommended?.backend : undefined;
   const options: MemoryOptions = {
     backend: backend === "cpu" || backend === "metal" || backend === "cuda" || backend === "vulkan" ? backend : "unknown",
-    flashAttention: profile?.flashAttention ?? (profile?.draft?.specType === "draft-dflash" ? "on" : "auto"),
+    flashAttention: profile?.flashAttention ?? (profile?.draft?.specType === "draft-dflash" || profile?.draft?.specType === "draft-dspark" ? "on" : "auto"),
     batchSize: 512, microBatchSize: 256, cacheTypeK: "f16", cacheTypeV: "f16", useMmap: true,
     mtpEnabled: profile?.draft?.specType === "draft-mtp",
   };
@@ -49,6 +49,16 @@ export function profileMemoryConfiguration(
 ) {
   const config = memoryConfiguration(settings, profile, report, system);
   const contextTokens = isAutoContext(profile, settings.contextSize) ? AUTO_CONTEXT : resolveModelContext(profile, settings.contextSize, model) ?? 0;
+  if (profile.projectorPath) {
+    config.options.projector = {
+      metadata: library.find(file => file.path === profile.projectorPath)?.memoryMetadata ?? null,
+    };
+  }
+  if (profile.lora) config.options.lora = true;
+  if (profile.draft?.embedded) {
+    config.options.embeddedMtp = true;
+    return {...config, contextTokens};
+  }
   if (!profile.draft) return {...config, contextTokens};
   const primaryValue = profile.device ?? settings.device;
   const primaryIdentities = profile.device == null ? settings.deviceIdentities : profile.deviceIdentities;

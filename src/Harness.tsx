@@ -35,6 +35,7 @@ import {
   Notice,
   Select,
   Switch,
+  bytes,
   number,
 } from "./ui";
 import { ChatModelPicker } from "./ChatModelPicker";
@@ -54,13 +55,30 @@ const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 // Keep unsent session drafts when moving to another page in the desktop app.
 const SESSION_DRAFTS = new Map<string, string>();
+const SESSION_ATTACHMENTS = new Map<string, File[]>();
 const SESSION_SCROLL = new Map<string, {top: number; atBottom: boolean}>();
 const PROJECT_EXPANSION = new Map<string, boolean>();
 const NEW_CHAT_KEY = "__new_chat__";
 let pendingChatDraft: AgentSession | null = null;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_ATTACHMENTS = 6;
+const isPhoto = (file: File) => file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|heic|heif|bmp|avif|tiff?|svg)$/i.test(file.name);
+function attachmentUpload(file: File) {
+  return new Promise<{fileName: string; dataBase64: string}>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    reader.onload = () => {
+      const url = String(reader.result || "");
+      const dataBase64 = url.slice(url.indexOf(",") + 1);
+      if (!dataBase64) reject(new Error(`Could not read ${file.name}.`));
+      else resolve({fileName: file.name, dataBase64});
+    };
+    reader.readAsDataURL(file);
+  });
+}
 let preferDraft = false;
 const FEATURES = [
-  { key: "projectFiles", label: "Read files", detail: "List, read and search files on this computer.", icon: "folder" },
+  { key: "projectFiles", label: "Read files", detail: "List, read, search and attach files on this computer.", icon: "folder" },
   { key: "editFiles", label: "Edit files", detail: "Create and edit files using the selected permissions.", icon: "edit" },
   { key: "shell", label: "Terminal", detail: "Run commands using the selected permissions.", icon: "terminal" },
   { key: "internet", label: "Internet", detail: "Search the web and read pages.", icon: "globe" },
@@ -222,7 +240,14 @@ export function Harness({
   const refreshEpoch = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
-  const attachmentCount = useRef(0);
+  const [, updateAttachmentDraft] = useState(0);
+  const attachmentKey = selected || NEW_CHAT_KEY;
+  const attachments = SESSION_ATTACHMENTS.get(attachmentKey) || [];
+  const saveAttachments = (key: string, files: File[]) => {
+    if (files.length) SESSION_ATTACHMENTS.set(key, files);
+    else SESSION_ATTACHMENTS.delete(key);
+    updateAttachmentDraft(revision => revision + 1);
+  };
   const isWorking = agentIsWorking(session?.status);
   useEffect(() => {
     const read = () => {
@@ -252,6 +277,18 @@ export function Harness({
   const residentContext = !usesExternal ? runnerModels?.find(item => item.id === profile?.apiAlias && ["loaded", "running"].includes(item.state))?.contextSize : null;
   const context = (typeof allocatedContext === "number" && allocatedContext >= 512 ? allocatedContext : null) ?? (typeof residentContext === "number" && residentContext >= 512 ? residentContext : null) ?? configuredContext;
   const modelAvailable = usesExternal ? !!externalModel : !!profile;
+  const localImageInput = (projectorPath?: string | null) => !!projectorPath &&
+    library.some(item => item.path === projectorPath && item.capabilities?.imageInput === true);
+  const hasMessage = !!text.trim() || attachments.length > 0;
+  const addAttachments = (files: File[]) => {
+    const all = [...(SESSION_ATTACHMENTS.get(attachmentKey) || []), ...files];
+    if (all.length > MAX_ATTACHMENTS || all.reduce((total, file) => total + file.size, 0) > MAX_ATTACHMENT_BYTES) {
+      onNotify("Attach up to six files totaling 10 MiB per message.", true);
+      return;
+    }
+    if (files.some(file => file.size === 0)) { onNotify("Empty files cannot be attached.", true); return; }
+    saveAttachments(attachmentKey, all);
+  };
   const nativeToolsReady =
     !!session &&
     [
@@ -266,6 +303,14 @@ export function Harness({
   const refreshModels = useCallback(async () => {
     if (native) setExternalModels(await api.agentExternalModels());
   }, [native]);
+  const checkedModelMetadata = useRef(new Set<string>());
+  const externalId = externalModel?.id;
+  const externalVision = externalModel?.metadata?.capabilities?.imageInput;
+  useEffect(() => {
+    if (!native || !externalId || externalVision != null || checkedModelMetadata.current.has(externalId)) return;
+    checkedModelMetadata.current.add(externalId);
+    void api.agentRefreshExternalModel(externalId).then(refreshModels).catch(() => {});
+  }, [native, externalId, externalVision, refreshModels]);
 
   const refreshList = useCallback(async () => {
     if (!native) return;
@@ -616,6 +661,7 @@ export function Harness({
     draftMode.current = preferDraft = true;
     if (draftSession.current) drafts.current.set(draftSession.current, textRef.current);
     drafts.current.delete(NEW_CHAT_KEY);
+    saveAttachments(NEW_CHAT_KEY, []);
     draftSession.current = NEW_CHAT_KEY;
     setPendingChat({
       ...draftTemplate.current,
@@ -712,16 +758,21 @@ export function Harness({
     });
   };
   const send = () => {
-    if (!session || !loaded || !text.trim() || isWorking || busy || !canInfer) return;
+    if (!session || !loaded || !hasMessage || isWorking || busy || !canInfer) return;
     const submitted = text;
     autoScroll.current = true;
     setSendError(null);
     void operation(async () => {
       let target = session;
       try {
+        const uploads = await Promise.all(attachments.map(attachmentUpload));
         if (!selected) {
           target = await api.agentCreate(session.projectDirectory, session.profileAlias, session.externalModelId || null);
           drafts.current.set(target.id, submitted);
+          if (attachments.length) {
+            saveAttachments(target.id, attachments);
+            saveAttachments(NEW_CHAT_KEY, []);
+          }
           draftMode.current = preferDraft = false;
           selectedRef.current = target.id;
           setSelected(target.id);
@@ -733,7 +784,8 @@ export function Harness({
             session.projectDirectory, session.externalModelId || null);
           if (selectedRef.current === target.id) setSession(target);
         }
-        await api.agentSend(target.id, submitted);
+        await api.agentSend(target.id, submitted, uploads.length ? uploads : undefined);
+        saveAttachments(target.id, []);
         if (!selected && draftTemplate.current) setPendingChat(draftTemplate.current);
         drafts.current.set(target.id, "");
         drafts.current.delete(NEW_CHAT_KEY);
@@ -751,28 +803,6 @@ export function Harness({
       }
     });
   };
-  const importText = async (file: File) => {
-    if (file.size > 96 * 1024) {
-      onNotify(
-        "Attach a text file smaller than 96 KiB, or let the agent read it from the project.",
-        true
-      );
-      return;
-    }
-    const content = await file.text();
-    if (content.includes("\u0000")) {
-      onNotify("This attachment appears to be binary. Use a text file.", true);
-      return;
-    }
-    attachmentCount.current += 1;
-    setText(
-      (previous) =>
-        `${previous}${previous ? "\n\n" : ""}[Attached text: ${
-          file.name
-        }]\n${content}\n[End attachment]`
-    );
-  };
-
   const groupedSessions = groupChatSessions(sessions);
   const chatButton = (item: AgentSession) => (
     <button
@@ -970,7 +1000,13 @@ export function Harness({
                         })}>
                         <Icon name="arrowDown" />
                       </button>
-                      <div className="agent-composer">
+                      <div className="agent-composer"
+                        onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+                        onDrop={event => {
+                          if (!event.dataTransfer.files.length) return;
+                          event.preventDefault();
+                          if (native && !busy && !isWorking) addAttachments(Array.from(event.dataTransfer.files));
+                        }}>
                         <div className="agent-composer-model-row">
                           {!remote ? <Button
                             small
@@ -1025,8 +1061,21 @@ export function Harness({
                             </div>
                           )}
                         </div>
+                        {attachments.length > 0 && <div className="agent-attachment-draft">
+                          {attachments.map((file, index) => <div className="agent-attachment-chip" key={`${index}:${file.name}`}>
+                            <Icon name={isPhoto(file) ? "image" : "file"} />
+                            <span title={file.name}>{file.name}</span>
+                            <Button small icon="close" ariaLabel={`Remove ${file.name}`} disabled={busy || isWorking}
+                              onClick={() => saveAttachments(attachmentKey, attachments.filter((_, i) => i !== index))} />
+                          </div>)}
+                        </div>}
                         <textarea
                           ref={messageInput}
+                          onPaste={event => {
+                            if (!native || !event.clipboardData.files.length || busy || isWorking) return;
+                            event.preventDefault();
+                            addAttachments(Array.from(event.clipboardData.files));
+                          }}
                           aria-label="Message the agent"
                           placeholder={
                             session.projectDirectory
@@ -1054,17 +1103,18 @@ export function Harness({
                               type="file"
                               ref={fileInput}
                               hidden
-                              accept="text/*,.md,.json,.ts,.tsx,.js,.py,.rs,.toml,.yaml,.yml,.csv,.log,.sh"
+                              multiple
                               onChange={(event) => {
-                                const file = event.target.files?.[0];
-                                if (file) void importText(file).catch(report);
+                                const files = Array.from(event.target.files || []);
+                                if (files.length) addAttachments(files);
                                 event.target.value = "";
                               }}
                             />
                             <Button
                               small
                               icon="plus"
-                              ariaLabel="Attach text file"
+                              ariaLabel="Attach files"
+                              title="Attach files"
                               disabled={busy || isWorking || !native}
                               onClick={() => fileInput.current?.click()}
                             />
@@ -1079,6 +1129,10 @@ export function Harness({
                                     alias: item.apiAlias,
                                     label: profileLabel(item),
                                     source: "internal" as const,
+                                    provider: "llama.cpp",
+                                    contextSize: item.apiAlias === profile?.apiAlias ? context : resolveModelContext(item, settings.contextSize, data),
+                                    capabilities: ["Text", ...(localImageInput(item.projectorPath) ? ["Image input"] : []),
+                                      ...(data?.capabilities?.toolCalls === true ? ["Tools"] : [])],
                                     editDisabledReason: onEditInternalModel ? internalProfileEditBlockedReason
                                       : "Edit API profiles in the desktop app.",
                                     efforts:
@@ -1094,6 +1148,11 @@ export function Harness({
                                   alias: `external:${item.id}`,
                                   label: item.displayName,
                                   source: "external" as const,
+                                  provider: item.providerName,
+                                  contextSize: item.id === externalModel?.id ? context : item.contextTokens,
+                                  capabilities: ["Text", ...(item.metadata?.capabilities?.imageInput === true ? ["Image input"] : []),
+                                    ...(item.metadata?.capabilities?.imageOutput === true ? ["Image output"] : []),
+                                    ...(item.metadata?.capabilities?.toolCalls === true ? ["Tools"] : [])],
                                   efforts: item.reasoningEffortLevels || [],
                                   defaultEffort: item.metadata?.capabilities?.reasoningEffortDefault,
                                 })),
@@ -1184,7 +1243,7 @@ export function Harness({
                               icon="arrowUp"
                               ariaLabel="Send message"
                               disabled={
-                                busy || !loaded || !text.trim() || !native || !canInfer
+                                busy || !loaded || !hasMessage || !native || !canInfer
                               }
                               disabledReason={
                                 !usesExternal && !inferenceReady
@@ -1682,6 +1741,7 @@ export function Harness({
                     deletedChats.current.add(id);
                     ++listEpoch.current;
                     drafts.current.delete(id);
+                    saveAttachments(id, []);
                     if (draftSession.current === id) {
                       draftSession.current = null;
                       textRef.current = "";
@@ -1722,6 +1782,12 @@ export function ApprovalContent({ approval }: { approval: AgentApproval }) {
     approval.arguments && typeof approval.arguments === "object"
       ? (approval.arguments as Record<string, unknown>)
       : {};
+  if (approval.toolName === "attach_file" && typeof args.fileName === "string") {
+    return <div className="agent-change-preview">
+      <strong>{args.fileName}{typeof args.sizeBytes === "number" ? ` · ${bytes(args.sizeBytes)}` : ""}</strong>
+      {typeof args.resolvedPath === "string" && <pre>{args.resolvedPath}</pre>}
+    </div>;
+  }
   if (typeof args.integrationId === "string") {
     const integration=args.integration && typeof args.integration === "object" ? args.integration as Record<string,unknown> : {};
     return <div className="agent-change-preview">

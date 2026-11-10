@@ -22,7 +22,8 @@ Known fields additionally include:
 | `meta.n_ctx_train` | The GGUF training context maximum, separate from profile allocation. |
 | `meta.n_params`, `meta.n_embd`, `meta.architecture` | Header values when present. |
 | `reasoning_effort_levels`, `reasoning_effort_default` | Verified chat-template domain and verified profile/model default. |
-| `capabilities` | Known reasoning, thinking-toggle, effort and tool-call booleans. |
+| `capabilities` | Known reasoning, thinking-toggle, effort, tool-call and image-input booleans. |
+| `architecture` | Lists input and output modalities. A configured vision projector adds `image` to `input_modalities`. |
 | `h_studio.schema_version` | Extension version, currently `1`. |
 | `h_studio.provider` | Versioned provider identity and explicitly supported features. |
 | `h_studio.runtime.state` | Current model state, when reported by the provider. |
@@ -177,7 +178,7 @@ endpoints. Passive catalog/health reads do not activate models or postpone idle
 unloading.
 
 Folders, disabled profiles and unrelated model files can be managed with the
-provider online. File deletion first removes every primary/draft/shard dependency
+provider online. File deletion first removes every primary, draft, projector, LoRA adapter, and shard dependency
 from the catalog and releases idle mappings. Active dependencies block deletion.
 
 Context, idle timeout, GPU layers/device and GPU fit headroom are hot-reloaded for

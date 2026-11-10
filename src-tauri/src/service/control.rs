@@ -14,6 +14,7 @@ use std::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub(crate) const IPC_VERSION: u32 = 1;
 pub(crate) const REQUEST_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const ATTACHMENT_REQUEST_LIMIT: usize = crate::agent_attachments::ATTACHMENT_REQUEST_LIMIT;
 // A complete persisted chat may occupy 8 MiB before its protocol envelope.
 pub(crate) const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
@@ -23,6 +24,23 @@ pub(crate) struct Request {
     pub(crate) version: u32,
     pub(crate) method: String,
     pub(crate) params: Value,
+}
+impl Request {
+    pub(crate) fn size_limit(&self) -> usize {
+        if self.method == "agent_command" && self.params["command"] == "agent_send" {
+            ATTACHMENT_REQUEST_LIMIT
+        } else {
+            REQUEST_LIMIT
+        }
+    }
+}
+pub(crate) fn decode_request(bytes: &[u8]) -> Result<Request, String> {
+    let request: Request = serde_json::from_slice(bytes)
+        .map_err(|error| format!("Invalid service request: {error}"))?;
+    if bytes.len() > request.size_limit() {
+        return Err("The service control message exceeds its size limit".into());
+    }
+    Ok(request)
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -383,12 +401,12 @@ pub(crate) async fn serve_client<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<(), String> {
     let bytes = tokio::time::timeout(
         Duration::from_secs(5),
-        read_frame(&mut stream, REQUEST_LIMIT),
+        read_frame(&mut stream, ATTACHMENT_REQUEST_LIMIT),
     )
     .await
     .map_err(|_| "The service request was not received in time")??;
     let mut stop_request = false;
-    let result = match serde_json::from_slice::<Request>(&bytes) {
+    let result = match decode_request(&bytes) {
         Ok(request) => {
             stop_request = matches!(request.method.as_str(), "stop_runner" | "shutdown_owner");
             match tokio::time::timeout(REQUEST_TIMEOUT, dispatch(state.clone(), request)).await {
@@ -398,7 +416,7 @@ pub(crate) async fn serve_client<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
         }
-        Err(error) => Err(format!("Invalid service request: {error}")),
+        Err(error) => Err(error),
     };
     let reply = match result {
         Ok(value) => Reply {

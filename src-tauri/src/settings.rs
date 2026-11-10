@@ -158,7 +158,15 @@ pub struct ModelProfile {
     pub device_identities: Vec<String>,
     pub flash_attention: Option<String>,
     pub fit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision_mode: Option<AuxiliaryMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projector_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acceleration_mode: Option<AuxiliaryMode>,
     pub draft: Option<DraftProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lora: Option<LoraProfile>,
 }
 impl Default for ModelProfile {
     fn default() -> Self {
@@ -182,15 +190,63 @@ impl Default for ModelProfile {
             device_identities: vec![],
             flash_attention: None,
             fit: None,
+            vision_mode: None,
+            projector_path: None,
+            acceleration_mode: None,
             draft: None,
+            lora: None,
         }
     }
 }
+impl ModelProfile {
+    pub fn active_projector(&self) -> Option<&str> {
+        self.projector_path.as_deref().filter(|_| self.vision_mode != Some(AuxiliaryMode::Off))
+    }
+
+    pub fn active_draft(&self) -> Option<&DraftProfile> {
+        self.draft.as_ref().filter(|_| self.acceleration_mode != Some(AuxiliaryMode::Off))
+    }
+
+    pub fn active_draft_mut(&mut self) -> Option<&mut DraftProfile> {
+        self.draft.as_mut().filter(|_| self.acceleration_mode != Some(AuxiliaryMode::Off))
+    }
+
+    pub fn required_files(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.model_path.as_str())
+            .chain(self.active_projector())
+            .chain(self.active_draft().filter(|draft| !draft.embedded).map(|draft| draft.model_path.as_str()))
+            .chain(self.lora.as_ref().map(|lora| lora.model_path.as_str()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AuxiliaryMode {
+    Auto,
+    Manual,
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LoraProfile {
+    pub model_path: String,
+    pub scale: f64,
+}
+
+impl Default for LoraProfile {
+    fn default() -> Self {
+        Self { model_path: String::new(), scale: 1.0 }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DraftProfile {
     pub model_path: String,
     pub spec_type: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub embedded: bool,
     pub draft_max: u32,
     pub gpu_layers: Option<String>,
     pub device: Option<String>,
@@ -202,6 +258,7 @@ impl Default for DraftProfile {
         Self {
             model_path: String::new(),
             spec_type: "draft-dflash".into(),
+            embedded: false,
             draft_max: 4,
             gpu_layers: None,
             device: None,
@@ -466,6 +523,24 @@ fn validate(settings: &Settings) -> Result<(), String> {
             );
         }
         validate_model_path(&p.model_path)?;
+        if p.vision_mode == Some(AuxiliaryMode::Manual) && p.projector_path.is_none() {
+            return Err("Choose a projector for manual vision".into());
+        }
+        if p.acceleration_mode == Some(AuxiliaryMode::Manual) && p.draft.is_none() {
+            return Err("Choose a draft for manual acceleration".into());
+        }
+        if let Some(path) = &p.projector_path {
+            validate_model_path(path)?;
+        }
+        if let Some(lora) = &p.lora {
+            validate_model_path(&lora.model_path)?;
+            if lora.model_path == p.model_path || lora.model_path.contains(['#', ';']) {
+                return Err("Choose a separate LoRA GGUF whose path does not contain # or ;".into());
+            }
+            if !(-10.0..=10.0).contains(&lora.scale) || lora.scale == 0.0 {
+                return Err("LoRA strength must be between -10 and 10 and cannot be zero".into());
+            }
+        }
         if let Some(context) = p.context_size {
             if context != 0 && context != AUTO_CONTEXT && !(512..=2_097_152).contains(&context) {
                 return Err(format!(
@@ -518,12 +593,18 @@ fn validate(settings: &Settings) -> Result<(), String> {
             }
         }
         if let Some(d) = &p.draft {
-            validate_model_path(&d.model_path)?;
-            if d.model_path == p.model_path {
-                return Err("Draft and primary model paths must differ".into());
+            if d.embedded {
+                if d.spec_type != "draft-mtp" || !d.model_path.is_empty() {
+                    return Err("Embedded MTP uses the primary GGUF without a separate draft file".into());
+                }
+            } else {
+                validate_model_path(&d.model_path)?;
+                if d.model_path == p.model_path {
+                    return Err("Draft and primary model paths must differ".into());
+                }
             }
-            if !["draft-dflash", "draft-simple", "draft-mtp", "draft-eagle3"].contains(&d.spec_type.as_str()) {
-                return Err("Draft type must be draft-dflash, draft-simple, draft-mtp, or draft-eagle3"
+            if !["draft-dflash", "draft-dspark", "draft-simple", "draft-mtp", "draft-eagle3"].contains(&d.spec_type.as_str()) {
+                return Err("Draft type must be draft-dflash, draft-dspark, draft-simple, draft-mtp, or draft-eagle3"
                         .into(),
                 );
             }

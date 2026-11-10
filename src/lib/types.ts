@@ -1,6 +1,7 @@
 export interface DraftProfile {
   modelPath: string;
-  specType: "draft-dflash" | "draft-simple" | "draft-mtp" | "draft-eagle3";
+  specType: "draft-dflash" | "draft-simple" | "draft-mtp" | "draft-eagle3" | "draft-dspark";
+  embedded?: boolean;
   draftMax: number;
   gpuLayers: string | null;
   device: string | null;
@@ -27,6 +28,10 @@ export interface ModelProfile {
   gpuLayers: string | null;
   device: string | null;
   deviceIdentities?: string[];
+  projectorPath?: string | null;
+  visionMode?: "auto" | "manual" | "off" | null;
+  accelerationMode?: "auto" | "manual" | "off" | null;
+  lora?: { modelPath: string; scale: number } | null;
   draft: DraftProfile | null;
 }
 export interface LanAccessSettings {
@@ -135,6 +140,10 @@ export interface ModelCapabilities {
   reasoningEffortLevels?: string[] | null;
   reasoningEffortDefault?: string | null;
   toolCalls?: boolean | null;
+  imageInput?: boolean | null;
+  embeddedMtp?: boolean | null;
+  draftMethod?: DraftProfile["specType"] | null;
+  imageOutput?: boolean | null;
   source: "gguf-chat-template" | "unavailable";
 }
 export interface ModelMemoryMetadata {
@@ -308,6 +317,28 @@ export interface HubFile {
 export interface HubSearchPage {
   models: HubModel[];
   nextCursor: string | null;
+}
+export interface AuxiliaryChoice {
+  id: string;
+  name: string;
+  kind: "vision" | DraftProfile["specType"];
+  sizeBytes: number;
+  localPath?: string | null;
+  embedded?: boolean;
+}
+export interface AuxiliaryChoices {
+  recommended: string | null;
+  candidates: AuxiliaryChoice[];
+}
+export interface ModelAuxiliaries {
+  vision: AuxiliaryChoices;
+  acceleration: AuxiliaryChoices;
+}
+export interface ProfileAuxiliaries {
+  vision: AuxiliaryChoice | null;
+  acceleration: AuxiliaryChoice | null;
+  visionEnabledByDefault: boolean;
+  accelerationEnabledByDefault: boolean;
 }
 export interface LogEntry {
   timestamp: string;
