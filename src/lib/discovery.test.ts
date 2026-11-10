@@ -120,6 +120,27 @@ describe("metadata-based memory guidance", () => {
     expect(modelFit(embedding, desktop, 32768, "all", llama).label).toBe("Embedding model");
   });
 
+  it("distinguishes another engine and a missing architecture from unknown memory fit", () => {
+    const base: HubFile = {
+      name: "weights.gguf", sizeBytes: 2 * G, sha256: "a".repeat(64), revision: "b".repeat(40), isAuxiliary: false,
+    };
+    const error = "The GGUF header does not declare general.architecture.";
+    const inferred = {...llama, architectureSource: "metadata-namespace" as const, architectureError: error};
+    const language = modelFit(applyModelInspection(base, inferred), desktop, 8192, "all", inferred);
+    expect(language.label).toBe("Incompatible architecture");
+    expect(language.estimatedBytes).toBeNull();
+    expect(language.reason).toBe(error);
+    const image = {...llama, architecture: null, formatRole: "image" as const};
+    const diffusion = modelFit(applyModelInspection(base, image), desktop, 8192, "all", image);
+    expect(diffusion.label).toBe("Image generation model");
+    expect(diffusion.estimatedBytes).toBeNull();
+    expect(diffusion.reason).toContain("image engine");
+    const splitIssue = "This file is shard 6 of 6. A complete split set is required.";
+    const split = applyModelInspection(base, {...llama, architecture: null, splitIssue});
+    expect(split.unsupportedReason).toBe(splitIssue);
+    expect(modelFit(split, desktop, 8192).label).toBe("Incomplete shard set");
+  });
+
   it("estimates the full declared context for the model-maximum policy", () => {
     const fit = modelFit(file(17), desktop, 0, "all", llama);
     expect(fit.contextTokens).toBe(131072);
@@ -197,7 +218,7 @@ describe("metadata-based memory guidance", () => {
       { ...llama, architecture: "qwen35" },
       { ...llama, architecture: "deepseek2" },
       { ...llama, hasRecurrentState: true },
-      { ...llama, hasPerLayerAttention: true },
+      { ...llama, attentionKeyLengths: Array(32).fill(128) },
       { ...llama, slidingWindow: 4096 },
     ]) {
       const fit = modelFit(file(2), desktop, 32768, "all", metadata);
@@ -205,6 +226,10 @@ describe("metadata-based memory guidance", () => {
       expect(fit.estimatedBytes).toBeNull();
       expect(fit.tone).toBe("warning");
     }
+  });
+  it("uses the runtime's standard KV layout when an unrelated attention field is an array", () => {
+    expect(estimateKvCache({...llama, hasPerLayerAttention: true}, 8192).bytes)
+      .toBe(estimateKvCache(llama, 8192).bytes);
   });
   it("explains partial estimates while preserving candidates during inspection", () => {
     const status = (metadata: ModelMemoryMetadata | null, context = 8192) =>

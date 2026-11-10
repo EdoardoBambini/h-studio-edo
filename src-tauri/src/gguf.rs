@@ -8,6 +8,7 @@ use std::{
     fs::File,
     io::{BufReader, Read},
     path::Path,
+    sync::OnceLock,
 };
 
 #[derive(Debug, Default, Serialize)]
@@ -60,6 +61,22 @@ impl Metadata {
         }
         Ok(())
     }
+
+    pub(crate) fn standalone_split_issue(&self) -> Option<String> {
+        if let Some(count) = self.split_count.filter(|count| *count > 1) {
+            let part = match self.split_index.filter(|index| *index < count) {
+                Some(index) => format!("part {} of", index + 1),
+                None => "part of".into(),
+            };
+            return Some(format!(
+                "This GGUF is {part} a {count}-file model. Download the complete shard set to use it."
+            ));
+        }
+        self.split_index.is_some_and(|index| index > 0).then(|| {
+            "This GGUF is a secondary shard. Download the complete shard set to use it.".into()
+        })
+    }
+
     /// Only call after every member of a split set has been verified/merged.
     pub fn finalize_split_role(&mut self) {
         self.update_split_role();
@@ -548,6 +565,9 @@ fn model_role(
     if matches!(arch, "clip" | "vision") {
         return (ModelRole::Projector, "gguf.architecture".into());
     }
+    if arch.is_empty() && has_projector_metadata(kv) {
+        return (ModelRole::Projector, "gguf.projectorMetadata".into());
+    }
     if matches!(arch, "gemma4-assistant" | "dflash" | "eagle3") {
         return (ModelRole::Draft, "gguf.architecture".into());
     }
@@ -603,6 +623,49 @@ fn model_role(
     } else {
         (ModelRole::Unknown, "unavailable".into())
     }
+}
+
+fn runtime_architecture(name: &str) -> Option<&'static str> {
+    static ARCHITECTURES: OnceLock<serde_json::Value> = OnceLock::new();
+    let catalog = ARCHITECTURES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../src/lib/llamaRuntimeArchitectures.json"))
+            .expect("bundled llama.cpp architecture catalog must be valid JSON")
+    });
+    catalog["architectures"].get(name)?.get("cache")?.as_str()
+}
+
+pub(crate) fn runtime_loads_architecture(name: &str) -> bool {
+    matches!(
+        runtime_architecture(name),
+        Some("kv" | "special" | "none" | "auxiliary")
+    )
+}
+
+fn has_projector_metadata(kv: &HashMap<String, String>) -> bool {
+    kv.get("clip.projector_type")
+        .is_some_and(|value| !value.is_empty())
+        && ["clip.has_vision_encoder", "clip.has_audio_encoder"]
+            .iter()
+            .any(|key| kv.get(*key).is_some_and(|value| value == "true"))
+}
+
+fn architecture_from_namespace(kv: &HashMap<String, String>) -> Option<String> {
+    if has_projector_metadata(kv) {
+        return Some("clip".into());
+    }
+    let mut candidates = kv.iter().filter_map(|(key, value)| {
+        let prefix = key.strip_suffix(".block_count")?;
+        let positive = |v: Option<&String>| {
+            v.and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| n > 0)
+        };
+        (runtime_architecture(prefix).is_some()
+            && positive(Some(value))
+            && positive(kv.get(&format!("{prefix}.embedding_length")))
+            && positive(kv.get(&format!("{prefix}.context_length"))))
+        .then_some(prefix)
+    });
+    let candidate = candidates.next()?;
+    candidates.next().is_none().then(|| candidate.to_owned())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -733,7 +796,12 @@ pub struct MemoryMetadata {
     pub attention_kv_source_layers: Option<Vec<u64>>,
     pub attention_indexer_source_layers: Option<Vec<u64>>,
     pub attention_compression_ratios: Option<Vec<u64>>,
+    pub attention_compression_ratio: Option<u64>,
     pub kda_head_dimension: Option<u64>,
+    pub ple_layers: Option<Vec<u64>>,
+    pub ple_conv_kernel: Option<u64>,
+    pub ple_ngram_size: Option<u64>,
+    pub hyper_connection_count: Option<u64>,
     pub has_recurrent_state: bool,
     pub has_per_layer_attention: bool,
 }
@@ -964,7 +1032,29 @@ pub fn read(path: &Path) -> Result<Metadata, String> {
 }
 
 pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Metadata, String> {
+    read_metadata_as(path, None, retain_dimensions)
+}
+
+pub(crate) fn read_metadata_as(
+    path: &Path,
+    published_name: Option<&str>,
+    retain_dimensions: bool,
+) -> Result<Metadata, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
+    read_metadata_file(
+        file,
+        published_name.map_or(path, Path::new),
+        published_name.is_some(),
+        retain_dimensions,
+    )
+}
+
+pub(crate) fn read_metadata_file(
+    file: File,
+    logical_path: &Path,
+    remote: bool,
+    retain_dimensions: bool,
+) -> Result<Metadata, String> {
     let size = file.metadata().map_err(|e| e.to_string())?.len();
     let mut f = HeaderReader {
         file: BufReader::new(file),
@@ -1019,7 +1109,8 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
                 | "general.sampling.min_p"
                 | "general.sampling.penalty_repeat"
                 | "tokenizer.chat_template"
-        ) || (key == "clip.has_vision_encoder" && kind == 7) || [
+        ) || (matches!(key.as_str(), "clip.has_vision_encoder" | "clip.has_audio_encoder") && kind == 7)
+            || (key == "clip.projector_type" && kind == 8) || [
             ".context_length",
             ".block_count",
             ".embedding_length",
@@ -1061,6 +1152,10 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
             ".attention.indexer.source_layers",
             ".attention.compress_ratios",
             ".kda.head_dim",
+            ".ple.layers",
+            ".ple.conv_kernel",
+            ".ple.ngram_size",
+            ".hyper_connection.count",
         ]
         .iter()
         .any(|suffix| key.ends_with(suffix));
@@ -1072,11 +1167,23 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
             continue;
         }
         if let Some(v) = value(&mut f, kind, 0, wanted)? {
-            if wanted {
+            if wanted && (key != "general.architecture" || (kind == 8 && !v.is_empty())) {
                 kv.insert(key, v);
             }
         }
     }
+    let architecture = kv.get("general.architecture").cloned();
+    let memory_architecture = architecture
+        .clone()
+        .or_else(|| architecture_from_namespace(&kv));
+    // The download catalog also recognizes legacy diffusion files by tensor
+    // layout. Ordinary models and secondary shards do not need a second index.
+    let retain_dimensions = retain_dimensions
+        || (remote
+            && architecture
+                .as_deref()
+                .is_none_or(|name| runtime_architecture(name).is_none())
+            && kv.get("split.no").is_none_or(|value| value == "0"));
     // Tensor descriptors contain names, dimensions, scalar types and offsets;
     // this never seeks into or allocates any tensor's weight data. Requiring a
     // complete index also lets remote header inspection request the next range
@@ -1156,9 +1263,8 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
             tensor_dimensions.insert(name, dimensions);
         }
     }
-    let architecture = kv.get("general.architecture").cloned();
     let architecture_value = |suffix: &str| {
-        architecture
+        memory_architecture
             .as_ref()
             .and_then(|a| kv.get(&format!("{a}.{suffix}")))
     };
@@ -1223,17 +1329,17 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
     }
     // The runtime parses --ctx-size as a signed 32-bit integer. Do not publish
     // zero or an unusable metadata value as a client's supported token budget.
-    let context_length = architecture_number("context_length")
+    let memory_context_length = architecture_number("context_length")
         .filter(|value| *value > 0 && *value <= i32::MAX as u64);
     let memory_metadata = MemoryMetadata {
-        architecture: architecture.clone(),
+        architecture: memory_architecture.clone(),
         block_count: architecture_number("block_count"),
         embedding_length: architecture_number("embedding_length"),
         attention_head_count: architecture_number("attention.head_count"),
         attention_head_count_kv: architecture_number("attention.head_count_kv"),
         attention_key_length: architecture_number("attention.key_length"),
         attention_value_length: architecture_number("attention.value_length"),
-        context_length,
+        context_length: memory_context_length,
         sliding_window: architecture_number("attention.sliding_window"),
         recurrent_layers: architecture_mask("attention.recurrent_layers"),
         full_attention_interval: architecture_number("full_attention_interval"),
@@ -1257,7 +1363,12 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
         attention_kv_source_layers: architecture_array("attention.kv_source_layers"),
         attention_indexer_source_layers: architecture_array("attention.indexer.source_layers"),
         attention_compression_ratios: architecture_array("attention.compress_ratios"),
+        attention_compression_ratio: architecture_number("attention.compress_ratios"),
         kda_head_dimension: architecture_number("kda.head_dim"),
+        ple_layers: architecture_array("ple.layers"),
+        ple_conv_kernel: architecture_number("ple.conv_kernel"),
+        ple_ngram_size: architecture_number("ple.ngram_size"),
+        hyper_connection_count: architecture_number("hyper_connection.count"),
         has_recurrent_state: recurrent,
         has_per_layer_attention: per_layer,
         tensor_data_bytes: weights_known.then_some(footprint.total),
@@ -1397,7 +1508,7 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
             _ => None,
         })
         .map(str::to_string);
-    let (role, role_source) = model_role(&kv, &layout, path);
+    let (role, role_source) = model_role(&kv, &layout, logical_path);
     let integer = |key: &str| kv.get(key).and_then(|v| v.parse().ok());
     let boolean = |key: &str| kv.get(key).and_then(|v| v.parse().ok());
     let draft_metadata = DraftMetadata {
@@ -1419,7 +1530,7 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
     let mut metadata = Metadata {
         header_bytes: f.position,
         name: kv.get("general.name").cloned(),
-        context_length,
+        context_length: architecture.as_ref().and(memory_context_length),
         parameter_count: kv
             .get("general.parameter_count")
             .and_then(|v| v.parse().ok()),
@@ -1443,7 +1554,7 @@ pub(crate) fn read_metadata(path: &Path, retain_dimensions: bool) -> Result<Meta
         memory_metadata,
     };
     if metadata.split_count.is_none_or(|count| count <= 1)
-        && !crate::library::is_split_gguf(&path.to_string_lossy())
+        && !crate::library::is_split_gguf(&logical_path.to_string_lossy())
     {
         metadata.set_draft_method();
         metadata.set_embedded_mtp_capability();
@@ -1571,6 +1682,53 @@ mod tests {
             ),
         ]
     }
+    #[test]
+    fn hyperparameter_namespace_identifies_an_architecture_without_claiming_runtime_support() {
+        let metadata = vec![
+            ("qwen35.block_count", 4, 32u32.to_le_bytes().to_vec()),
+            ("qwen35.context_length", 4, 32768u32.to_le_bytes().to_vec()),
+            ("qwen35.embedding_length", 4, 4096u32.to_le_bytes().to_vec()),
+        ];
+        let path = fixture(metadata.clone());
+        let result = read(&path).unwrap();
+        assert_eq!(result.architecture, None);
+        assert_eq!(result.context_length, None);
+        assert_eq!(result.memory_metadata.architecture.as_deref(), Some("qwen35"));
+        assert_eq!(result.memory_metadata.context_length, Some(32768));
+        std::fs::remove_file(path).unwrap();
+
+        let path = fixture(metadata.into_iter().chain([
+            ("llama.block_count", 4, 32u32.to_le_bytes().to_vec()),
+            ("llama.context_length", 4, 32768u32.to_le_bytes().to_vec()),
+            ("llama.embedding_length", 4, 4096u32.to_le_bytes().to_vec()),
+        ]).collect());
+        assert_eq!(read(&path).unwrap().memory_metadata.architecture, None);
+        std::fs::remove_file(path).unwrap();
+        assert!(runtime_loads_architecture("qwen35"));
+        assert!(!runtime_loads_architecture("gptj"));
+        assert!(!runtime_loads_architecture("audiocpp"));
+    }
+
+    #[test]
+    fn remote_roles_can_use_real_filenames_and_projector_metadata() {
+        let path = fixture(vec![]);
+        assert_eq!(read(&path).unwrap().role, ModelRole::Unknown);
+        let remote = read_metadata_as(&path, Some("vision/mmproj-f16.gguf"), false).unwrap();
+        assert_eq!(remote.role, ModelRole::Projector);
+        assert_eq!(remote.role_source, "filename");
+        std::fs::remove_file(path).unwrap();
+
+        let path = fixture(vec![
+            ("clip.projector_type", 8, text("mlp")),
+            ("clip.has_vision_encoder", 7, vec![1]),
+        ]);
+        let projector = read(&path).unwrap();
+        assert_eq!(projector.role, ModelRole::Projector);
+        assert_eq!(projector.role_source, "gguf.projectorMetadata");
+        assert_eq!(projector.memory_metadata.architecture.as_deref(), Some("clip"));
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn renamed_qwen_mtp_head_is_distinguished_from_embedded_mtp_by_tensors() {
         let head = tensor_fixture(

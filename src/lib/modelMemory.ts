@@ -1,4 +1,5 @@
 import type { ModelMemoryMetadata } from "./types";
+import runtimeArchitectures from "./llamaRuntimeArchitectures.json";
 
 export type CacheType =
   | "f32"
@@ -52,48 +53,22 @@ export const positive = (value: unknown): value is number =>
 const nonnegative = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const padded = (value: number) => Math.ceil(value / 256) * 256;
-const uniform = new Set([
-  // Pinned llama.cpp architectures using the ordinary KV/ISWA cache.
-  "apertus", "arcee", "arctic", "baichuan", "bitnet", "bloom", "chatglm",
-  "codeshell", "command-r", "dbrx", "deci", "deepseek", "dots1", "ernie4_5",
-  "ernie4_5-moe", "exaone", "exaone4", "exaone-moe", "falcon", "gpt-oss",
-  "gptj", "granite", "granitemoe", "grok", "hunyuan-dense", "hunyuan-moe",
-  "internlm2", "jais", "jais2", "llama4", "minicpm", "minimax-m2", "mistral3",
-  "mimo2", "mpt", "nemotron", "olmoe", "orion", "phimoe", "plamo",
-  "qwen", "qwen2vl", "qwen3vl", "qwen3vlmoe", "refact", "seed_oss", "smollm3", "smallthinker", "afmoe",
-  "starcoder", "step35", "xverse", "glm4", "glm4moe",
-  "llama",
-  "mistral",
-  "qwen2",
-  "qwen2moe",
-  "qwen3",
-  "qwen3moe",
-  "phi2",
-  "phi3",
-  "starcoder2",
-  "stablelm",
-  "gpt2",
-  "gptneox",
-  "olmo",
-  "olmo2",
-  "gemma",
-  "gemma2",
-  "gemma3",
-  "gemma3n",
-  "gemma4",
-  "cohere2",
-  "cohere2moe",
-  "granite_swa",
-]);
-const qwenHybrid = new Set(["qwen3next", "qwen35", "qwen35moe"]);
+interface RuntimeLayout {
+  cache: "kv" | "none" | "special" | "auxiliary" | "unsupported";
+  sliding?: {interval?: number; denseFirst?: boolean; required?: boolean};
+}
+const runtimeLayouts: Readonly<Record<string, RuntimeLayout>> = runtimeArchitectures.architectures as Record<string, RuntimeLayout>;
+const runtimeLayout = (architecture: string) => Object.hasOwn(runtimeLayouts, architecture) ? runtimeLayouts[architecture] : undefined;
+// These native hparam loaders apply special rules already modeled below.
+const specializedKv = new Set(["exaone4", "exaone-moe", "llama4", "smallthinker", "gemma2", "gemma3n", "gemma4"]);
+const intervalHybrid = new Set(["qwen3next", "qwen35", "qwen35moe", "qwen4exp", "clover_moe"]);
 const shortConvolution = new Set(["lfm2", "lfm2moe", "lfm3"]);
 const kda = new Set(["glm5-next", "kimi-linear"]);
 const hybridByHeadCount = new Set(["jamba", "plamo2", "granitehybrid", ...shortConvolution, ...kda]);
 const nemotronHybrid = new Set(["nemotron_h", "nemotron_h_moe"]);
 const rwkv = new Set(["rwkv6", "rwkv6qwen2", "rwkv7", "arwkv7"]);
 const recurrentOnly = new Set(["mamba", "mamba2", ...rwkv]);
-const hybrid = new Set([...qwenHybrid, ...hybridByHeadCount, ...nemotronHybrid, "falcon-h1"]);
-const encoders = new Set(["bert", "modern-bert", "nomic-bert", "nomic-bert-moe", "neo-bert", "jina-bert-v2", "jina-bert-v3", "eurobert", "gemma-embedding", "gemma-embedding2"]);
+const hybrid = new Set([...intervalHybrid, ...hybridByHeadCount, ...nemotronHybrid, "falcon-h1"]);
 const swaArchitectures = new Set([
   "gpt-oss", "llama4", "exaone4", "exaone-moe", "mimo2", "step35", "lfm2", "lfm3", "smallthinker", "afmoe",
   "gemma2",
@@ -145,7 +120,7 @@ function recurrentMask(
     }
     return mask;
   }
-  if (!qwenHybrid.has(architecture)) return Array(layers).fill(false);
+  if (!intervalHybrid.has(architecture)) return Array(layers).fill(false);
   if (m.recurrentLayers != null) {
     if (
       m.recurrentLayers.length !== m.blockCount ||
@@ -154,7 +129,7 @@ function recurrentMask(
       return null;
     return m.recurrentLayers.slice(0, layers);
   }
-  const interval = m.fullAttentionInterval ?? 4;
+  const interval = m.fullAttentionInterval ?? (architecture === "clover_moe" ? null : 4);
   if (!positive(interval)) return null;
   return Array.from(
     { length: layers },
@@ -168,9 +143,12 @@ export function hybridState(
   if (!nonnegative(layers) || layers > 100_000) return null;
   const mask = recurrentMask(m, layers);
   if (!mask) return null;
+  const architecture = m.architecture || "";
+  const ple = architecture === "qwen4exp" ? m.pleLayers?.[0] : undefined;
+  if (architecture === "qwen4exp" && m.pleLayers?.length &&
+      (m.pleLayers.length !== 1 || !nonnegative(ple) || !mask[ple])) return null;
   if (!mask.some(Boolean))
     return { mask, bytes: 0, layerBytes: Array(layers).fill(0) };
-  const architecture = m.architecture || "";
   let each: number;
   if (rwkv.has(architecture)) {
     const {embeddingLength, wkvHeadSize, tokenShiftCount = 2} = m;
@@ -193,13 +171,27 @@ export function hybridState(
     if (!positive(conv) || !positive(inner) || !positive(state) || !nonnegative(groups)) return null;
     each = 4 * ((conv - 1) * (inner + 2 * groups * state) + state * inner);
   }
-  const bytes = mask.filter(Boolean).length * each;
+  const layerBytes = mask.map(recurrent => recurrent ? each : 0);
+  if (ple !== undefined) {
+    const {pleConvKernel, pleNgramSize, hyperConnectionCount, embeddingLength} = m;
+    if (!positive(pleConvKernel) || !positive(pleNgramSize) || pleNgramSize < 2 ||
+        !positive(hyperConnectionCount) || hyperConnectionCount < 2 || !positive(embeddingLength)) return null;
+    // The pinned runtime adds a separate f32 row for the dilated PLE history.
+    layerBytes[ple] += 4 * (pleConvKernel - 1) * pleNgramSize * hyperConnectionCount * embeddingLength;
+  }
+  const bytes = layerBytes.reduce((sum, bytes) => sum + bytes, 0);
   if (!nonnegative(bytes)) return null;
-  return {
-    mask,
-    bytes,
-    layerBytes: mask.map((recurrent) => (recurrent ? each : 0)),
-  };
+  return {mask, bytes, layerBytes};
+}
+
+function qsaKeyRows(m: ModelMemoryMetadata, layers: number): number | null {
+  const ratios = m.attentionCompressionRatios;
+  const scalar = m.attentionCompressionRatio ?? 0;
+  if (!nonnegative(scalar) || (ratios != null && (ratios.length !== layers || !ratios.every(nonnegative)))) return null;
+  const ratio = ratios ? ratios.find(value => value > 0) ?? 0 : scalar;
+  if (ratio === 1 || ratios?.some(value => value !== 0 && value !== ratio)) return null;
+  // QSA allocates the raw key and its pooled key side by side.
+  return ratio > 0 ? 2 : 1;
 }
 function slidingWindow(m: ModelMemoryMetadata): number | null {
   // Gemma2's native loader supplies this default even in older GGUF files.
@@ -211,9 +203,11 @@ function slidingWindow(m: ModelMemoryMetadata): number | null {
   return m.slidingWindow ?? (m.architecture === "gemma2" ? 4096 : null);
 }
 function swaMask(m: ModelMemoryMetadata, layers: number): boolean[] | null {
+  const architecture = m.architecture || "";
+  const native = runtimeLayout(architecture)?.sliding;
   if (!positive(slidingWindow(m))) return Array(layers).fill(false);
-  if (!swaArchitectures.has(m.architecture || "")) return null;
-  if (m.architecture === "lfm2") {
+  if (!native && !swaArchitectures.has(architecture)) return null;
+  if (architecture === "lfm2") {
     return recurrentMask(m, layers)?.map(recurrent => !recurrent) ?? null;
   }
   if (m.slidingWindowPattern != null) {
@@ -238,9 +232,9 @@ function swaMask(m: ModelMemoryMetadata, layers: number): boolean[] | null {
     smallthinker: 4,
     afmoe: 4,
   };
-  const interval = m.slidingWindowInterval ?? defaults[m.architecture || ""];
+  const interval = m.slidingWindowInterval ?? native?.interval ?? defaults[architecture];
   if (!nonnegative(interval)) return null;
-  const denseFirst = m.architecture === "cohere2moe" || m.architecture === "smallthinker";
+  const denseFirst = native?.denseFirst || architecture === "cohere2moe" || architecture === "smallthinker";
   return Array.from(
     { length: layers },
     (_, index) =>
@@ -364,6 +358,7 @@ export function estimateCache(
       tokens,
     );
   const architecture = m.architecture || "",
+    native = runtimeLayout(architecture),
     total = m.blockCount,
     next = m.nextnPredictLayers ?? 0;
   if (
@@ -379,7 +374,7 @@ export function estimateCache(
   const layers = total - next;
   const decisionModel = m.causalAttention === false &&
     (architecture === "lfm3" || (architecture === "lfm2" && positive(m.decisionBlockCount)));
-  if (encoders.has(architecture) || decisionModel) {
+  if (native?.cache === "none" || decisionModel) {
     const layerBytes = Array(layers).fill(0);
     return {
       bytes: 0, stateBytes: 0, paddedTokens: tokens, layerBytes,
@@ -407,7 +402,7 @@ export function estimateCache(
   if (usesMla && !isMla)
     return fail("The compressed MLA cache dimensions are incomplete.", tokens);
   if (
-    (!uniform.has(architecture) && !isHybrid && !isRecurrent && !isMla) ||
+    (native?.cache !== "kv" && !specializedKv.has(architecture) && !isHybrid && !isRecurrent && !isMla) ||
     (m.hasRecurrentState && !isHybrid && !isRecurrent)
   )
     return fail(
@@ -420,12 +415,13 @@ export function estimateCache(
       tokens, "layout",
     );
   if (
-    m.hasPerLayerAttention &&
+    m.hasPerLayerAttention && native?.cache !== "kv" &&
     !m.attentionHeadCounts &&
     !m.attentionHeadCountsKv &&
     !m.slidingWindowPattern &&
     !m.attentionIndexerTypes &&
-    !m.attentionKvSourceMap
+    !m.attentionKvSourceMap &&
+    !(architecture === "qwen4exp" && m.attentionCompressionRatios)
   )
     return fail(
       "Unrecognized per-layer attention metadata prevents a reliable cache estimate.",
@@ -438,7 +434,9 @@ export function estimateCache(
       tokens,
     );
   const window = slidingWindow(m);
-  if (positive(window) && !swaArchitectures.has(architecture))
+  if (native?.sliding?.required && !positive(window))
+    return fail("The required sliding-window size is missing from the GGUF header.", tokens);
+  if (positive(window) && !native?.sliding && !swaArchitectures.has(architecture))
     return fail("This architecture's sliding-window layout is not supported.", tokens, "layout");
   const sliding = swaMask(m, layers);
   if (!sliding)
@@ -469,11 +467,13 @@ export function estimateCache(
     ? m.embeddingLength / initialHeads
     : null;
   const isDsa = dsaArchitectures.has(architecture);
+  const isQsa = architecture === "qwen4exp";
   const { attentionIndexerTypes: indexerTypes, attentionKvSourceMap: kvSource } = m;
-  const poolRows = architecture === "glm5-next" ? 3 : 1;
+  const poolRows = isQsa ? qsaKeyRows(m, total) : architecture === "glm5-next" ? 3 : 1;
   const k = options.cacheTypeK ?? "f16", v = options.cacheTypeV ?? "f16";
-  const indexerRow = isDsa && positive(m.attentionIndexerKeyLength)
+  const indexerRow = (isDsa || isQsa) && poolRows !== null && positive(m.attentionIndexerKeyLength)
     ? cacheRowBytes(m.attentionIndexerKeyLength * poolRows, k) : null;
+  if (isQsa && indexerRow === null) return fail("The QSA key-cache dimensions are missing or inconsistent.", tokens);
   if (isDsa && (
     !isMla || indexerRow === null ||
     (architecture === "glm5-next" && (!positive(m.attentionIndexerPoolSize) || m.attentionIndexerPoolSize < 2)) ||
@@ -530,7 +530,7 @@ export function estimateCache(
         ? padded(Math.min(tokens, window! + ubatch))
         : tokens;
     const ownKv = !isDsa || kvSource == null || kvSource[index] === index;
-    const indexer = isDsa && (indexerTypes?.[index] ?? m.attentionIndexerType ?? 1) === 1;
+    const indexer = isQsa || isDsa && (indexerTypes?.[index] ?? m.attentionIndexerType ?? 1) === 1;
     rows.push({
       key: ownKv ? key * kv : 0,
       value: ownKv && !isMla ? value * kv : 0,
@@ -604,7 +604,7 @@ export function estimateCache(
     const indexBytes = row.indexer ? (indexerRow ?? 0) * row.tokens : 0;
     // The pinned ordinary DSA worker also keeps a fixed f32 Hadamard matrix
     // for each indexer, even with an f16 KV cache. GLM5-Next's k-pool does not.
-    const indexRotation = row.indexer && architecture !== "glm5-next"
+    const indexRotation = row.indexer && isDsa && architecture !== "glm5-next"
       ? indexerRotationBytes(m.attentionIndexerKeyLength!) : 0;
     if (!nonnegative(kBytes) || !nonnegative(vBytes) || !nonnegative(indexBytes))
       return fail(
@@ -625,7 +625,7 @@ export function estimateCache(
   return {
     bytes,
     reason: rows.every(row => row.skip) ? "This layout uses recurrent state instead of a token KV cache."
-      : `${layers} model layers; ${tokens.toLocaleString("en-US")} cache tokens; ${k} K / ${v} V${sliding.some(Boolean) ? `; sliding cache ${options.swaFull ? "full context" : "window + micro-batch"}` : ""}${isMla ? "; compressed MLA K-only cache" : ""}${isDsa ? "; sparse attention index cache included" : ""}${options.flashAttention !== "on" && new Set(rows.map((row) => row.value)).size > 1 ? "; conservative V padding without confirmed Flash Attention" : ""}.`,
+      : `${layers} model layers; ${tokens.toLocaleString("en-US")} cache tokens; ${k} K / ${v} V${sliding.some(Boolean) ? `; sliding cache ${options.swaFull ? "full context" : "window + micro-batch"}` : ""}${isMla ? "; compressed MLA K-only cache" : ""}${isDsa || isQsa ? "; sparse attention index cache included" : ""}${options.flashAttention !== "on" && new Set(rows.map((row) => row.value)).size > 1 ? "; conservative V padding without confirmed Flash Attention" : ""}.`,
     paddedTokens: tokens,
     layerBytes,
     layerAllocationBytes,

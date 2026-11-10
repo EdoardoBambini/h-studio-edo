@@ -719,7 +719,12 @@ pub(super) fn hub_is_image_model(model: &Value) -> bool {
 fn hub_is_video_model(model: &Value) -> bool {
     hub_pipeline(
         model,
-        &["text-to-video", "image-to-video", "video-to-video"],
+        &[
+            "text-to-video",
+            "image-to-video",
+            "image-text-to-video",
+            "video-to-video",
+        ],
     )
     .is_some()
 }
@@ -954,6 +959,18 @@ pub(crate) fn annotate_split_download(
 
 const MAX_INSPECTION_BYTES: u64 = 32 * 1024 * 1024;
 
+fn hub_file_url(repo: &str, revision: &str, name: &str) -> Result<url::Url, String> {
+    let mut url = url::Url::parse("https://huggingface.co/").unwrap();
+    url.path_segments_mut()
+        .map_err(|_| "Invalid model file URL")?
+        .pop_if_empty()
+        .extend(repo.split('/'))
+        .push("resolve")
+        .push(revision)
+        .extend(name.split('/'));
+    Ok(url)
+}
+
 fn validate_inspection_range(
     status: reqwest::StatusCode,
     content_range: Option<&str>,
@@ -997,9 +1014,11 @@ impl Drop for HeaderScratch {
 #[cfg(test)]
 async fn inspect_header(client: &Client, url: url::Url, total: u64) -> Result<Value, String> {
     inspected_metadata(
-        inspect_header_metadata(client, url, total, MAX_INSPECTION_BYTES, 1024 * 1024, false)
+        inspect_header_metadata(client, url, total, MAX_INSPECTION_BYTES, 1024 * 1024, None, false)
             .await?
             .0,
+        None,
+        false,
     )
 }
 async fn inspect_header_metadata(
@@ -1008,6 +1027,7 @@ async fn inspect_header_metadata(
     total: u64,
     budget: u64,
     initial_bytes: u64,
+    published_name: Option<&str>,
     retain_dimensions: bool,
 ) -> Result<(crate::gguf::Metadata, u64), String> {
     if total < 24 {
@@ -1068,7 +1088,10 @@ async fn inspect_header_metadata(
         received = target;
         output.flush().await.map_err(|e| e.to_string())?;
         let header = path.clone();
-        match tokio::task::spawn_blocking(move || crate::gguf::read_metadata(&header, retain_dimensions))
+        let published_name = published_name.map(str::to_owned);
+        match tokio::task::spawn_blocking(move || {
+            crate::gguf::read_metadata_as(&header, published_name.as_deref(), retain_dimensions)
+        })
             .await
             .map_err(|e| e.to_string())?
         {
@@ -1094,13 +1117,46 @@ async fn inspect_header_metadata(
 
 // Keep the existing flat memory metadata contract. Role and compatibility are
 // additive so older clients can still read memory guidance from this endpoint.
-fn inspected_metadata(metadata: crate::gguf::Metadata) -> Result<Value, String> {
+fn inspected_metadata(
+    metadata: crate::gguf::Metadata,
+    published_name: Option<&str>,
+    complete_split: bool,
+) -> Result<Value, String> {
+    let split_issue = if complete_split {
+        None
+    } else {
+        metadata.standalone_split_issue()
+    };
+    let is_image = split_issue.is_none()
+        && published_name.is_some_and(|name| images::recognizes_gguf_image(&metadata, name));
+    let architecture_source = if metadata.architecture.is_some() {
+        Some("gguf")
+    } else if metadata.memory_metadata.architecture.is_some() {
+        Some("metadata-namespace")
+    } else {
+        None
+    };
+    let architecture_error = if split_issue.is_some() || is_image || metadata.role.is_auxiliary() {
+        None
+    } else {
+        match metadata.architecture.as_deref() {
+            None => Some("The GGUF does not declare general.architecture, which llama.cpp requires to load a language model.".into()),
+            Some(name) if !crate::gguf::runtime_loads_architecture(name) => {
+                Some(format!("The bundled llama.cpp cannot load the declared architecture {name}."))
+            }
+            Some(_) => None,
+        }
+    };
     let mut value = serde_json::to_value(metadata.memory_metadata).map_err(|e| e.to_string())?;
     value["role"] = json!(metadata.role);
     value["roleSource"] = json!(metadata.role_source);
     value["tensorCount"] = json!(metadata.tensor_count);
     value["tensorInfoComplete"] = json!(metadata.tensor_info_complete);
     value["compatibilityError"] = json!(metadata.compatibility_error);
+    value["architectureSource"] = json!(architecture_source);
+    value["architectureError"] = json!(architecture_error);
+    value["formatRole"] = json!(is_image.then_some("image"));
+    value["splitIssue"] = json!(split_issue);
     Ok(value)
 }
 
@@ -1143,22 +1199,14 @@ pub async fn inspect_repository_file(
         let mut combined: Option<crate::gguf::Metadata> = None;
         let mut fetched = 0u64;
         for (index, (name, total)) in parts.iter().enumerate() {
-            let mut url = url::Url::parse("https://huggingface.co/").unwrap();
-            {
-                let mut segments = url
-                    .path_segments_mut()
-                    .map_err(|_| "Invalid inspection URL")?;
-                segments.pop_if_empty();
-                segments.extend(repo.split('/'));
-                segments.push("resolve").push(revision);
-                segments.extend(name.split('/'));
-            }
+            let url = hub_file_url(repo, revision, name)?;
             let (next, received) = inspect_header_metadata(
                 client,
                 url,
                 *total,
                 MAX_INSPECTION_BYTES.saturating_sub(fetched),
                 if index==0 {1024*1024}else{64*1024},
+                Some(name),
                 false,
             )
             .await?;
@@ -1186,12 +1234,33 @@ pub async fn inspect_repository_file(
         }
         let mut metadata=combined.ok_or("No GGUF header was inspected")?;
         if split {metadata.finalize_split_role();}
-        inspected_metadata(metadata)
+        inspected_metadata(metadata, Some(file), split)
     })
     .await
     .map_err(|_| {
         "GGUF header inspection timed out; memory guidance remains incomplete".to_string()
     })?
+}
+
+async fn preflight_standalone_hub_file(
+    client: &Client,
+    repo: &str,
+    revision: &str,
+    file: &str,
+    total: u64,
+) -> Result<(), String> {
+    // A standalone-looking secondary shard usually has a tiny header and
+    // could otherwise consume gigabytes before the final publication guard.
+    // Optional range support must not become a prerequisite for downloads.
+    const PREFIX: u64 = 256 * 1024;
+    let url = hub_file_url(repo, revision, file)?;
+    let inspection = inspect_header_metadata(client, url, total, PREFIX, PREFIX, None, false);
+    let issue = tokio::time::timeout(Duration::from_secs(5), inspection)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|(metadata, _)| metadata.standalone_split_issue());
+    issue.map_or(Ok(()), Err)
 }
 
 fn update(downloads: &Downloads, id: &str, f: impl FnOnce(&mut DownloadJob)) -> Result<(), String> {
@@ -1519,6 +1588,9 @@ async fn start_inner(
     {
         return Err("The pinned file metadata has changed. The saved partial was kept; start a new catalog download to inspect the change".into());
     }
+    if custom.is_none() {
+        preflight_standalone_hub_file(&client, &repo, &revision, &file, total).await?;
+    }
     // Serialize registration with model deletion. Recheck presence after the
     // network lookup so a deletion/rollback cannot race a new destination.
     let _files = downloads.file_gate.lock().await;
@@ -1805,6 +1877,7 @@ async fn verify_existing(
     {
         return Err("The existing file does not match the pinned SHA-256 or changed during verification. It was kept unchanged".into());
     }
+    verify_not_standalone_shard(&mut input, &job.file).await?;
     write_receipt(
         destination,
         &job.repo,
@@ -1822,6 +1895,33 @@ async fn verify_existing(
         job.error = None;
         job.bytes_per_second = 0.0;
     })
+}
+
+async fn verify_not_standalone_shard(
+    input: &mut tokio::fs::File,
+    name: &str,
+) -> Result<(), String> {
+    input
+        .seek(std::io::SeekFrom::Start(0))
+        .await
+        .map_err(|e| e.to_string())?;
+    let handle = input
+        .try_clone()
+        .await
+        .map_err(|e| e.to_string())?
+        .into_std()
+        .await;
+    let name = PathBuf::from(name);
+    let issue = tokio::task::spawn_blocking(move || {
+        // Only reject a split established by the header. This guard does not
+        // change checksum-only verification for other payloads.
+        crate::gguf::read_metadata_file(handle, &name, false, false)
+            .ok()
+            .and_then(|metadata| metadata.standalone_split_issue())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    issue.map_or(Ok(()), Err)
 }
 
 struct PartialFileLock(std::fs::File);
@@ -2052,21 +2152,7 @@ async fn transfer_scoped(
             quarantined.display()
         ));
     }
-    let mut url = url::Url::parse("https://huggingface.co/").unwrap();
-    {
-        let mut seg = url
-            .path_segments_mut()
-            .map_err(|_| "Invalid download URL")?;
-        seg.pop_if_empty();
-        for p in repo.split('/') {
-            seg.push(p);
-        }
-        seg.push("resolve");
-        seg.push(revision);
-        for p in file.split('/') {
-            seg.push(p);
-        }
-    }
+    let mut url = hub_file_url(repo, revision, file)?;
     if let Some(source) = source_url {
         url = crate::marketplaces::public_url(source)?;
     }
@@ -2180,6 +2266,10 @@ async fn transfer_scoped(
         let quarantined = quarantine_partial(&partial).await?;
         drop(partial_lock);
         return Err(format!("SHA-256 verification failed. The corrupt partial was quarantined as {}. Retry will start a fresh download",quarantined.display()));
+    }
+    if !progress.grouped {
+        verify_not_standalone_shard(&mut partial_file, file).await?;
+        check_partial_identity(&partial, identity)?;
     }
     if destination.exists() {
         return Err(
@@ -2839,6 +2929,41 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn verified_nonstandard_shard_cannot_be_published_as_a_model() {
+        let root = std::env::temp_dir().join(format!("h-studio-orphan-{}", uuid::Uuid::new_v4()));
+        let downloads = Downloads::load(&root.join("data")).unwrap();
+        let mut job = queue_fixture(&root, "queued");
+        let mut bytes = Vec::from(*b"GGUF");
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(2u64.to_le_bytes());
+        for (key, value) in [("split.no", 5u16), ("split.count", 6u16)] {
+            bytes.extend((key.len() as u64).to_le_bytes());
+            bytes.extend(key.as_bytes());
+            bytes.extend(2u32.to_le_bytes());
+            bytes.extend(value.to_le_bytes());
+        }
+        job.total_bytes = bytes.len() as u64;
+        job.sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let destination = Path::new(&job.destination);
+        let partial = partial_path(destination, &job.sha256);
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::write(&partial, bytes).unwrap();
+        downloads.jobs.lock().unwrap().insert(job.id.clone(), job.clone());
+        let metadata = inspected_metadata(crate::gguf::read(&partial).unwrap(), Some(&job.file), false).unwrap();
+        assert!(metadata["splitIssue"].as_str().unwrap().contains("part 6 of a 6-file model"));
+        assert!(metadata["architectureError"].is_null());
+        let error = transfer(
+            &downloads, &job.id, &Client::new(), destination, &job.repo, &job.file, &job.revision,
+            None, job.total_bytes, &job.sha256, &AtomicBool::new(false),
+        ).await.unwrap_err();
+        assert!(error.contains("part 6 of a 6-file model"));
+        assert!(!destination.exists());
+        assert!(partial.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn inspection_appends_ranges_and_does_not_download_the_model() {
         tauri::async_runtime::block_on(async {
@@ -2936,6 +3061,47 @@ mod tests {
                 .unwrap()
                 .unwrap_err()
                 .contains("rejected without reading"));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a live Hugging Face connection; reads only a bounded pinned GGUF header"]
+    fn live_legacy_split_and_diffusion_are_not_unknown_language_models() {
+        tauri::async_runtime::block_on(async {
+            let client = Client::new();
+            let repo = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF";
+            let revision = "65d53bc8be65123e255ff02f3ded958b6dbf54fd";
+            let file = "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf";
+            let metadata = inspect_repository_file(&client, repo, file, revision).await.unwrap();
+            assert!(metadata["splitIssue"].as_str().unwrap().contains("part 6 of a 6-file model"));
+            assert!(metadata["architectureError"].is_null());
+            let catalog = repository(&client, repo, Some(revision)).await.unwrap();
+            let size = catalog["files"].as_array().unwrap().iter()
+                .find(|row| row["name"] == file).unwrap()["sizeBytes"].as_u64().unwrap();
+            let error = preflight_standalone_hub_file(&client, repo, revision, file, size).await.unwrap_err();
+            assert!(error.contains("part 6 of a 6-file model"));
+
+            let repo = "second-state/stable-diffusion-v1-5-GGUF";
+            let revision = "031b5f5df991f511b3f5fa8fed6d99048ababb69";
+            let file = "stable-diffusion-v1-5-pruned-emaonly-Q4_0.gguf";
+            let url = hub_file_url(repo, revision, file).unwrap();
+            let (header, _) = inspect_header_metadata(&client, url, 1_566_768_416,
+                MAX_INSPECTION_BYTES, 1024 * 1024, Some(file), false).await.unwrap();
+            let metadata = inspected_metadata(header, Some(file), false).unwrap();
+            assert_eq!(metadata["formatRole"], "image");
+            assert!(metadata["architectureError"].is_null());
+
+            let metadata = inspect_repository_file(
+                &client,
+                "unsloth/Qwen3.6-27B-GGUF",
+                "BF16/Qwen3.6-27B-BF16-00001-of-00002.gguf",
+                "82d411acf4a06cfb8d9b073a5211bf410bfc29bf",
+            )
+            .await
+            .unwrap();
+            assert_eq!(metadata["architecture"], "qwen35");
+            assert_eq!(metadata["architectureSource"], "gguf");
+            assert!(metadata["splitIssue"].is_null());
         });
     }
 

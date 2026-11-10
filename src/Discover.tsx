@@ -293,8 +293,13 @@ export function Discover({
   const auxiliaryRepo = repository?.id;
   const auxiliaryFile = selected?.name;
   const auxiliaryRevision = selected?.revision;
+  const useImageDownload = selected?.formatRole === "image";
+  const architectureBlock = settings.runnerPath ? null : selected?.architectureError;
+  const showTextEstimate = !!selected && !useImageDownload &&
+    !selected.architectureError && !selected.isAuxiliary &&
+    !selected.unsupportedReason && selected.role !== "embedding";
   const canPlanAuxiliaries = !!selectedKey && !!selected && downloadable(selected) &&
-    !selected.isAuxiliary && selected.role !== "embedding" && selected.localMatch !== "destination-conflict";
+    showTextEstimate && selected.localMatch !== "destination-conflict";
   const currentAuxiliaryState = selectedKey === auxiliaryState?.key ? auxiliaryState : null;
   const auxiliaryPlan = canPlanAuxiliaries ? currentAuxiliaryState?.plan : null;
   const checkingAuxiliaries = canPlanAuxiliaries && !currentAuxiliaryState;
@@ -318,8 +323,10 @@ export function Discover({
   const primaryAvailableLocally = !!selected?.localPath && selected.localMatch !== "destination-conflict";
   const canAddAuxiliary = primaryAvailableLocally && !!(vision || acceleration);
   const downloadBlockReason = queueBlockReason ||
-    (!selected ? "Select a file first" : selected.unsupportedReason ||
+    (!selected ? "Select a file first" : selected.unsupportedReason || architectureBlock ||
+      (useImageDownload ? "Use the image download options for this file." : undefined) ||
       (!selected.sha256 ? "A published SHA-256 is required" : undefined)) ||
+    (selectedKey && !selectedMetadata && !inspectionError ? "Checking the GGUF header." : undefined) ||
     (checkingAuxiliaries ? "Checking optional files." : undefined) ||
     (unresolvedChoice ? "Choose a file for each enabled option." : undefined) ||
     (primaryAvailability?.blocked && !canAddAuxiliary ? primaryAvailability.reason : undefined);
@@ -626,7 +633,14 @@ export function Discover({
           footer={
             <>
               <Button onClick={closeRepository}>Close</Button>
-              <Button
+              {useImageDownload && onOpenImageRepository ? <Button
+                variant="primary"
+                icon="image"
+                onClick={() => {
+                  closeRepository();
+                  onOpenImageRepository(repository.id);
+                }}
+              >Open image download</Button> : <Button
                 variant="primary"
                 icon="download"
                 busy={pending.has("start")}
@@ -636,7 +650,7 @@ export function Discover({
               >
                 {canAddAuxiliary ? additionalDownloadBytes ? "Download auxiliaries" : "Use selected auxiliaries"
                   : primaryAvailability?.label || (selected?.isAuxiliary ? "Download file" : "Download model")}
-              </Button>
+              </Button>}
             </>
           }
         >
@@ -653,7 +667,7 @@ export function Discover({
             <>
               <p className="section-caption">
                 File sizes are disk sizes. Memory guidance updates automatically
-                for all runnable files as their headers are read. Initial badges
+                as each header is read. Initial badges
                 check weights only; context, recurrent state and runtime buffers
                 are included after inspection.
               </p>
@@ -771,21 +785,21 @@ export function Discover({
               {selectedFit && selected && (
                 <section
                   className="memory-estimate"
-                  aria-label="Selected file memory estimate"
+                  aria-label={showTextEstimate ? "Selected file memory estimate" : "Selected file compatibility"}
                 >
                   <div className="memory-estimate-heading">
                     <div>
-                      <h3>Memory estimate</h3>
-                      <p>
+                      <h3>{showTextEstimate ? "Memory estimate" : "File compatibility"}</h3>
+                      {showTextEstimate && <p>
                         One sequence · f16 KV cache ·{" "}
                         {settings.gpuLayers === "0"
                           ? "CPU only"
                           : settings.gpuLayers === "all"
                             ? "All GPU layers"
                             : `GPU layers: ${settings.gpuLayers}`}
-                      </p>
+                      </p>}
                     </div>
-                    <div className="estimate-context">
+                    {showTextEstimate && <div className="estimate-context">
                       <label htmlFor="estimate-context">Context for estimate</label>
                       <Select
                         id="estimate-context"
@@ -802,16 +816,18 @@ export function Discover({
                         ))}
                       </Select>
                       <span id="estimate-context-help">Applies only to the memory estimate.</span>
-                    </div>
+                    </div>}
                   </div>
-                  {!selected.isAuxiliary && !selected.unsupportedReason && (
+                  {!selected.unsupportedReason && !useImageDownload && (
                     <div className="memory-inspection">
                       {selectedMetadata ? (
-                        <p>
-                          Header inspected ·{" "}
-                          {selectedMetadata.architecture ||
-                            "Unknown architecture"}
-                        </p>
+                        <p>{selectedMetadata.architecture
+                          ? selectedMetadata.architectureSource === "metadata-namespace"
+                            ? `Metadata family · ${selectedMetadata.architecture}`
+                            : `GGUF architecture · ${selectedMetadata.architecture}`
+                          : selectedMetadata.architectureError
+                            ? "Architecture missing from the GGUF header"
+                            : "GGUF header inspected"}</p>
                       ) : (
                         <>
                           {inspectionError ? (
@@ -845,7 +861,7 @@ export function Discover({
                       {inspectionError}
                     </Notice>
                   )}
-                  {selected.isAuxiliary || selected.unsupportedReason ? (
+                  {!showTextEstimate ? (
                     <p className="form-help">{selectedFit.reason}</p>
                   ) : (
                     <>

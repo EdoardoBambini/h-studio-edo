@@ -411,9 +411,17 @@ async fn inspect_asset(
         .push("resolve")
         .push(revision)
         .extend(name.split('/'));
-    inspect_header_metadata(client, url, total, MAX_INSPECTION_BYTES, 256 * 1024, false)
-        .await
-        .map(|(metadata, _)| metadata)
+    inspect_header_metadata(
+        client,
+        url,
+        total,
+        MAX_INSPECTION_BYTES,
+        256 * 1024,
+        Some(name),
+        false,
+    )
+    .await
+    .map(|(metadata, _)| metadata)
 }
 
 #[derive(Clone)]

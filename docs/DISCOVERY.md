@@ -44,17 +44,29 @@ In the download dialog, **Context for estimate** sets the context used by the fi
 
 ## Inspecting a file
 
-The same bounded inspection identifies file role and removed tensor encodings.
-Complete tensor-directory evidence takes precedence over filename hints. A known
-incompatible quantization receives a red compatibility explanation rather than
-a capacity badge. Embedding/encoder files remain downloadable, but are marked
-as unsuitable for generative chat; dedicated auxiliaries need a primary model.
+The bounded inspection reads the selected file's GGUF architecture and tensor
+directory. Hugging Face's repository-level architecture can describe a
+different file, so the catalog uses the pinned file header for estimates. If a
+unique recognized metadata namespace identifies the family of a file missing
+`general.architecture`, the dialog shows the inferred family and explains
+that llama.cpp still requires the declaration.
+
+The architecture table is generated from the pinned llama.cpp source. The
+estimator uses its standard cache layouts with the geometry declared by the file.
+Specialized caches have their own calculations. Unsupported architectures and
+removed quantizations receive separate compatibility explanations. Projectors,
+drafts and adapters are identified by their role, and image weights recognized
+from tensor signatures open the image download dialog.
+
+When updating `runtime.lock.json`, regenerate the table with
+`node scripts/generate-llama-runtime-architectures.mjs /path/to/llama.cpp`.
+The generator checks that the source checkout matches the pinned revision.
 
 Opening a repository queues file headers automatically, including complete split sets, including auxiliary candidates and obsolete-format filename hints, with two concurrent inspections and Q4_K_M priority. File rows immediately show provisional weight-capacity candidates, explicitly marked **checking context**; no unknown KV allocation is treated as zero for a complete estimate. Results replace those provisional badges per file. If a calculation remains incomplete, the badge identifies why, such as **State metadata incomplete**, **State layout not modeled** or **Cache settings need review**. Failed inspections can be retried. No model weights are loaded: inspection requests a bounded header prefix rather than starting a full model download. Very small files may fit entirely inside that prefix. Results are cached for the immutable repository revision and file while the Discover view remains open. Selecting another file does not cancel the catalog inspection queue. Closing the dialog invalidates pending UI work; an in-flight native request remains bounded by its timeout.
 
 Inspection requires a pinned 40-character repository revision and an exact published file size. Requests go to a fixed Hugging Face resolve URL. The reader fetches incremental, non-overlapping byte ranges, starting at 1 MiB and stopping as soon as the bounded GGUF parser succeeds. It transfers at most **32 MiB total per selected file or complete split set**, with a 60-second overall timeout. Each response must be HTTP **206** with the exact requested `Content-Range`; HTTP 200 is rejected before the body is read. There is no fallback to downloading a whole model. Too-large or unsupported headers leave guidance incomplete and do not prevent downloading the model normally.
 
-Partial metadata inspection cannot validate a complete model's SHA-256. Full SHA-256 verification happens after download. Immutable revisions, disk-space reservations, resumable partial files and protection against overwriting existing models remain part of the downloader. A standard split GGUF set appears once under its first filename, with the aggregate size and file count. Downloading requires every consecutively numbered shard, each with a published size and SHA-256 at the same immutable Hugging Face revision. Missing or unverifiable members leave the set unavailable. Individual secondary shards are never offered as standalone models.
+Full SHA-256 verification happens after download. Immutable revisions, disk-space reservations, resumable partial files and protection against overwriting existing models remain part of the downloader. A standard split GGUF set appears once under its first filename, with the aggregate size and file count. Downloading requires every consecutively numbered shard, each with a published size and SHA-256 at the same immutable Hugging Face revision. The header's `split.no` and `split.count` identify parts even when the publisher uses an unconventional filename. Incomplete sets remain unavailable.
 
 Header inspection and local profile preflight also validate the known tensor geometry and data span against the published or actual file length: duplicate tensor names, incompatible quantization row widths, signed shape/byte overflow, inconsistent native offsets and truncated weight data fail before loading. A bounded downloaded header prefix is never mistaken for the complete weight file. These checks do not certify every architecture's required tensor names, backend kernel support or model/draft combination; the engine still performs its final validation.
 
@@ -107,13 +119,21 @@ On Metal, `recommendedMaxWorkingSetSize` supplies a performance guideline for th
 
 The encoded tensor sizes, offload indices and state dimensions follow the pinned [llama.cpp KV-cache implementation](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/src/llama-kv-cache.cpp) and [GGUF constants](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/gguf-py/gguf/constants.py). The runtime's [no-allocation fitter](https://github.com/ggml-org/llama.cpp/blob/240d68fcfe0c2a1f298c8e18ca181368b1914259/common/fit.cpp) can size a native graph with local model metadata. The Store only uses bounded header inspection. Its working-buffer reserve is an estimate and runtime placement, scratch memory and repacking can change the allocation.
 
-The regression fixtures contain metadata from 34 public GGUF files at pinned Hugging Face revisions. The estimated cache and state matched the native fitter at whole-MiB precision across 47 CPU measurements at 4,096, 8,192 and 32,768 tokens. A DeepSeek V4.1 partial Metal offload also matched the native CPU/GPU state totals in bytes. The measurements use one sequence and Flash Attention off. They validate cache and state geometry. Model weights and full inference allocations were outside those measurements.
+The regression fixtures contain metadata from 47 public GGUF models at pinned
+Hugging Face revisions. The estimated cache and state matched the native fitter
+at whole-MiB precision across 73 CPU measurements at 4,096, 8,192 and 32,768
+tokens. These include Qwen3.8 Flash's QSA index and PLE history, per-layer
+OpenELM attention and the sliding windows of PLaMo 3 and Laguna. A DeepSeek
+V4.1 partial Metal offload also matched the native CPU/GPU state totals in
+bytes. The measurements use one sequence and Flash Attention off. They validate
+cache and state geometry. Model weights and full inference allocations were
+outside those measurements.
 
 Other primary references: [Hugging Face Hub API](https://huggingface.co/docs/hub/api), [official pagination implementation](https://github.com/huggingface/huggingface_hub/blob/main/src/huggingface_hub/utils/_pagination.py), [GGUF metadata on the Hub](https://huggingface.co/docs/hub/gguf).
 
 When the optional KV-head count is absent, it defaults to the attention-head count (standard multi-head attention), as in llama.cpp. Unsupported attention and state layouts retain an explicit architecture-specific explanation.
 
-The public LM Studio catalog contract exposes an already computed `fitEstimation` with `fullGPUOffload`, `partialGPUOffload`, `fitWithoutGPU` or `willNotFit` for each download option ([SDK contract](https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-shared-types/src/repository/ModelSearch.ts)); the [CLI maps those values to badges](https://github.com/lmstudio-ai/lms/blob/main/src/subcommands/get.ts). Their underlying classifier is not in these public clients. hStudio follows the per-option, automatic presentation, but does not claim identical proprietary thresholds or replace unsupported state with an invented value.
+[LM Studio Discover](https://lmstudio.ai/docs/app/basics/download-model) lists models supported by its runtimes. Its [SDK contract](https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-shared-types/src/repository/ModelSearch.ts) exposes an already computed `fitEstimation` per file and the [CLI maps those values to badges](https://github.com/lmstudio-ai/lms/blob/main/src/subcommands/get.ts). The public clients do not expose the implementation of that classifier. hStudio combines the pinned runtime's architecture table with the geometry of each file inspected.
 
 ## Local files and duplicate downloads
 

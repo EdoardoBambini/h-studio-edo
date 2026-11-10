@@ -41,8 +41,12 @@ export function applyModelInspection(
         ? ["projector", "draft", "adapter"].includes(role)
         : file.isAuxiliary,
     compatibilityError,
+    architectureError: inspection.architectureError,
+    formatRole: inspection.formatRole,
+    splitIssue: inspection.splitIssue,
     unsupportedReason:
       compatibilityError ||
+      inspection.splitIssue ||
       (complete && namingRestriction ? null : file.unsupportedReason),
   };
 }
@@ -155,6 +159,9 @@ export function modelFit(
     | "isAuxiliary"
     | "unsupportedReason"
     | "compatibilityError"
+    | "architectureError"
+    | "formatRole"
+    | "splitIssue"
     | "role"
   >,
   hardware: FitHardware | null,
@@ -442,8 +449,25 @@ export function modelFit(
   if (file.unsupportedReason)
     return {
       ...base,
-      label: "Import required",
+      label: file.splitIssue ? "Incomplete shard set" : "Import required",
       reason: file.unsupportedReason,
+      estimatedBytes: null,
+      confidence: "incomplete",
+    };
+  if (file.formatRole === "image")
+    return {
+      ...base,
+      label: "Image generation model",
+      reason: "This GGUF uses the image engine. Open the image download options to check its required files.",
+      estimatedBytes: null,
+      confidence: "incomplete",
+    };
+  if (file.architectureError)
+    return {
+      ...base,
+      tone: "error",
+      label: "Incompatible architecture",
+      reason: file.architectureError,
       estimatedBytes: null,
       confidence: "incomplete",
     };

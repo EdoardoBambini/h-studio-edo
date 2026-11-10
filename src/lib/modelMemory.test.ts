@@ -3,6 +3,8 @@ import { cacheRowBytes, estimateCache, weightPlacement } from "./modelMemory";
 import { modelFit, type FitHardware } from "./discovery";
 import type { ModelMemoryMetadata } from "./types";
 import catalog from "./fixtures/gguf-cache-catalog.json";
+import runtimeArchitectures from "./llamaRuntimeArchitectures.json";
+import runtimeLock from "../../runtime.lock.json";
 const G = 1024 ** 3;
 const base: ModelMemoryMetadata = {
   architecture: "llama",
@@ -46,6 +48,12 @@ const hardware: FitHardware = {
   },
 };
 describe("pinned runtime memory layouts", () => {
+  it("uses the architecture table of the bundled runtime", () => {
+    expect(runtimeArchitectures.commit).toBe(runtimeLock.commit);
+    expect(estimateCache({...base, architecture: "unrecognized-layout"}, 8192).failure).toBe("layout");
+    expect(estimateCache({...base, architecture: "clip"}, 8192).failure).toBe("layout");
+    expect(estimateCache({...base, architecture: "gptj"}, 8192).failure).toBe("layout");
+  });
   // Bounded Hugging Face GGUF prefixes parsed with hStudio's GGUF reader.
   // The immutable revisions were measured with the pinned llama.cpp no-alloc
   // fitter on CPU, Flash Attention off, batch 512 and micro-batch 256.
@@ -56,6 +64,17 @@ describe("pinned runtime memory layouts", () => {
       expect(estimate.stateBytes, estimate.reason).not.toBeNull();
       expect(Math.floor((estimate.bytes! + estimate.stateBytes!) / 1024 ** 2)).toBe(native);
     }
+  });
+  it("counts QSA's pooled key cache and the recurrent PLE row", () => {
+    const metadata = catalog.find(({metadata}) => metadata.architecture === "qwen4exp")!.metadata;
+    const estimate = estimateCache(metadata, 8192);
+    expect(estimate.bytes).toBe(240 * 1024 ** 2);
+    expect(estimate.stateBytes).toBe(118038528);
+    const unpooled = estimateCache({...metadata, attentionCompressionRatios: null, hasPerLayerAttention: false}, 8192);
+    expect(unpooled.bytes).toBe(216 * 1024 ** 2);
+    expect(unpooled.stateBytes).toBe(estimate.stateBytes);
+    expect(estimateCache({...metadata, attentionCompressionRatios: [0, 4, 8]}, 8192).failure).toBe("metadata");
+    expect(estimateCache({...metadata, pleLayers: [3]}, 8192).failure).toBe("metadata");
   });
   it("matches V4.1 compressed-cache mirroring on a partial Metal offload", () => {
     const metadata = catalog.find(({repo}) => repo.includes("DeepSeek-V4.1"))!.metadata;

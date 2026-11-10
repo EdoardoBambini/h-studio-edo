@@ -205,7 +205,12 @@ export interface ModelMemoryMetadata {
   attentionKvSourceMap?: number[] | null;
   attentionKvSourceLayers?: number[] | null;
   attentionIndexerSourceLayers?: number[] | null;
+  attentionCompressionRatio?: number | null;
   attentionCompressionRatios?: number[] | null;
+  hyperConnectionCount?: number | null;
+  pleLayers?: number[] | null;
+  pleConvKernel?: number | null;
+  pleNgramSize?: number | null;
   kdaHeadDimension?: number | null;
   hasRecurrentState: boolean;
   hasPerLayerAttention: boolean;
@@ -214,6 +219,10 @@ export type ModelRole = "primary" | "projector" | "draft" | "adapter" | "embeddi
 export interface ModelHeaderInspection extends ModelMemoryMetadata {
   role?: ModelRole;
   roleSource?: string;
+  architectureSource?: "gguf" | "metadata-namespace" | null;
+  architectureError?: string | null;
+  formatRole?: "image" | null;
+  splitIssue?: string | null;
   tensorCount?: number;
   tensorInfoComplete?: boolean;
   compatibilityError?: string | null;
@@ -322,6 +331,9 @@ export interface HubFile {
     | null;
   unsupportedReason?: string | null;
   compatibilityError?: string | null;
+  architectureError?: string | null;
+  formatRole?: ModelHeaderInspection["formatRole"];
+  splitIssue?: string | null;
   role?: ModelRole;
   name: string;
   sizeBytes: number | null;

@@ -596,6 +596,14 @@ fn gguf_layout(metadata: crate::gguf::Metadata, total: u64, hint: &str) -> Resul
     Ok(layout(&metadata.tensor_dimensions, hint))
 }
 
+pub(super) fn recognizes_gguf_image(metadata: &crate::gguf::Metadata, name: &str) -> bool {
+    !metadata.tensor_dimensions.is_empty()
+        && !matches!(
+            layout(&metadata.tensor_dimensions, &name.to_ascii_lowercase()),
+            Layout::Unknown
+        )
+}
+
 fn header_length(prefix: [u8; 8], total: u64) -> Result<u64, String> {
     let length = u64::from_le_bytes(prefix);
     if length == 0 || length > SAFETENSORS_HEADER_LIMIT || length.saturating_add(8) >= total {
@@ -664,9 +672,16 @@ async fn inspect(
     let hint = format!("{repo}/{}", part.file).to_ascii_lowercase();
     let total = part.size_bytes;
     if part.file.to_ascii_lowercase().ends_with(".gguf") {
-        let (metadata, _) =
-            inspect_header_metadata(client, url, total, MAX_INSPECTION_BYTES, 128 * 1024, true)
-                .await?;
+        let (metadata, _) = inspect_header_metadata(
+            client,
+            url,
+            total,
+            MAX_INSPECTION_BYTES,
+            128 * 1024,
+            Some(&part.file),
+            true,
+        )
+        .await?;
         return gguf_layout(metadata, total, &hint);
     }
     if total < 10 {
