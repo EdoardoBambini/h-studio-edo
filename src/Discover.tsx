@@ -26,6 +26,7 @@ import {
 } from "./lib/discovery";
 import { Icon } from "./icons";
 import { Disclosure } from "./Disclosure";
+import { imageModelCapabilities, localModelCapabilities, ModelCapabilityList, ModelSubtitle, repositoryCapabilities } from "./ModelCapabilities";
 import { DownloadFitBadge, MemoryEstimateCapacity, MemoryEstimateValues, ModelDownloadFile, ModelMemoryEstimate, memoryBytes } from "./ModelDownload";
 import {
   Badge,
@@ -313,6 +314,10 @@ export function Discover({
   const accelerationChoice = auxiliaryPlan?.acceleration.candidates.find(choice => choice.id === accelerationId);
   const vision = includeVision ? visionChoice : undefined;
   const acceleration = includeAcceleration ? accelerationChoice : undefined;
+  const selectedCapabilities = repository && (useImageDownload ? imageModelCapabilities()
+    : selected ? localModelCapabilities({...selected, capabilities: selectedMetadata?.capabilities},
+        !!auxiliaryPlan?.vision.candidates.length)
+      : repositoryCapabilities(repository));
   const unresolvedChoice = (includeVision && !vision) || (includeAcceleration && !acceleration);
   const primaryAvailability = repository && selected
     ? downloadAvailability(repository.id, selected, downloads) : null;
@@ -585,7 +590,10 @@ export function Discover({
                       onClick={open} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();open();}}}>
                       <div className="unified-model-icon"><Icon name={imageModel ? "image" : "model"}/></div>
                       <div className="unified-model-copy"><h3 className="unified-model-title">{model.id.split("/").slice(1).join("/")||model.id}</h3>
-                        <p>{model.id.split("/")[0]} · {number(model.downloads)} downloads{imageModel ? " · Image model" : ""}{model.tags.find(tag=>tag.startsWith("license:")) ? ` · ${model.tags.find(tag=>tag.startsWith("license:"))!.replace("license:","")}` : ""}</p>
+                        <p><ModelSubtitle capabilities={repositoryCapabilities(model)} detail={[
+                          model.id.split("/")[0], `${number(model.downloads)} downloads`,
+                          model.tags.find(tag => tag.startsWith("license:"))?.slice("license:".length),
+                        ].filter(Boolean).join(" · ")} /></p>
                       </div>
                       {present&&<span className="unified-model-marker" title="Downloaded"><Icon name="check"/></span>}
                     </article>;
@@ -625,6 +633,7 @@ export function Discover({
         <Modal
           title={repository.id}
           description="Choose a model and optional files to download."
+          headerDetails={selectedCapabilities && <ModelCapabilityList capabilities={selectedCapabilities} labels />}
           onClose={() => closeRepository()}
           footer={
             <>
@@ -702,7 +711,11 @@ export function Discover({
                       disabled={!downloadable(file)}
                       unavailable={!!unavailable}
                       onSelect={() => selectFile(file.name)}
-                      detail={[`On disk · ${bytes(file.sizeBytes)}`, file.splitCount ? `${file.splitCount} files` : null, quant, unavailable].filter(Boolean).join(" · ")}
+                      detail={<ModelSubtitle capabilities={file.formatRole === "image" ? imageModelCapabilities()
+                        : localModelCapabilities({...file, capabilities: inspected[key]?.capabilities},
+                          file.name === selectedFile && !!auxiliaryPlan?.vision.candidates.length)}
+                        detail={[`On disk · ${bytes(file.sizeBytes)}`, file.splitCount ? `${file.splitCount} files` : null,
+                          quant, unavailable].filter(Boolean).join(" · ")} />}
                     >
                         {availability.label && (
                           <Tooltip

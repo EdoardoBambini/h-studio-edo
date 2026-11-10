@@ -1,5 +1,10 @@
 {
   "repository": "https://github.com/leejet/stable-diffusion.cpp.git",
   "commit": "a3c49b13be5a64a0b4da2b576af3a17e8ae1ccbf",
-  "recipeVersion": 1
+  "recipeVersion": 1,
+  "linuxShaderCompiler": {
+    "sdkVersion": "1.4.341.0",
+    "archiveSha256": "ed66477d587a5587dc3601b1c2cdcc1fab5529c505f53a00171876cecd9b4fbe",
+    "binarySha256": "391e6570653ca9b8b9e78032ab4e766e52758f3ee09890bc6e12df369d207871"
+  }
 }

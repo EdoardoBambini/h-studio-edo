@@ -3,6 +3,7 @@ mod agent_commands;
 mod agent_providers;
 mod agent_attachments;
 mod agent_images;
+mod image_api;
 mod image_generation;
 mod image_tasks;
 mod system_skills;
@@ -88,6 +89,8 @@ pub struct CoreState {
     library_download_count: Arc<std::sync::atomic::AtomicUsize>,
     operation_gate: Arc<Mutex<()>>,
     image_active: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    image_runtime_test_hash: Option<String>,
     scan_gate: Arc<Mutex<()>>,
     runner_transition: Arc<std::sync::atomic::AtomicU8>,
     gui_save_gate: Arc<tokio::sync::Mutex<()>>,
@@ -167,6 +170,8 @@ impl CoreState {
             library_download_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             operation_gate: Arc::new(Mutex::new(())),
             image_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            image_runtime_test_hash: None,
             scan_gate: Arc::new(Mutex::new(())),
             runner_transition: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             gui_save_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -286,6 +291,7 @@ impl CoreState {
             owned
         };
         let result = action(&mut owned);
+        owned.set_image_executor(image_tasks::ImageExecutor::from_core(self));
         let mut stored = self
             .runner
             .lock()
@@ -422,6 +428,9 @@ impl CoreState {
         self.runner_transition
             .store(1, std::sync::atomic::Ordering::Release);
         let result = owned.start(&settings, &self.data_dir, &self.resources);
+        if result.is_ok() {
+            owned.set_image_executor(image_tasks::ImageExecutor::from_core(self));
+        }
         if let Err(error) = &result {
             owned.last_error = Some(error.clone());
             owned.push("error", error.clone());
@@ -477,6 +486,22 @@ impl CoreState {
         let previous = self.settings_snapshot()?;
         apply_startup_policy(&mut next);
         next.validate()?;
+        let _image_files = if previous.image_profiles != next.image_profiles {
+            // Serializes profile association changes with generation and
+            // deletion, including a deletion from the GUI under daemon ownership.
+            let files = image_tasks::lock_model_files(self, true)?;
+            for profile in &next.image_profiles {
+                if !previous.image_profiles.iter().any(|old| {
+                    old.id == profile.id && old.image_model_id == profile.image_model_id
+                        && (old.enabled || !profile.enabled)
+                }) {
+                    downloads::images::library_resolve(&next, &profile.image_model_id)?;
+                }
+            }
+            Some(files)
+        } else {
+            None
+        };
         if provider_mutation::memory_settings_changed(&previous, &next) {
             runner::validate_ram_reserve(&next)?;
         }
@@ -1891,11 +1916,17 @@ async fn start_image_model_download(
 }
 #[tauri::command]
 async fn remove_image_model(state: State<'_, CoreState>, id: String) -> Result<(), String> {
-    let settings = state.settings_snapshot()?;
     let _files = image_tasks::lock_model_files(&state, true)?;
     let selected = id.clone();
-    let directory = tauri::async_runtime::spawn_blocking(move || downloads::images::library_removal_root(&settings, &selected).map(Path::to_path_buf))
-        .await.map_err(|error| error.to_string())??;
+    let settings_path = state.data_dir.join("settings.json");
+    let directory = tauri::async_runtime::spawn_blocking(move || {
+        // Read the owner's committed settings, including a daemon's changes.
+        let settings = settings::load(&settings_path)?;
+        if settings.image_profiles.iter().any(|profile| profile.image_model_id == selected) {
+            return Err("Remove the API profiles linked to this image model before deleting it.".into());
+        }
+        downloads::images::library_removal_root(&settings, &selected).map(Path::to_path_buf)
+    }).await.map_err(|error| error.to_string())??;
     downloads::images::remove_install(&state.downloads, &directory, &id).await
 }
 #[tauri::command]

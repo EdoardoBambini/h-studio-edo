@@ -112,6 +112,7 @@ fn engine_directory(resources: &Path) -> PathBuf {
     resources.join("image-runtime")
 }
 
+#[cfg(target_os = "macos")]
 fn runtime_manifest(resources: &Path) -> Result<(PathBuf, RuntimeManifest, Vec<u8>), String> {
     runtime_manifest_bound(resources, MANIFEST_SHA256)
 }
@@ -210,7 +211,11 @@ fn platform_backends() -> [ImageBackend; 2] {
 }
 
 pub fn available_backends(resources: &Path) -> Vec<ImageBackend> {
-    let Ok((directory, manifest, _)) = runtime_manifest(resources) else {
+    available_backends_bound(resources, MANIFEST_SHA256)
+}
+
+pub(crate) fn available_backends_bound(resources: &Path, manifest_hash: &str) -> Vec<ImageBackend> {
+    let Ok((directory, manifest, _)) = runtime_manifest_bound(resources, manifest_hash) else {
         return vec![];
     };
     platform_backends()
@@ -385,13 +390,15 @@ impl Drop for Scratch {
     }
 }
 
-fn validate_request(request: &ImageRequest) -> Result<(), String> {
-    if request.prompt.trim().is_empty()
-        || request.prompt.len() > 4096
-        || request.prompt.contains('\0')
-    {
+pub(crate) fn validate_prompt(prompt: &str) -> Result<(), String> {
+    if prompt.trim().is_empty() || prompt.len() > 4096 || prompt.contains('\0') {
         return Err("Enter an image prompt of up to 4,096 bytes.".into());
     }
+    Ok(())
+}
+
+fn validate_request(request: &ImageRequest) -> Result<(), String> {
+    validate_prompt(&request.prompt)?;
     if [request.width, request.height]
         .iter()
         .any(|side| !(256..=MAX_OUTPUT_SIDE).contains(side) || side % 64 != 0)
@@ -694,7 +701,7 @@ pub async fn generate(
     .await
 }
 
-async fn generate_bound(
+pub(crate) async fn generate_bound(
     resources: &Path,
     manifest_hash: &str,
     model: &ImageModel,
@@ -776,6 +783,9 @@ async fn generate_bound(
     .map_err(|_| "Could not read the generated image.")?
 }
 
+#[cfg(all(test, unix))]
+pub(crate) use tests::fake_engine;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,7 +865,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn fake_engine(root: &Path, script: &str) -> (ImageModel, String) {
+    pub(crate) fn fake_engine(root: &Path, script: &str) -> (ImageModel, String) {
         use std::os::unix::fs::PermissionsExt;
 
         let engine = engine_directory(root);

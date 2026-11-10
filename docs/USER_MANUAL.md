@@ -65,10 +65,12 @@ attachment before it is shared with the conversation.
    model file and review the required components and memory estimate. If
    several verified component combinations are available, choose the required
    files. The whole package appears as one item in **Downloads**.
-2. Open **hChat** and choose the downloaded model in the model selector. Enter
-   a prompt describing the image. For a model marked **Image editing**, attach
-   a PNG or JPEG and describe the change.
-3. Send the prompt. The chat shows the percentage where the PNG will appear.
+2. Create and enable an **API profile** for the downloaded image model in **Models**
+   or **API access**. Open **hChat**, choose that profile and select an aspect
+   ratio and resolution or use the model default.
+3. Enter a prompt describing the image. For a model marked **Image editing**,
+   attach a PNG or JPEG and describe the change. Send the prompt. The chat
+   shows the percentage where the PNG will appear.
    Models that support a live preview show a rough image as generation progresses.
    Use **Stop response** to cancel, or save the finished PNG from its attachment.
 
@@ -76,6 +78,9 @@ hStudio runs the image model on this computer, including when you send a
 prompt through Chat sharing. If the local provider has a request in progress,
 wait for it to finish before sending the image prompt. When more memory is
 needed, hStudio can release an idle chat model before starting the image job.
+Clients can use an enabled image profile alias with `POST /v1/images/generations`.
+Open **API access → How to connect** for the endpoint and a sample request.
+
 The download dialog lists the files and their total size. An incomplete
 package shows which file or compatibility check is missing.
 

@@ -33,10 +33,10 @@ git pull --ff-only
 npm run start
 ```
 
-The first launch downloads the checksum-pinned CPU/Vulkan baseline. Subsequent
-runs verify and reuse it. Optional acceleration is managed inside the app after
-checking installed hardware and libraries; source startup does not download
-vendor components automatically. The text runtime needs no CMake or GPU SDK.
+The first launch downloads the checksum-pinned text inference baseline.
+Subsequent runs verify and reuse it. Optional text acceleration is managed
+inside the app after checking installed hardware and libraries. The text
+runtime needs no CMake or GPU SDK.
 The native app owns the engine. Keep this terminal open during development. Editing the frontend updates
 the interface; restart `npm run start` to rebuild Rust changes. The launcher
 adds the standard `~/.cargo/bin` toolchain location to its child PATH, installs
@@ -46,9 +46,12 @@ from the checkout. Git updates remain explicit.
 
 For image generation, install CMake once with `sudo apt-get install cmake`.
 `npm start` then prepares the pinned image engine automatically and reuses it
-on later launches. It adds Vulkan when the development tools below are
-available, with CPU available as a fallback. If image preparation fails, the
-launcher reports the cause and still opens the app for text inference.
+on later launches. Install `libvulkan-dev` and `spirv-headers` to include Vulkan.
+The image build downloads a checksum-pinned shader compiler with packed INT8
+support into its build cache. A source launch can fall back to the system
+compiler or CPU if those components are unavailable. Use
+`npm run image-runtime:prepare` to retry the accelerated build. Installed
+releases already include the engine and use the system GPU driver.
 
 Desktop login startup is disabled in `tauri dev`: its interface depends on the
 Vite development server. Unrelated settings changes preserve any existing login

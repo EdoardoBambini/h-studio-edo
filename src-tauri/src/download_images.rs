@@ -197,6 +197,8 @@ pub struct ImageCatalogEntry {
     size_bytes: u64,
     supports_edit: bool,
     repair_needed: bool,
+    width: u32,
+    height: u32,
     components: Vec<ImageCatalogComponent>,
 }
 
@@ -378,6 +380,7 @@ impl Recipe {
     }
 
     fn entry(&self) -> ImageCatalogEntry {
+        let (size, _, _) = self.family.defaults(&self.components[0].part.file);
         ImageCatalogEntry {
             id: self.id(),
             name: self.name(),
@@ -393,6 +396,8 @@ impl Recipe {
             size_bytes: self.size(),
             supports_edit: self.family.supports_edit(),
             repair_needed: false,
+            width: size,
+            height: size,
             components: self.component_entries(&HashMap::new()),
         }
     }
@@ -2033,4 +2038,28 @@ mod tests {
             "no usable option for the supplied Q4_0 fixture"
         );
     }
+}
+
+/// A verified-receipt fixture for integration tests. The engine is replaced
+/// with a tiny deterministic child, so no checkpoint weights are needed.
+#[cfg(all(test, unix))]
+pub(crate) async fn test_image_install(root: &Path, fixture: &Path) -> String {
+    let bytes = std::fs::read(fixture).unwrap();
+    let recipe = Recipe {
+        repo: "fixture/image".into(),
+        revision: "a".repeat(40),
+        family: Family::Sd1,
+        license: String::new(),
+        complete_checkpoint: true,
+        components: vec![Component {
+            kind: ComponentKind::Model,
+            part: groups::Part {
+                file: "image.safetensors".into(),
+                size_bytes: bytes.len() as u64,
+                sha256: format!("{:x}", Sha256::digest(&bytes)),
+            },
+        }],
+    };
+    groups::audit_publish_image_fixture(root, &recipe, fixture).await.unwrap();
+    recipe.id()
 }

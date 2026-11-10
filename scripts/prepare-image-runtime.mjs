@@ -27,7 +27,15 @@ const supported = mac && arch === 'arm64' || ['linux', 'win32'].includes(platfor
 if (!supported) throw Error('The image runtime is available for Linux/Windows x64 and Apple silicon.');
 const executable = windows ? 'sd-cli.exe' : 'sd-cli';
 const platformBackends = mac ? ['metal'] : ['cpu', 'vulkan'];
-const backends = !mac && (cpuOnly || (automatic && !vulkanSdkAvailable())) ? ['cpu'] : platformBackends;
+function imageVulkanDevelopmentAvailable() {
+  if (platform !== 'linux') return vulkanSdkAvailable();
+  // The Linux image builder supplies its own glslc. Only the SDK headers and
+  // loader are required to decide whether to attempt a Vulkan build.
+  return !!process.env.VULKAN_SDK || spawnSync('pkg-config', ['--exists', 'vulkan'], {stdio:'ignore'}).status === 0;
+}
+const backends = !mac && (cpuOnly || (automatic && !imageVulkanDevelopmentAvailable())) ? ['cpu'] : platformBackends;
+const linuxVulkan = platform === 'linux' && backends.includes('vulkan');
+const ci = process.env.GITHUB_ACTIONS === 'true';
 const backendFile = backend => `${backend}/${executable}`;
 const notices = ['LICENSE', 'THIRD-PARTY-NOTICES.txt'];
 let activeChild;
@@ -47,7 +55,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
 async function exists(file) {
   try { return (await lstat(file)).isFile(); } catch { return false; }
 }
-async function verify(target, requiredBackends) {
+async function verify(target, requiredBackends, {checkShaderCompiler = false} = {}) {
   if (!(await lstat(target)).isDirectory()) throw Error('Invalid image runtime directory.');
   const metadata = await lstat(path.join(target, 'runtime-manifest.json'));
   if (!metadata.isFile() || metadata.size > 8192) throw Error('Invalid image runtime manifest.');
@@ -61,6 +69,10 @@ async function verify(target, requiredBackends) {
   const presentBackends = platformBackends.filter(backend => Object.hasOwn(manifest.files, backendFile(backend)));
   if (!requiredBackends.every(backend => presentBackends.includes(backend))) {
     throw Error('The prepared image runtime is missing a requested backend.');
+  }
+  if (checkShaderCompiler && manifest.linuxShaderCompiler !== lock.linuxShaderCompiler.sdkVersion &&
+      !(automatic && !ci && manifest.linuxShaderCompiler === 'system')) {
+    throw Error('The image Vulkan runtime needs a shader compiler with packed INT8 support.');
   }
   for (const backend of presentBackends) {
     if (!(await lstat(path.join(target, backend))).isDirectory()) throw Error(`Invalid image engine directory: ${backend}`);
@@ -94,6 +106,35 @@ async function run(command, params, {encoding = 'utf8', ...options} = {}) {
   });
 }
 
+async function linuxShaderCompiler() {
+  const {sdkVersion, archiveSha256, binarySha256} = lock.linuxShaderCompiler;
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(sdkVersion) ||
+      ![archiveSha256, binarySha256].every(hash => /^[a-f0-9]{64}$/.test(hash))) {
+    throw Error('Invalid Linux image shader compiler pin.');
+  }
+  const compiler = path.join(buildRoot, `glslc-${sdkVersion}`);
+  if (await exists(compiler) && await fileHash(compiler) === binarySha256) return compiler;
+
+  const staging = await mkdtemp(path.join(buildRoot, '.shader-compiler-'));
+  try {
+    const archive = `vulkansdk-linux-x86_64-${sdkVersion}.tar.xz`;
+    const relativeCompiler = `${sdkVersion}/x86_64/bin/glslc`;
+    console.log(`Preparing the pinned Linux image shader compiler (${sdkVersion})…`);
+    await run('curl', ['--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https',
+      '--connect-timeout', '8', '--max-time', '180', '--max-filesize', String(300 * 1024 ** 2),
+      '--output', archive, `https://sdk.lunarg.com/sdk/download/${sdkVersion}/linux/${archive}`], {cwd:staging});
+    if (await fileHash(path.join(staging, archive)) !== archiveSha256) throw Error('The LunarG SDK archive did not match its integrity pin.');
+    await run('tar', ['-xf', archive, relativeCompiler], {cwd:staging});
+    const extracted = path.join(staging, relativeCompiler);
+    if (!await exists(extracted) || await fileHash(extracted) !== binarySha256) throw Error('The shader compiler did not match its integrity pin.');
+    await chmod(extracted, 0o755);
+    await rename(extracted, compiler);
+    return compiler;
+  } finally {
+    await rm(staging, {recursive:true, force:true});
+  }
+}
+
 async function acquireSource() {
   if (!/^[a-f0-9]{40}$/.test(lock.commit) || lock.repository !== 'https://github.com/leejet/stable-diffusion.cpp.git') {
     throw Error('Invalid stable-diffusion.cpp source pin.');
@@ -116,8 +157,9 @@ async function acquireSource() {
   if (status.trim()) throw Error('The stable-diffusion.cpp source or its backend submodule has local changes.');
 }
 
-async function build(backend, stage) {
-  const config = path.join(buildRoot, `build-v${lock.recipeVersion}-${lock.commit.slice(0,12)}-${platform}-${arch}-${backend}`);
+async function build(backend, stage, shaderCompiler) {
+  const shaderVariant = backend === 'vulkan' && shaderCompiler ? `-glslc-${lock.linuxShaderCompiler.sdkVersion}` : '';
+  const config = path.join(buildRoot, `build-v${lock.recipeVersion}-${lock.commit.slice(0,12)}-${platform}-${arch}-${backend}${shaderVariant}`);
   const cmake = [
     '-S', source, '-B', config, '-DCMAKE_BUILD_TYPE=Release',
     '-DSD_BUILD_EXAMPLES=ON', '-DSD_SERVER_BUILD_FRONTEND=OFF', '-DSD_WEBP=OFF', '-DSD_WEBM=OFF',
@@ -129,6 +171,11 @@ async function build(backend, stage) {
   if (mac) cmake.push('-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3', '-DGGML_METAL_EMBED_LIBRARY=ON', '-DGGML_METAL_MACOSX_VERSION_MIN=13.3');
   if (windows) cmake.push('-G', 'Visual Studio 17 2022', '-A', 'x64', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
     '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded', '-DSD_MSVC_MP_COUNT=1');
+  if (backend === 'vulkan' && shaderCompiler) {
+    const probe = path.join(source, 'ggml', 'src', 'ggml-vulkan', 'vulkan-shaders', 'feature-tests', 'integer_dot.comp');
+    await run(shaderCompiler, ['-o', path.join(stage, '..', 'integer-dot.spv'), '-fshader-stage=compute', '--target-env=vulkan1.3', probe]);
+    cmake.push(`-DVulkan_GLSLC_EXECUTABLE=${shaderCompiler}`);
+  }
   await run('cmake', cmake);
   // The larger C++ model translation units need substantial compiler RAM.
   const cpuJobs = Math.max(1, Math.min(4, os.availableParallelism(), Math.floor(os.totalmem() / (3 * 1024 ** 3))));
@@ -149,7 +196,11 @@ async function build(backend, stage) {
 }
 
 let preparedBackends;
-try { preparedBackends = await verify(directory, backends); } catch (error) { if (verifyOnly) throw error; }
+try {
+  preparedBackends = await verify(directory, backends, {checkShaderCompiler: linuxVulkan && (!verifyOnly || ci)});
+} catch (error) {
+  if (verifyOnly) throw error;
+}
 if (!preparedBackends) {
   const cmake = spawnSync('cmake', ['--version'], {stdio:'ignore', windowsHide:true});
   if (cmake.status !== 0) {
@@ -180,10 +231,19 @@ if (!preparedBackends) {
       'thirdparty/oniguruma/COPYING', 'thirdparty/utf8proc/LICENSE.md', 'thirdparty/README.md']
       .map(async name => `===== ${name} =====\n${await readFile(path.join(source, name), 'utf8')}`));
     await writeFile(path.join(payload, 'THIRD-PARTY-NOTICES.txt'), licenseTexts.join('\n\n'));
+    let shaderCompiler;
+    if (linuxVulkan) {
+      try {
+        shaderCompiler = await linuxShaderCompiler();
+      } catch (error) {
+        if (cancelled || !automatic || ci) throw error;
+        console.warn(`Could not prepare the pinned image shader compiler. Using the system compiler. ${error.message}`);
+      }
+    }
     const builtBackends = [];
     for (const backend of backends) {
       try {
-        await build(backend, payload);
+        await build(backend, payload, shaderCompiler);
         builtBackends.push(backend);
       } catch (error) {
         if (cancelled || !automatic || backend !== 'vulkan') throw error;
@@ -194,6 +254,9 @@ if (!preparedBackends) {
     const files = {};
     for (const name of [...notices, ...builtBackends.map(backendFile)]) files[name] = await fileHash(path.join(payload, name));
     const manifest = {schema: 1, platform, arch, commit: lock.commit, recipeVersion: lock.recipeVersion, files};
+    if (linuxVulkan && builtBackends.includes('vulkan')) {
+      manifest.linuxShaderCompiler = shaderCompiler ? lock.linuxShaderCompiler.sdkVersion : 'system';
+    }
     await writeFile(path.join(payload, 'runtime-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     preparedBackends = await verify(payload, builtBackends);
     if (cancelled) throw Error('Image runtime preparation cancelled.');

@@ -303,7 +303,12 @@ impl Runner {
             self.runtime_started = None;
             self.backend_endpoint = None;
             self.last_error = None;
-            self.push("info", "Provider online; no API profiles exposed".into());
+            let message = if settings.image_profiles.iter().any(|profile| profile.enabled) {
+                "Provider online"
+            } else {
+                "Provider online; no API profiles exposed"
+            };
+            self.push("info", message.into());
             return Ok(());
         }
         let prepared = if settings.runner_path.is_empty() {
@@ -452,6 +457,12 @@ impl Runner {
         }
         Ok(())
     }
+    pub(crate) fn set_image_executor(&self, executor: crate::image_tasks::ImageExecutor) {
+        if let Some(api) = &self.api_server {
+            api.set_image_executor(executor);
+        }
+    }
+
     pub(crate) fn model_control(&mut self) -> Result<(crate::model_api::ApiServer, String), String> {
         if !self.running() {
             return Err("Start the provider before managing loaded models".into());

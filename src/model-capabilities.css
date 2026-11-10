@@ -1,0 +1,37 @@
+.model-capabilities {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 7px;
+  vertical-align: middle;
+}
+.model-capabilities > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.model-capabilities svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.model-capabilities.with-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 9px;
+  color: var(--muted);
+  font-size: var(--font-support);
+}
+.model-subtitle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.model-subtitle-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

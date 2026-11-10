@@ -7,7 +7,7 @@ mod gateway_sse;
 #[path = "provider_runtime_oom.rs"]
 mod runtime_oom;
 pub(crate) use load_admission::wait_until_unloaded;
-use crate::{gguf, library, settings::Settings};
+use crate::{gguf, image_api, image_tasks::ImageExecutor, library, settings::Settings};
 use axum::{
     body::{to_bytes, Body},
     extract::{Request, State},
@@ -157,6 +157,7 @@ pub struct ApiServer {
     route: Arc<std::sync::RwLock<Arc<GatewayRoute>>>,
     admission: Arc<Mutex<Admission>>,
     runtime_logs: RuntimeLogs,
+    images: ImageGateway,
     load_gate: Arc<tokio::sync::Mutex<()>>,
     load_policy: Arc<std::sync::RwLock<load_admission::Policy>>,
 }
@@ -170,6 +171,7 @@ struct Gateway {
     client: reqwest::Client,
     admission: Arc<Mutex<Admission>>,
     runtime_logs: RuntimeLogs,
+    images: ImageGateway,
     load_gate: Arc<tokio::sync::Mutex<()>>,
     load_policy: Arc<std::sync::RwLock<load_admission::Policy>>,
 }
@@ -298,6 +300,7 @@ fn admit(admission: &Arc<Mutex<Admission>>, alias: String, existing_stream_contr
         diagnostic_id: uuid::Uuid::new_v4().to_string(),
     })
 }
+type ImageGateway = Arc<std::sync::RwLock<Option<ImageExecutor>>>;
 type RuntimeLogs = Arc<
     std::sync::RwLock<
         Option<std::sync::Weak<Mutex<std::collections::VecDeque<crate::runner::LogEntry>>>>,
@@ -310,6 +313,11 @@ struct GatewayRoute {
     catalog: Arc<Value>,
 }
 impl ApiServer {
+    pub(crate) fn set_image_executor(&self, executor: ImageExecutor) {
+        if let Ok(mut images) = self.images.write() {
+            *images = Some(executor);
+        }
+    }
     pub(crate) fn admit_image(&self) -> Result<ImageAdmission, String> {
         let mut state = self.admission.lock().map_err(|_| "Provider request activity unavailable")?;
         if state.generating_image || state.updating || !state.active.is_empty()
@@ -446,6 +454,8 @@ impl ApiServer {
         let serving_admission = admission.clone();
         let runtime_logs = RuntimeLogs::default();
         let serving_logs = runtime_logs.clone();
+        let images = ImageGateway::default();
+        let serving_images = images.clone();
         let load_gate=Arc::new(tokio::sync::Mutex::new(()));
         let serving_load_gate=load_gate.clone();
         let load_policy=Arc::new(std::sync::RwLock::new(load_admission::Policy::default()));
@@ -474,6 +484,7 @@ impl ApiServer {
                         client,
                         admission: serving_admission,
                         runtime_logs: serving_logs,
+                        images: serving_images,
                         load_gate:serving_load_gate,
                         load_policy:serving_load_policy,
                     });
@@ -489,6 +500,7 @@ impl ApiServer {
             route,
             admission,
             runtime_logs,
+            images,
             load_gate,
             load_policy,
         })
@@ -538,9 +550,18 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             )
         }
     };
+    if request.method() == Method::POST && request.uri().path() == image_api::GENERATIONS_PATH {
+        let executor = state.images.read().ok().and_then(|images| images.clone());
+        return image_api::generate(executor, request).await;
+    }
     if request.method() == Method::GET && request.uri().path() == "/v1/models" {
+        let executor = state.images.read().ok().and_then(|images| images.clone());
+        let mut catalog = live_catalog(&state, &route).await;
+        if let Some(executor) = executor {
+            image_api::append_catalog(executor, &mut catalog).await;
+        }
         let mut response =
-            axum::response::IntoResponse::into_response(Json(live_catalog(&state, &route).await));
+            axum::response::IntoResponse::into_response(Json(catalog));
         response.headers_mut().insert(
             header::CACHE_CONTROL,
             header::HeaderValue::from_static("no-store"),
@@ -561,7 +582,7 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             }
         }
         return Response::builder().status(StatusCode::NOT_FOUND).header(header::CONTENT_TYPE,"application/json")
-            .body(Body::from(json!({"error":{"message":"No model profiles are exposed. Expose a profile in Models before requesting inference.","type":"invalid_request_error","code":"model_not_found"}}).to_string())).unwrap();
+            .body(Body::from(json!({"error":{"message":"No text API profiles are exposed. Enable a text profile in API access before requesting text inference.","type":"invalid_request_error","code":"model_not_found"}}).to_string())).unwrap();
     }
     let path_and_query = request
         .uri()
@@ -626,7 +647,7 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
         }
     };
     if route.backend.is_empty() {
-        return error(StatusCode::NOT_FOUND, "No model profiles are exposed. Expose a profile in Models before requesting inference.");
+        return error(StatusCode::NOT_FOUND, "No text API profiles are exposed. Enable a text profile in API access before requesting text inference.");
     }
     let sleeping_model = if method == Method::GET && matches!(path.as_str(), "/props" | "/metrics") {
         // The native router can answer these reads from a sleeping child.
@@ -873,6 +894,7 @@ fn public_route(method: &Method, path: &str, query: Option<&str>) -> bool {
     method == Method::POST
         && [
             "/v1/chat/completions",
+            image_api::GENERATIONS_PATH,
             "/v1/chat/completions/input_tokens",
             "/v1/completions",
             "/v1/embeddings",

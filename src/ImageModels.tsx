@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { api } from "./lib/bridge";
 import { estimateImageMemory } from "./lib/imageMemory";
 import type { AppSnapshot, DownloadJob, ImageBackend, ImageCatalogEntry, ImageDownloadOption, ImageDownloadPackage, Settings } from "./lib/types";
-import { Icon } from "./icons";
 import { Badge, Button, Empty, Modal, Notice, Select, bytes } from "./ui";
 import { Spinner } from "./Spinner";
 import { Disclosure } from "./Disclosure";
 import { DownloadFitBadge, MemoryEstimateCapacity, MemoryEstimateValues, ModelDownloadFile, ModelMemoryEstimate, memoryBytes } from "./ModelDownload";
+import { imageModelCapabilities, ModelCapabilityList, ModelSubtitle } from "./ModelCapabilities";
+import { quantization } from "./lib/discovery";
 
 const componentNames: Record<string, string> = {
   model: "Model", vae: "VAE", clipL: "CLIP-L", clipG: "CLIP-G", t5xxl: "T5-XXL", textEncoder: "Text encoder",
@@ -21,57 +22,65 @@ function Components({components}: {components: ImageCatalogEntry["components"]})
   </>;
 }
 
-export function InstalledImageModels({query, installed, review, onReview, runtimeReady, onRefresh, onNotify}: {
-  query: string;
-  installed: ImageCatalogEntry[];
-  review: ImageCatalogEntry | null;
-  onReview: (entry: ImageCatalogEntry | null) => void;
+function imageModelFormat(file: string) {
+  return file.toLowerCase().endsWith(".gguf") ? "GGUF" : "Safetensors";
+}
+
+export function imageModelDetails(model: Pick<ImageCatalogEntry, "file" | "sizeBytes"> & {family?: string | null}) {
+  return [quantization(model.file) || imageModelFormat(model.file), bytes(model.sizeBytes), model.family].filter(Boolean).join(" · ");
+}
+
+export function InstalledImageModelDialog({model, initiallyDeleting = false, profileNames, deleteReason, onClose, runtimeReady, onRefresh, onNotify}: {
+  model: ImageCatalogEntry;
+  initiallyDeleting?: boolean;
+  profileNames: string[];
+  deleteReason?: string;
+  onClose: () => void;
   runtimeReady: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (message: string, error?: boolean) => void;
 }) {
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(initiallyDeleting);
   const [busy, setBusy] = useState(false);
-  const term = query.trim().toLowerCase();
-  const results = installed.filter(entry => [entry.name, entry.family, entry.repo,
-    "image generation", entry.supportsEdit ? "image editing" : ""].some(value => value.toLowerCase().includes(term)));
-  const remove = async (entry: ImageCatalogEntry) => {
+  const closeDelete = () => {
+    if (busy) return;
+    if (initiallyDeleting) onClose();
+    else setConfirmRemove(false);
+  };
+  const remove = async () => {
+    if (busy || deleteReason) return;
     setBusy(true);
     try {
-      await api.removeImageModel(entry.id);
-      setConfirmRemove(false);
-      onReview(null);
+      await api.removeImageModel(model.id);
+      onClose();
       await onRefresh();
     } catch (error) { onNotify(String(error), true); }
     finally { setBusy(false); }
   };
-  return <>
-    {!!results.length && <section>
-      <div className="catalog-section-heading"><h2>Image models on this computer</h2></div>
-      <div className="unified-model-grid marketplace-models">
-        {results.map(entry => <button type="button" className="unified-model" key={entry.id} onClick={() => onReview(entry)}>
-          <div className="unified-model-icon"><Icon name="image" /></div>
-          <div className="unified-model-copy"><h3 className="unified-model-title">{entry.name}</h3>
-            <p>{entry.repairNeeded ? "Needs a new download" : entry.supportsEdit ? "Generate and edit images" : "Generate images"} · {bytes(entry.sizeBytes)}</p>
-          </div>
-        </button>)}
-      </div>
-    </section>}
-    {review && (confirmRemove ? <Modal title={`Delete ${review.name}?`} onClose={() => { if (!busy) setConfirmRemove(false); }} footer={<>
-      <Button disabled={busy} onClick={() => setConfirmRemove(false)}>Cancel</Button>
-      <Button variant="danger" busy={busy} onClick={() => void remove(review)}>Delete model</Button>
+  return confirmRemove ? <Modal title={`Delete ${model.name}?`} onClose={closeDelete} footer={<>
+      <Button disabled={busy} onClick={closeDelete}>Cancel</Button>
+      <Button variant="danger" icon="trash" busy={busy} disabled={!!deleteReason} disabledReason={deleteReason} onClick={() => void remove()}>Delete permanently</Button>
     </>}><p>Delete the downloaded model files from this computer. You can download the model again from Models.</p></Modal>
-    : <Modal title={review.name} description={review.description} onClose={() => onReview(null)} footer={<>
-      <Button icon="trash" variant="danger" onClick={() => setConfirmRemove(true)}>Delete model</Button>
-      <Button onClick={() => onReview(null)}>Close</Button>
+    : <Modal title={model.name} description="Model metadata" onClose={onClose}
+      headerDetails={<ModelCapabilityList capabilities={imageModelCapabilities(model.supportsEdit)} labels />} footer={<>
+      <Button icon="trash" variant="danger" disabled={!!deleteReason} disabledReason={deleteReason} onClick={() => setConfirmRemove(true)}>Delete model</Button>
+      <Button onClick={onClose}>Done</Button>
     </>}>
-      <div className="model-download-auxiliaries"><Components components={review.components} /></div>
-      {review.license && <p className="form-help">License · {review.license}</p>}
-      {review.repairNeeded
+      <dl className="model-detail-grid">
+        <div><dt>Architecture</dt><dd>{model.family}</dd></div>
+        <div><dt>Size</dt><dd>{bytes(model.sizeBytes)}</dd></div>
+        <div><dt>Format</dt><dd>{imageModelFormat(model.file)}</dd></div>
+        <div><dt>Quantization</dt><dd>{quantization(model.file) || "Not available"}</dd></div>
+        {!!model.width && !!model.height && <div><dt>Default resolution</dt><dd>{model.width} × {model.height}</dd></div>}
+        <div><dt>Repository</dt><dd>{model.repo}</dd></div>
+        <div><dt>License</dt><dd>{model.license || "Not available"}</dd></div>
+        <div className="wide"><dt>API profiles</dt><dd>{profileNames.join(", ") || "None"}</dd></div>
+      </dl>
+      <div className="model-download-auxiliaries"><Components components={model.components} /></div>
+      {model.repairNeeded
         ? <Notice tone="warning" icon="alert">The model files changed after verification. Delete the package and download it again from Models.</Notice>
-        : <p className="form-help">{runtimeReady ? "Select this model in hChat to generate an image." : "The image generation runtime is unavailable in this build."}</p>}
-    </Modal>)}
-  </>;
+        : !runtimeReady && <Notice tone="warning" icon="info">The image generation runtime is unavailable in this build.</Notice>}
+    </Modal>;
 }
 
 function packageLabel(pack: ImageDownloadPackage, choices: ImageDownloadPackage[]) {
@@ -147,7 +156,9 @@ export function ImageDownloadDialog({repo, installed, runtimeReady, downloads, s
     } catch (error) { onNotify(String(error), true); }
     finally { setBusy(false); }
   };
-  return <Modal title={repo} description="Choose a model and review its required files." onClose={() => { if (!busy) onClose(); }}
+  return <Modal title={repo} description="Choose a model and review its required files."
+    headerDetails={<ModelCapabilityList capabilities={imageModelCapabilities(selected?.supportsEdit)} labels />}
+    onClose={() => { if (!busy) onClose(); }}
     footer={<>
       <Button disabled={busy} onClick={onClose}>Close</Button>
       <Button variant="primary" icon="download" busy={busy} disabled={!selectedPackage || !!block} disabledReason={block || undefined}
@@ -172,8 +183,9 @@ export function ImageDownloadDialog({repo, installed, runtimeReady, downloads, s
             return <ModelDownloadFile key={item.file} group="image-model-file" file={item.file}
               selected={selectedFile === item.file} unavailable={!!item.reason} disabled={busy}
               onSelect={() => { setSelectedFile(item.file); setResolution(null); }}
-              detail={[`On disk · ${bytes(pack?.sizeBytes ?? item.sizeBytes)}`, count > 1 ? `${count} files` : null,
-                item.family, item.supportsEdit ? "Image editing" : null].filter(Boolean).join(" · ")}>
+              detail={<ModelSubtitle capabilities={imageModelCapabilities(item.supportsEdit)}
+                detail={[`On disk · ${imageModelDetails({...item, sizeBytes: pack?.sizeBytes ?? item.sizeBytes})}`,
+                  count > 1 ? `${count} files` : null].filter(Boolean).join(" · ")} />}>
               {pack && present(pack.id) && <Badge tone="success">Downloaded</Badge>}
               {pack && damaged(pack.id) && <Badge tone="warning">Needs a new download</Badge>}
               {pack && queued(pack.id) && <Badge tone="neutral">In downloads</Badge>}

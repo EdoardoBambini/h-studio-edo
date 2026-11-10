@@ -81,6 +81,7 @@ pub struct Settings {
     pub vulkan_memory_workaround: VulkanMemoryWorkaround,
     pub cuda_larger_launch_queues: bool,
     pub model_profiles: Vec<ModelProfile>,
+    pub image_profiles: Vec<ImageProfile>,
     pub lan_access: LanAccessSettings,
     pub ssh_access: SshAccessSettings,
     pub remote_chat: RemoteChatSettings,
@@ -134,6 +135,16 @@ impl DesktopStartup {
         settings.start_minimized = self.start_minimized;
         settings.close_to_tray = self.close_to_tray;
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageProfile {
+    pub id: String,
+    pub api_alias: String,
+    pub name: String,
+    pub image_model_id: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -347,6 +358,7 @@ impl Default for Settings {
             vulkan_memory_workaround: VulkanMemoryWorkaround::Auto,
             cuda_larger_launch_queues: false,
             model_profiles: vec![],
+            image_profiles: vec![],
             lan_access: LanAccessSettings::default(),
             ssh_access: SshAccessSettings::default(),
             remote_chat: RemoteChatSettings::default(),
@@ -500,7 +512,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
     if settings.model_directories.len() > 64 {
         return Err("Choose at most 64 model folders".into());
     }
-    if settings.model_profiles.len() > 512 {
+    if settings.model_profiles.len().saturating_add(settings.image_profiles.len()) > 512 {
         return Err("Configure at most 512 model profiles".into());
     }
     let mut aliases = std::collections::HashSet::new();
@@ -621,6 +633,26 @@ fn validate(settings: &Settings) -> Result<(), String> {
                 validate_line(device)?;
             }
             validate_device_identities(&d.device_identities)?;
+        }
+    }
+    for profile in &settings.image_profiles {
+        if profile.id.is_empty() || profile.id.len() > 160 || !ids.insert(profile.id.clone()) {
+            return Err("Model profile IDs must be present and unique".into());
+        }
+        if profile.api_alias.is_empty()
+            || profile.api_alias.len() > 160
+            || !profile.api_alias.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            || !aliases.insert(profile.api_alias.clone())
+        {
+            return Err("API aliases must be unique and contain only letters, numbers, '-', '_' or '.'".into());
+        }
+        if profile.image_model_id.len() != 64
+            || !profile.image_model_id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err("Choose an installed image model for this profile".into());
+        }
+        if profile.name.len() > 320 || profile.name.chars().any(char::is_control) {
+            return Err("The image profile name must be at most 320 bytes and on one line".into());
         }
     }
     let ssh = &settings.ssh_access;

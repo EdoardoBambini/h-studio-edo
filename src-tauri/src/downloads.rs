@@ -773,6 +773,7 @@ async fn hub_search_page(
                 "downloads": m["downloads"].as_u64().unwrap_or(0),
                 "likes": m["likes"].as_u64().unwrap_or(0),
                 "lastModified": m["lastModified"],
+                "pipelineTag": m["pipeline_tag"],
                 "tags": m["tags"].as_array().cloned().unwrap_or_default(),
                 "private": m["private"],
                 "gated": m["gated"],
@@ -1159,6 +1160,7 @@ fn inspected_metadata(
         }
     };
     let mut value = serde_json::to_value(metadata.memory_metadata).map_err(|e| e.to_string())?;
+    value["capabilities"] = json!(metadata.capabilities);
     value["role"] = json!(metadata.role);
     value["roleSource"] = json!(metadata.role_source);
     value["tensorCount"] = json!(metadata.tensor_count);

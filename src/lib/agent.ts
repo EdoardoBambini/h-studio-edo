@@ -1,3 +1,4 @@
+import type { ImageSize } from "./imageProfiles";
 import { workflowToolLabel } from "./toolPresentation";
 export interface AgentConfig {
   systemPrompt: string;
@@ -10,6 +11,7 @@ export interface AgentConfig {
   integrations: boolean;
   searxngUrl: string;
   reasoningEffort: string | null;
+  imageSize?: ImageSize | null;
   skillDirectories: string[];
 }
 export interface AgentToolPresentation {

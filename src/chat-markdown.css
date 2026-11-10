@@ -212,6 +212,12 @@
   color: var(--text);
   font-size: var(--font-control);
   font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.chat-image-generation > span > small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--font-caption);
 }
 @keyframes chat-image-sweep {
   from { transform: translateX(-100%); }

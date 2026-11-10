@@ -1,3 +1,4 @@
+import type { ImageProfile } from "./imageProfiles";
 export interface DraftProfile {
   modelPath: string;
   specType: "draft-dflash" | "draft-simple" | "draft-mtp" | "draft-eagle3" | "draft-dspark";
@@ -110,6 +111,7 @@ export interface Settings {
   vulkanMemoryWorkaround: "auto" | "on" | "off";
   cudaLargerLaunchQueues: boolean;
   modelProfiles: ModelProfile[];
+  imageProfiles?: ImageProfile[];
   lanAccess: LanAccessSettings;
   sshAccess: {enabled: boolean; port: number};
   remoteChat: RemoteChatSettings;
@@ -217,6 +219,7 @@ export interface ModelMemoryMetadata {
 }
 export type ModelRole = "primary" | "projector" | "draft" | "adapter" | "embedding" | "unknown";
 export interface ModelHeaderInspection extends ModelMemoryMetadata {
+  capabilities?: ModelCapabilities;
   role?: ModelRole;
   roleSource?: string;
   architectureSource?: "gguf" | "metadata-namespace" | null;
@@ -315,6 +318,7 @@ export interface DownloadJob {
 export interface HubModel {
   id: string;
   kind?: "image" | "text";
+  pipelineTag?: string | null;
   downloads: number;
   likes: number;
   lastModified: string | null;
@@ -383,6 +387,8 @@ export interface ImageCatalogEntry {
   license: string;
   sizeBytes: number;
   supportsEdit: boolean;
+  width?: number;
+  height?: number;
   repairNeeded?: boolean;
   components: ImageModelComponent[];
 }

@@ -373,14 +373,16 @@ async fn send_request(
         return Err("hStudio is preparing to quit".into());
     }
     let session = manager.get(&id)?;
-    if let Some(image_id) = session.image_model_id() {
+    if session.uses_image_profile() {
         let manager = manager.clone();
         let core = state.clone();
-        let image_id = image_id.to_owned();
+        let selection = session.profile_alias;
+        let size = session.config.image_size;
         return tauri::async_runtime::spawn_blocking(move || {
             let settings = core.settings_snapshot()?;
-            let model = crate::downloads::images::library_resolve(&settings, &image_id)?;
-            manager.send_image(app, id, text, core, model, attachments)
+            let profile = crate::image_tasks::chat_profile(&settings, &selection)?;
+            let model = crate::downloads::images::library_resolve(&settings, &profile.image_model_id)?;
+            manager.send_image(app, id, text, core, selection, profile.api_alias.clone(), model, size, attachments)
         }).await.map_err(|error| error.to_string())?;
     }
     if let Some(external_id) = session.external_model_id.as_deref() {

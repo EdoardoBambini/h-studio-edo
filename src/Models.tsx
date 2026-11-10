@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { modelCatalogAvailability } from "./lib/modelCatalog";
 import { Discover } from "./Discover";
-import { ImageDownloadDialog, InstalledImageModels } from "./ImageModels";
+import { ImageDownloadDialog, InstalledImageModelDialog, imageModelDetails } from "./ImageModels";
+import { hasConfiguredVision, imageModelCapabilities, localModelCapabilities, ModelCapabilityList, ModelSubtitle, repositoryCapabilities } from "./ModelCapabilities";
 import { CatalogAddMenu, CatalogHeader, CatalogItemMenu } from "./CatalogControls";
 import { CatalogSettings } from "./CatalogSettings";
 import {
@@ -17,6 +18,7 @@ import {
 import type {
   AppSnapshot,
   DownloadJob,
+  ImageCatalogEntry,
   ScannedModel,
   Settings,
 } from "./lib/types";
@@ -26,6 +28,9 @@ import { Spinner } from "./Spinner";
 import "./models.css";
 
 type ModelFilter = "all" | "downloaded" | "imported";
+type LocalModel =
+  | {kind: "text"; model: ScannedModel; marketplaceSourceId?: string | null}
+  | {kind: "image"; model: ImageCatalogEntry; marketplaceSourceId: string};
 let remembered = { query: "", filter: "all" as ModelFilter };
 export function Models({
   native,
@@ -51,6 +56,8 @@ export function Models({
   onAddFolders,
   onRemoveFolder,
   onCreateProfile,
+  onCreateImageProfile,
+  imageProfileReason,
   profileReason,
   onDetails,
   selectedId,
@@ -80,6 +87,8 @@ export function Models({
   onAddFolders: () => void | Promise<void>;
   onRemoveFolder: (path: string) => void;
   onCreateProfile: (model: ScannedModel) => void;
+  onCreateImageProfile?: (model: ImageCatalogEntry) => void;
+  imageProfileReason?: (model: ImageCatalogEntry) => string | undefined;
   profileReason: (model: ScannedModel) => string | undefined;
   onDetails: (model: ScannedModel) => void;
   selectedId?: string;
@@ -103,7 +112,7 @@ export function Models({
   const [hubStatus, setHubStatus] = useState("");
   const [review, setReview] = useState<MarketplaceEntry | null>(null),
     [installing, setInstalling] = useState(false);
-  const [imageReview, setImageReview] = useState<NonNullable<AppSnapshot["imageModels"]>[number] | null>(null);
+  const [imageReview, setImageReview] = useState<{id: string; deleting?: boolean} | null>(null);
   const [imageDownloadRepo, setImageDownloadRepo] = useState<string | null>(null);
   const installedImageRepos = new Set(imageModels.filter(item => !item.repairNeeded).map(item => item.repo));
   const request = useRef(0), catalogContext = useRef("");
@@ -184,17 +193,34 @@ export function Models({
       .filter((model) => !!model.downloadSha256)
       .map((model) => model.path),
   ]);
-  const orderedModels = orderMarketplaceEntries(models, sourceOrder);
-  const local = orderedModels.filter(
-    (model) =>
-      (effectiveFilter === "all" ||
-        (effectiveFilter === "downloaded"
-          ? downloaded.has(model.path)
-          : !downloaded.has(model.path))) &&
-      `${model.name} ${model.path}`
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-  );
+  const installed: LocalModel[] = [
+    ...models.map(model => ({kind: "text" as const, model, marketplaceSourceId: model.marketplaceSourceId})),
+    ...imageModels.map(model => ({kind: "image" as const, model, marketplaceSourceId: "huggingface"})),
+  ];
+  const orderedModels = orderMarketplaceEntries(installed, sourceOrder);
+  const term = query.trim().toLowerCase();
+  const local = orderedModels.filter(entry => {
+    const matches = entry.kind === "image"
+      ? `${entry.model.name} ${entry.model.family} ${entry.model.repo} image generation ${entry.model.supportsEdit ? "image editing" : ""}`
+      : `${entry.model.name} ${entry.model.path}`;
+    const fromDownload = entry.kind === "image" || downloaded.has(entry.model.path);
+    return (effectiveFilter === "all" || (effectiveFilter === "downloaded") === fromDownload)
+      && matches.toLowerCase().includes(term);
+  });
+  const openModel = (entry: LocalModel) => {
+    if (entry.kind === "image") setImageReview({id: entry.model.id});
+    else {
+      onNavigate(entry.model.id);
+      onDetails(entry.model);
+    }
+  };
+  const imageProfilesFor = (model: ImageCatalogEntry) =>
+    (settings.imageProfiles ?? []).filter(profile => profile.imageModelId === model.id);
+  const imageDeletionReason = (model: ImageCatalogEntry) =>
+    !native ? "Open the desktop app to delete models." : blockedReason || downloadError ||
+    (!downloadsReady ? "Wait for Downloads to finish loading." : undefined) ||
+    (imageProfilesFor(model).length ? "Remove this model’s API profiles in API access first." : undefined);
+  const reviewedImage = imageModels.find(model => model.id === imageReview?.id);
   const install = async () => {
     if (!review || installing) return;
     setInstalling(true);
@@ -220,22 +246,16 @@ export function Models({
       >
         <h2>Models</h2>
         <h3>On this computer</h3>
-        {orderedModels.map((model) => (
+        {orderedModels.map(entry => (
             <button
-              key={model.id}
-              aria-current={selectedId === model.id ? "page" : undefined}
-              onClick={() => {
-                onNavigate(model.id);
-                onDetails(model);
-              }}
+              key={`${entry.kind}:${entry.model.id}`}
+              aria-current={(entry.kind === "image" ? imageReview?.id : selectedId) === entry.model.id ? "page" : undefined}
+              onClick={() => openModel(entry)}
             >
-              <Icon name={model.isAuxiliary ? "plug" : "model"} />
-              <span>{model.name}</span>
+              <Icon name={entry.kind === "image" ? "image" : entry.model.isAuxiliary ? "plug" : "model"} />
+              <span>{entry.model.name}</span>
             </button>
         ))}
-        {imageModels.map(model => <button type="button" key={model.id} onClick={() => setImageReview(model)}>
-          <Icon name="image" /><span>{model.name}</span>
-        </button>)}
         {!models.length && !imageModels.length && (
           <span className="workspace-empty">No models added.</span>
         )}
@@ -275,41 +295,64 @@ export function Models({
           <>
             <div className="catalog-section-heading">
               <h2>On this computer</h2>
-              <span>{local.length} files</span>
+              <span>{local.length} {local.length === 1 ? "model" : "models"}</span>
             </div>
             <div className="unified-model-grid">
-              {local.map((model) => {
-                const profiles = settings.modelProfiles.filter(
-                  (profile) => profile.modelPath === model.path,
-                );
+              {local.map(entry => {
+                const {model} = entry;
+                const image = entry.kind === "image" ? entry.model : undefined;
+                const text = entry.kind === "text" ? entry.model : undefined;
+                const profiles = image ? imageProfilesFor(image)
+                  : settings.modelProfiles.filter(profile => profile.modelPath === text?.path);
+                const canHaveProfile = image ? true : !!text && !text.isAuxiliary && text.role !== "embedding";
+                const createReason = image
+                  ? image.repairNeeded ? "Download this model again before creating a profile."
+                    : imageProfileReason?.(image) || (!onCreateImageProfile ? "Image profiles are unavailable." : undefined)
+                  : text ? profileReason(text) : undefined;
+                const removalReason = image ? imageDeletionReason(image) : text ? deleteReason(text) : undefined;
+                const create = () => {
+                  if (image) onCreateImageProfile?.(image);
+                  else if (text) onCreateProfile(text);
+                };
+                const remove = () => {
+                  if (image) setImageReview({id: image.id, deleting: true});
+                  else if (text) onDelete(text);
+                };
+                const features = entry.kind === "image" ? imageModelCapabilities(entry.model.supportsEdit)
+                  : localModelCapabilities(entry.model, hasConfiguredVision(entry.model.path, settings.modelProfiles, models));
+                const metadata = image ? imageModelDetails(image) : [
+                  text?.quantization || "GGUF", bytes(model.sizeBytes), text?.architecture,
+                  text?.isAuxiliary ? "Auxiliary" : null,
+                ].filter(Boolean).join(" · ");
                 return (
-                  <article className="unified-model" key={model.id} role="button" tabIndex={0} aria-label={`Details for ${model.name}`}
-                    onClick={()=>{onNavigate(model.id);onDetails(model);}}
-                    onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();onNavigate(model.id);onDetails(model);}}}>
+                  <article className="unified-model" key={`${entry.kind}:${model.id}`} role="button" tabIndex={0} aria-label={`Details for ${model.name}`}
+                    onClick={() => openModel(entry)}
+                    onKeyDown={event => {
+                      if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+                      event.preventDefault();
+                      openModel(entry);
+                    }}>
                     <div className="unified-model-icon">
-                      <Icon name={model.isAuxiliary ? "plug" : "model"} />
+                      <Icon name={image ? "image" : text?.isAuxiliary ? "plug" : "model"} />
                     </div>
                     <div className="unified-model-copy">
                       <h3 className="unified-model-title">{model.name}</h3>
-                      <p>
-                        {model.quantization || "GGUF"} ·{" "}
-                        {bytes(model.sizeBytes)}
-                        {model.isAuxiliary ? " · Auxiliary" : ""}
-                        {model.role === "embedding" ? " · Embedding model" : ""}
-                      </p>
-                      {model.error ? (
-                        <p className="model-error">{model.error}</p>
-                      ) : model.role === "embedding" ? (
+                      <p><ModelSubtitle capabilities={features} detail={metadata} /></p>
+                      {image?.repairNeeded ? (
+                        <p className="model-error">Needs a new download</p>
+                      ) : text?.error ? (
+                        <p className="model-error">{text.error}</p>
+                      ) : text?.role === "embedding" ? (
                         <p className="form-help">Not available for generative chat profiles</p>
-                      ) : !model.isAuxiliary && !profiles.length ? (
+                      ) : canHaveProfile && !profiles.length ? (
                         <p className="model-profile-hint">
                           <Icon name="info" />
                           <span>
                             No API profile.{" "}
                             <button
                               className="model-profile-create-link"
-                              disabled={!!profileReason(model)}
-                              onClick={event => {event.stopPropagation();onCreateProfile(model);}}
+                              disabled={!!createReason}
+                              onClick={event => {event.stopPropagation();create();}}
                             >
                               Create one
                             </button>{" "}
@@ -320,21 +363,21 @@ export function Models({
                     </div>
                     <div className="unified-model-actions">
                       <CatalogItemMenu label={`Options for ${model.name}`} items={[
-                        ...(!model.isAuxiliary ? [{id:"profile",label:"Create API profile",icon:"plus" as const,disabled:!!profileReason(model),reason:profileReason(model),onSelect:()=>onCreateProfile(model)}] : []),
-                        {id:"delete",label:"Delete model",icon:"trash",danger:true,disabled:!!deleteReason(model),reason:deleteReason(model),onSelect:()=>onDelete(model)},
+                        ...(canHaveProfile ? [{id:"profile",label:"Create API profile",icon:"plus" as const,disabled:!!createReason,reason:createReason,onSelect:create}] : []),
+                        {id:"delete",label:"Delete model",icon:"trash",danger:true,disabled:!!removalReason,reason:removalReason,onSelect:remove},
                       ]}/>
                     </div>
                   </article>
                 );
               })}
             </div>
-            {!local.length && !(effectiveFilter === "downloaded" && imageModels.length) && <Empty icon="model" title="No matching models" />}
+            {!local.length && <Empty icon="model" title="No matching models" />}
           </>
         )}
-        {native && (effectiveFilter !== "imported" || imageReview) && (
-          <InstalledImageModels query={query} installed={imageModels} review={imageReview} onReview={setImageReview}
-            runtimeReady={imageRuntimeReady} onRefresh={onRefresh} onNotify={onNotify} />
-        )}
+        {reviewedImage && <InstalledImageModelDialog
+          key={`${reviewedImage.id}:${imageReview?.deleting || false}`} model={reviewedImage} initiallyDeleting={imageReview?.deleting}
+          profileNames={imageProfilesFor(reviewedImage).map(profile => profile.apiAlias)} deleteReason={imageDeletionReason(reviewedImage)}
+          onClose={() => setImageReview(null)} runtimeReady={imageRuntimeReady} onRefresh={onRefresh} onNotify={onNotify} />}
         {imageDownloadRepo && <ImageDownloadDialog key={imageDownloadRepo} repo={imageDownloadRepo}
           installed={imageModels} runtimeReady={imageRuntimeReady} downloads={downloads}
           settings={settings} system={system} backends={imageBackends} gpuCount={imageGpuCount}
@@ -421,7 +464,8 @@ export function Models({
                       </div>
                       <div className="unified-model-copy">
                         <h3 className="unified-model-title">{entry.name}</h3>
-                        <p>{entry.description}</p>
+                        <p><ModelSubtitle detail={entry.description}
+                          capabilities={repositoryCapabilities({kind: entry.imageRepository ? "image" : "text", tags: []})} /></p>
                       </div>
                       {isLocal && <span className="unified-model-marker" title={entry.imageRepository ? "Downloaded" : availability.reason || availability.label}>{!entry.imageRepository && availability.label === "Downloading" ? <Spinner label="Downloading"/> : <Icon name="check"/>}</span>}
                     </article>
@@ -504,6 +548,7 @@ export function Models({
       {review && (
         <Modal
           title={review.name}
+          headerDetails={<ModelCapabilityList capabilities={repositoryCapabilities({kind: review.imageRepository ? "image" : "text", tags: []})} labels />}
           onClose={() => {
             if (!installing) setReview(null);
           }}

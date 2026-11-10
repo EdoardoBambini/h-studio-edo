@@ -311,13 +311,15 @@ const Turn = memo(function Turn({
 function ImageGenerationPreview({progress}: {progress: ImageGenerationProgress}) {
   const {width, height, percent, previewPng} = progress;
   const displayWidth = Math.min(width, 700, 700 * width / height);
+  const phase = percent === 0 ? "Preparing image" : percent === 100 ? "Finalizing image" : null;
   return <div
     className={`chat-image-generation${previewPng ? " has-preview" : ""}`}
     style={{width: displayWidth, aspectRatio: `${width} / ${height}`}}
     role="progressbar" aria-label="Generating image" aria-valuenow={percent}
+    aria-valuetext={phase ? `${phase} · ${percent}%` : undefined}
   >
     {previewPng && <img src={`data:image/png;base64,${previewPng}`} alt="" />}
-    <span>{percent}%</span>
+    <span>{percent}%{phase && <small>{phase}</small>}</span>
   </div>;
 }
 function CompactionStep({message, active, onCopy}: {message: AgentMessage; active: boolean; onCopy: (text: string) => void}) {

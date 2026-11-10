@@ -330,6 +330,7 @@ fn allowed(method: &Method, path: &str) -> bool {
         || (method == Method::POST
             && [
                 "/v1/chat/completions",
+                crate::image_api::GENERATIONS_PATH,
                 "/v1/chat/completions/input_tokens",
                 "/v1/completions",
                 "/v1/embeddings",
@@ -438,6 +439,8 @@ mod tests {
     #[test]
     fn inference_allowlist_excludes_administration_and_encoded_routes() {
         assert!(allowed(&Method::POST, "/v1/chat/completions"));
+        assert!(allowed(&Method::POST, crate::image_api::GENERATIONS_PATH));
+        assert!(!allowed(&Method::GET, crate::image_api::GENERATIONS_PATH));
         for path in [
             "/models/load",
             "/models/unload",
@@ -464,6 +467,117 @@ mod tests {
             assert!(!private_peer(address.parse().unwrap()), "{address}");
         }
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn image_profile_generates_in_chat_and_through_the_authenticated_gateway() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use serde_json::{json, Value};
+
+        let root = std::env::temp_dir().join(format!("hstudio-image-route-{}", uuid::Uuid::new_v4()));
+        let resources = root.join("resources");
+        let (fixture, hash) = crate::image_generation::fake_engine(
+            &resources,
+            concat!(
+                "#!/bin/sh\nset -eu\n",
+                "while [ \"$#\" -gt 0 ]; do case \"$1\" in ",
+                "'--width') width=$2;; '--height') height=$2;; '--output') out=$2; break;; esac; shift; done\n",
+                "test \"$width:$height\" = '384:256'\n",
+                "case $(cat prompt.txt) in 'cancel') exec /bin/sleep 30;; esac\n",
+                "cp \"$(dirname \"$0\")/fixture.png\" \"$out\"\n"
+            ),
+        );
+        let folder = root.join("models");
+        let id = crate::downloads::images::test_image_install(&folder, &fixture.weights).await;
+        let mut state = CoreState::new(root.join("data"), resources).unwrap();
+        state.image_runtime_test_hash = Some(hash);
+        let mut settings = state.settings_snapshot().unwrap();
+        settings.api_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        settings.model_directories = vec![folder.to_string_lossy().into_owned()];
+        settings.download_directory = folder.to_string_lossy().into_owned();
+        settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Off;
+        settings.image_profiles.push(crate::settings::ImageProfile {
+            id: "image-id".into(),
+            api_alias: "test-image".into(),
+            name: "Test image profile".into(),
+            image_model_id: id,
+            enabled: true,
+        });
+        state.persist_settings(settings).unwrap();
+
+        // hChat uses the selected image API profile and keeps working when
+        // the provider's public listener is stopped.
+        let manager = std::sync::Arc::new(crate::agent::AgentManager::new(&state.data_dir).unwrap());
+        let selection = "image-profile:test-image";
+        let chat = manager.create(String::new(), selection.into()).unwrap();
+        let mut config = chat.config;
+        config.image_size = Some(crate::image_tasks::ImageSize { width: 384, height: 256 });
+        manager.configure(&chat.id, selection.into(), config).unwrap();
+        crate::agent_commands::send_from_client(None, &state, &manager, chat.id.clone(), "Coast at dawn".into(), None).await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let session = manager.get(&chat.id).unwrap();
+                if session.status != "running" { break session; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(result.status, "idle", "{:?}", result.last_error);
+        assert_eq!(result.messages.last().unwrap().attachments[0].mime_type, "image/png");
+        assert!(!state.is_runner_running());
+
+        // No text profiles or llama.cpp are needed to run the public image
+        // API. Exercise the same LAN authentication and path forwarding.
+        state.start_runner().unwrap();
+        let key = crate::api_keys::issue(&state.data_dir, crate::api_keys::ApiKeyScope::Lan, "fixture".into(), None).unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let gateway = Gateway {
+            scope: Some(crate::api_keys::ApiKeyScope::Lan),
+            data_dir: state.data_dir.clone(),
+            backend: state.endpoint().unwrap(),
+            client: client.clone(),
+        };
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().fallback(any(proxy)).with_state(gateway)).await.unwrap();
+        });
+        let models = client.get(format!("{endpoint}/v1/models")).bearer_auth(&key.secret)
+            .send().await.unwrap().json::<Value>().await.unwrap();
+        assert_eq!(models["data"][0]["id"], "test-image");
+        assert_eq!(models["data"][0]["architecture"]["output_modalities"], json!(["image"]));
+
+        let url = format!("{endpoint}{}", crate::image_api::GENERATIONS_PATH);
+        let request = json!({"model":"test-image","prompt":"Coast at dawn","size":"384x256"});
+        assert_eq!(client.post(&url).json(&request).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let output = client.post(&url).bearer_auth(&key.secret).json(&request)
+            .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+        let png = STANDARD.decode(output["data"][0]["b64_json"].as_str().unwrap()).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let cancel_request = client.post(&url).bearer_auth(&key.secret)
+            .json(&json!({"model":"test-image","prompt":"cancel","size":"384x256"}));
+        let pending = tokio::spawn(cancel_request.send());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !state.image_active.load(std::sync::atomic::Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        pending.abort();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while state.image_active.load(std::sync::atomic::Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+
+        let mut settings = state.settings_snapshot().unwrap();
+        settings.image_profiles[0].enabled = false;
+        state.persist_settings(settings).unwrap();
+        assert_eq!(client.post(&url).bearer_auth(&key.secret).json(&request).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert!(crate::agent_commands::send_from_client(None, &state, &manager, chat.id, "Again".into(), None).await.is_err());
+        server.abort();
+        state.stop_runner().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn remote_tunnel_is_loopback_only_without_api_keys_and_switchable() {
         let _isolation = TEST_GATEWAY_LOCK.lock().await;

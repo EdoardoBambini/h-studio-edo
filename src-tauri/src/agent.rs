@@ -100,6 +100,8 @@ pub struct AgentConfig {
     pub integrations: bool,
     pub searxng_url: String,
     pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) image_size: Option<crate::image_tasks::ImageSize>,
     pub skill_directories: Vec<String>,
     pub permission_mode: AgentPermissionMode,
 }
@@ -115,6 +117,7 @@ impl Default for AgentConfig {
             integrations: true,
             searxng_url: String::new(),
             reasoning_effort: None,
+            image_size: None,
             skill_directories: vec![],
             permission_mode: AgentPermissionMode::Ask,
         }
@@ -368,8 +371,8 @@ pub(crate) struct AgentSessionPage {
 }
 
 impl AgentSession {
-    pub(crate) fn image_model_id(&self) -> Option<&str> {
-        self.external_model_id.is_none().then(|| self.profile_alias.strip_prefix(crate::image_tasks::ALIAS_PREFIX)).flatten()
+    pub(crate) fn uses_image_profile(&self) -> bool {
+        self.external_model_id.is_none() && crate::image_tasks::is_chat_selection(&self.profile_alias)
     }
     /// An unsaved composer: no session file, model load or execution.
     pub(crate) fn summary(&self) -> Self {
@@ -625,7 +628,13 @@ pub struct AgentTarget {
 
 enum TurnTarget {
     Chat(AgentTarget),
-    Image { core: crate::CoreState, model: crate::downloads::images::InstalledImageModel },
+    Image {
+        core: crate::CoreState,
+        selection: String,
+        profile_alias: String,
+        model: crate::downloads::images::InstalledImageModel,
+        size: Option<crate::image_tasks::ImageSize>,
+    },
 }
 impl AgentTarget {
     pub fn internal(endpoint: String, profile_alias: String, context_tokens: u32) -> Self {
@@ -1446,16 +1455,20 @@ impl AgentManager {
 
     pub(crate) fn send_image(
         self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, core: crate::CoreState,
+        selection: String,
+        profile_alias: String,
         model: crate::downloads::images::InstalledImageModel,
+        size: Option<crate::image_tasks::ImageSize>,
         uploads: Vec<crate::agent_attachments::AttachmentUpload>,
     ) -> Result<String, String> {
-        if text.trim().is_empty() || text.len() > 8 * 1024 {
-            return Err("Enter an image prompt between 1 and 8 KiB.".into());
+        if let Some(size) = size {
+            size.validate()?;
         }
+        crate::image_generation::validate_prompt(&text)?;
         if !uploads.is_empty() && (!model.supports_edit || uploads.len() > 1) {
             return Err(if model.supports_edit { "Attach one image to edit." } else { "This model uses text prompts. Choose an image editing model to attach a photo." }.into());
         }
-        self.send_turn(app, id, text, TurnTarget::Image { core, model }, uploads)
+        self.send_turn(app, id, text, TurnTarget::Image { core, selection, profile_alias, model, size }, uploads)
     }
 
     fn send_turn(
@@ -1480,7 +1493,8 @@ impl AgentManager {
         let selected = match &target {
             TurnTarget::Chat(target) => target.external_model_id == session.external_model_id
                 && (!target.is_internal() || target.profile_alias == session.profile_alias),
-            TurnTarget::Image { model, .. } => session.image_model_id() == Some(model.id.as_str()),
+            TurnTarget::Image { selection, size, .. } => session.uses_image_profile()
+                && session.profile_alias == *selection && session.config.image_size == *size,
         };
         if !selected {
             return Err("The selected profile changed. Choose it again.".into());
@@ -1511,11 +1525,12 @@ impl AgentManager {
             crate::agent_attachments::remove_uploads(self.data_dir(), &id, &attachments);
             return Err(error);
         }
-        if let TurnTarget::Image { model, .. } = &target {
+        if let TurnTarget::Image { model, size, .. } = &target {
             if let Ok(mut images) = self.image_progress.lock() {
+                let size = size.unwrap_or(crate::image_tasks::ImageSize { width: model.width, height: model.height });
                 images.insert(id.clone(), ImageGenerationProgress {
-                    width: model.width,
-                    height: model.height,
+                    width: size.width,
+                    height: size.height,
                     percent: 0,
                     preview_png: None,
                 });
@@ -1535,7 +1550,8 @@ impl AgentManager {
         tauri::async_runtime::spawn(async move {
             let result = match target {
                 TurnTarget::Chat(target) => this.run(app.as_ref(), &id, &run_id, target, receiver).await,
-                TurnTarget::Image { core, model } => this.run_image(app.as_ref(), &id, &run_id, &core, model, receiver).await,
+                TurnTarget::Image { core, profile_alias, model, size, .. } =>
+                    this.run_image(app.as_ref(), &id, &run_id, &core, &profile_alias, model, size, receiver).await,
             };
             let error = result.err();
             let cancelled = error.as_deref() == Some("Cancelled");
@@ -1578,13 +1594,15 @@ impl AgentManager {
     }
 
     async fn run_image(&self, app: Option<&AppHandle>, id: &str, run: &str, core: &crate::CoreState,
-        model: crate::downloads::images::InstalledImageModel, mut cancel: watch::Receiver<bool>,
+        profile_alias: &str, model: crate::downloads::images::InstalledImageModel,
+        size: Option<crate::image_tasks::ImageSize>, mut cancel: watch::Receiver<bool>,
     ) -> Result<(), String> {
         let session = self.get(id)?;
         let user = session.messages.last().ok_or("Image prompt unavailable")?;
         let input = user.attachments.first().map(|file| crate::agent_images::artifact_path(self.data_dir(), &file.id, Some(id))).transpose()?;
         emit(app, id, run, "image_progress", None, None);
-        let bytes = crate::image_tasks::generate(core, model, user.content.clone(), input, &mut cancel, |step, total, preview| {
+        let executor = crate::image_tasks::ImageExecutor::from_core(core);
+        let bytes = crate::image_tasks::generate(&executor, profile_alias, false, model, user.content.clone(), input, size, &mut cancel, |step, total, preview| {
             if total == 0 { return; }
             let percent = step.saturating_mul(100).checked_div(total).unwrap_or(0).min(100);
             let changed = if let Ok(mut images) = self.image_progress.lock() {
@@ -1657,6 +1675,7 @@ impl AgentManager {
 }
 
 fn validate_config(config: &AgentConfig) -> Result<(), String> {
+    if let Some(size) = config.image_size { size.validate()?; }
     if config.system_prompt.len() > 65536 {
         return Err("System prompt must be at most 64 KiB".into());
     }
@@ -4735,14 +4754,20 @@ mod tests {
             core.persist_settings(settings).unwrap();
         }
         let manager = Arc::new(AgentManager::new(&data.0).unwrap());
-        let chat = manager.create(String::new(), "image:image-test".into()).unwrap();
+        let image_id = "a".repeat(64);
+        core.settings.lock().unwrap().image_profiles.push(crate::settings::ImageProfile {
+            id: "test".into(), api_alias: "image-test".into(), name: "Image test".into(),
+            image_model_id: image_id.clone(), enabled: true,
+        });
+        let selection = "image-profile:image-test".to_owned();
+        let chat = manager.create(String::new(), selection.clone()).unwrap();
         let weights: PathBuf = weights.into();
         manager.send_image(None, chat.id.clone(), "Watercolor of a mountain lake".into(), core.clone(),
-            InstalledImageModel {id:"image-test".into(), name:"Stable Diffusion 1.5".into(),
+            selection, "image-test".into(), InstalledImageModel {id:image_id, name:"Stable Diffusion 1.5".into(),
                 sigma_preset:None,
                 size_bytes:std::fs::metadata(&weights).unwrap().len(), weights, vae:None, clip_l:None, clip_g:None,
                 t5xxl:None, text_encoder:None, complete_checkpoint:true, width:256,height:256,steps:2,
-                guidance:7.0,supports_edit:true}, vec![]).unwrap();
+                guidance:7.0,supports_edit:true}, None, vec![]).unwrap();
         let saved = tokio::time::timeout(Duration::from_secs(240), async {
             loop {
                 let current = manager.get(&chat.id).unwrap();

@@ -267,6 +267,7 @@ export function Connections({
       : 18082,
   );
   const profiles = config.profiles;
+  const imageProfiles = (settings.imageProfiles ?? []).filter(profile => profile.enabled);
   const selected =
     profiles.find((profile) => profile.apiAlias === exampleAlias) ||
     profiles[0];
@@ -634,7 +635,14 @@ export function Connections({
                     n={clientSettingsStep}
                     title="Use these settings on the client"
                   >
-                    <div className="tabs" role="group" aria-label="Client">
+                    {connectionReady && imageProfiles.length > 0 && <div className="stack">
+                      <strong>Image generation</strong>
+                      <p className="form-help">Use an image client that supports the image generation API. Start the provider and send a POST request to this endpoint{lan ? " with your LAN API key" : ""}.</p>
+                      <Code text={`${config.api}/images/generations`} onCopy={onCopy} />
+                      <p className="form-help">Example JSON request. Use the API alias of any enabled image profile.</p>
+                      <Code text={JSON.stringify({model:imageProfiles[0].apiAlias, prompt:"A watercolor of a coast at dawn", size:"512x512", response_format:"b64_json"}, null, 2)} onCopy={onCopy} />
+                    </div>}
+                    {(profiles.length > 0 || !imageProfiles.length || !connectionReady) && <><div className="tabs" role="group" aria-label="Client">
                       {(
                         [
                           ["opencode", "OpenCode"],
@@ -936,7 +944,7 @@ export function Connections({
                           </>
                         )}
                       </>
-                    )}
+                    )}</>}
                   </Step>
                 </div>
               )}

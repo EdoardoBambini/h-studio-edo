@@ -237,6 +237,7 @@ export function Modal({
   description,
   children,
   footer,
+  headerDetails,
   headerActions,
   onBack,
   backLabel = "Back",
@@ -248,6 +249,7 @@ export function Modal({
   description?: string;
   children?: ReactNode;
   footer?: ReactNode;
+  headerDetails?: ReactNode;
   headerActions?: ReactNode;
   onBack?: () => void;
   backLabel?: string;
@@ -318,6 +320,7 @@ export function Modal({
             <div className="modal-heading-copy">
             <h2>{title}</h2>
             {description && <p>{description}</p>}
+            {headerDetails}
             </div>
           </div>
           <div className="modal-header-actions">{headerActions}<button

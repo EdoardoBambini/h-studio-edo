@@ -2146,3 +2146,17 @@ pub(super) fn audit_stage_image_fixture(
     std::fs::copy(fixture, stage.join(group.filename(&group.parts[0])?)).map_err(|error| error.to_string())?;
     Ok(stage)
 }
+
+#[cfg(all(test, unix))]
+pub(super) async fn audit_publish_image_fixture(
+    root: &Path,
+    recipe: &images::Recipe,
+    fixture: &Path,
+) -> Result<(), String> {
+    let stage = audit_stage_image_fixture(root, recipe, fixture)?;
+    let job = recipe.job(&root.canonicalize().map_err(|error| error.to_string())?);
+    let group = recipe.group();
+    let member = stage.join(group.filename(&group.parts[0])?);
+    save_receipt(&stage, &job, &[safe_fingerprint(&member)]).await?;
+    publish_directory(&stage, published_dir(&job)?)
+}
