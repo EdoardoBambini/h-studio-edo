@@ -531,7 +531,7 @@ async fn linux_inspect(
             .effective_profiles()
             .into_iter()
             .filter(|p| p.enabled)
-            .flat_map(|p| p.required_files().map(PathBuf::from).collect::<Vec<_>>()),
+            .flat_map(|p| p.required_files().map(std::path::PathBuf::from).collect::<Vec<_>>()),
     );
     paths.extend(settings.model_directories.iter().map(Into::into));
     paths.extend(projects.iter().map(Into::into));
