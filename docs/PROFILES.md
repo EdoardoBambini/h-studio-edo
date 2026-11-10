@@ -45,7 +45,7 @@ as `contextSize: 0` and resolves separately for every model. It remains fixed
 when fitting is enabled for automatic GPU-layer placement. Saved explicit
 allocations, including Model limit, remain unchanged.
 
-The editor and model-file memory estimates use the same resolved context.
+The profile editor estimates memory using the profile's resolved context.
 Harness exports advertise that profile allocation, not a fabricated number.
 When the header has no usable context limit, the engine resolves its allocation
 at load time and exports omit an unknown numeric context until it is known.

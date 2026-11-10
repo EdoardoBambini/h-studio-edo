@@ -1,4 +1,5 @@
 import { memoryConfiguration } from "./lib/memoryConfiguration";
+import { AUTO_CONTEXT } from "./lib/modelContext";
 import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
 import { Spinner } from "./Spinner";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -188,7 +189,9 @@ export function Discover({
   const [files, setFiles] = useState<HubFile[] | null>(null);
   const [repoError, setRepoError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState("");
-  const [estimateContext, setEstimateContext] = useState(settings.contextSize);
+  // Auto only resolves at load time. Use a concrete comparison in the Store.
+  const defaultEstimateContext = settings.contextSize === AUTO_CONTEXT ? 8192 : settings.contextSize;
+  const [estimateContext, setEstimateContext] = useState(defaultEstimateContext);
   const [inspected, setInspected] = useState<
     Record<string, ModelHeaderInspection>
   >({});
@@ -278,8 +281,8 @@ export function Discover({
     [selected, fitConfiguration, estimateContext, settings.gpuLayers, selectedMetadata],
   );
   useEffect(
-    () => setEstimateContext(settings.contextSize),
-    [settings.contextSize],
+    () => setEstimateContext(defaultEstimateContext),
+    [defaultEstimateContext],
   );
 
   useEffect(() => {
@@ -782,19 +785,22 @@ export function Discover({
                       </p>
                     </div>
                     <div className="estimate-context">
-                      <label htmlFor="estimate-context">Context tokens</label>
+                      <label htmlFor="estimate-context">Context for estimate</label>
                       <Select
                         id="estimate-context"
+                        aria-label="Context for estimate"
+                        aria-describedby="estimate-context-help"
                         value={estimateContext}
                         onChange={(event) =>
                           setEstimateContext(Number(event.target.value))
                         }
                       >
-                        <option value={0}>Model maximum</option>
-                        {[...new Set([4096, 8192, 16384, 32768, 65536, 131072, ...(estimateContext > 0 ? [estimateContext] : [])])].sort((a, b) => a - b).map((tokens) => (
+                        <option value={0}>Model limit</option>
+                        {[...new Set([4096, 8192, 16384, 32768, 65536, 131072, ...(defaultEstimateContext > 0 ? [defaultEstimateContext] : [])])].sort((a, b) => a - b).map((tokens) => (
                           <option key={tokens} value={tokens}>{number(tokens)} tokens</option>
                         ))}
                       </Select>
+                      <span id="estimate-context-help">Applies only to the memory estimate.</span>
                     </div>
                   </div>
                   {!selected.isAuxiliary && !selected.unsupportedReason && (
@@ -804,7 +810,6 @@ export function Discover({
                           Header inspected ·{" "}
                           {selectedMetadata.architecture ||
                             "Unknown architecture"}
-                          . This preview does not change a profile.
                         </p>
                       ) : (
                         <>
@@ -859,7 +864,7 @@ export function Discover({
                           <dt>
                             KV cache{" "}
                             <small>
-                              {selectedFit.contextTokens === null ? "Model maximum unknown" : `${number(selectedFit.contextTokens)} tokens`} · f16
+                              {selectedFit.contextTokens === null ? "Model limit unknown" : `${number(selectedFit.contextTokens)} tokens`} · f16
                             </small>
                           </dt>
                           <dd>
