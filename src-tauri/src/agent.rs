@@ -225,9 +225,9 @@ impl AgentMessage {
         value
     }
 }
-/// Project a single retained assistant exchange onto the model wire. Interrupted
-/// calls stay in the transcript and checkpoint as evidence, never as API calls.
-fn retained_context_unit(messages: &[AgentMessage]) -> Vec<Value> {
+/// Project one assistant exchange onto the model wire. Interrupted or malformed
+/// calls and their results stay in the transcript, outside the API tool history.
+fn context_unit(messages: &[AgentMessage], keep_reasoning: bool, retained: bool) -> Vec<Value> {
     let Some(assistant) = messages.first().filter(|message| message.role == "assistant") else {
         return Vec::new();
     };
@@ -239,16 +239,12 @@ fn retained_context_unit(messages: &[AgentMessage]) -> Vec<Value> {
             message.tool_call_id.as_deref() == Some(call.id.as_str())
         });
         let Some(result) = matching.next() else { continue };
-        let interrupted = serde_json::from_str::<Value>(&result.content).is_ok_and(|value| {
-            value["error"].as_str().is_some_and(|error| {
-                error.starts_with("Not executed: generation paused for automatic compaction")
-            })
-        });
         if !call.id.is_empty()
+            && !call.name.trim().is_empty()
             && assistant.tool_calls.iter().filter(|other| other.id == call.id).count() == 1
             && serde_json::from_str::<Value>(&call.arguments).is_ok_and(|value| value.is_object())
             && matching.next().is_none()
-            && !interrupted
+            && compaction::result_state(&result.content) != "not_executed"
         {
             allowed.push(call.id.as_str());
         }
@@ -260,14 +256,25 @@ fn retained_context_unit(messages: &[AgentMessage]) -> Vec<Value> {
             object.remove("tool_calls");
         }
     }
-    if allowed.is_empty() {
-        // The summarizer has already seen this reasoning. Preserve original
-        // assistant text, and keep reasoning verbatim for valid tool exchanges
-        // whose templates may require it.
+    if !retained && assistant.tool_calls.len() > allowed.len() {
+        // Give the model feedback even when a provider reported tool_calls as
+        // finished with invalid JSON. Never attempt to complete the arguments.
+        let notice = "A tool call was incomplete or invalid. Check whether the operation ran before deciding whether to make a new structured call.";
+        let content = if assistant.content.is_empty() {
+            notice.to_owned()
+        } else {
+            format!("{}\n\n{notice}", assistant.content)
+        };
+        object.insert("content".into(), json!(content));
+    }
+    if !keep_reasoning || (retained && allowed.is_empty()) {
         object.remove("reasoning_content");
-        if assistant.content.is_empty() {
-            return Vec::new();
-        }
+    }
+    if allowed.is_empty()
+        && !object.contains_key("reasoning_content")
+        && object.get("content").and_then(Value::as_str).is_none_or(str::is_empty)
+    {
+        return Vec::new();
     }
     std::iter::once(wire)
         .chain(results.into_iter().filter(|message| {
@@ -2332,7 +2339,7 @@ impl AgentManager {
             if messages[index].role != "assistant" {
                 continue;
             }
-            let unit = retained_context_unit(&messages[index..end]);
+            let unit = context_unit(&messages[index..end], true, true);
             end = index;
             if unit.is_empty() {
                 continue;
@@ -2418,55 +2425,25 @@ impl AgentManager {
         let retained_end = session.messages.iter().rposition(|message| {
             message.role == "compaction" && message.compaction_status.as_deref() == Some("completed")
         }).map_or(start, |index| index.max(start));
-        let retained = &session.messages[start..retained_end];
-        let mut units = retained.iter().enumerate().filter(|(_, message)| {
-            matches!(message.role.as_str(), "assistant" | "user")
-        }).map(|(index, _)| index).peekable();
-        while let Some(index) = units.next() {
-            let message = &retained[index];
+        let continuing_output = session.messages.iter().enumerate().rev()
+            .find(|(index, message)| *index >= retained_end.max(current_turn) && message.role == "assistant")
+            .is_some_and(|(_, message)| message.generation_finish_reason.as_deref() == Some("length"));
+        let mut units = session.messages.iter().enumerate().skip(start)
+            .filter(|(_, message)| matches!(message.role.as_str(), "assistant" | "user"))
+            .peekable();
+        while let Some((index, message)) = units.next() {
             if message.role == "user" {
                 messages.push(project_user(message));
                 continue;
             }
-            let end = units.peek().copied().unwrap_or(retained.len());
-            let mut unit = retained_context_unit(&retained[index..end]);
-            if start + index < current_turn {
-                if let Some(assistant) = unit.first_mut().and_then(Value::as_object_mut) {
-                    assistant.remove("reasoning_content");
-                }
-            }
-            messages.extend(unit);
+            let retained = index < retained_end;
+            let next = units.peek().map_or(session.messages.len(), |(index, _)| *index);
+            let end = if retained { next.min(retained_end) } else { next };
+            // Keep the reasoning a live tool loop may require. An output-limit
+            // continuation carries it below as quoted context instead.
+            let keep_reasoning = index >= current_turn && (retained || !continuing_output);
+            messages.extend(context_unit(&session.messages[index..end], keep_reasoning, retained));
         }
-        let continuing_output = session.messages.iter().enumerate().rev()
-            .find(|(index, message)| *index >= retained_end.max(current_turn) && message.role == "assistant")
-            .is_some_and(|(_, message)| message.generation_finish_reason.as_deref() == Some("length"));
-        messages.extend(
-            session
-                .messages
-                .iter()
-                .enumerate()
-                .skip(retained_end)
-                .filter(|(_, message)| {
-                    !matches!(message.role.as_str(), "compaction" | "model_load" | "prompt_read")
-                        && !(message.role == "assistant" && message.content.is_empty() && message.tool_calls.is_empty()
-                            && (continuing_output || (message.reasoning.is_empty()
-                                && message.generation_finish_reason.as_deref() == Some("length"))))
-                })
-                .map(|(index, message)| {
-                    if message.role == "user" {
-                        return project_user(message);
-                    }
-                    let mut wire = message.wire();
-                    // Keep reasoning for an unfinished tool loop when its template
-                    // requires it; completed turns retain it only in the transcript.
-                    if index < current_turn || continuing_output {
-                        if let Some(object) = wire.as_object_mut() {
-                            object.remove("reasoning_content");
-                        }
-                    }
-                    wire
-                }),
-        );
         if continuing_output {
             // A real saved user turn must remain the boundary for permissions,
             // work duration and reasoning retention. This cue exists only in

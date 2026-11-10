@@ -299,6 +299,100 @@ fn assert_tools_free_summary(request: &Value) {
 }
 
 #[tokio::test]
+async fn reopened_chat_does_not_replay_incomplete_tool_calls() {
+    for completed_checkpoint in [false, true] {
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let requests = captured.clone();
+        let router = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(request): Json<Value>| {
+                let requests = requests.clone();
+                async move {
+                    let count = {
+                        let mut requests = requests.lock().unwrap();
+                        requests.push(request);
+                        requests.len()
+                    };
+                    match count {
+                        // A provider can also finish a live response with invalid JSON.
+                        1 => sse(vec![json!({"choices":[{"delta":{"tool_calls":[{
+                            "index":0,"id":"fresh-malformed","function":{"name":"write_file","arguments":"{"}
+                        }]},"finish_reason":"tool_calls"}]})]),
+                        2 => sse(vec![json!({"choices":[{"delta":{"tool_calls":[{
+                            "index":0,"id":"fresh-write","function":{"name":"write_file",
+                                "arguments":r#"{"path":"continued.txt","content":"Resumed work"}"#}
+                        }]},"finish_reason":"tool_calls"}]})]),
+                        _ => json_response("Continued successfully.", "stop"),
+                    }
+                }
+            }),
+        );
+        let server = serve(router, 1400).await;
+        let data = Temp::new();
+        let project = Temp::new();
+        let manager = AgentManager::new(&data.0).unwrap();
+        let session = start(&manager, "Complete the original task.");
+        let interrupted = "Not executed: generation paused for automatic compaction; a new structured call is required.";
+        manager.update(&session.id, |session| {
+            session.project_directory = project.0.to_string_lossy().into_owned();
+            session.config.permission_mode = AgentPermissionMode::FullAccess;
+            if completed_checkpoint {
+                session.context_summary = json!({
+                    "format": "h-studio-checkpoint-v1",
+                    "summary": "Continue the original task."
+                }).to_string();
+                session.context_start = session.messages.len();
+                let mut marker = AgentMessage::text("compaction", String::new());
+                marker.compaction_status = Some("completed".into());
+                session.messages.push(marker);
+            }
+            let mut assistant = AgentMessage::text("assistant", "I checked the existing files.".into());
+            assistant.tool_calls = vec![
+                ToolCall { id: "old-read".into(), name: "read_file".into(), arguments: r#"{"path":"existing.txt"}"#.into(), presentation: None },
+                ToolCall { id: "old-partial".into(), name: "write_file".into(), arguments: "{".into(), presentation: None },
+                ToolCall { id: "old-unconfirmed".into(), name: "write_file".into(), arguments: r#"{"path":"must-not-exist.txt","content":"Unconfirmed"}"#.into(), presentation: None },
+            ];
+            let mut read_result = AgentMessage::text("tool", "CONFIRMED_FILE_CONTENT".into());
+            read_result.tool_call_id = Some("old-read".into());
+            let mut interrupted_result = AgentMessage::text("tool", json!({"error":interrupted}).to_string());
+            interrupted_result.tool_call_id = Some("old-partial".into());
+            let mut unconfirmed_result = AgentMessage::text("tool", json!({"error":interrupted}).to_string());
+            unconfirmed_result.tool_call_id = Some("old-unconfirmed".into());
+            session.messages.extend([assistant, read_result, interrupted_result, unconfirmed_result]);
+            session.messages.push(AgentMessage::start_turn("Continue from the saved work.".into()));
+        }).unwrap();
+        drop(manager);
+
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let (_tx, rx) = watch::channel(false);
+        manager.run(None, &session.id, "run", target(&server), rx).await.unwrap();
+
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for (index, request) in requests.iter().enumerate() {
+            assert_eq!(is_continuation(request), completed_checkpoint);
+            let messages = request["messages"].as_array().unwrap();
+            let calls: Vec<_> = messages.iter().filter_map(|message| message["tool_calls"].as_array()).flatten().collect();
+            let results: Vec<_> = messages.iter().filter(|message| message["role"] == "tool").collect();
+            let expected = if index == 2 { vec!["old-read", "fresh-write"] } else { vec!["old-read"] };
+            assert_eq!(calls.iter().map(|call| call["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+            assert_eq!(results.iter().map(|result| result["tool_call_id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+            assert_eq!(results[0]["content"], "CONFIRMED_FILE_CONTENT");
+            assert!(messages.iter().any(|message| message["content"].as_str().is_some_and(|content| content.starts_with("I checked the existing files."))));
+        }
+        assert!(requests[1]["messages"].as_array().unwrap().iter().any(|message|
+            message["content"].as_str().is_some_and(|content| content.starts_with("A tool call was incomplete or invalid."))));
+        let saved = manager.get(&session.id).unwrap();
+        assert!(saved.messages.iter().any(|message| message.tool_calls.iter().any(|call| call.id == "old-partial" && call.arguments == "{")));
+        assert!(saved.messages.iter().any(|message| message.tool_call_id.as_deref() == Some("old-partial") && message.content.contains(interrupted)));
+        assert!(saved.messages.iter().any(|message| message.tool_call_id.as_deref() == Some("fresh-malformed") && message.content.contains("Tool arguments must be a valid JSON object")));
+        assert_eq!(saved.messages.last().unwrap().content, "Continued successfully.");
+        assert_eq!(std::fs::read_to_string(project.0.join("continued.txt")).unwrap(), "Resumed work");
+        assert!(!project.0.join("must-not-exist.txt").exists());
+    }
+}
+
+#[tokio::test]
 async fn midstream_compaction_resumes_same_task_without_executing_partial_tool_calls() {
     let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
     let requests = captured.clone();
