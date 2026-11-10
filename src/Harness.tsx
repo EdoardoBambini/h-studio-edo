@@ -283,7 +283,7 @@ export function Harness({
   const profile = usesExternal
     ? undefined
     : profiles.find((item) => item.apiAlias === session?.profileAlias);
-  const showStartProvider = remote && !!profile;
+  const showStartProvider = remote && !!(profile || imageProfile);
   const model = library.find((item) => item.path === profile?.modelPath);
   const autoContext = !!profile && isAutoContext(profile, settings.contextSize);
   const configuredContext = usesExternal
@@ -333,7 +333,7 @@ export function Harness({
     ].every((value) => typeof value === "boolean");
   const inferenceReady = running && !runnerBusy && !runnerOperation && ["ready", "running"].includes(runner?.state || "");
   const canInfer =
-    usesImageModel ? !imageSendBlock : nativeToolsReady && (usesExternal ? !!externalModel : inferenceReady && !!profile);
+    usesImageModel ? inferenceReady && !imageSendBlock : nativeToolsReady && (usesExternal ? !!externalModel : inferenceReady && !!profile);
   const refreshModels = useCallback(async () => {
     if (native) setExternalModels(await api.agentExternalModels());
   }, [native]);
@@ -1296,10 +1296,11 @@ export function Harness({
                                 busy || !loaded || !hasMessage || !native || !canInfer
                               }
                               disabledReason={
-                                usesImageModel ? imageSendBlock : !usesExternal && !inferenceReady
+                                !usesExternal && !inferenceReady
                                   ? runnerBusy || runnerOperation === "starting" || runner?.state === "starting"
                                     ? "Wait for the provider to finish starting."
                                     : "Start the provider or select an external model"
+                                  : usesImageModel ? imageSendBlock
                                   : !nativeToolsReady
                                   ? "Rebuild and restart the desktop app."
                                   : !modelAvailable

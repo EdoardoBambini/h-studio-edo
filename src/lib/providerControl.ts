@@ -1,3 +1,4 @@
+import type { ImageJob } from "./types";
 export interface ProviderModelControl {
   id: string;
   name: string;
@@ -15,6 +16,8 @@ export interface ProviderModels {
   idleTimeoutSeconds: number;
   sharedMemoryScheduling?: boolean;
   models: ProviderModelControl[];
+  imageJob?: ImageJob | null;
+  imageProfiles?: {id: string; apiAlias: string; name: string; enabled: boolean}[];
 }
 export function modelControlState(model:ProviderModelControl):string {
   if (!model.enabled) return "Not exposed";

@@ -1555,6 +1555,9 @@ impl AgentManager {
             };
             let error = result.err();
             let cancelled = error.as_deref() == Some("Cancelled");
+            // The terminal status and admission release form one transition.
+            // A client can submit again as soon as it observes an idle session.
+            let mut active = this.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let _ = this.update(&id, |s| {
                 for message in &mut s.messages {
                     if message.model_load_status.as_deref() == Some("loading") {
@@ -1575,9 +1578,8 @@ impl AgentManager {
             if let Ok(mut images) = this.image_progress.lock() {
                 images.remove(&id);
             }
-            if let Ok(mut runs) = this.active.lock() {
-                runs.remove(&id);
-            }
+            active.remove(&id);
+            drop(active);
             if let Some(error) = error {
                 emit(app.as_ref(), &id, &run_id, "error", Some(error), None);
             }
@@ -1602,7 +1604,7 @@ impl AgentManager {
         let input = user.attachments.first().map(|file| crate::agent_images::artifact_path(self.data_dir(), &file.id, Some(id))).transpose()?;
         emit(app, id, run, "image_progress", None, None);
         let executor = crate::image_tasks::ImageExecutor::from_core(core);
-        let bytes = crate::image_tasks::generate(&executor, profile_alias, false, model, user.content.clone(), input, size, &mut cancel, |step, total, preview| {
+        let bytes = crate::image_tasks::generate(&executor, profile_alias, model, user.content.clone(), input, size, &mut cancel, |step, total, preview| {
             if total == 0 { return; }
             let percent = step.saturating_mul(100).checked_div(total).unwrap_or(0).min(100);
             let changed = if let Ok(mut images) = self.image_progress.lock() {

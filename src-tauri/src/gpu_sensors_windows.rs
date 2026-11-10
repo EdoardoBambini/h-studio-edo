@@ -30,9 +30,9 @@ mod intel;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct PciAddress {
-    bus: u32,
-    device: u32,
-    function: u32,
+    pub(super) bus: u32,
+    pub(super) device: u32,
+    pub(super) function: u32,
 }
 
 pub(super) fn pci_address(low: u32, high: i32) -> Option<PciAddress> {

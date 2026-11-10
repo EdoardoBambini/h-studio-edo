@@ -313,6 +313,16 @@ fn with_sampler<T>(read: impl FnOnce(&Sampler) -> T) -> Option<T> {
 pub fn sample() -> Vec<GpuMemorySnapshot> {
     with_sampler(|s| s.gpus.clone()).unwrap_or_default()
 }
+pub(super) fn matches_pci(id: &str, address: &str) -> bool {
+    let Some(location) = super::pci_location(address) else { return false; };
+    with_sampler(|sampler| {
+        let mut matching = sampler.adapters.iter().filter(|adapter| {
+            adapter.pci.is_some_and(|pci| (pci.bus, pci.device, pci.function) == location)
+        });
+        matches!((matching.next(), matching.next()), (Some(adapter), None) if adapter.luid == id)
+    }).unwrap_or(false)
+}
+
 pub fn sample_process_usage(tree: &HashSet<u32>) -> HashMap<String, ProcessGpuUsage> {
     with_sampler(|s| s.gpus.iter().map(|gpu| {
         let utilization_percent = s.engines_complete.then(|| windows_owned_engine_utilization(&gpu.id, &s.engines, tree)).flatten();

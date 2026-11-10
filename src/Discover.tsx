@@ -26,7 +26,7 @@ import {
 } from "./lib/discovery";
 import { Icon } from "./icons";
 import { Disclosure } from "./Disclosure";
-import { imageModelCapabilities, localModelCapabilities, ModelCapabilityList, ModelSubtitle, repositoryCapabilities } from "./ModelCapabilities";
+import { imageModelCapabilities, localModelCapabilities, ModelCapabilityList, ModelSubtitle, ModelTitle, repositoryCapabilities } from "./ModelCapabilities";
 import { DownloadFitBadge, MemoryEstimateCapacity, MemoryEstimateValues, ModelDownloadFile, ModelMemoryEstimate, memoryBytes } from "./ModelDownload";
 import {
   Badge,
@@ -589,8 +589,8 @@ export function Discover({
                     return <article className="catalog-card model-repository-row" key={model.id} role="button" tabIndex={0} aria-label={`View files for ${model.id}`}
                       onClick={open} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();open();}}}>
                       <div className="unified-model-icon"><Icon name={imageModel ? "image" : "model"}/></div>
-                      <div className="unified-model-copy"><h3 className="unified-model-title">{model.id.split("/").slice(1).join("/")||model.id}</h3>
-                        <p><ModelSubtitle capabilities={repositoryCapabilities(model)} detail={[
+                      <div className="unified-model-copy"><ModelTitle capabilities={repositoryCapabilities(model)}>{model.id.split("/").slice(1).join("/")||model.id}</ModelTitle>
+                        <p><ModelSubtitle detail={[
                           model.id.split("/")[0], `${number(model.downloads)} downloads`,
                           model.tags.find(tag => tag.startsWith("license:"))?.slice("license:".length),
                         ].filter(Boolean).join(" · ")} /></p>
@@ -711,10 +711,10 @@ export function Discover({
                       disabled={!downloadable(file)}
                       unavailable={!!unavailable}
                       onSelect={() => selectFile(file.name)}
-                      detail={<ModelSubtitle capabilities={file.formatRole === "image" ? imageModelCapabilities()
+                      titleDetails={<ModelCapabilityList capabilities={file.formatRole === "image" ? imageModelCapabilities()
                         : localModelCapabilities({...file, capabilities: inspected[key]?.capabilities},
-                          file.name === selectedFile && !!auxiliaryPlan?.vision.candidates.length)}
-                        detail={[`On disk · ${bytes(file.sizeBytes)}`, file.splitCount ? `${file.splitCount} files` : null,
+                          file.name === selectedFile && !!auxiliaryPlan?.vision.candidates.length)} />}
+                      detail={<ModelSubtitle detail={[`On disk · ${bytes(file.sizeBytes)}`, file.splitCount ? `${file.splitCount} files` : null,
                           quant, unavailable].filter(Boolean).join(" · ")} />}
                     >
                         {availability.label && (

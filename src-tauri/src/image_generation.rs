@@ -95,6 +95,7 @@ pub struct ImageRequest {
     pub input_image: Option<PathBuf>,
     pub guidance: Option<f32>,
     pub(crate) vulkan: Option<VulkanPlacement>,
+    pub(crate) vulkan_memory_workaround: crate::settings::VulkanMemoryWorkaround,
 }
 
 #[derive(Deserialize)]
@@ -593,6 +594,14 @@ fn generation_command(
     output: &Path,
 ) -> Result<Command, String> {
     let mut command = engine_command(binary);
+    // GGML's legacy image backend checks presence, so Off must remove an
+    // inherited switch instead of setting its value to zero.
+    command.env_remove("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM");
+    command.env_remove("HSTUDIO_VULKAN_MEMORY_WORKAROUND");
+    command.env_remove("CUDA_SCALE_LAUNCH_QUEUES");
+    if backend == ImageBackend::Vulkan && request.vulkan_memory_workaround == crate::settings::VulkanMemoryWorkaround::On {
+        command.env("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", "1");
+    }
     command
         .current_dir(
             output
@@ -855,6 +864,7 @@ mod tests {
             input_image: None,
             guidance: Some(1.0),
             vulkan: None,
+            vulkan_memory_workaround: crate::settings::VulkanMemoryWorkaround::Auto,
         };
         assert!(validate_request(&request).is_ok());
         request.guidance = Some(f32::NAN);
@@ -912,6 +922,27 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn image_vulkan_workaround_honors_explicit_overrides() {
+        let scratch = Scratch::create().unwrap();
+        let (model, _) = fake_engine(&scratch.0, "#!/bin/sh\nexit 0\n");
+        let mut request = ImageRequest {
+            prompt: "A texture".into(), width: 512, height: 512, steps: 2,
+            seed: None, input_image: None, guidance: None, vulkan: None,
+            vulkan_memory_workaround: crate::settings::VulkanMemoryWorkaround::Auto,
+        };
+        let flag = std::ffi::OsStr::new("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM");
+        for mode in [crate::settings::VulkanMemoryWorkaround::Auto,
+            crate::settings::VulkanMemoryWorkaround::On, crate::settings::VulkanMemoryWorkaround::Off] {
+            request.vulkan_memory_workaround = mode;
+            let command = generation_command(Path::new("/bin/echo"), ImageBackend::Vulkan,
+                &model, &request, None, &scratch.0.join("result.png")).unwrap();
+            let actual = command.as_std().get_envs().find(|(name, _)| *name == flag).unwrap().1;
+            assert_eq!(actual, (mode == crate::settings::VulkanMemoryWorkaround::On).then_some(std::ffi::OsStr::new("1")));
+        }
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn renders_artifact_reports_progress_and_kills_cancelled_child() {
         let root = Scratch::create().unwrap();
@@ -934,6 +965,7 @@ mod tests {
             input_image: None,
             guidance: Some(1.0),
             vulkan: None,
+            vulkan_memory_workaround: crate::settings::VulkanMemoryWorkaround::Auto,
         };
         let (cancel, mut receiver) = watch::channel(false);
         let mut progress = vec![];

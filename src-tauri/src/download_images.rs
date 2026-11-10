@@ -1497,6 +1497,52 @@ pub(crate) fn library_installed(settings: &crate::settings::Settings) -> Vec<Ima
     entries
 }
 
+/// Paths required by enabled image profiles, including inaccessible packages.
+/// Read the bounded, validated install receipt without requiring every weight
+/// file to be readable, so diagnostics can identify the missing component.
+pub(crate) fn profile_resource_paths(
+    settings: &crate::settings::Settings,
+    selected_profile: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for profile in settings.image_profiles.iter().filter(|profile| {
+        profile.enabled && selected_profile.is_none_or(|selection| {
+            selection == profile.api_alias
+                || selection.strip_prefix("image-profile:") == Some(profile.api_alias.as_str())
+                || selection.strip_prefix("image:") == Some(profile.image_model_id.as_str())
+        })
+    }) {
+        if !seen.insert(profile.image_model_id.as_str()) { continue; }
+        let mut fallback = None;
+        let mut found = None;
+        for directory in roots(settings) {
+            // Receipt fingerprints use the canonical package root, just as
+            // library_resolve does (notably /var versus /private/var on macOS).
+            let directory = directory.canonicalize().unwrap_or_else(|_| directory.to_owned());
+            let Some(recipe) = installed_recipe(&directory, &profile.image_model_id) else { continue; };
+            let job = recipe.job(&directory);
+            let primary = PathBuf::from(&job.destination);
+            let Ok(files) = recipe.components.iter().enumerate()
+                .map(|(index, _)| recipe.filename(index).map(|name| primary.with_file_name(name)))
+                .collect::<Result<Vec<_>, _>>() else { continue; };
+            if groups::published_matches_receipt(&job, &recipe.group()) {
+                found = Some(files);
+                break;
+            }
+            if fallback.is_none() { fallback = Some(files); }
+        }
+        if let Some(files) = found.or(fallback) {
+            paths.extend(files);
+        } else if let Some(root) = roots(settings).next() {
+            // The expected package location still identifies its mount when
+            // an encrypted volume or its manifest is currently unavailable.
+            paths.push(root.join(ROOT_DIR).join(format!("image-{}", profile.image_model_id)));
+        }
+    }
+    paths
+}
+
 pub(crate) fn library_resolve(
     settings: &crate::settings::Settings,
     id: &str,

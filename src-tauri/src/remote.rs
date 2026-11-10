@@ -470,6 +470,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn image_profile_generates_in_chat_and_through_the_authenticated_gateway() {
+        let _network = TEST_GATEWAY_LOCK.lock().await;
         use base64::{engine::general_purpose::STANDARD, Engine};
         use serde_json::{json, Value};
 
@@ -482,10 +483,22 @@ mod tests {
                 "while [ \"$#\" -gt 0 ]; do case \"$1\" in ",
                 "'--width') width=$2;; '--height') height=$2;; '--output') out=$2; break;; esac; shift; done\n",
                 "test \"$width:$height\" = '384:256'\n",
-                "case $(cat prompt.txt) in 'cancel') exec /bin/sleep 30;; esac\n",
+                "case $(cat prompt.txt) in 'cancel') echo $$ > \"$(dirname \"$0\")/cancel.pid\"; exec /bin/sleep 30;; esac\n",
                 "cp \"$(dirname \"$0\")/fixture.png\" \"$out\"\n"
             ),
         );
+        let pid_path = resources.join("image-runtime")
+            .join(if cfg!(target_os = "macos") { "metal" } else { "cpu" }).join("cancel.pid");
+        async fn wait_image_child(path: &std::path::Path) -> i32 {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if let Ok(pid) = std::fs::read_to_string(path) {
+                        if let Ok(pid) = pid.trim().parse::<i32>() { break pid; }
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await.unwrap()
+        }
         let folder = root.join("models");
         let id = crate::downloads::images::test_image_install(&folder, &fixture.weights).await;
         let mut state = CoreState::new(root.join("data"), resources).unwrap();
@@ -495,6 +508,7 @@ mod tests {
         settings.model_directories = vec![folder.to_string_lossy().into_owned()];
         settings.download_directory = folder.to_string_lossy().into_owned();
         settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Off;
+        settings.runner_before_login = true;
         settings.image_profiles.push(crate::settings::ImageProfile {
             id: "image-id".into(),
             api_alias: "test-image".into(),
@@ -504,14 +518,17 @@ mod tests {
         });
         state.persist_settings(settings).unwrap();
 
-        // hChat uses the selected image API profile and keeps working when
-        // the provider's public listener is stopped.
+        // Both hChat and client requests require the same running provider.
         let manager = std::sync::Arc::new(crate::agent::AgentManager::new(&state.data_dir).unwrap());
         let selection = "image-profile:test-image";
         let chat = manager.create(String::new(), selection.into()).unwrap();
         let mut config = chat.config;
         config.image_size = Some(crate::image_tasks::ImageSize { width: 384, height: 256 });
         manager.configure(&chat.id, selection.into(), config).unwrap();
+        let error = crate::agent_commands::send_from_client(None, &state, &manager, chat.id.clone(), "Coast at dawn".into(), None).await.unwrap_err();
+        assert!(error.contains("Start the provider"), "{error}");
+        assert!(!state.image_active.load(std::sync::atomic::Ordering::Acquire));
+        state.start_runner().unwrap();
         crate::agent_commands::send_from_client(None, &state, &manager, chat.id.clone(), "Coast at dawn".into(), None).await.unwrap();
         let result = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -522,11 +539,10 @@ mod tests {
         }).await.unwrap();
         assert_eq!(result.status, "idle", "{:?}", result.last_error);
         assert_eq!(result.messages.last().unwrap().attachments[0].mime_type, "image/png");
-        assert!(!state.is_runner_running());
+        assert!(state.is_runner_running());
 
         // No text profiles or llama.cpp are needed to run the public image
         // API. Exercise the same LAN authentication and path forwarding.
-        state.start_runner().unwrap();
         let key = crate::api_keys::issue(&state.data_dir, crate::api_keys::ApiKeyScope::Lan, "fixture".into(), None).unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -561,12 +577,90 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }).await.unwrap();
+        let pid = wait_image_child(&pid_path).await;
         pending.abort();
         tokio::time::timeout(Duration::from_secs(3), async {
             while state.image_active.load(std::sync::atomic::Ordering::Acquire) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        std::fs::remove_file(&pid_path).unwrap();
+
+        // Stop cancels a desktop/shared-chat image just as it cancels an API
+        // image, waits for its child and admission, and permits a clean restart.
+        crate::agent_commands::send_from_client(None, &state, &manager, chat.id.clone(), "cancel".into(), None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while state.image_jobs.snapshot().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        let pid = wait_image_child(&pid_path).await;
+        let info = state.image_jobs.snapshot().unwrap();
+        assert_eq!((info.profile_alias.as_str(), info.width, info.height), ("test-image", 384, 256));
+        assert_eq!(crate::provider_control::models(&state).await.unwrap()["imageJob"]["profileAlias"], "test-image");
+        let control = crate::service::TestControlState::new(state.clone(), true);
+        let command = |method: &str| crate::service::TestControlRequest {
+            version: crate::service::TEST_IPC_VERSION, method: method.into(), params: json!({}),
+        };
+        tokio::time::timeout(Duration::from_secs(5), crate::service::test_dispatch(control.clone(), command("stop_runner"))).await.unwrap().unwrap();
+        assert!(!control.desired.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!state.is_runner_running());
+        assert!(!state.image_active.load(std::sync::atomic::Ordering::Acquire));
+        assert!(state.image_jobs.snapshot().is_none());
+        assert!(unsafe {libc::kill(pid, 0)} != 0, "Stop returned before the image child exited");
+        std::fs::remove_file(&pid_path).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while manager.get(&chat.id).unwrap().status == "running" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(manager.get(&chat.id).unwrap().status, "cancelled");
+        crate::service::test_dispatch(control.clone(), command("start_runner")).await.unwrap();
+        let output = client.post(&url).bearer_auth(&key.secret).json(&request)
+            .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+        assert!(output["data"][0]["b64_json"].as_str().is_some());
+
+        let pending = tokio::spawn(client.post(&url).bearer_auth(&key.secret)
+            .json(&json!({"model":"test-image","prompt":"cancel","size":"384x256"})).send());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while state.image_jobs.snapshot().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        let pid = wait_image_child(&pid_path).await;
+        tokio::time::timeout(Duration::from_secs(5), crate::service::test_dispatch(control.clone(), command("stop_runner"))).await.unwrap().unwrap();
+        assert!(unsafe {libc::kill(pid, 0)} != 0, "API image child survived provider Stop");
+        std::fs::remove_file(&pid_path).unwrap();
+        assert!(!state.image_active.load(std::sync::atomic::Ordering::Acquire));
+        let response = tokio::time::timeout(Duration::from_secs(3), pending).await.unwrap().unwrap();
+        assert!(response.is_err() || !response.unwrap().status().is_success());
+        crate::service::test_dispatch(control, command("start_runner")).await.unwrap();
+
+        // A native provider exit also cancels an image without any frontend
+        // polling or an explicit CoreState Stop request.
+        crate::agent_commands::send_from_client(None, &state, &manager, chat.id.clone(), "cancel".into(), None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while state.image_jobs.snapshot().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        let pid = wait_image_child(&pid_path).await;
+        let failed = state.clone();
+        tokio::task::spawn_blocking(move || failed.runner.lock().unwrap().stop()).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while state.image_active.load(std::sync::atomic::Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        assert!(state.image_jobs.snapshot().is_none());
+        assert!(unsafe {libc::kill(pid, 0)} != 0, "Image child survived native provider exit");
+        state.start_runner().unwrap();
 
         let mut settings = state.settings_snapshot().unwrap();
         settings.image_profiles[0].enabled = false;

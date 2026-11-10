@@ -188,8 +188,11 @@ pub(crate) async fn models(core: &CoreState) -> Result<Value, String> {
             "idleRemainingSeconds":remaining,"idleCountdownEstimated":true,
             "error":if row.is_some_and(|row|row.pointer("/status/failed")==Some(&Value::Bool(true))){Some("Model failed to load. Check Activity.")}else{None}}));
     }
+    let image_profiles = settings.image_profiles.iter().map(|profile| json!({
+        "id":profile.id, "apiAlias":profile.api_alias, "name":profile.name, "enabled":profile.enabled,
+    })).collect::<Vec<_>>();
     Ok(
-        json!({"providerRunning":live.is_some(),"maxLoadedModels":settings.max_loaded_models,
+        json!({"providerRunning":live.is_some(),"imageJob":core.image_jobs.snapshot(),"imageProfiles":image_profiles,"maxLoadedModels":settings.max_loaded_models,
         "idleTimeoutSeconds":settings.model_idle_timeout_seconds,"sharedMemoryScheduling":live.as_ref().is_some_and(|(api,_)|api.shared_memory_scheduling()),"models":result}),
     )
 }

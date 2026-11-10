@@ -1,21 +1,21 @@
+import type { ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
 import type { HubModel, ModelCapabilities, ModelProfile, ModelRole, ScannedModel } from "./lib/types";
 import "./model-capabilities.css";
 
 const definitions = {
-  text: {icon: "text", label: "Text"},
-  prompt: {icon: "text", label: "Text prompt"},
+  text: {icon: "textGeneration", label: "Text generation"},
   tools: {icon: "tools", label: "Tools"},
-  imageInput: {icon: "image", label: "Image input"},
-  imageOutput: {icon: "image", label: "Image generation"},
-  imageEdit: {icon: "edit", label: "Image editing"},
+  imageInput: {icon: "vision", label: "Vision"},
+  imageOutput: {icon: "imageGeneration", label: "Image generation"},
+  imageEdit: {icon: "imageEditing", label: "Image editing"},
   embeddings: {icon: "layers", label: "Embeddings"},
 } satisfies Record<string, {icon: IconName; label: string}>;
 
 export type ModelCapability = keyof typeof definitions;
 
 export function imageModelCapabilities(supportsEdit?: boolean): ModelCapability[] {
-  return supportsEdit ? ["prompt", "imageOutput", "imageEdit"] : ["prompt", "imageOutput"];
+  return supportsEdit ? ["imageOutput", "imageEdit"] : ["imageOutput"];
 }
 
 export function localModelCapabilities(
@@ -63,12 +63,13 @@ export function ModelCapabilityList({capabilities, labels = false}: {
   </span>;
 }
 
-export function ModelSubtitle({detail, capabilities}: {
-  detail: string;
-  capabilities: readonly ModelCapability[];
-}) {
-  return <span className="model-subtitle">
+export function ModelTitle({children, capabilities}: {children: ReactNode; capabilities: readonly ModelCapability[]}) {
+  return <div className="model-title-line">
+    <h3 className="unified-model-title">{children}</h3>
     <ModelCapabilityList capabilities={capabilities} />
-    <span className="model-subtitle-detail" title={detail}>{detail}</span>
-  </span>;
+  </div>;
+}
+
+export function ModelSubtitle({detail}: {detail: string}) {
+  return <span className="model-subtitle-detail" title={detail}>{detail}</span>;
 }

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Condvar, Mutex, Weak,
     },
 };
 use tokio::sync::watch;
@@ -47,6 +47,45 @@ pub(crate) fn chat_profile<'a>(
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImageJobInfo {
+    pub profile_alias: String,
+    pub model_name: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub(crate) struct ImageJobs {
+    cancellation: watch::Sender<u64>,
+    current: Mutex<Option<ImageJobInfo>>,
+    idle: Condvar,
+}
+
+impl Default for ImageJobs {
+    fn default() -> Self {
+        Self { cancellation: watch::channel(0).0, current: Mutex::new(None), idle: Condvar::new() }
+    }
+}
+
+impl ImageJobs {
+    pub(crate) fn snapshot(&self) -> Option<ImageJobInfo> {
+        self.current.lock().ok().and_then(|job| job.clone())
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancellation.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+    }
+
+    pub(crate) fn wait_idle(&self) -> Result<(), String> {
+        let current = self.current.lock().map_err(|_| "Image job state unavailable")?;
+        let (current, _) = self.idle.wait_timeout_while(current, std::time::Duration::from_secs(10), |job| job.is_some())
+            .map_err(|_| "Image job state unavailable")?;
+        if current.is_some() { Err("The image engine is still stopping. Wait before starting the provider again.".into()) }
+        else { Ok(()) }
+    }
+}
+
 /// The inference gateway only retains a weak runner reference. A strong
 /// reference would keep its own listener alive after the provider stops.
 #[derive(Clone)]
@@ -57,6 +96,7 @@ pub(crate) struct ImageExecutor {
     runner: Weak<Mutex<runner::Runner>>,
     operation_gate: Arc<Mutex<()>>,
     image_active: Arc<AtomicBool>,
+    jobs: Arc<ImageJobs>,
     #[cfg(test)]
     manifest_test_hash: Option<String>,
 }
@@ -70,6 +110,7 @@ impl ImageExecutor {
             runner: Arc::downgrade(&core.runner),
             operation_gate: core.operation_gate.clone(),
             image_active: core.image_active.clone(),
+            jobs: core.image_jobs.clone(),
             #[cfg(test)]
             manifest_test_hash: core.image_runtime_test_hash.clone(),
         }
@@ -90,6 +131,25 @@ impl ImageExecutor {
 
     pub(crate) fn runtime_available(&self) -> bool {
         !self.backends().is_empty()
+    }
+
+    async fn wait_provider_stopped(&self) {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let owner = self.clone();
+            let stopped = tauri::async_runtime::spawn_blocking(move || {
+                // Configuration temporarily moves the Runner outside its mutex.
+                // Only inspect a stable owner, without blocking a concurrent Stop.
+                let Ok(_operation) = owner.operation_gate.try_lock() else { return false; };
+                let Some(runner) = owner.runner.upgrade() else { return true; };
+                let Ok(mut runner) = runner.try_lock() else { return false; };
+                !runner.running()
+            }).await;
+            if stopped.unwrap_or(true) {
+                self.jobs.cancel();
+                return;
+            }
+        }
     }
 
     fn log(&self, level: &str, message: String) {
@@ -122,25 +182,32 @@ fn lock_model_files_at(data_dir: &Path, exclusive: bool) -> Result<std::fs::File
     Ok(file)
 }
 
-struct ImageJob(Arc<AtomicBool>);
+struct ImageJob(Arc<AtomicBool>, Arc<ImageJobs>);
 impl Drop for ImageJob {
     fn drop(&mut self) {
+        // Publish idle under the condition variable's mutex so Stop cannot
+        // miss cleanup and return while the old job still owns admission.
+        let mut current = self.1.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.0.store(false, Ordering::Release);
+        *current = None;
+        self.1.idle.notify_all();
     }
 }
 
 struct Admission {
     _files: std::fs::File,
-    _job: ImageJob,
     _provider: Option<model_api::ImageAdmission>,
     backend: Option<String>,
+    cancellation: watch::Receiver<u64>,
+    // Notify Stop only after file and API admission guards have been released.
+    _job: ImageJob,
 }
 
 fn admit(
     core: &ImageExecutor,
     profile_alias: &str,
     model_id: &str,
-    require_provider: bool,
+    job_info: ImageJobInfo,
 ) -> Result<(Settings, Admission), String> {
     let _operation = core
         .operation_gate
@@ -154,23 +221,24 @@ fn admit(
     if core.image_active.swap(true, Ordering::AcqRel) {
         return Err("An image is already being generated on this computer.".into());
     }
-    let job = ImageJob(core.image_active.clone());
+    let job = ImageJob(core.image_active.clone(), core.jobs.clone());
     let runner = core.runner.upgrade().ok_or("Provider state unavailable")?;
     let mut runner = runner.lock()
         .map_err(|_| "Provider state unavailable")?;
     let (provider, backend) = if runner.running() {
         let (api, backend) = runner.model_control()?;
         (Some(api.admit_image()?), Some(backend))
-    } else if require_provider {
-        return Err("The hStudio provider is stopped.".into());
     } else {
-        (None, None)
+        return Err("Start the provider before generating an image.".into());
     };
+    let cancellation = core.jobs.cancellation.subscribe();
+    *core.jobs.current.lock().map_err(|_| "Image job state unavailable")? = Some(job_info);
     Ok((settings, Admission {
         _files: files,
         _provider: provider,
         _job: job,
         backend,
+        cancellation,
     }))
 }
 
@@ -228,6 +296,32 @@ fn packed_encoder_header(header: &[u8]) -> bool {
     })
 }
 
+/// Text and image runtimes have independent device ordinals. Reuse a stored
+/// physical choice only when it identifies the one adapter exposed by both.
+fn selected_image_gpu(settings: &Settings, samples: &[gpu_memory::GpuMemorySnapshot]) -> Result<bool, String> {
+    if settings.device == "none" { return Ok(false); }
+    if settings.device.is_empty() { return Ok(true); }
+    let [sample] = samples else {
+        return Err("The selected device cannot be mapped to a single image GPU. Choose Auto or CPU in Provider defaults.".into());
+    };
+    let unavailable = || "The selected GPU is unavailable to the image engine. Choose Auto or CPU in Provider defaults.".to_string();
+    if !settings.device_identities.is_empty() {
+        if settings.device_identities.len() != 1 { return Err(unavailable()); }
+        let identity = &settings.device_identities[0];
+        let matches = if let Some((_, pci)) = identity.split_once(":pci:") {
+            gpu_memory::matches_pci(&sample.id, pci)
+        } else if let Some(name) = identity.strip_prefix("metal:built-in:") {
+            sample.memory_kind == gpu_memory::MemoryKind::Unified && sample.name == name
+        } else { false };
+        return matches.then_some(true).ok_or_else(unavailable);
+    }
+    // The native image probe separately confirms exactly one GPU. With no
+    // saved physical identity, only ordinal zero can refer to that adapter.
+    let device = settings.device.to_ascii_lowercase();
+    let supported = ["vulkan0", "cuda0", "hip0", "rocm0", "sycl0", "mtl0", "metal0"];
+    supported.contains(&device.as_str()).then_some(true).ok_or_else(unavailable)
+}
+
 type BackendPlan = (engine::ImageBackend, Option<engine::VulkanPlacement>);
 
 fn vulkan_placement(
@@ -260,6 +354,7 @@ fn choose_backend(
     backends: &[engine::ImageBackend],
     weights: u64,
     complete_checkpoint: bool,
+    gpu_enabled: bool,
     pixels: (u64, u64),
     cpu_encoder_weights: u64,
     use_available_memory: bool,
@@ -292,10 +387,10 @@ fn choose_backend(
         weights.saturating_mul(2)
     }
     .saturating_add(buffer_allowance);
-    if settings.device != "none" && backends.contains(&Metal) && working_set <= ram_budget {
+    if gpu_enabled && backends.contains(&Metal) && working_set <= ram_budget {
         return Some((Metal, None));
     }
-    if settings.device != "none" && backends.contains(&Vulkan) {
+    if gpu_enabled && backends.contains(&Vulkan) {
         let devices = gpu_memory::sample();
         // A native ordinal alone cannot identify the adapter being measured.
         // Accelerate automatically only when the host reports one GPU.
@@ -346,7 +441,6 @@ impl ImageSize {
 pub(crate) async fn generate(
     core: &ImageExecutor,
     profile_alias: &str,
-    require_provider: bool,
     model: InstalledImageModel,
     prompt: String,
     input: Option<PathBuf>,
@@ -377,139 +471,172 @@ pub(crate) async fn generate(
     };
     let owner = core.clone();
     let alias = profile_alias.to_owned();
+    let info = ImageJobInfo { profile_alias: alias.clone(), model_name: model.name.clone(), width: size.width, height: size.height };
     let model_id = model.id;
     // Provider API threads shut down with their listener. Use the host pool
     // so stopping the provider while admission waits cannot deadlock it.
     let (settings, admission) = tauri::async_runtime::spawn_blocking(move || {
-        admit(&owner, &alias, &model_id, require_provider)
+        admit(&owner, &alias, &model_id, info)
     }).await.map_err(|_| "Image admission stopped.")??;
-    let mut backends = core.backends();
-    if backends.is_empty() {
-        return Err(
-            "The image generation runtime is unavailable. Reinstall or update hStudio.".into(),
-        );
-    }
-    let weights = weights_bytes(&model_files)?;
-    if weights != model.size_bytes {
-        return Err("An image model file has changed. Download the model again.".into());
-    }
-    let mut cpu_encoder_weights = 0;
-    if settings.device != "none" && backends.contains(&engine::ImageBackend::Vulkan) {
-        let capabilities = tokio::select! {
-            _ = cancel.changed() => return Err("Cancelled".into()),
-            available = engine::probe_vulkan(&resources) => available,
-        };
-        match capabilities {
-            None => backends.retain(|backend| *backend != engine::ImageBackend::Vulkan),
-            Some(false) => {
-                // This runtime can fail when the Vulkan scheduler splits
-                // packed encoder operations across devices without INT8 dot.
-                // Keep the diffusion and VAE graphs on Vulkan.
-                if let Some(encoder) = model_files.text_encoder.clone() {
-                    cpu_encoder_weights =
-                        tokio::task::spawn_blocking(move || has_packed_encoder(&encoder))
-                            .await
-                            .ok()
-                            .flatten()
-                            .unwrap_or(0);
-                }
-            }
-            Some(true) => {}
-        }
-    }
-    let mut backend = choose_backend(
-        &settings,
-        &backends,
-        weights,
-        model.complete_checkpoint,
-        (requested_pixels, reference_pixels),
-        cpu_encoder_weights,
-        true,
-    );
-    if let Some(endpoint) = admission.backend.as_deref() {
-        if backend.is_none_or(|(device, _)| device == engine::ImageBackend::Cpu) {
-            let desired = choose_backend(
-                &settings,
-                &backends,
-                weights,
-                model.complete_checkpoint,
-                (requested_pixels, reference_pixels),
-                cpu_encoder_weights,
-                false,
+    let mut provider_cancel = admission.cancellation.clone();
+    let (cancel_job, mut job_cancel) = watch::channel(false);
+    let generation = async {
+        let cancel = &mut job_cancel;
+        let mut backends = core.backends();
+        if backends.is_empty() {
+            return Err(
+                "The image generation runtime is unavailable. Reinstall or update hStudio.".into(),
             );
-            if let Some((desired_device, _)) =
-                desired.filter(|(device, _)| backend.is_none() || *device != engine::ImageBackend::Cpu)
-            {
-                while !*cancel.borrow() {
-                    match provider_control::release_for_image(endpoint).await {
-                        Ok(true) => {}
-                        Ok(false) => break,
-                        Err(error) if backend.is_some() => {
-                            core.log(
-                                "warning",
-                                format!("Could not release an idle model for image generation: {error}"),
-                            );
-                            break;
-                        }
-                        Err(error) => return Err(error),
+        }
+        let weights = weights_bytes(&model_files)?;
+        if weights != model.size_bytes {
+            return Err("An image model file has changed. Download the model again.".into());
+        }
+        let samples = gpu_memory::sample();
+        let gpu_enabled = selected_image_gpu(&settings, &samples)?;
+        let mut cpu_encoder_weights = 0;
+        if gpu_enabled && backends.contains(&engine::ImageBackend::Vulkan) {
+            let capabilities = tokio::select! {
+                _ = cancel.changed() => return Err("Cancelled".into()),
+                available = engine::probe_vulkan(&resources) => available,
+            };
+            match capabilities {
+                None => backends.retain(|backend| *backend != engine::ImageBackend::Vulkan),
+                Some(false) => {
+                    // This runtime can fail when the Vulkan scheduler splits
+                    // packed encoder operations across devices without INT8 dot.
+                    // Keep the diffusion and VAE graphs on Vulkan.
+                    if let Some(encoder) = model_files.text_encoder.clone() {
+                        cpu_encoder_weights =
+                            tokio::task::spawn_blocking(move || has_packed_encoder(&encoder))
+                                .await
+                                .ok()
+                                .flatten()
+                                .unwrap_or(0);
                     }
-                    if let Some(plan) = choose_backend(
-                        &settings,
-                        &backends,
-                        weights,
-                        model.complete_checkpoint,
-                        (requested_pixels, reference_pixels),
-                        cpu_encoder_weights,
-                        true,
-                    ) {
-                        backend = Some(plan);
-                        if plan.0 == desired_device {
-                            break;
+                }
+                Some(true) => {}
+            }
+        }
+        let mut backend = choose_backend(
+            &settings,
+            &backends,
+            weights,
+            model.complete_checkpoint,
+            gpu_enabled,
+            (requested_pixels, reference_pixels),
+            cpu_encoder_weights,
+            true,
+        );
+        if let Some(endpoint) = admission.backend.as_deref() {
+            if backend.is_none_or(|(device, _)| device == engine::ImageBackend::Cpu) {
+                let desired = choose_backend(
+                    &settings,
+                    &backends,
+                    weights,
+                    model.complete_checkpoint,
+                    gpu_enabled,
+                    (requested_pixels, reference_pixels),
+                    cpu_encoder_weights,
+                    false,
+                );
+                if let Some((desired_device, _)) =
+                    desired.filter(|(device, _)| backend.is_none() || *device != engine::ImageBackend::Cpu)
+                {
+                    while !*cancel.borrow() {
+                        match provider_control::release_for_image(endpoint).await {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) if backend.is_some() => {
+                                core.log(
+                                    "warning",
+                                    format!("Could not release an idle model for image generation: {error}"),
+                                );
+                                break;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                        if let Some(plan) = choose_backend(
+                            &settings,
+                            &backends,
+                            weights,
+                            model.complete_checkpoint,
+                            gpu_enabled,
+                            (requested_pixels, reference_pixels),
+                            cpu_encoder_weights,
+                            true,
+                        ) {
+                            backend = Some(plan);
+                            if plan.0 == desired_device {
+                                break;
+                            }
                         }
                     }
                 }
             }
         }
-    }
-    if *cancel.borrow() {
-        return Err("Cancelled".into());
-    }
-    let (backend, vulkan) = backend.ok_or("Not enough memory is available for this image model. Close other applications, choose a smaller model, or review Memory protection in Settings.")?;
-    core.log(
-        "info",
-        format!(
-            "Generating an image with {} using {:?}{}",
-            model.name, backend,
-            if vulkan.is_some_and(|placement| placement.text_encoder_cpu) {
-                " (text encoder on CPU)"
-            } else {
-                ""
-            }
-        ),
-    );
-    let request = engine::ImageRequest {
-        prompt,
-        width: size.width,
-        height: size.height,
-        steps: model.steps,
-        seed: None,
-        guidance: Some(model.guidance),
-        input_image: input,
-        vulkan,
+        if *cancel.borrow() {
+            return Err("Cancelled".into());
+        }
+        let (backend, vulkan) = backend.ok_or("Not enough memory is available for this image model. Close other applications, choose a smaller model, or review Memory protection in Settings.")?;
+        if gpu_enabled && backend == engine::ImageBackend::Cpu && !settings.device.is_empty() {
+            return Err("The selected GPU is unavailable or does not have enough memory for this image model. Choose Auto or CPU in Provider defaults, reduce the resolution, or use a smaller image model.".into());
+        }
+        core.log(
+            "info",
+            format!(
+                "Generating an image with {} using {:?}{}",
+                model.name, backend,
+                if vulkan.is_some_and(|placement| placement.text_encoder_cpu) {
+                    " (text encoder on CPU)"
+                } else {
+                    ""
+                }
+            ),
+        );
+        let request = engine::ImageRequest {
+            prompt,
+            width: size.width,
+            height: size.height,
+            steps: model.steps,
+            seed: None,
+            guidance: Some(model.guidance),
+            input_image: input,
+            vulkan,
+            vulkan_memory_workaround: settings.vulkan_memory_workaround,
+        };
+        #[cfg(test)]
+        if let Some(hash) = &core.manifest_test_hash {
+            return engine::generate_bound(&resources, hash, &model_files, &request, backend, cancel, progress).await;
+        }
+        engine::generate(
+            &resources,
+            &model_files,
+            &request,
+            backend,
+            cancel,
+            progress,
+        )
+        .await
     };
-    #[cfg(test)]
-    if let Some(hash) = &core.manifest_test_hash {
-        return engine::generate_bound(&resources, hash, &model_files, &request, backend, cancel, progress).await;
+    tokio::pin!(generation);
+    tokio::select! {
+        biased;
+        _ = async { let _ = cancel.wait_for(|cancelled| *cancelled).await; } => {
+            cancel_job.send_replace(true);
+            generation.await
+        }
+        _ = provider_cancel.changed() => {
+            cancel_job.send_replace(true);
+            generation.await
+        }
+        _ = core.wait_provider_stopped() => {
+            cancel_job.send_replace(true);
+            generation.await
+        }
+        result = &mut generation => result,
     }
-    engine::generate(
-        &resources,
-        &model_files,
-        &request,
-        backend,
-        cancel,
-        progress,
-    )
-    .await
+
 }
 
 
@@ -543,6 +670,46 @@ mod tests {
         settings.image_profiles[0].enabled = false;
         assert!(chat_profile(&settings, &selection).is_err());
         assert_eq!(chat_profile(&settings, &legacy).unwrap().api_alias, "second");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn device_selection_matches_physical_identity_across_backends() {
+        let sample = gpu_memory::GpuMemorySnapshot {
+            id: "/sys/devices/0000:03:00.0".into(), name: "GPU".into(),
+            memory_kind: gpu_memory::MemoryKind::Dedicated,
+            total_bytes: None, used_bytes: None, available_bytes: None,
+            utilization_percent: None, temperature_celsius: None, power_watts: None,
+        };
+        let mut settings = Settings { device: "CUDA1".into(),
+            device_identities: vec!["cuda:pci:0000:03:00.0".into()], ..Settings::default() };
+        assert_eq!(selected_image_gpu(&settings, std::slice::from_ref(&sample)), Ok(true));
+        settings.device_identities = vec!["cuda:pci:0000:04:00.0".into()];
+        assert!(selected_image_gpu(&settings, std::slice::from_ref(&sample)).is_err());
+        settings.device_identities.clear();
+        assert!(selected_image_gpu(&settings, std::slice::from_ref(&sample)).is_err());
+        settings.device = "CUDA0".into();
+        assert_eq!(selected_image_gpu(&settings, std::slice::from_ref(&sample)), Ok(true));
+        assert!(selected_image_gpu(&settings, &[sample.clone(), sample]).is_err());
+        settings.device = "none".into();
+        assert_eq!(selected_image_gpu(&settings, &[]), Ok(false));
+        settings.device.clear();
+        assert_eq!(selected_image_gpu(&settings, &[]), Ok(true));
+    }
+
+    #[test]
+    fn apple_gpu_selection_requires_the_saved_unified_device() {
+        let mut sample = gpu_memory::GpuMemorySnapshot {
+            id: "transient-metal-id".into(), name: "Apple M1 Max".into(),
+            memory_kind: gpu_memory::MemoryKind::Unified,
+            total_bytes: None, used_bytes: None, available_bytes: None,
+            utilization_percent: None, temperature_celsius: None, power_watts: None,
+        };
+        let settings = Settings {device: "MTL0".into(),
+            device_identities: vec!["metal:built-in:Apple M1 Max".into()], ..Settings::default()};
+        assert_eq!(selected_image_gpu(&settings, std::slice::from_ref(&sample)), Ok(true));
+        sample.name = "Another GPU".into();
+        assert!(selected_image_gpu(&settings, &[sample]).is_err());
     }
 
     #[test]

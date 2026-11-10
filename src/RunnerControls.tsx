@@ -68,7 +68,8 @@ export function RunnerControls({
     models.find((model) => model.state === "loading");
   const loadedModels = models.filter(model => ["loaded", "running"].includes(model.state));
   const loaded = loadedModels[0];
-  const modelStatus = modelTransition
+  const imageJob = runner?.imageJob;
+  const modelStatus = imageJob ? `Generating ${imageJob.modelName}` : modelTransition
     ? `${modelTransition.state === "unloading" ? "Unloading" : "Loading"} ${
         modelTransition.name || modelTransition.id
       }`
@@ -100,7 +101,7 @@ export function RunnerControls({
       type="button"
       className={`runner-status-button ${canRoll ? "has-action-roll" : ""} ${
         runnerReady && !changing ? "is-online" : ""
-      } ${runnerReady && !changing && loaded && !modelTransition ? "is-model-loaded" : ""
+      } ${runnerReady && !changing && (loaded || imageJob) && !modelTransition ? "is-model-loaded" : ""
       } ${changing || modelTransition ? "is-transitioning" : ""} ${
         state === "error" ? "is-error" : ""
       }`}

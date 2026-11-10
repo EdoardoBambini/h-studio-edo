@@ -1599,6 +1599,7 @@ mod linux {
             .arg(resources)
             .arg(&state.data_dir)
             .args(state.settings_snapshot()?.effective_profiles().iter().filter(|profile| profile.enabled).flat_map(|profile| profile.required_files()))
+            .args(crate::downloads::images::profile_resource_paths(&state.settings_snapshot()?, None))
             .args(state.settings_snapshot()?.model_directories)
             .args(crate::boot_diagnostics::configured_project_directories(&state.data_dir))
             .kill_on_drop(true);

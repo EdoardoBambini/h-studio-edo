@@ -1,10 +1,14 @@
 import type { CSSProperties } from "react";
-import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Box, Blocks, Bot, Check, CircleOff, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Image, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Monitor, MonitorSmartphone, Minus, Network, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, SlidersHorizontal, Square, Store, SquareTerminal, Sun, Trash2, TriangleAlert, Type, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
+import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Box, Blocks, Bot, Check, CircleOff, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Image, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Monitor, MonitorSmartphone, Minus, Network, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, SlidersHorizontal, Square, Store, SquareTerminal, Sun, Trash2, TriangleAlert, Type, View, MessageSquareText, SquareSparkles, ImageUpscale, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
 export type IconName =
   | "blocks"
   | "disabled"
   | "image"
   | "text"
+  | "vision"
+  | "textGeneration"
+  | "imageGeneration"
+  | "imageEditing"
   | "model"
   | "apiProfile"
   | "store"
@@ -70,6 +74,10 @@ const icons: Record<IconName, LucideIcon> = {
   disabled: CircleOff,
   image: Image,
   text: Type,
+  vision: View,
+  textGeneration: MessageSquareText,
+  imageGeneration: SquareSparkles,
+  imageEditing: ImageUpscale,
   model: Box,
   apiProfile: SlidersHorizontal,
   store: Store,

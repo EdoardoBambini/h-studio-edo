@@ -374,6 +374,9 @@ async fn send_request(
     }
     let session = manager.get(&id)?;
     if session.uses_image_profile() {
+        if !state.is_runner_running() {
+            return Err("Start the provider before generating an image.".into());
+        }
         let manager = manager.clone();
         let core = state.clone();
         let selection = session.profile_alias;

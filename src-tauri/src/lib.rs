@@ -89,6 +89,7 @@ pub struct CoreState {
     library_download_count: Arc<std::sync::atomic::AtomicUsize>,
     operation_gate: Arc<Mutex<()>>,
     image_active: Arc<std::sync::atomic::AtomicBool>,
+    image_jobs: Arc<image_tasks::ImageJobs>,
     #[cfg(test)]
     image_runtime_test_hash: Option<String>,
     scan_gate: Arc<Mutex<()>>,
@@ -170,6 +171,7 @@ impl CoreState {
             library_download_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             operation_gate: Arc::new(Mutex::new(())),
             image_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            image_jobs: Arc::new(image_tasks::ImageJobs::default()),
             #[cfg(test)]
             image_runtime_test_hash: None,
             scan_gate: Arc::new(Mutex::new(())),
@@ -363,7 +365,7 @@ impl CoreState {
                             }
                             Err(_) => false,
                         };
-                        if loaded {
+                        if loaded || self.image_active.load(std::sync::atomic::Ordering::Acquire) {
                             Phase::Loaded
                         } else {
                             Phase::Ready
@@ -459,7 +461,13 @@ impl CoreState {
         };
         self.runner_transition
             .store(2, std::sync::atomic::Ordering::Release);
-        let result = owned.stop();
+        self.image_jobs.cancel();
+        // Keep the API runtime alive while image futures handle cancellation
+        // and await their native child. Closing it first would only schedule
+        // a kill-on-drop instead of confirming engine cleanup.
+        let images = self.image_jobs.wait_idle();
+        let stopped = owned.stop();
+        let result = stopped.and(images);
         *self
             .runner
             .lock()
@@ -996,7 +1004,7 @@ impl CoreState {
         let image_runtime_ready = !image_backends.is_empty();
         let image_gpu_count = system["gpus"].as_array().map(Vec::len);
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"hstudioCpuPercent":system["hstudioCpuPercent"],"hstudioMemoryBytes":system["hstudioMemoryBytes"],"hstudioMemoryAccounting":system["hstudioMemoryAccounting"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"imageModels":image_models,"imageRuntimeReady":image_runtime_ready,"imageBackends":image_backends,"imageGpuCount":image_gpu_count,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path,"imageJob":self.image_jobs.snapshot()},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"hstudioCpuPercent":system["hstudioCpuPercent"],"hstudioMemoryBytes":system["hstudioMemoryBytes"],"hstudioMemoryAccounting":system["hstudioMemoryAccounting"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"imageModels":image_models,"imageRuntimeReady":image_runtime_ready,"imageBackends":image_backends,"imageGpuCount":image_gpu_count,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {

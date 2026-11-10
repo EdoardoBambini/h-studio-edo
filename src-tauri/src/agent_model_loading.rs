@@ -80,6 +80,13 @@ mod tests {
                 if path == "/models" {
                     return reply(json!({"data":[{"id":"fixture-model","status":{"value":if loaded.load(Ordering::SeqCst){"loaded"}else{"unloaded"},"args":["secret-model-path"]}}]}));
                 }
+                if request.method() == axum::http::Method::GET {
+                    return if path == "/props" {
+                        reply(json!({"is_sleeping":false,"default_generation_settings":{"n_ctx":16384}}))
+                    } else {
+                        Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap()
+                    };
+                }
                 let body: Value = serde_json::from_slice(&to_bytes(request.into_body(), 1024*1024).await.unwrap()).unwrap();
                 assert!(body["messages"].as_array().unwrap().iter().all(|message| message["role"] != "model_load"));
                 if path == "/v1/chat/completions/input_tokens" {

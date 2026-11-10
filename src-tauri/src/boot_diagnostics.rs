@@ -315,6 +315,15 @@ fn resource_access(
             }
         }
     }
+    for path in crate::downloads::images::profile_resource_paths(settings, selected_profile) {
+        if !seen.insert(path.to_string_lossy().into_owned()) { continue; }
+        if let Err(error) = readable_file(&path) {
+            issues.push(inaccessible(
+                format!("model-unavailable-{}", issues.len()), BootScope::Models,
+                &path, &host, &error, startup,
+            ));
+        }
+    }
     for path in project_paths {
         if !seen.insert(path.clone()) {
             continue;
@@ -533,6 +542,7 @@ async fn linux_inspect(
             .filter(|p| p.enabled)
             .flat_map(|p| p.required_files().map(std::path::PathBuf::from).collect::<Vec<_>>()),
     );
+    paths.extend(crate::downloads::images::profile_resource_paths(settings, None));
     paths.extend(settings.model_directories.iter().map(Into::into));
     paths.extend(projects.iter().map(Into::into));
     if settings.runner_before_login {
@@ -878,6 +888,8 @@ fn windows_inspect(
             .filter(|p| p.enabled)
             .flat_map(|p| p.required_files().map(|path| (path.to_owned(), BootScope::Models)).collect::<Vec<_>>()),
     );
+    paths.extend(crate::downloads::images::profile_resource_paths(settings, None).into_iter()
+        .map(|path| (path.to_string_lossy().into_owned(), BootScope::Models)));
     paths.extend(projects.iter().map(|p| (p.clone(), BootScope::Projects)));
     let mut seen = HashSet::new();
     for (path, scope) in paths {
@@ -991,6 +1003,44 @@ mod tests {
             .is_empty());
         fs::remove_dir(data).unwrap();
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn image_profiles_check_components_even_when_one_becomes_unavailable() {
+        let data = temporary();
+        let (model, _) = crate::image_generation::fake_engine(&data.join("resources"), "#!/bin/sh\nexit 0\n");
+        let folder = data.join("image-models");
+        let id = crate::downloads::images::test_image_install(&folder, &model.weights).await;
+        let mut settings = Settings {
+            download_directory: folder.to_string_lossy().into_owned(),
+            model_directories: vec![],
+            image_profiles: vec![crate::settings::ImageProfile {
+                id: "image-profile".into(), api_alias: "illustration".into(), name: "Illustration".into(),
+                image_model_id: id, enabled: true,
+            }],
+            ..Default::default()
+        };
+        assert!(current_access(&data, &settings, None, vec![]).issues.is_empty());
+        let files = crate::downloads::images::profile_resource_paths(&settings, None);
+        assert_eq!(files.len(), 1);
+        fs::remove_file(&files[0]).unwrap();
+        let alternative = data.join("other-image-models");
+        crate::downloads::images::test_image_install(&alternative, &model.weights).await;
+        settings.model_directories.push(alternative.to_string_lossy().into_owned());
+        assert!(current_access(&data, &settings, None, vec![]).issues.is_empty());
+        let alternative_files = crate::downloads::images::profile_resource_paths(&settings, None);
+        fs::remove_file(&alternative_files[0]).unwrap();
+        for selected in [None, Some("illustration"), Some("image-profile:illustration")] {
+            let report = current_access(&data, &settings, selected, vec![]);
+            assert_eq!(report.issues.len(), 1);
+            assert_eq!(report.issues[0].scope, BootScope::Models);
+            assert_eq!(report.issues[0].resource_path.as_deref(), Some(files[0].to_string_lossy().as_ref()));
+        }
+        assert!(current_access(&data, &settings, Some(""), vec![]).issues.is_empty());
+        settings.image_profiles[0].enabled = false;
+        assert!(current_access(&data, &settings, None, vec![]).issues.is_empty());
+        fs::remove_dir_all(data).unwrap();
+    }
+
     #[test]
     fn unavailable_chat_directory_is_a_current_blocker() {
         let data = temporary();

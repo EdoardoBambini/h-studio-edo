@@ -415,6 +415,13 @@ export interface ImageDownloadOption extends Pick<ImageCatalogEntry, "id" | "nam
 }
 export type ImageBackend = "cpu" | "metal" | "vulkan";
 
+export interface ImageJob {
+  profileAlias: string;
+  modelName: string;
+  width: number;
+  height: number;
+}
+
 export interface AppSnapshot {
   imageModels?: ImageCatalogEntry[];
   imageRuntimeReady?: boolean;
@@ -422,6 +429,7 @@ export interface AppSnapshot {
   imageGpuCount?: number | null;
   timestamp: string;
   runner: {
+    imageJob?: ImageJob | null;
     state: string;
     active?: boolean;
     ownerConnected?: boolean;

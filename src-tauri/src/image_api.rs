@@ -209,7 +209,7 @@ pub(crate) async fn generate(executor: Option<ImageExecutor>, request: Request) 
     // The task is scoped to this request. Dropping it releases image admission
     // and kills the engine child through its kill-on-drop handle.
     let (_cancel, mut receiver) = watch::channel(false);
-    match image_tasks::generate(&executor, &request.model, true, model, request.prompt,
+    match image_tasks::generate(&executor, &request.model, model, request.prompt,
         None, size, &mut receiver, |_, _, _| {}).await {
         Ok(bytes) => Json(json!({"created":chrono::Utc::now().timestamp(),"data":[{"b64_json":STANDARD.encode(bytes)}]})).into_response(),
         Err(message) => error(StatusCode::SERVICE_UNAVAILABLE, "server_error", &message),

@@ -31,6 +31,29 @@ pub struct GpuMemorySnapshot {
     pub power_watts: Option<f64>,
 }
 
+/// Compare a sensor adapter to a native backend's PCI identity. Windows
+/// sensors use LUIDs, so their existing inventory supplies the correlation.
+pub(crate) fn matches_pci(id: &str, address: &str) -> bool {
+    #[cfg(windows)]
+    { platform::matches_pci(id, address) }
+    #[cfg(not(windows))]
+    { std::path::Path::new(id).file_name().is_some_and(|name| name == address) }
+}
+
+#[cfg(any(windows, test))]
+fn pci_location(address: &str) -> Option<(u32, u32, u32)> {
+    let (domain, rest) = address.split_once(':')?;
+    let (bus, rest) = rest.split_once(':')?;
+    let (device, function) = rest.split_once('.')?;
+    if !matches!(domain.len(), 4 | 8) || bus.len() != 2 || device.len() != 2 || function.len() != 1 {
+        return None;
+    }
+    u32::from_str_radix(domain, 16).ok()?;
+    let (bus, device, function) = (u32::from_str_radix(bus, 16).ok()?,
+        u32::from_str_radix(device, 16).ok()?, u32::from_str_radix(function, 16).ok()?);
+    (device <= 31 && function <= 7).then_some((bus, device, function))
+}
+
 /// Backend allocation guidance, separate from physical VRAM capacity and the
 /// user's memory-protection policy. Missing driver limits remain unknown.
 #[derive(Clone, Copy, Debug, Default)]
@@ -476,6 +499,14 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pci_location_accepts_native_backend_formats_and_rejects_invalid_addresses() {
+        assert_eq!(super::pci_location("0000:03:00.0"), Some((3, 0, 0)));
+        assert_eq!(super::pci_location("00000000:ff:1f.7"), Some((255, 31, 7)));
+        for invalid in ["03:00.0", "0000:03:20.0", "0000:03:00.8", "luid_0x0000", "0000:03:00.0x"] {
+            assert!(super::pci_location(invalid).is_none());
+        }
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn metal_allocation_guidance_is_separate_from_physical_capacity() {

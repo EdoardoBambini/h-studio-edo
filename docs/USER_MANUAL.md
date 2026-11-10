@@ -66,16 +66,18 @@ attachment before it is shared with the conversation.
    several verified component combinations are available, choose the required
    files. The whole package appears as one item in **Downloads**.
 2. Create and enable an **API profile** for the downloaded image model in **Models**
-   or **API access**. Open **hChat**, choose that profile and select an aspect
-   ratio and resolution or use the model default.
+   or **API access**. Start the provider, then open **hChat**, choose that profile
+   and select an aspect ratio and resolution or use the model default.
 3. Enter a prompt describing the image. For a model marked **Image editing**,
    attach a PNG or JPEG and describe the change. Send the prompt. The chat
    shows the percentage where the PNG will appear.
    Models that support a live preview show a rough image as generation progresses.
    Use **Stop response** to cancel, or save the finished PNG from its attachment.
 
-hStudio runs the image model on this computer, including when you send a
-prompt through Chat sharing. If the local provider has a request in progress,
+The provider runs text and image inference on this computer, including requests
+from Chat sharing. Each request starts the engine for its selected model.
+Stopping the provider cancels active local generations and releases their models.
+Image models are released after generation. Text models follow the idle timeout. If the local provider has a request in progress,
 wait for it to finish before sending the image prompt. When more memory is
 needed, hStudio can release an idle chat model before starting the image job.
 Clients can use an enabled image profile alias with `POST /v1/images/generations`.
@@ -83,6 +85,11 @@ Open **API access → How to connect** for the endpoint and a sample request.
 
 The download dialog lists the files and their total size. An incomplete
 package shows which file or compatibility check is missing.
+
+The **Default device** setting selects hardware for both engines. Each engine
+uses a compatible backend on that device. **Memory protection** and the Vulkan
+memory workaround also apply to both. **Text context**, **Text GPU layers**,
+loaded-model capacity and idle timeout configure text inference.
 
 ## Navigating the app
 
@@ -228,7 +235,7 @@ Profile names, disabled profiles and unrelated files remain manageable.
 - **Sampling:** **Model default** keeps available model defaults and engine
   fallbacks. Turn it off to customize values. Higher randomness is not always
   better; follow the publisher's recommendations when supplied.
-- **GPU layers and device:** **Auto** is the default. Choose All, Auto or a custom layer maximum and a
+- **Text GPU layers and device:** **Auto** is the default. Choose All, Auto or a custom layer maximum for text models and a
   device detected by the provider. **Auto** shows its recommended backend, such
   as **Auto — CUDA**. Only devices enumerated by the inference runtime are offered;
   an installed display adapter alone does not establish support. Profiles can
@@ -260,7 +267,7 @@ working-set budget is guidance; it does not change your protection settings.
 
 ### Manage loaded models
 
-The provider keeps up to two profiles resident by default. **Settings → Provider
+The provider keeps up to two text profiles resident by default. **Settings → Provider
 defaults → Maximum loaded models** changes this capacity. Memory availability
 can require an idle model to be released sooner. When it needs room, the provider
 releases an idle profile; active work is allowed to finish. The configured capacity
@@ -275,7 +282,7 @@ local profiles, their state, allocated context, active requests and an approxima
 idle-release countdown when available. Start or stop the provider there, or
 load/unload an individual profile. Unload is available only when that model is
 idle. Stopping a provider with models loaded asks for confirmation and interrupts
-current generations. Simply opening or polling the panel does not load a model
+current text or image generations. Simply opening or polling the panel does not load a model
 or postpone its idle release.
 
 ### Automatic fitting
@@ -609,7 +616,7 @@ use the dependency setup offered by the app. Encrypted disks still need their
 normal boot unlock, and model files must be accessible to the background provider.
 Detected startup limitations appear under the before-login switch. See
 [startup and resource access](STARTUP_ACCESS.md) for the OS-specific cases.
-**Stop provider** unloads internal inference while keeping chat and its controls
+**Stop provider** cancels local text and image inference while keeping chat and its controls
 available. External-model conversations can continue. With **Provider before
 login**, the system service also keeps chat available after the desktop app is
 closed. Turning off Chat sharing closes sharing. Disabling before-login mode,

@@ -4,7 +4,7 @@ import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { modelCatalogAvailability } from "./lib/modelCatalog";
 import { Discover } from "./Discover";
 import { ImageDownloadDialog, InstalledImageModelDialog, imageModelDetails } from "./ImageModels";
-import { hasConfiguredVision, imageModelCapabilities, localModelCapabilities, ModelCapabilityList, ModelSubtitle, repositoryCapabilities } from "./ModelCapabilities";
+import { hasConfiguredVision, imageModelCapabilities, localModelCapabilities, ModelCapabilityList, ModelSubtitle, ModelTitle, repositoryCapabilities } from "./ModelCapabilities";
 import { CatalogAddMenu, CatalogHeader, CatalogItemMenu } from "./CatalogControls";
 import { CatalogSettings } from "./CatalogSettings";
 import {
@@ -336,8 +336,8 @@ export function Models({
                       <Icon name={image ? "image" : text?.isAuxiliary ? "plug" : "model"} />
                     </div>
                     <div className="unified-model-copy">
-                      <h3 className="unified-model-title">{model.name}</h3>
-                      <p><ModelSubtitle capabilities={features} detail={metadata} /></p>
+                      <ModelTitle capabilities={features}>{model.name}</ModelTitle>
+                      <p><ModelSubtitle detail={metadata} /></p>
                       {image?.repairNeeded ? (
                         <p className="model-error">Needs a new download</p>
                       ) : text?.error ? (
@@ -463,9 +463,8 @@ export function Models({
                         )}
                       </div>
                       <div className="unified-model-copy">
-                        <h3 className="unified-model-title">{entry.name}</h3>
-                        <p><ModelSubtitle detail={entry.description}
-                          capabilities={repositoryCapabilities({kind: entry.imageRepository ? "image" : "text", tags: []})} /></p>
+                        <ModelTitle capabilities={repositoryCapabilities({kind: entry.imageRepository ? "image" : "text", tags: []})}>{entry.name}</ModelTitle>
+                        <p><ModelSubtitle detail={entry.description} /></p>
                       </div>
                       {isLocal && <span className="unified-model-marker" title={entry.imageRepository ? "Downloaded" : availability.reason || availability.label}>{!entry.imageRepository && availability.label === "Downloading" ? <Spinner label="Downloading"/> : <Icon name="check"/>}</span>}
                     </article>

@@ -11,8 +11,8 @@
   gap: 5px;
 }
 .model-capabilities svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   flex: none;
 }
 .model-capabilities.with-labels {
@@ -23,15 +23,24 @@
   color: var(--muted);
   font-size: var(--font-support);
 }
-.model-subtitle {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-}
 .model-subtitle-detail {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.model-title-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.model-title-line > .unified-model-title,
+.model-title-line > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-title-line > .model-capabilities { color: var(--muted); gap: 5px; }
+.model-capabilities.with-labels svg { width: 14px; height: 14px; }

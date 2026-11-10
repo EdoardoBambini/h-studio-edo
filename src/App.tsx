@@ -831,7 +831,8 @@ export default function App() {
     declaredModelContext(activeModel?.contextSize) ??
     (profileForActive ? resolveModelContext(profileForActive, settings.contextSize, library.find((model) => model.path === profileForActive.modelPath)) : null);
   const runnerState = !native ? "Browser preview" : runner?.state || "Checking";
-  const providerHasModel = runnerReady && !!snapshot?.models.some(model => ["loaded", "running"].includes(model.state));
+  const imageJob = snapshot?.runner.imageJob;
+  const providerHasModel = runnerReady && (!!imageJob || !!snapshot?.models.some(model => ["loaded", "running"].includes(model.state)));
   const profilesPanel = (
               <div className="api-profiles-section" id="api-profiles">
                 <Panel
@@ -1128,27 +1129,27 @@ export default function App() {
                           <Icon name="layers" />
                         </div>
                         <div className="runner-model-copy">
-                          <h3>{loaded.length > 1 ? `${loaded.length} models ready` : activeModel?.name || (enabledProfiles.length ? "No model loaded" : "No profiles exposed")}</h3>
+                          <h3>{imageJob ? imageJob.modelName : loaded.length > 1 ? `${loaded.length} models ready` : activeModel?.name || (enabledProfiles.length ? "No model loaded" : "No profiles exposed")}</h3>
                           <p>
-                            {loaded.length > 1 ? loaded.map(model=>model.name || model.id).join(" · ") : activeModel?.id ||
+                            {imageJob ? `Generating · ${imageJob.width} × ${imageJob.height}` : loaded.length > 1 ? loaded.map(model=>model.name || model.id).join(" · ") : activeModel?.id ||
                               (enabledProfiles.length ? "Models load when a client requests an exposed API alias." : "Enable a profile in API access to make a model available.")}
                           </p>
                         </div>
-                        {loaded.length > 0 && <Badge tone="success">Ready</Badge>}
+                        {(imageJob || loaded.length > 0) && <Badge tone="success">{imageJob ? "Generating" : "Ready"}</Badge>}
                       </div>
                       <dl className="info-grid">
                         <div>
-                          <dt>Runtime</dt>
-                          <dd>{runner?.version || "llama.cpp"}</dd>
+                          <dt>Engines</dt>
+                          <dd>{snapshot?.imageRuntimeReady ? "llama.cpp · stable-diffusion.cpp" : "llama.cpp"}</dd>
                         </div>
                         <div>
                           <dt>
-                            {activeModel
+                            {imageJob ? "Output size" : activeModel
                               ? "Allocated context"
-                              : "Default context"}
+                              : "Default text context"}
                           </dt>
                           <dd>
-                            {activeModel
+                            {imageJob ? `${imageJob.width} × ${imageJob.height}` : activeModel
                               ? contextLabel(context)
                               : settings.contextSize === AUTO_CONTEXT ? AUTO_CONTEXT_LABEL
                                 : settings.contextSize === 0 ? "Model limit" : contextLabel(declaredModelContext(settings.contextSize))}
@@ -1308,12 +1309,12 @@ export default function App() {
                       <div className="catalog-summary">
                         <strong>{enabledProfiles.length}</strong>
                         <span>
-                          enabled profiles · {library.length} GGUF files
+                          enabled profiles · {library.length + imageModels.length} models
                         </span>
                       </div>
                       <p className="status-description">
-                        Clients select an exposed alias. Each profile can have a
-                        separate context allocation and a matching draft model.
+                        Clients select an exposed profile alias. Text profiles configure
+                        context and sampling. Image profiles select a generator.
                       </p>
                       <div className="inline-actions" style={{ marginTop: 18 }}>
                         <Button small onClick={() => navigate({page:"connections",section:"profiles"})}>
@@ -1638,7 +1639,7 @@ export default function App() {
                   <div className="panel-body">
                     <div className="two-col-fields">
                       <Field
-                        label="Default context"
+                        label="Text context"
                         help="Auto lets the runtime fit context to available memory. Profiles inherit this setting unless overridden. Model limit requests the full context supported by the model."
                       >
                           <ControlHint id="default-context" reason={inferenceReason("contextSize") || ""}>
@@ -1664,7 +1665,7 @@ export default function App() {
                           </Select>
                         </ControlHint>
                       </Field>
-                      <Field label="Maximum loaded models" help="Models can stay loaded together up to this limit. Available memory can still limit what fits; active requests are protected from capacity eviction.">
+                      <Field label="Maximum loaded text models" help="Text models can stay loaded together up to this limit. Available memory can still limit what fits; active requests are protected from capacity eviction.">
                         <ControlHint reason={configurationLocked ? "Stop the provider before changing its model capacity." : ""}>
                           <Select aria-label="Maximum loaded models" value={settingsDraft.maxLoadedModels} disabled={!native || configurationLocked}
                             custom={{suffix:"models", min:1, max:16}} onChange={event => setSettingsDraft(value => ({...value, maxLoadedModels:Number(event.target.value)}))}>
@@ -1673,8 +1674,8 @@ export default function App() {
                         </ControlHint>
                       </Field>
                       <Field
-                        label="Unload idle models"
-                        help="Release model weights and KV cache only after all inference work finishes, including reasoning. The next request reloads the model; the provider stays available."
+                        label="Unload idle text models"
+                        help="Release text model weights and KV cache only after all inference work finishes, including reasoning. The next request reloads the model; the provider stays available."
                       >
                           <ControlHint id="model-idle-timeout" reason={inferenceReason("modelIdleTimeoutSeconds") || ""}>
                           <Select
@@ -1703,7 +1704,7 @@ export default function App() {
                         </ControlHint>
                       </Field>
                       <Field
-                        label="GPU layers"
+                        label="Text GPU layers"
                         help="All allows offloading every layer. Auto lets the provider choose. Custom sets a maximum; 0 keeps layers on the CPU."
                       >
                           <ControlHint id="gpu-layers" reason={inferenceReason("gpuLayers") || ""}>
@@ -1722,7 +1723,7 @@ export default function App() {
                       </Field>
                       <Field
                         label="Default device"
-                        help="Devices available to the provider. Auto uses its default selection."
+                        help="Selects the device for text and image inference. Each engine uses a compatible backend on the selected device. Auto chooses from the available devices."
                       >
                           <ControlHint id="default-device" reason={inferenceReason("device") || ""}>
                           <DeviceSelect
@@ -1748,7 +1749,7 @@ export default function App() {
                   </div>
                   {runtimeTweaks.vulkanMemoryWorkaround && <Setting
                     title="Vulkan memory workaround"
-                    description="Auto selects the allocation path for each GPU from its memory layout. On forces the workaround; Off bypasses it."
+                    description="Auto uses each engine’s default allocation policy. On forces the workaround; Off disables it."
                   >
                     <div className="runtime-policy-control">
                       {settingsDraft.vulkanMemoryWorkaround !== "auto" && <Badge>Auto recommended</Badge>}
@@ -1761,7 +1762,7 @@ export default function App() {
                   </Setting>}
                   {runtimeTweaks.cudaLargerLaunchQueues && <Setting
                     title="Larger CUDA launch queues"
-                    description="May improve prompt processing across multiple NVIDIA GPUs."
+                    description="May improve text prompt processing across multiple NVIDIA GPUs."
                   >
                     <Switch
                       label="Larger CUDA launch queues"

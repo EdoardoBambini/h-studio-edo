@@ -6,20 +6,21 @@ export function memoryBytes(value: number | null) {
   return value === null ? "Unknown" : `${(value / 1024 ** 3).toFixed(2)} GiB`;
 }
 
-export function ModelDownloadFile({group, file, selected, disabled, unavailable, detail, children, onSelect}: {
+export function ModelDownloadFile({group, file, selected, disabled, unavailable, detail, titleDetails, children, onSelect}: {
   group: string;
   file: string;
   selected: boolean;
   disabled?: boolean;
   unavailable?: boolean;
   detail: ReactNode;
+  titleDetails?: ReactNode;
   children?: ReactNode;
   onSelect: () => void;
 }) {
   return <label className={`file-option discovery-file${selected ? " selected" : ""}${unavailable ? " unavailable" : ""}`}>
     <input type="radio" name={group} value={file} checked={selected} onChange={onSelect} disabled={disabled} />
     <div className="file-copy">
-      <strong>{file}</strong>
+      <div className="model-title-line"><strong>{file}</strong>{titleDetails}</div>
       <p>{detail}</p>
       {children}
     </div>

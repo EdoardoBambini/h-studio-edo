@@ -183,8 +183,8 @@ export function ImageDownloadDialog({repo, installed, runtimeReady, downloads, s
             return <ModelDownloadFile key={item.file} group="image-model-file" file={item.file}
               selected={selectedFile === item.file} unavailable={!!item.reason} disabled={busy}
               onSelect={() => { setSelectedFile(item.file); setResolution(null); }}
-              detail={<ModelSubtitle capabilities={imageModelCapabilities(item.supportsEdit)}
-                detail={[`On disk · ${imageModelDetails({...item, sizeBytes: pack?.sizeBytes ?? item.sizeBytes})}`,
+              titleDetails={<ModelCapabilityList capabilities={imageModelCapabilities(item.supportsEdit)} />}
+              detail={<ModelSubtitle detail={[`On disk · ${imageModelDetails({...item, sizeBytes: pack?.sizeBytes ?? item.sizeBytes})}`,
                   count > 1 ? `${count} files` : null].filter(Boolean).join(" · ")} />}>
               {pack && present(pack.id) && <Badge tone="success">Downloaded</Badge>}
               {pack && damaged(pack.id) && <Badge tone="warning">Needs a new download</Badge>}
