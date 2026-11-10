@@ -10,13 +10,22 @@ Image repositories appear in the same results as chat models. Opening a
 repository checks the weight files and the components required by their
 architecture at a single pinned revision. The download dialog lists the complete
 package for the selected file. A package with missing or ambiguous required
-components is unavailable and shows a reason. A single checkpoint can already
-contain all the components. Files linked from another repository are outside
-that package.
+components shows a reason. When several verified packages are possible,
+choose the required files in the download dialog. A single checkpoint can
+already contain all the components. Each file in the package comes from the
+selected repository revision.
 
 One queue entry covers all required files, with pause and resume. hStudio
 checks each file against its published SHA-256 and adds the model to the
 library once the verified package is complete.
+
+Image downloads use the same file list and memory panel as GGUF chat models.
+The image panel estimates encoded weights, denoising and decoding buffers at
+the selected resolution, and the engine's pre-load budget. The estimate uses
+encoded tensor bytes when the header exposes them, or the published file size
+as a proxy. Working buffers are a planning allowance. Attention kernels,
+backend placement and tiling can change the amount allocated. The resolution
+control changes the estimate only. Generation uses the model's defaults.
 
 ## Disk size and memory are different
 

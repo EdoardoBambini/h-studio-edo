@@ -32,12 +32,16 @@ Close and reopen the terminal, then check `cargo --version` and `rustc --version
 
 ## Optional engine compilation
 
-Ordinary `npm start` downloads checksum-pinned upstream runtime packages. It does
-not require CMake, CUDA/ROCm/oneAPI development packages or the Vulkan SDK. The
-same CPU/Vulkan baseline is used for source and release builds. Optional GPU
+Ordinary `npm start` downloads checksum-pinned upstream text runtime packages.
+The text runtime needs no CMake, CUDA/ROCm/oneAPI development packages or
+Vulkan SDK. The same CPU/Vulkan baseline is used for source and release builds. Optional GPU
 components are offered inside the app only after checking the installed hardware
 and driver; source startup does not download them automatically. Without a
 working GPU backend, the dynamic core uses CPU.
+
+For image generation, install CMake. `npm start` automatically prepares the
+pinned image engine and adds Vulkan when its SDK is present. CPU is available
+as a fallback. A failed image build leaves the text runtime available.
 
 The additional hStudio Vulkan allocation module is downloaded separately when
 published, or built if the SDK is already present. Before it has been published,

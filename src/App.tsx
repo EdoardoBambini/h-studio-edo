@@ -1278,7 +1278,7 @@ export default function App() {
             section={location.section==="skills"?"skills":"plugins"} onNavigate={({section})=>navigate({page:"integrations",section})}
             onCreate={kind => { setChatCreationRequest({id: ++chatCreationSequence.current, text: `Help me create a ${kind}`}); navigate({page:"agent",chatId:null}); }}
             requestedCatalogId={requestedIntegration} onSetupRequestHandled={() => setRequestedIntegration(null)} /></Suspense>}
-          {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} imageModels={snapshot?.imageModels} imageRuntimeReady={snapshot?.imageRuntimeReady} settings={settings} system={snapshot?.system||null} runtimeReport={runtimeDevices.report}
+          {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} imageModels={snapshot?.imageModels} imageRuntimeReady={snapshot?.imageRuntimeReady} imageBackends={snapshot?.imageBackends} imageGpuCount={snapshot?.imageGpuCount} settings={settings} system={snapshot?.system||null} runtimeReport={runtimeDevices.report}
             downloads={snapshot?.downloads||[]} downloadsReady={snapshot?snapshot.downloadQueueReady??true:!native} downloadError={snapshot?.downloadQueueError}
             onNotify={notify} onRefresh={refresh}
             foldersBusy={!!busy.settings} choosingFolder={choosingModelFolders} blockedReason={!native?nativeReason:configReason} onAddFolders={addFolders} onRemoveFolder={removeFolder}

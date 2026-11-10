@@ -62,8 +62,9 @@ attachment before it is shared with the conversation.
 ### Generate and edit images
 
 1. In **Models**, search for an image model and open its repository. Choose a
-   model file and review the required components. The whole package appears as
-   one item in **Downloads**.
+   model file and review the required components and memory estimate. If
+   several verified component combinations are available, choose the required
+   files. The whole package appears as one item in **Downloads**.
 2. Open **hChat** and choose the downloaded model in the model selector. Enter
    a prompt describing the image. For a model marked **Image editing**, attach
    a PNG or JPEG and describe the change.
@@ -75,8 +76,8 @@ hStudio runs the image model on this computer, including when you send a
 prompt through Chat sharing. If the local provider has a request in progress,
 wait for it to finish before sending the image prompt. When more memory is
 needed, hStudio can release an idle chat model before starting the image job.
-The download dialog lists the files and their total size. An incomplete or
-ambiguous package shows what prevented the app from verifying it.
+The download dialog lists the files and their total size. An incomplete
+package shows which file or compatibility check is missing.
 
 ## Navigating the app
 

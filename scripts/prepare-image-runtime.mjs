@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { vulkanSdkAvailable } from './runtime-policy.mjs';
 import { fileHash } from './tailscale-runtime.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,6 +18,7 @@ const source = path.join(buildRoot, 'stable-diffusion.cpp');
 const args = process.argv.slice(2);
 const verifyOnly = args.includes('--verify');
 const cpuOnly = args.includes('--cpu-only');
+const automatic = args.includes('--auto');
 const platform = process.platform;
 const arch = process.arch;
 const windows = platform === 'win32';
@@ -24,33 +26,72 @@ const mac = platform === 'darwin';
 const supported = mac && arch === 'arm64' || ['linux', 'win32'].includes(platform) && arch === 'x64';
 if (!supported) throw Error('The image runtime is available for Linux/Windows x64 and Apple silicon.');
 const executable = windows ? 'sd-cli.exe' : 'sd-cli';
-const backends = mac ? ['metal'] : cpuOnly ? ['cpu'] : ['cpu', 'vulkan'];
-const expectedFiles = ['LICENSE', 'THIRD-PARTY-NOTICES.txt', ...backends.map(backend => `${backend}/${executable}`)];
+const platformBackends = mac ? ['metal'] : ['cpu', 'vulkan'];
+const backends = !mac && (cpuOnly || (automatic && !vulkanSdkAvailable())) ? ['cpu'] : platformBackends;
+const backendFile = backend => `${backend}/${executable}`;
+const notices = ['LICENSE', 'THIRD-PARTY-NOTICES.txt'];
+let activeChild;
+let cancelled = false;
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
+  cancelled = true;
+  if (!activeChild?.pid) return;
+  if (windows) {
+    const result = spawnSync('taskkill.exe', ['/pid', String(activeChild.pid), '/t', '/f'], {stdio:'ignore', windowsHide:true});
+    if (result.status !== 0) activeChild.kill(signal);
+  } else {
+    try { process.kill(-activeChild.pid, signal); }
+    catch (error) { if (error.code !== 'ESRCH') activeChild.kill(signal); }
+  }
+});
 
 async function exists(file) {
   try { return (await lstat(file)).isFile(); } catch { return false; }
 }
-async function verify(target) {
+async function verify(target, requiredBackends) {
+  if (!(await lstat(target)).isDirectory()) throw Error('Invalid image runtime directory.');
   const metadata = await lstat(path.join(target, 'runtime-manifest.json'));
   if (!metadata.isFile() || metadata.size > 8192) throw Error('Invalid image runtime manifest.');
   const manifest = JSON.parse(await readFile(path.join(target, 'runtime-manifest.json'), 'utf8'));
   if (manifest.schema !== 1 || manifest.commit !== lock.commit || manifest.recipeVersion !== lock.recipeVersion ||
       manifest.platform !== platform || manifest.arch !== arch) throw Error('Bundled image engine does not match this hStudio build.');
-  for (const name of expectedFiles) {
+  const allowedFiles = [...notices, ...platformBackends.map(backendFile)];
+  if (!manifest.files || Object.keys(manifest.files).some(name => !allowedFiles.includes(name))) {
+    throw Error('The image runtime manifest lists unexpected files.');
+  }
+  const presentBackends = platformBackends.filter(backend => Object.hasOwn(manifest.files, backendFile(backend)));
+  if (!requiredBackends.every(backend => presentBackends.includes(backend))) {
+    throw Error('The prepared image runtime is missing a requested backend.');
+  }
+  for (const backend of presentBackends) {
+    if (!(await lstat(path.join(target, backend))).isDirectory()) throw Error(`Invalid image engine directory: ${backend}`);
+  }
+  for (const name of [...notices, ...presentBackends.map(backendFile)]) {
     const hash = manifest.files?.[name];
     const file = path.join(target, name);
     const metadata = await lstat(file);
     if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash) || !metadata.isFile() || metadata.size === 0 ||
         metadata.size > 128 * 1024 ** 2 || await fileHash(file) !== hash) throw Error(`Image engine integrity verification failed: ${name}`);
   }
-  return manifest;
+  return presentBackends;
 }
 
-function run(command, params, options = {}) {
-  const result = spawnSync(command, params, { stdio: 'inherit', windowsHide: true, ...options });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw Error(`${command} exited with ${result.status ?? result.signal}.`);
-  return result.stdout;
+async function run(command, params, {encoding = 'utf8', ...options} = {}) {
+  if (cancelled) throw Error('Image runtime preparation cancelled.');
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, params, {stdio:['ignore','inherit','inherit'], windowsHide:true, detached:!windows, ...options});
+    activeChild = child;
+    let stdout = '';
+    let failure;
+    child.stdout?.setEncoding(encoding).on('data', chunk => { stdout += chunk; });
+    child.once('error', error => { failure = error; });
+    child.once('close', (code, signal) => {
+      activeChild = undefined;
+      if (cancelled) reject(Error('Image runtime preparation cancelled.'));
+      else if (failure) reject(failure);
+      else if (code !== 0) reject(Error(`${command} exited with ${code ?? signal}.`));
+      else resolve(stdout);
+    });
+  });
 }
 
 async function acquireSource() {
@@ -58,20 +99,20 @@ async function acquireSource() {
     throw Error('Invalid stable-diffusion.cpp source pin.');
   }
   await mkdir(source, {recursive: true});
-  if (!await exists(path.join(source, '.git', 'HEAD'))) run('git', ['init', '--quiet', source]);
+  if (!await exists(path.join(source, '.git', 'HEAD'))) await run('git', ['init', '--quiet', source]);
   const config = { cwd: source };
   const current = spawnSync('git', ['rev-parse', 'HEAD'], {...config, encoding:'utf8'}).stdout?.trim();
   if (current !== lock.commit) {
-    run('git', ['fetch', '--depth=1', lock.repository, lock.commit], config);
-    run('git', ['checkout', '--detach', 'FETCH_HEAD'], config);
+    await run('git', ['fetch', '--depth=1', lock.repository, lock.commit], config);
+    await run('git', ['checkout', '--detach', 'FETCH_HEAD'], config);
   }
-  const revision = run('git', ['rev-parse', 'HEAD'], {...config, encoding:'utf8', stdio:['ignore','pipe','inherit']}).trim();
+  const revision = (await run('git', ['rev-parse', 'HEAD'], {...config, encoding:'utf8', stdio:['ignore','pipe','inherit']})).trim();
   if (revision !== lock.commit) throw Error('The stable-diffusion.cpp checkout does not match its pin.');
-  run('git', ['submodule', 'sync', '--', 'ggml'], config);
+  await run('git', ['submodule', 'sync', '--', 'ggml'], config);
   // A repository initialized without an origin needs the upstream HTTPS base
   // for relative submodule URLs. This source currently uses an absolute URL.
-  run('git', ['submodule', 'update', '--init', '--depth=1', '--', 'ggml'], config);
-  const status = run('git', ['status', '--porcelain', '--untracked-files=all'], {...config, encoding:'utf8', stdio:['ignore','pipe','inherit']});
+  await run('git', ['submodule', 'update', '--init', '--depth=1', '--', 'ggml'], config);
+  const status = await run('git', ['status', '--porcelain', '--untracked-files=all'], {...config, encoding:'utf8', stdio:['ignore','pipe','inherit']});
   if (status.trim()) throw Error('The stable-diffusion.cpp source or its backend submodule has local changes.');
 }
 
@@ -88,10 +129,10 @@ async function build(backend, stage) {
   if (mac) cmake.push('-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3', '-DGGML_METAL_EMBED_LIBRARY=ON', '-DGGML_METAL_MACOSX_VERSION_MIN=13.3');
   if (windows) cmake.push('-G', 'Visual Studio 17 2022', '-A', 'x64', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
     '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded', '-DSD_MSVC_MP_COUNT=1');
-  run('cmake', cmake);
+  await run('cmake', cmake);
   // The larger C++ model translation units need substantial compiler RAM.
   const cpuJobs = Math.max(1, Math.min(4, os.availableParallelism(), Math.floor(os.totalmem() / (3 * 1024 ** 3))));
-  run('cmake', ['--build', config, '--config', 'Release', '--target', 'sd-cli', '--parallel', String(cpuJobs)]);
+  await run('cmake', ['--build', config, '--config', 'Release', '--target', 'sd-cli', '--parallel', String(cpuJobs)]);
   const candidates = ['Release', ''].map(subfolder => path.join(config, 'bin', subfolder, executable));
   const binary = await exists(candidates[0]) ? candidates[0] : candidates[1];
   if (!await exists(binary)) throw Error('The image engine build did not produce sd-cli.');
@@ -99,17 +140,23 @@ async function build(backend, stage) {
   await mkdir(path.dirname(target), {recursive: true});
   await copyFile(binary, target);
   await chmod(target, 0o755);
-  if (mac) run('codesign', ['--force', '--sign', '-', target]);
-  run(target, ['--help'], {stdio:'ignore'});
+  if (mac) await run('codesign', ['--force', '--sign', '-', target]);
+  await run(target, ['--help'], {stdio:'ignore'});
   if (backend !== 'vulkan') {
-    const list = run(target, ['--list-devices'], {encoding:'utf8', stdio:['ignore','pipe','inherit']});
+    const list = await run(target, ['--list-devices'], {encoding:'utf8', stdio:['ignore','pipe','inherit']});
     if (!/^cpu\t/im.test(list)) throw Error('The image engine CPU backend did not enumerate successfully.');
   }
 }
 
-let verified = false;
-try { await verify(directory); verified = true; } catch (error) { if (verifyOnly) throw error; }
-if (!verified) {
+let preparedBackends;
+try { preparedBackends = await verify(directory, backends); } catch (error) { if (verifyOnly) throw error; }
+if (!preparedBackends) {
+  const cmake = spawnSync('cmake', ['--version'], {stdio:'ignore', windowsHide:true});
+  if (cmake.status !== 0) {
+    console.error('CMake is required to prepare image generation from source. Install it and make sure cmake --version works.');
+    process.exit(1);
+  }
+  console.log(`Preparing the pinned image generation runtime (${backends.join(', ')})…`);
   await mkdir(buildRoot, {recursive:true});
   const prepareLock = path.join(buildRoot, 'prepare.lock');
   try {
@@ -129,16 +176,27 @@ if (!verified) {
     await mkdir(payload);
     await writeFile(path.join(payload, '.gitkeep'), '');
     await copyFile(path.join(source, 'LICENSE'), path.join(payload, 'LICENSE'));
-    const notices = await Promise.all(['ggml/LICENSE', 'thirdparty/LICENSE.darts_clone.txt',
+    const licenseTexts = await Promise.all(['ggml/LICENSE', 'thirdparty/LICENSE.darts_clone.txt',
       'thirdparty/oniguruma/COPYING', 'thirdparty/utf8proc/LICENSE.md', 'thirdparty/README.md']
       .map(async name => `===== ${name} =====\n${await readFile(path.join(source, name), 'utf8')}`));
-    await writeFile(path.join(payload, 'THIRD-PARTY-NOTICES.txt'), notices.join('\n\n'));
-    for (const backend of backends) await build(backend, payload);
+    await writeFile(path.join(payload, 'THIRD-PARTY-NOTICES.txt'), licenseTexts.join('\n\n'));
+    const builtBackends = [];
+    for (const backend of backends) {
+      try {
+        await build(backend, payload);
+        builtBackends.push(backend);
+      } catch (error) {
+        if (cancelled || !automatic || backend !== 'vulkan') throw error;
+        await rm(path.join(payload, backend), {recursive:true, force:true});
+        console.warn(`The image Vulkan build failed. Continuing with the verified CPU engine. ${error.message}`);
+      }
+    }
     const files = {};
-    for (const name of expectedFiles) files[name] = await fileHash(path.join(payload, name));
+    for (const name of [...notices, ...builtBackends.map(backendFile)]) files[name] = await fileHash(path.join(payload, name));
     const manifest = {schema: 1, platform, arch, commit: lock.commit, recipeVersion: lock.recipeVersion, files};
     await writeFile(path.join(payload, 'runtime-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-    await verify(payload);
+    preparedBackends = await verify(payload, builtBackends);
+    if (cancelled) throw Error('Image runtime preparation cancelled.');
     try { await rename(directory, previous); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     try { await rename(payload, directory); } catch (error) {
       try { await rename(previous, directory); } catch (restoreError) {
@@ -154,4 +212,4 @@ if (!verified) {
     finally { await rm(prepareLock, {force:true}); }
   }
 }
-console.log(`Bundled image runtime verified: stable-diffusion.cpp ${lock.commit.slice(0, 8)} (${backends.join(', ')})`);
+console.log(`Bundled image runtime verified: stable-diffusion.cpp ${lock.commit.slice(0, 8)} (${preparedBackends.join(', ')})`);

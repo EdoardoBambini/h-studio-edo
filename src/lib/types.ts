@@ -383,16 +383,36 @@ export interface ImageCatalogEntry {
   sizeBytes: number;
   supportsEdit: boolean;
   repairNeeded?: boolean;
-  components: { name: string; kind: string; sizeBytes: number }[];
+  components: ImageModelComponent[];
+}
+export interface ImageModelComponent {
+  name: string;
+  file?: string;
+  kind: string;
+  sizeBytes: number;
+  tensorDataBytes?: number | null;
+}
+export interface ImageDownloadPackage {
+  id: string;
+  sizeBytes: number;
+  components: ImageModelComponent[];
 }
 export interface ImageDownloadOption extends Pick<ImageCatalogEntry, "id" | "name" | "repo" | "file" | "sizeBytes" | "supportsEdit" | "components"> {
   revision: string;
+  family?: string | null;
+  width?: number | null;
+  height?: number | null;
+  completeCheckpoint?: boolean | null;
+  packages?: ImageDownloadPackage[];
   reason?: string | null;
 }
+export type ImageBackend = "cpu" | "metal" | "vulkan";
 
 export interface AppSnapshot {
   imageModels?: ImageCatalogEntry[];
   imageRuntimeReady?: boolean;
+  imageBackends?: ImageBackend[];
+  imageGpuCount?: number | null;
   timestamp: string;
   runner: {
     state: string;

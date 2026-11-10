@@ -4694,6 +4694,7 @@ mod tests {
         let weights: PathBuf = weights.into();
         manager.send_image(None, chat.id.clone(), "Watercolor of a mountain lake".into(), core.clone(),
             InstalledImageModel {id:"image-test".into(), name:"Stable Diffusion 1.5".into(),
+                sigma_preset:None,
                 size_bytes:std::fs::metadata(&weights).unwrap().len(), weights, vae:None, clip_l:None, clip_g:None,
                 t5xxl:None, text_encoder:None, complete_checkpoint:true, width:256,height:256,steps:2,
                 guidance:7.0,supports_edit:true}, vec![]).unwrap();

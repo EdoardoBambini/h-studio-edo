@@ -36,13 +36,19 @@ npm run start
 The first launch downloads the checksum-pinned CPU/Vulkan baseline. Subsequent
 runs verify and reuse it. Optional acceleration is managed inside the app after
 checking installed hardware and libraries; source startup does not download
-vendor components automatically. CMake and GPU SDKs are not required for this
-path. The native app owns the engine; no external llama.cpp installation is used. Keep this terminal open during development. Editing the frontend updates
+vendor components automatically. The text runtime needs no CMake or GPU SDK.
+The native app owns the engine. Keep this terminal open during development. Editing the frontend updates
 the interface; restart `npm run start` to rebuild Rust changes. The launcher
 adds the standard `~/.cargo/bin` toolchain location to its child PATH, installs
 locked npm dependencies when needed and prepares missing/outdated runtime files.
 Once the one-time prerequisites are installed, only `npm run start` is needed
 from the checkout. Git updates remain explicit.
+
+For image generation, install CMake once with `sudo apt-get install cmake`.
+`npm start` then prepares the pinned image engine automatically and reuses it
+on later launches. It adds Vulkan when the development tools below are
+available, with CPU available as a fallback. If image preparation fails, the
+launcher reports the cause and still opens the app for text inference.
 
 Desktop login startup is disabled in `tauri dev`: its interface depends on the
 Vite development server. Unrelated settings changes preserve any existing login
@@ -53,9 +59,11 @@ To compile the engine explicitly instead, install CMake and the chosen GPU SDK
 run `npm start -- --build-runtime --runtime-backend=vulkan`. A manual CPU-only
 build uses `--runtime-backend=cpu` and needs no GPU SDK.
 
-For a stable executable built locally, without creating an installer/release:
+For a stable executable built locally, prepare the full CPU/Vulkan image
+bundle with the development tools above, then build without an installer:
 
 ```sh
+npm run image-runtime:prepare
 npm run tauri -- build --no-bundle
 ```
 

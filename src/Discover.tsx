@@ -26,6 +26,7 @@ import {
 } from "./lib/discovery";
 import { Icon } from "./icons";
 import { Disclosure } from "./Disclosure";
+import { DownloadFitBadge, MemoryEstimateCapacity, MemoryEstimateValues, ModelDownloadFile, ModelMemoryEstimate, memoryBytes } from "./ModelDownload";
 import {
   Badge,
   Button,
@@ -40,7 +41,6 @@ import {
   bytes,
   number,
 } from "./ui";
-import "./discover.css";
 
 interface DiscoverProps {
   native: boolean;
@@ -129,10 +129,6 @@ function downloadable(file: HubFile) {
 function inspectionKey(repo: string, file: HubFile) {
   return `${repo}@${file.revision}/${file.name}`;
 }
-function memoryBytes(value: number | null) {
-  return value === null ? "Unknown" : `${(value / 1024 ** 3).toFixed(2)} GiB`;
-}
-
 const auxiliaryLabels: Record<AuxiliaryChoice["kind"], string> = {
   vision: "Vision projector",
   "draft-mtp": "MTP",
@@ -698,28 +694,16 @@ export function Discover({
                       ? "The publisher has not provided a SHA-256"
                       : null);
                   return (
-                    <label
+                    <ModelDownloadFile
                       key={file.name}
-                      className={`file-option discovery-file ${
-                        selectedFile === file.name ? "selected" : ""
-                      } ${unavailable ? "unavailable" : ""}`}
+                      group="gguf-file"
+                      file={file.name}
+                      selected={selectedFile === file.name}
+                      disabled={!downloadable(file)}
+                      unavailable={!!unavailable}
+                      onSelect={() => selectFile(file.name)}
+                      detail={[`On disk · ${bytes(file.sizeBytes)}`, file.splitCount ? `${file.splitCount} files` : null, quant, unavailable].filter(Boolean).join(" · ")}
                     >
-                      <input
-                        type="radio"
-                        name="gguf-file"
-                        value={file.name}
-                        checked={selectedFile === file.name}
-                        onChange={() => selectFile(file.name)}
-                        disabled={!downloadable(file)}
-                      />
-                      <div className="file-copy">
-                        <strong>{file.name}</strong>
-                        <p>
-                          Disk: {bytes(file.sizeBytes)}
-                          {file.splitCount ? ` · ${file.splitCount} files` : ""}
-                          {quant ? ` · ${quant}` : ""}
-                          {unavailable ? ` · ${unavailable}` : ""}
-                        </p>
                         {availability.label && (
                           <Tooltip
                             content={availability.reason || ""}
@@ -739,15 +723,11 @@ export function Discover({
                             </Badge>
                           </Tooltip>
                         )}
-                        <Tooltip
-                          content={unavailable || (headerUnavailable ? `Header unavailable. ${fit.reason}` : fit.reason)}
-                          focusable
-                          className="fit-explanation-trigger"
-                        >
-                          <Badge tone={fit.tone}>{fitLabel}</Badge>
-                        </Tooltip>
-                      </div>
-                    </label>
+                        <DownloadFitBadge
+                          reason={unavailable || (headerUnavailable ? `Header unavailable. ${fit.reason}` : fit.reason)}
+                          tone={fit.tone} label={fitLabel}
+                        />
+                    </ModelDownloadFile>
                   );
                 })}
               </div>
@@ -783,41 +763,28 @@ export function Discover({
                 </section>
               )}
               {selectedFit && selected && (
-                <section
-                  className="memory-estimate"
-                  aria-label={showTextEstimate ? "Selected file memory estimate" : "Selected file compatibility"}
+                <ModelMemoryEstimate
+                  title={showTextEstimate ? "Memory estimate" : "File compatibility"}
+                  description={showTextEstimate && `One sequence · f16 KV cache · ${settings.gpuLayers === "0"
+                    ? "CPU only"
+                    : settings.gpuLayers === "all" ? "All GPU layers" : `GPU layers ${settings.gpuLayers}`}`}
+                  controls={showTextEstimate && <div className="estimate-context">
+                    <label htmlFor="estimate-context">Context for estimate</label>
+                    <Select
+                      id="estimate-context"
+                      aria-label="Context for estimate"
+                      aria-describedby="estimate-context-help"
+                      value={estimateContext}
+                      onChange={(event) => setEstimateContext(Number(event.target.value))}
+                    >
+                      <option value={0}>Model limit</option>
+                      {[...new Set([4096, 8192, 16384, 32768, 65536, 131072, ...(defaultEstimateContext > 0 ? [defaultEstimateContext] : [])])].sort((a, b) => a - b).map((tokens) => (
+                        <option key={tokens} value={tokens}>{number(tokens)} tokens</option>
+                      ))}
+                    </Select>
+                    <span id="estimate-context-help">Applies only to the memory estimate.</span>
+                  </div>}
                 >
-                  <div className="memory-estimate-heading">
-                    <div>
-                      <h3>{showTextEstimate ? "Memory estimate" : "File compatibility"}</h3>
-                      {showTextEstimate && <p>
-                        One sequence · f16 KV cache ·{" "}
-                        {settings.gpuLayers === "0"
-                          ? "CPU only"
-                          : settings.gpuLayers === "all"
-                            ? "All GPU layers"
-                            : `GPU layers: ${settings.gpuLayers}`}
-                      </p>}
-                    </div>
-                    {showTextEstimate && <div className="estimate-context">
-                      <label htmlFor="estimate-context">Context for estimate</label>
-                      <Select
-                        id="estimate-context"
-                        aria-label="Context for estimate"
-                        aria-describedby="estimate-context-help"
-                        value={estimateContext}
-                        onChange={(event) =>
-                          setEstimateContext(Number(event.target.value))
-                        }
-                      >
-                        <option value={0}>Model limit</option>
-                        {[...new Set([4096, 8192, 16384, 32768, 65536, 131072, ...(defaultEstimateContext > 0 ? [defaultEstimateContext] : [])])].sort((a, b) => a - b).map((tokens) => (
-                          <option key={tokens} value={tokens}>{number(tokens)} tokens</option>
-                        ))}
-                      </Select>
-                      <span id="estimate-context-help">Applies only to the memory estimate.</span>
-                    </div>}
-                  </div>
                   {!selected.unsupportedReason && !useImageDownload && (
                     <div className="memory-inspection">
                       {selectedMetadata ? (
@@ -865,63 +832,18 @@ export function Discover({
                     <p className="form-help">{selectedFit.reason}</p>
                   ) : (
                     <>
-                      <dl className="memory-components">
-                        <div>
-                          <dt>
-                            Encoded weights{" "}
-                            <small>
-                              {selectedFit.weightsSource === "tensor-data"
-                                ? "tensor data"
-                                : "GGUF disk proxy"}
-                            </small>
-                          </dt>
-                          <dd>{memoryBytes(selectedFit.weightsBytes)}</dd>
-                        </div>
-                        <div>
-                          <dt>
-                            KV cache{" "}
-                            <small>
-                              {selectedFit.contextTokens === null ? "Model limit unknown" : `${number(selectedFit.contextTokens)} tokens`} · f16
-                            </small>
-                          </dt>
-                          <dd>
-                            {!selectedMetadata && !inspectionError
-                              ? "Reading header…"
-                              : memoryBytes(selectedFit.kvCacheBytes)}
-                          </dd>
-                        </div>
-                        {selectedFit.recurrentStateBytes !== null &&
-                          selectedFit.recurrentStateBytes > 0 && (
-                            <div>
-                              <dt>
-                                Recurrent state{" "}
-                                <small>one sequence · f32 · no draft</small>
-                              </dt>
-                              <dd>
-                                {memoryBytes(selectedFit.recurrentStateBytes)}
-                              </dd>
-                            </div>
-                          )}
-                        <div>
-                          <dt>
-                            Working buffers{" "}
-                            <small>planning reserve, not measured</small>
-                          </dt>
-                          <dd>
-                            {memoryBytes(selectedFit.runtimeReserveBytes)}
-                          </dd>
-                        </div>
-                        <div className="memory-total">
-                          <dt>Estimated working set</dt>
-                          <dd>
-                            {selectedFit.estimatedBytes === null
-                              ? !selectedMetadata && !inspectionError
-                                ? "Reading header…"
-                                : "Incomplete"
-                              : memoryBytes(selectedFit.estimatedBytes)}
-                          </dd>
-                        </div>
-                      </dl>
+                      <MemoryEstimateValues rows={[
+                        {label: "Encoded weights", description: selectedFit.weightsSource === "tensor-data" ? "tensor data" : "GGUF disk proxy",
+                          value: memoryBytes(selectedFit.weightsBytes)},
+                        {label: "KV cache", description: `${selectedFit.contextTokens === null ? "Model limit unknown" : `${number(selectedFit.contextTokens)} tokens`} · f16`,
+                          value: !selectedMetadata && !inspectionError ? "Reading header…" : memoryBytes(selectedFit.kvCacheBytes)},
+                        ...(selectedFit.recurrentStateBytes !== null && selectedFit.recurrentStateBytes > 0 ? [{
+                          label: "Recurrent state", description: "one sequence · f32 · no draft", value: memoryBytes(selectedFit.recurrentStateBytes),
+                        }] : []),
+                        {label: "Working buffers", description: "planning reserve", value: memoryBytes(selectedFit.runtimeReserveBytes)},
+                      ]} total={selectedFit.estimatedBytes === null
+                        ? !selectedMetadata && !inspectionError ? "Reading header…" : "Incomplete"
+                        : memoryBytes(selectedFit.estimatedBytes)} />
                       {selectedMetadata &&
                         selectedFit.kvCacheBytes === null && (
                           <p className="form-help">
@@ -929,47 +851,7 @@ export function Discover({
                           </p>
                         )}
                       <Badge tone={selectedFit.tone}>{selectedFit.label}</Badge>
-                      {selectedFit.ramCapacityBytes !== null && (
-                        <div className="memory-capacity">
-                          <p>
-                            Capacity after safety reserve:{" "}
-                            <strong>
-                              {memoryBytes(selectedFit.ramCapacityBytes)} RAM
-                            </strong>
-                            {selectedFit.vramCapacityBytes !== null && (
-                              <>
-                                {" "}
-                                ·{" "}
-                                <strong>
-                                  {memoryBytes(selectedFit.vramCapacityBytes)}{" "}
-                                  VRAM
-                                </strong>
-                              </>
-                            )}
-                          </p>
-                          <p>
-                            Available now:{" "}
-                            {memoryBytes(selectedFit.ramAvailableBytes)} RAM
-                            {selectedFit.vramCapacityBytes !== null && (
-                              <>
-                                {" "}
-                                · {memoryBytes(
-                                  selectedFit.vramAvailableBytes,
-                                )}{" "}
-                                VRAM
-                              </>
-                            )}
-                          </p>
-                          {selectedFit.currentHeadroomInsufficient && (
-                            <p className="memory-pressure">
-                              Available memory is below this estimate. The
-                              previous primary model is unloaded on a model
-                              switch; other applications may need to release
-                              memory.
-                            </p>
-                          )}
-                        </div>
-                      )}
+                      <MemoryEstimateCapacity {...selectedFit} />
                       <Disclosure className="fit-explanation" summary="Calculation and limitations">
                         <p>{selectedFit.reason}</p>
                         <p>
@@ -980,7 +862,7 @@ export function Discover({
                       </Disclosure>
                     </>
                   )}
-                </section>
+                </ModelMemoryEstimate>
               )}
               <p className="form-help" style={{ marginTop: 14 }}>
                 Destination:{" "}

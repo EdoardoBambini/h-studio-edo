@@ -25,10 +25,10 @@ npm start
 pinned inference runtime and opens the native app. It downloads the small verified
 CPU/Vulkan baseline on Windows/Linux, or Metal on macOS, then compiles the app's
 Rust core. Later launches reuse verified files. Optional GPU acceleration is
-managed from the app, with the same explicit setup flow as installed releases. No Vulkan SDK, CUDA toolkit or CMake is
-needed for this default runtime setup; Rust and the native desktop prerequisites
-are still required. The launcher does not install OS development tools or
-request administrator access.
+managed from the app, with the same explicit setup flow as installed releases.
+The text runtime needs no Vulkan SDK, CUDA toolkit or CMake. Rust and the
+native desktop prerequisites are still required. The launcher does not
+install OS development tools or request administrator access.
 
 Vulkan Auto/On/Off uses a small hStudio-specific module. Source launches acquire
 it when publicly available, or build it when the SDK is already present. Until
@@ -40,11 +40,13 @@ Compiling llama.cpp itself is optional. On Windows/Linux,
 and requires CMake plus that backend's development dependencies.
 See [release builds](docs/RELEASES.md).
 
-Image generation is bundled in installed builds. To include it when running
-from source, use `npm start -- --build-image-runtime`. The first run builds
-the pinned image engine with CMake. Linux and Windows builds also use the
-Vulkan development SDK. Append `--image-runtime-cpu-only` on those platforms
-to build just the CPU engine.
+Image generation is bundled in installed builds. From source, `npm start`
+verifies and reuses the pinned image engine or builds it once with CMake and
+the native C++ toolchain. Linux and Windows use CPU and add Vulkan when its
+development tools are present. macOS uses Metal. Text inference is available
+if the image engine cannot be prepared. Use `--image-runtime-cpu-only` to
+prepare the CPU engine explicitly on Linux or Windows, or
+`--skip-image-runtime` to skip preparation for that launch.
 
 Keep the terminal open. Frontend changes update live; restart `npm start` for
 Rust changes. Stop the provider and close the previous app before rebuilding.

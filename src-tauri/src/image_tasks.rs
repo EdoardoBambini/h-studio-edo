@@ -186,6 +186,7 @@ pub(crate) async fn generate(
         t5xxl: model.t5xxl,
         vae: model.vae,
         complete_checkpoint: model.complete_checkpoint,
+        sigma_preset: model.sigma_preset,
     };
     let owner = core.clone();
     let admission = tokio::task::spawn_blocking(move || admit(&owner))

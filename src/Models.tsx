@@ -33,6 +33,8 @@ export function Models({
   models,
   imageModels = [],
   imageRuntimeReady = false,
+  imageBackends,
+  imageGpuCount,
   settings,
   system,
   runtimeReport = null,
@@ -60,6 +62,8 @@ export function Models({
   models: ScannedModel[];
   imageModels?: AppSnapshot["imageModels"];
   imageRuntimeReady?: boolean;
+  imageBackends?: AppSnapshot["imageBackends"];
+  imageGpuCount?: AppSnapshot["imageGpuCount"];
   settings: Settings;
   system: AppSnapshot["system"] | null;
   runtimeReport?: RuntimeDeviceReport | null;
@@ -333,6 +337,7 @@ export function Models({
         )}
         {imageDownloadRepo && <ImageDownloadDialog key={imageDownloadRepo} repo={imageDownloadRepo}
           installed={imageModels} runtimeReady={imageRuntimeReady} downloads={downloads}
+          settings={settings} system={system} backends={imageBackends} gpuCount={imageGpuCount}
           downloadBlock={downloadError || (!downloadsReady ? "Wait for Downloads to finish loading." : undefined)}
           onClose={() => setImageDownloadRepo(null)} onRefresh={onRefresh} onNotify={onNotify} />}
         {effectiveFilter === "all" && (

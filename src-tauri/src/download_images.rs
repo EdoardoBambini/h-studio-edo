@@ -7,10 +7,13 @@ use std::collections::{BTreeMap, HashSet};
 pub const SOURCE_ID: &str = "hstudio-images";
 pub const ROOT_DIR: &str = ".hstudio-images";
 const MAX_WEIGHT_FILES: usize = 128;
+const MAX_PACKAGE_CHOICES: usize = 64;
 const SAFETENSORS_HEADER_LIMIT: u64 = 4 * 1024 * 1024;
 const IMAGE_INSPECTION_TIMEOUT: Duration = Duration::from_secs(25);
 const UNKNOWN_LAYOUT: &str =
-    "The image runtime could not identify a supported image model in this file.";
+    "This file's tensor layout does not match an image pipeline supported by hStudio.";
+const INDEXED_SHARD: &str =
+    "This Safetensors file is part of an indexed shard set. Select an unsharded version.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,7 +34,7 @@ impl ComponentKind {
             Self::ClipL => "CLIP-L encoder",
             Self::ClipG => "CLIP-G encoder",
             Self::T5xxl => "T5-XXL encoder",
-            Self::TextEncoder => "Qwen text encoder",
+            Self::TextEncoder => "text encoder",
         }
     }
 }
@@ -47,6 +50,15 @@ enum Family {
     Flux1Schnell,
     ZImage,
     ZImageTurbo,
+    Sd3,
+    Chroma,
+    Flux2,
+    Flux2Klein4,
+    Flux2Klein9,
+    QwenImage,
+    QwenImage21,
+    QwenImage21Turbo,
+    Anima,
 }
 
 impl Family {
@@ -57,6 +69,13 @@ impl Family {
             Self::Sdxl | Self::SdxlTurbo => "Stable Diffusion XL",
             Self::Flux1 | Self::Flux1Schnell => "FLUX.1",
             Self::ZImage | Self::ZImageTurbo => "Z-Image",
+            Self::Sd3 => "Stable Diffusion 3",
+            Self::Chroma => "Chroma",
+            Self::Flux2 => "FLUX.2",
+            Self::Flux2Klein4 | Self::Flux2Klein9 => "FLUX.2 klein",
+            Self::QwenImage => "Qwen Image",
+            Self::QwenImage21 | Self::QwenImage21Turbo => "Qwen Image 2.1",
+            Self::Anima => "Anima",
         }
     }
 
@@ -67,14 +86,31 @@ impl Family {
             Self::Sd2 => &[], // Only the original combined SD 2 checkpoint is supported.
             Self::Sdxl | Self::SdxlTurbo => &[Vae, ClipL, ClipG],
             Self::Flux1 | Self::Flux1Schnell => &[Vae, ClipL, T5xxl],
-            Self::ZImage | Self::ZImageTurbo => &[Vae, TextEncoder],
+            Self::Sd3 => &[Vae, ClipL, ClipG, T5xxl],
+            Self::Chroma => &[Vae, T5xxl],
+            Self::ZImage
+            | Self::ZImageTurbo
+            | Self::Flux2
+            | Self::Flux2Klein4
+            | Self::Flux2Klein9
+            | Self::QwenImage
+            | Self::QwenImage21
+            | Self::QwenImage21Turbo
+            | Self::Anima => &[Vae, TextEncoder],
         }
     }
 
     fn accepts_vae(self, channels: u64) -> bool {
         match self {
             Self::Sd1 | Self::Sd2 | Self::Sdxl | Self::SdxlTurbo => channels == 4,
-            Self::Flux1 | Self::Flux1Schnell | Self::ZImage | Self::ZImageTurbo => channels == 16,
+            Self::Flux1
+            | Self::Flux1Schnell
+            | Self::ZImage
+            | Self::ZImageTurbo
+            | Self::Sd3
+            | Self::Chroma => channels == 16,
+            Self::Flux2 | Self::Flux2Klein4 | Self::Flux2Klein9 => channels == 32,
+            Self::QwenImage | Self::QwenImage21 | Self::QwenImage21Turbo | Self::Anima => false,
         }
     }
 
@@ -82,7 +118,23 @@ impl Family {
         matches!(self, Self::Sd1 | Self::Sd2 | Self::Sdxl)
     }
 
-    fn defaults(self) -> (u32, u32, f32) {
+    fn text_encoder(self) -> Option<TextEncoder> {
+        match self {
+            Self::ZImage | Self::ZImageTurbo | Self::Flux2Klein4 => Some(TextEncoder::Qwen3_4B),
+            Self::Flux2Klein9 => Some(TextEncoder::Qwen3_8B),
+            Self::Flux2 => Some(TextEncoder::MistralSmall),
+            Self::QwenImage => Some(TextEncoder::Qwen25Vl7B),
+            Self::QwenImage21 | Self::QwenImage21Turbo => Some(TextEncoder::Qwen3Vl8B),
+            Self::Anima => Some(TextEncoder::Qwen3_06B),
+            _ => None,
+        }
+    }
+
+    fn sigma_preset(self) -> Option<&'static str> {
+        (self == Self::QwenImage21Turbo).then_some("qwen-image-2.1-turbo")
+    }
+
+    fn defaults(self, file: &str) -> (u32, u32, f32) {
         match self {
             Self::Sd1 | Self::Sd2 => (512, 20, 7.0),
             Self::Sdxl => (1024, 25, 5.0),
@@ -91,6 +143,26 @@ impl Family {
             Self::Flux1Schnell => (1024, 4, 1.0),
             Self::ZImage => (1024, 25, 5.0),
             Self::ZImageTurbo => (1024, 8, 1.0),
+            Self::Sd3 => (1024, 28, 4.5),
+            Self::Chroma => (1024, 25, 4.0),
+            Self::Anima => {
+                if filename_tag(file, "turbo") {
+                    (1024, 10, 1.0)
+                } else {
+                    (1024, 32, 4.0)
+                }
+            }
+            Self::Flux2 => (1024, 20, 1.0),
+            Self::Flux2Klein4 | Self::Flux2Klein9 => {
+                if filename_tag(file, "base") {
+                    (1024, 20, 4.0)
+                } else {
+                    (1024, 4, 1.0)
+                }
+            }
+            Self::QwenImage => (1024, 25, 2.5),
+            Self::QwenImage21 => (1024, 25, 6.0),
+            Self::QwenImage21Turbo => (1024, 8, 1.0),
         }
     }
 }
@@ -132,8 +204,11 @@ pub struct ImageCatalogEntry {
 #[serde(rename_all = "camelCase")]
 struct ImageCatalogComponent {
     name: String,
+    file: String,
     kind: ComponentKind,
     size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tensor_data_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -147,7 +222,21 @@ pub struct ImageDownloadOption {
     size_bytes: u64,
     supports_edit: bool,
     components: Vec<ImageCatalogComponent>,
+    family: Option<&'static str>,
+    width: Option<u32>,
+    height: Option<u32>,
+    complete_checkpoint: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    packages: Vec<ImageDownloadPackage>,
     reason: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageDownloadPackage {
+    id: String,
+    size_bytes: u64,
+    components: Vec<ImageCatalogComponent>,
 }
 
 pub struct InstalledImageModel {
@@ -164,12 +253,38 @@ pub struct InstalledImageModel {
     pub height: u32,
     pub steps: u32,
     pub guidance: f32,
+    pub sigma_preset: Option<&'static str>,
     pub supports_edit: bool,
     pub size_bytes: u64,
 }
 
 fn base_name(file: &str) -> &str {
     file.rsplit('/').next().unwrap_or(file)
+}
+
+fn filename_tag(file: &str, tag: &str) -> bool {
+    file.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part.eq_ignore_ascii_case(tag))
+}
+
+fn is_indexed_safetensors_shard(file: &str) -> bool {
+    let stem = base_name(file).to_ascii_lowercase();
+    let Some(stem) = stem
+        .strip_suffix(".safetensors")
+        .or_else(|| stem.strip_suffix(".sft"))
+    else {
+        return false;
+    };
+    let Some((prefix, total)) = stem.rsplit_once("-of-") else {
+        return false;
+    };
+    let Some((_, index)) = prefix.rsplit_once('-') else {
+        return false;
+    };
+    index.len() == 5
+        && total.len() == 5
+        && index.bytes().all(|byte| byte.is_ascii_digit())
+        && total.parse::<u32>().is_ok_and(|total| total > 1)
 }
 
 fn hex(value: &str, length: usize) -> bool {
@@ -278,17 +393,19 @@ impl Recipe {
             size_bytes: self.size(),
             supports_edit: self.family.supports_edit(),
             repair_needed: false,
-            components: self.component_entries(),
+            components: self.component_entries(&HashMap::new()),
         }
     }
 
-    fn component_entries(&self) -> Vec<ImageCatalogComponent> {
+    fn component_entries(&self, footprints: &HashMap<&str, u64>) -> Vec<ImageCatalogComponent> {
         self.components
             .iter()
             .map(|component| ImageCatalogComponent {
                 name: base_name(&component.part.file).into(),
+                file: component.part.file.clone(),
                 kind: component.kind,
                 size_bytes: component.part.size_bytes,
+                tensor_data_bytes: footprints.get(component.part.file.as_str()).copied(),
             })
             .collect()
     }
@@ -377,14 +494,46 @@ pub(super) fn validate_group(
 enum Layout {
     Model(Family, bool),
     Vae(u64),
+    TemporalVae(u64),
     Encoder(ComponentKind),
+    LlmEncoder(TextEncoder),
     Unknown,
+}
+
+struct FileEvidence {
+    layout: Layout,
+    tensor_data_bytes: Option<u64>,
+}
+
+type InspectedFile = (groups::Part, Result<FileEvidence, String>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextEncoder {
+    Qwen25Vl7B,
+    Qwen3_06B,
+    Qwen3_4B,
+    Qwen3_8B,
+    Qwen3Vl8B,
+    MistralSmall,
+}
+
+impl TextEncoder {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Qwen25Vl7B => "Qwen2.5-VL 7B text encoder",
+            Self::Qwen3_06B => "Qwen3 0.6B text encoder",
+            Self::Qwen3_4B => "Qwen3 4B text encoder",
+            Self::Qwen3_8B => "Qwen3 8B text encoder",
+            Self::Qwen3Vl8B => "Qwen3-VL 8B text encoder",
+            Self::MistralSmall => "Mistral Small 3.2 text encoder",
+        }
+    }
 }
 
 /// Normalize dimensions to match logical GGUF order.
 type Tensors = HashMap<String, [u64; 4]>;
 
-fn layout(tensors: &Tensors, hint: &str) -> Layout {
+fn layout(tensors: &Tensors, hint: &str, architecture: Option<&str>) -> Layout {
     let shape = |suffix: &str| {
         tensors.get(suffix).copied().or_else(|| {
             tensors
@@ -400,6 +549,11 @@ fn layout(tensors: &Tensors, hint: &str) -> Layout {
     let starts = |prefix: &str| tensors.keys().any(|name| name.starts_with(prefix));
     let contains = |needle: &str| tensors.keys().any(|name| name.contains(needle));
     let has = |suffix: &str| shape(suffix).is_some();
+    let embedding = |prefix: &str, suffix: &str, dims: [u64; 2]| {
+        tensors.iter().any(|(name, shape)| {
+            name.contains(prefix) && name.ends_with(suffix) && shape[..2] == dims
+        })
+    };
     let ldm_unet = has("input_blocks.0.0.weight") && has("out.2.weight");
     let diffusers_unet = (starts("down_blocks.") || starts("unet.down_blocks."))
         && has("conv_in.weight")
@@ -454,15 +608,72 @@ fn layout(tensors: &Tensors, hint: &str) -> Layout {
         }
     }
 
+    if has("joint_blocks.0.context_block.attn.qkv.weight")
+        && has("joint_blocks.0.x_block.attn.qkv.weight")
+    {
+        let complete = has("first_stage_model.decoder.conv_in.weight")
+            && has("first_stage_model.encoder.conv_in.weight")
+            && embedding("clip_l.", "token_embedding.weight", [768, 49_408])
+            && embedding("clip_g.", "token_embedding.weight", [1280, 49_408])
+            && embedding("t5xxl.", "shared.weight", [4096, 32_128]);
+        return Layout::Model(Family::Sd3, complete);
+    }
+
+    if matrix("img_in.weight") == Some([64, 4096])
+        && has("txt_in.text_norm.weight")
+        && has("transformer_blocks.0.attn.to_q.weight")
+    {
+        let turbo = filename_tag(hint, "turbo");
+        return Layout::Model(
+            if turbo {
+                Family::QwenImage21Turbo
+            } else {
+                Family::QwenImage21
+            },
+            false,
+        );
+    }
+    if matrix("img_in.weight") == Some([64, 3072])
+        && matrix("txt_in.weight") == Some([3584, 3072])
+        && has("transformer_blocks.0.img_mod.1.weight")
+        && !has("time_text_embed.addition_t_embedding.weight")
+    {
+        return Layout::Model(Family::QwenImage, false);
+    }
+    if has("llm_adapter.blocks.0.cross_attn.q_proj.weight")
+        && has("blocks.0.adaln_modulation_cross_attn.1.weight")
+    {
+        return Layout::Model(Family::Anima, false);
+    }
+
+    if has("double_stream_modulation_img.lin.weight")
+        && (contains("double_blocks.0.") || contains("single_transformer_blocks.0."))
+        && matrix("img_in.weight").is_some_and(|[input, _]| input == 128)
+    {
+        let text_width = matrix("txt_in.weight").map(|[input, _]| input);
+        if let Some(family) = match (has("single_blocks.47.linear1.weight"), text_width) {
+            (true, Some(15_360)) => Some(Family::Flux2),
+            (false, Some(7680)) => Some(Family::Flux2Klein4),
+            (false, Some(12_288)) => Some(Family::Flux2Klein9),
+            _ => None,
+        } {
+            return Layout::Model(family, false);
+        }
+    }
     if (contains("double_blocks.0.") || contains("single_transformer_blocks.0."))
         && (matrix("txt_in.weight") == Some([4096, 3072])
             || matrix("context_embedder.weight") == Some([4096, 3072]))
         && !contains("double_stream_modulation_img.")
-        && !contains("distilled_guidance_layer.")
         && !contains("img_mlp.gate_proj.")
         && (matrix("img_in.weight") == Some([64, 3072])
             || matrix("x_embedder.weight") == Some([64, 3072]))
     {
+        if has("distilled_guidance_layer.in_proj.weight") && !contains("nerf_final_layer_conv.") {
+            return Layout::Model(Family::Chroma, false);
+        }
+        if contains("distilled_guidance_layer.") || contains("nerf_final_layer_conv.") {
+            return Layout::Unknown;
+        }
         let distilled =
             has("guidance_in.in_layer.weight") || has("guidance_embedder.linear_1.weight");
         return Layout::Model(
@@ -494,6 +705,9 @@ fn layout(tensors: &Tensors, hint: &str) -> Layout {
     if has("encoder.conv_in.weight") && has("decoder.conv_in.weight") {
         return Layout::Vae(shape("decoder.conv_in.weight").map_or(0, |shape| shape[2]));
     }
+    if has("encoder.conv1.weight") && has("decoder.conv1.weight") && has("decoder.head.2.weight") {
+        return Layout::TemporalVae(shape("decoder.conv1.weight").map_or(0, |shape| shape[3]));
+    }
     if let Some(shape) = matrix("token_embedding.weight") {
         if shape == [768, 49_408] {
             return Layout::Encoder(ComponentKind::ClipL);
@@ -510,13 +724,29 @@ fn layout(tensors: &Tensors, hint: &str) -> Layout {
     {
         return Layout::Encoder(ComponentKind::T5xxl);
     }
-    if (has("model.layers.0.self_attn.q_norm.weight") || has("blk.0.attn_q_norm.weight"))
-        && matches!(
-            matrix("model.embed_tokens.weight").or_else(|| matrix("token_embd.weight")),
-            Some([2560, 151936])
-        )
-    {
-        return Layout::Encoder(ComponentKind::TextEncoder);
+    let tokens = matrix("model.embed_tokens.weight").or_else(|| matrix("token_embd.weight"));
+    let has_q_norm =
+        has("model.layers.0.self_attn.q_norm.weight") || has("blk.0.attn_q_norm.weight");
+    let vision = contains("visual.blocks.0.") || architecture == Some("qwen3vl");
+    if let Some(encoder) = match (tokens, has_q_norm, vision) {
+        (Some([1024, 151_936]), true, false) => Some(TextEncoder::Qwen3_06B),
+        (Some([2560, 151_936]), true, false) => Some(TextEncoder::Qwen3_4B),
+        (Some([4096, 151_936]), true, true) => Some(TextEncoder::Qwen3Vl8B),
+        (Some([4096, 151_936]), true, false) => Some(TextEncoder::Qwen3_8B),
+        (Some([3584, 152_064]), false, true) => Some(TextEncoder::Qwen25Vl7B),
+        (Some([3584, 152_064]), false, false) if architecture == Some("qwen2vl") => {
+            Some(TextEncoder::Qwen25Vl7B)
+        }
+        (Some([5120, 131_072]), _, _)
+            if architecture == Some("mistral3")
+                || has("model.layers.29.self_attn.q_proj.weight")
+                || has("blk.29.attn_q.weight") =>
+        {
+            Some(TextEncoder::MistralSmall)
+        }
+        _ => None,
+    } {
+        return Layout::LlmEncoder(encoder);
     }
     Layout::Unknown
 }
@@ -551,13 +781,16 @@ fn safetensors_layout(bytes: &[u8], payload_bytes: u64, hint: &str) -> Result<La
                 return Err(
                     "The image runtime does not support a data type in this Safetensors file."
                         .into(),
-                )
+                );
             }
         };
         let bytes = shape
             .iter()
             .try_fold(scalar_bytes, |bytes, dim| bytes.checked_mul(dim.as_u64()?));
-        if shape.len() > 4 || bytes != Some(end - start) {
+        // The pinned engine accepts 5-D convolution weights and folds the
+        // leading dimensions for GGML. Keep the four innermost dimensions
+        // here, including input channels in the 3-D VAE convolutions.
+        if shape.len() > 5 || bytes != Some(end - start) {
             return Err("A Safetensors tensor's data range does not match its dimensions.".into());
         }
         offsets.push((start, end));
@@ -580,7 +813,7 @@ fn safetensors_layout(bytes: &[u8], payload_bytes: u64, hint: &str) -> Result<La
     if end != payload_bytes || dimensions.is_empty() {
         return Err("The Safetensors header does not describe the complete weight file.".into());
     }
-    Ok(layout(&dimensions, hint))
+    Ok(layout(&dimensions, hint, None))
 }
 
 fn gguf_layout(metadata: crate::gguf::Metadata, total: u64, hint: &str) -> Result<Layout, String> {
@@ -593,13 +826,21 @@ fn gguf_layout(metadata: crate::gguf::Metadata, total: u64, hint: &str) -> Resul
     if let Some(reason) = metadata.compatibility_error {
         return Err(reason);
     }
-    Ok(layout(&metadata.tensor_dimensions, hint))
+    Ok(layout(
+        &metadata.tensor_dimensions,
+        hint,
+        metadata.architecture.as_deref(),
+    ))
 }
 
 pub(super) fn recognizes_gguf_image(metadata: &crate::gguf::Metadata, name: &str) -> bool {
     !metadata.tensor_dimensions.is_empty()
         && !matches!(
-            layout(&metadata.tensor_dimensions, &name.to_ascii_lowercase()),
+            layout(
+                &metadata.tensor_dimensions,
+                &name.to_ascii_lowercase(),
+                metadata.architecture.as_deref(),
+            ),
             Layout::Unknown
         )
 }
@@ -660,7 +901,10 @@ async fn inspect(
     repo: &str,
     revision: &str,
     part: &groups::Part,
-) -> Result<Layout, String> {
+) -> Result<FileEvidence, String> {
+    if is_indexed_safetensors_shard(&part.file) {
+        return Err(INDEXED_SHARD.into());
+    }
     let mut url = url::Url::parse("https://huggingface.co/").unwrap();
     url.path_segments_mut()
         .map_err(|_| "Invalid image weight URL")?
@@ -682,7 +926,11 @@ async fn inspect(
             true,
         )
         .await?;
-        return gguf_layout(metadata, total, &hint);
+        let tensor_data_bytes = metadata.memory_metadata.tensor_data_bytes;
+        return Ok(FileEvidence {
+            layout: gguf_layout(metadata, total, &hint)?,
+            tensor_data_bytes,
+        });
     }
     if total < 10 {
         return Err("The file is too small to contain Safetensors weights.".into());
@@ -695,7 +943,11 @@ async fn inspect(
         total,
     )?;
     let bytes = range(client, &url, 8, 7 + length, total).await?;
-    safetensors_layout(&bytes, total - 8 - length, &hint)
+    let tensor_data_bytes = total - 8 - length;
+    Ok(FileEvidence {
+        layout: safetensors_layout(&bytes, tensor_data_bytes, &hint)?,
+        tensor_data_bytes: Some(tensor_data_bytes),
+    })
 }
 
 pub(super) fn verify_local(path: &Path, recipe: &Recipe, index: usize) -> Result<u64, String> {
@@ -704,6 +956,9 @@ pub(super) fn verify_local(path: &Path, recipe: &Recipe, index: usize) -> Result
         .components
         .get(index)
         .ok_or("Unknown image component.")?;
+    if is_indexed_safetensors_shard(&component.part.file) {
+        return Err(INDEXED_SHARD.into());
+    }
     let total = component.part.size_bytes;
     let hint = format!("{}/{}", recipe.repo, component.part.file).to_ascii_lowercase();
     let (layout, bytes) = if component.part.file.to_ascii_lowercase().ends_with(".gguf") {
@@ -738,7 +993,18 @@ pub(super) fn verify_local(path: &Path, recipe: &Recipe, index: usize) -> Result
 fn accepts(family: Family, role: ComponentKind, layout: Layout) -> bool {
     match layout {
         Layout::Vae(channels) => role == ComponentKind::Vae && family.accepts_vae(channels),
+        Layout::TemporalVae(channels) => {
+            role == ComponentKind::Vae
+                && match family {
+                    Family::QwenImage | Family::Anima => channels == 16,
+                    Family::QwenImage21 | Family::QwenImage21Turbo => channels == 64,
+                    _ => false,
+                }
+        }
         Layout::Encoder(kind) => kind == role,
+        Layout::LlmEncoder(kind) => {
+            role == ComponentKind::TextEncoder && family.text_encoder() == Some(kind)
+        }
         _ => false,
     }
 }
@@ -757,6 +1023,7 @@ fn auxiliary_path(file: &str) -> bool {
                     | "safety_checker"
                     | "controlnet"
                     | "loras"
+                    | "model_patches"
                     | "clip"
                     | "clip_vision"
             )
@@ -814,19 +1081,19 @@ fn path_score(primary: &str, auxiliary: &str) -> (usize, bool) {
     )
 }
 
-fn pick_component(
+fn component_choices(
     family: Family,
     role: ComponentKind,
     primary: &groups::Part,
-    inspected: &[(groups::Part, Result<Layout, String>)],
-) -> Result<groups::Part, String> {
+    inspected: &[InspectedFile],
+) -> Result<Vec<groups::Part>, String> {
     let mut candidates: Vec<_> = inspected
         .iter()
         .filter(|(part, result)| {
             part.file != primary.file
                 && result
                     .as_ref()
-                    .is_ok_and(|layout| accepts(family, role, *layout))
+                    .is_ok_and(|evidence| accepts(family, role, evidence.layout))
         })
         .map(|(part, _)| (path_score(&primary.file, &part.file), part))
         .collect();
@@ -834,9 +1101,15 @@ fn pick_component(
         score_b.cmp(score_a).then_with(|| a.file.cmp(&b.file))
     });
     let Some((score, selected)) = candidates.first() else {
-        return Err(format!(
-            "This revision does not contain a verified compatible {}.",
+        let component = if role == ComponentKind::TextEncoder {
+            family
+                .text_encoder()
+                .map_or(role.label(), TextEncoder::label)
+        } else {
             role.label()
+        };
+        return Err(format!(
+            "This revision does not contain a verified compatible {component}."
         ));
     };
     let tied: Vec<_> = candidates
@@ -863,48 +1136,68 @@ fn pick_component(
                         precision.is_some() && base == default_stem
                     })
             }) {
-                return Ok(default.clone());
+                return Ok(vec![default.clone()]);
             }
         }
-        return Err(format!(
-            "This revision contains multiple compatible {} files without a clear match.",
-            role.label()
-        ));
+        let mut hashes = HashSet::new();
+        return Ok(tied
+            .into_iter()
+            .filter(|part| hashes.insert((&part.sha256, part.size_bytes)))
+            .cloned()
+            .collect());
     }
-    Ok((*selected).clone())
+    Ok(vec![(*selected).clone()])
 }
 
-fn plan(
+fn plans(
     repo: &str,
     revision: &str,
     license: &str,
     primary: &groups::Part,
     family: Family,
     complete_checkpoint: bool,
-    inspected: &[(groups::Part, Result<Layout, String>)],
-) -> Result<Recipe, String> {
-    let mut components = vec![Component {
+    inspected: &[InspectedFile],
+) -> Result<Vec<Recipe>, String> {
+    let mut packages = vec![vec![Component {
         kind: ComponentKind::Model,
         part: primary.clone(),
-    }];
+    }]];
     if !complete_checkpoint {
         for kind in family.roles() {
-            components.push(Component {
-                kind: *kind,
-                part: pick_component(family, *kind, primary, inspected)?,
-            });
+            let choices = component_choices(family, *kind, primary, inspected)?;
+            if packages.len() * choices.len() > MAX_PACKAGE_CHOICES {
+                return Err("This revision has too many equally compatible component combinations. Choose a repository with a more specific package.".into());
+            }
+            packages = packages
+                .into_iter()
+                .flat_map(|package| {
+                    choices.iter().map(move |part| {
+                        let mut components = package.clone();
+                        components.push(Component {
+                            kind: *kind,
+                            part: part.clone(),
+                        });
+                        components
+                    })
+                })
+                .collect();
         }
     }
-    let recipe = Recipe {
-        repo: repo.into(),
-        revision: revision.into(),
-        license: license.into(),
-        family,
-        complete_checkpoint,
-        components,
-    };
-    recipe.validate()?;
-    Ok(recipe)
+    packages
+        .into_iter()
+        .map(|components| {
+            let recipe = Recipe {
+                repo: repo.into(),
+                revision: revision.into(),
+                license: license.into(),
+                family,
+                complete_checkpoint,
+                components,
+            };
+            recipe.validate()?;
+            Ok(recipe)
+        })
+        .collect()
 }
 
 fn weight_files(model: &Value) -> Result<Vec<groups::Part>, String> {
@@ -942,9 +1235,9 @@ async fn inspect_files(
     repo: &str,
     revision: &str,
     parts: Vec<groups::Part>,
-) -> Vec<(groups::Part, Result<Layout, String>)> {
+) -> Vec<InspectedFile> {
     let deadline = tokio::time::Instant::now() + IMAGE_INSPECTION_TIMEOUT;
-    futures_util::stream::iter(parts)
+    let mut inspected: Vec<_> = futures_util::stream::iter(parts)
         .map(|part| async move {
             let result = tokio::time::timeout_at(deadline, inspect(client, repo, revision, &part))
                 .await
@@ -956,9 +1249,11 @@ async fn inspect_files(
                 });
             (part, result)
         })
-        .buffered(8)
+        .buffer_unordered(8)
         .collect()
-        .await
+        .await;
+    inspected.sort_unstable_by(|(left, _), (right, _)| left.file.cmp(&right.file));
+    inspected
 }
 
 fn license(model: &Value) -> &str {
@@ -977,35 +1272,68 @@ pub async fn options(client: &Client, repo: &str) -> Result<Vec<ImageDownloadOpt
         .ok_or("Repository response has no immutable revision.")?;
     let files = weight_files(&model)?;
     let inspected = inspect_files(client, repo, revision, files).await;
+    let footprints = inspected
+        .iter()
+        .filter_map(|(part, result)| {
+            Some((part.file.as_str(), result.as_ref().ok()?.tensor_data_bytes?))
+        })
+        .collect();
     let mut options = Vec::new();
     for (part, result) in &inspected {
+        let result = result.as_ref().map(|evidence| evidence.layout);
+        let (family, complete_checkpoint) = match result {
+            Ok(Layout::Model(family, complete)) => (Some(family), Some(complete)),
+            _ => (None, None),
+        };
         let planned = match result {
-            Ok(Layout::Model(family, complete)) => plan(
+            Ok(Layout::Model(family, complete)) => plans(
                 repo,
                 revision,
                 license(&model),
                 part,
-                *family,
-                *complete,
+                family,
+                complete,
                 &inspected,
             ),
-            Ok(Layout::Vae(_) | Layout::Encoder(_)) => continue,
+            Ok(
+                Layout::Vae(_)
+                | Layout::TemporalVae(_)
+                | Layout::Encoder(_)
+                | Layout::LlmEncoder(_),
+            ) => continue,
             _ if auxiliary_path(&part.file) => continue,
             Ok(Layout::Unknown) => Err(UNKNOWN_LAYOUT.into()),
             Err(reason) => Err(reason.clone()),
         };
-        let (id, size_bytes, supports_edit, components, reason) = match planned {
-            Ok(recipe) => (
-                recipe.id(),
-                recipe.size(),
-                recipe.family.supports_edit(),
-                recipe.component_entries(),
+        let (id, size_bytes, components, packages, reason) = match planned {
+            Ok(mut recipes) if recipes.len() == 1 => {
+                let recipe = recipes.pop().expect("one verified recipe");
+                (
+                    recipe.id(),
+                    recipe.size(),
+                    recipe.component_entries(&footprints),
+                    Vec::new(),
+                    None,
+                )
+            }
+            Ok(recipes) => (
+                part.sha256.clone(),
+                part.size_bytes,
+                Vec::new(),
+                recipes
+                    .iter()
+                    .map(|recipe| ImageDownloadPackage {
+                        id: recipe.id(),
+                        size_bytes: recipe.size(),
+                        components: recipe.component_entries(&footprints),
+                    })
+                    .collect(),
                 None,
             ),
             Err(reason) => (
                 part.sha256.clone(),
                 part.size_bytes,
-                false,
+                Vec::new(),
                 Vec::new(),
                 Some(reason),
             ),
@@ -1017,8 +1345,13 @@ pub async fn options(client: &Client, repo: &str) -> Result<Vec<ImageDownloadOpt
             file: part.file.clone(),
             revision: revision.into(),
             size_bytes,
-            supports_edit,
+            supports_edit: family.is_some_and(Family::supports_edit),
             components,
+            family: family.map(Family::name),
+            width: family.map(|family| family.defaults(&part.file).0),
+            height: family.map(|family| family.defaults(&part.file).0),
+            complete_checkpoint,
+            packages,
             reason,
         });
     }
@@ -1056,7 +1389,7 @@ pub async fn start(
     )
     .await
     .map_err(|_| "Image header inspection timed out. Retry the download.")??;
-    let Layout::Model(family, complete) = inspected_primary else {
+    let Layout::Model(family, complete) = inspected_primary.layout else {
         return Err(UNKNOWN_LAYOUT.into());
     };
     let inspected = if complete {
@@ -1064,7 +1397,7 @@ pub async fn start(
     } else {
         inspect_files(&client, &repo, &revision, parts).await
     };
-    let recipe = plan(
+    let recipe = plans(
         &repo,
         &revision,
         license(&model),
@@ -1072,10 +1405,8 @@ pub async fn start(
         family,
         complete,
         &inspected,
-    )?;
-    if recipe.id() != id {
-        return Err("The verified image package changed. Reopen the repository and review its files before downloading.".into());
-    }
+    )?.into_iter().find(|recipe| recipe.id() == id)
+        .ok_or("The verified image package changed. Reopen the repository and review its files before downloading.")?;
     tokio::fs::create_dir_all(&directory)
         .await
         .map_err(|e| e.to_string())?;
@@ -1214,7 +1545,7 @@ fn resolve(directory: &Path, id: &str) -> Result<InstalledImageModel, String> {
             .and_then(|index| recipe.filename(index).ok())
             .map(|filename| weights.with_file_name(filename))
     };
-    let (size, steps, guidance) = recipe.family.defaults();
+    let (size, steps, guidance) = recipe.family.defaults(&recipe.components[0].part.file);
     Ok(InstalledImageModel {
         id: recipe.id(),
         name: recipe.name(),
@@ -1225,6 +1556,7 @@ fn resolve(directory: &Path, id: &str) -> Result<InstalledImageModel, String> {
         text_encoder: part(ComponentKind::TextEncoder),
         weights,
         complete_checkpoint: recipe.complete_checkpoint,
+        sigma_preset: recipe.family.sigma_preset(),
         width: size,
         height: size,
         steps,
@@ -1344,19 +1676,19 @@ mod tests {
                 [768, 49_408, 1, 1],
             ),
         ]);
-        assert_eq!(layout(&tensors, ""), Layout::Model(Family::Sd1, true));
+        assert_eq!(layout(&tensors, "", None), Layout::Model(Family::Sd1, true));
         let input = tensors
             .get_mut("model.diffusion_model.input_blocks.0.0.weight")
             .unwrap();
         input[2] = 9;
-        assert_eq!(layout(&tensors, ""), Layout::Unknown);
+        assert_eq!(layout(&tensors, "", None), Layout::Unknown);
         tensors
             .get_mut("model.diffusion_model.input_blocks.0.0.weight")
             .unwrap()[2] = 4;
         tensors
             .get_mut("model.diffusion_model.input_blocks.1.attn2.to_k.weight")
             .unwrap()[0] = 641;
-        assert_eq!(layout(&tensors, ""), Layout::Unknown);
+        assert_eq!(layout(&tensors, "", None), Layout::Unknown);
     }
 
     #[test]
@@ -1377,22 +1709,58 @@ mod tests {
     }
 
     #[test]
-    fn package_does_not_guess_when_compatible_components_tie() {
+    fn distinguishes_temporal_vae_from_same_width_spatial_vae() {
+        // Shape layout follows the published Qwen Image VAE. Reduced kernels
+        // keep this descriptor-only fixture independent of actual weights.
+        let header = serde_json::to_vec(&json!({
+            "decoder.conv1.weight": {"dtype":"BF16","shape":[1,16,1,1,1],"data_offsets":[0,32]},
+            "encoder.conv1.weight": {"dtype":"BF16","shape":[1,3,1,1,1],"data_offsets":[32,38]},
+            "decoder.head.2.weight": {"dtype":"BF16","shape":[1,1,1,1,1],"data_offsets":[38,40]}
+        }))
+        .unwrap();
+        let temporal = safetensors_layout(&header, 40, "").unwrap();
+        assert_eq!(temporal, Layout::TemporalVae(16));
+        assert!(accepts(Family::QwenImage, ComponentKind::Vae, temporal));
+        assert!(!accepts(Family::Flux1, ComponentKind::Vae, temporal));
+        assert!(!accepts(
+            Family::QwenImage,
+            ComponentKind::Vae,
+            Layout::Vae(16)
+        ));
+        assert!(is_indexed_safetensors_shard(
+            "transformer/model-00001-of-00003.safetensors"
+        ));
+        assert!(!is_indexed_safetensors_shard(
+            "transformer/model-00001-of-00001.safetensors"
+        ));
+    }
+
+    #[test]
+    fn package_exposes_verified_choices_when_compatible_components_tie() {
         let primary = part("weights/model-fp16.safetensors", 'a');
+        let evidence = |layout| {
+            Ok(FileEvidence {
+                layout,
+                tensor_data_bytes: Some(96),
+            })
+        };
         let mut others = vec![
-            (part("vae/model-fp16.safetensors", 'b'), Ok(Layout::Vae(4))),
+            (
+                part("vae/model-fp16.safetensors", 'b'),
+                evidence(Layout::Vae(4)),
+            ),
             (
                 part("encoder/model-fp16.safetensors", 'c'),
-                Ok(Layout::Encoder(ComponentKind::ClipL)),
+                evidence(Layout::Encoder(ComponentKind::ClipL)),
             ),
             (
                 part("encoder_2/model-fp16.safetensors", 'd'),
-                Ok(Layout::Encoder(ComponentKind::ClipG)),
+                evidence(Layout::Encoder(ComponentKind::ClipG)),
             ),
         ];
         let revision = "1".repeat(40);
         let package = |others: &[_]| {
-            plan(
+            plans(
                 "author/model",
                 &revision,
                 "apache-2.0",
@@ -1402,7 +1770,9 @@ mod tests {
                 others,
             )
         };
-        let recipe = package(&others).unwrap();
+        let mut resolved = package(&others).unwrap();
+        assert_eq!(resolved.len(), 1);
+        let recipe = resolved.pop().unwrap();
         assert_eq!(recipe.components.len(), 4);
         assert_eq!(recipe.filename(1).unwrap(), "hstudio-aux-1.safetensors");
         assert_eq!(recipe.filename(2).unwrap(), "hstudio-aux-2.safetensors");
@@ -1414,11 +1784,19 @@ mod tests {
         assert!(group.validate(&job).is_err());
         others.push((
             part("other/model-fp16.safetensors", 'e'),
-            Ok(Layout::Vae(4)),
+            evidence(Layout::Vae(4)),
         ));
-        assert!(package(&others)
-            .unwrap_err()
-            .contains("multiple compatible VAE"));
+        let choices = package(&others).unwrap();
+        assert_eq!(choices.len(), 2);
+        assert_eq!(
+            choices[0].components[1].part.file,
+            "other/model-fp16.safetensors"
+        );
+        assert_eq!(
+            choices[1].components[1].part.file,
+            "vae/model-fp16.safetensors"
+        );
+        assert_ne!(choices[0].id(), choices[1].id());
         others.pop();
         let _ = others.remove(1);
         assert!(package(&others).unwrap_err().contains("CLIP-L encoder"));
@@ -1533,9 +1911,29 @@ mod tests {
             assert!(!options.is_empty(), "no options for {repo}");
             for option in &options {
                 eprintln!(
-                    "{repo}: {} bytes={} edit={} reason={:?}",
-                    option.file, option.size_bytes, option.supports_edit, option.reason
+                    "{repo}: {} family={:?} bytes={} edit={} choices={} reason={:?}",
+                    option.file,
+                    option.family,
+                    option.size_bytes,
+                    option.supports_edit,
+                    option.packages.len(),
+                    option.reason
                 );
+                if option.reason.is_none() {
+                    assert!(option.family.is_some() && option.complete_checkpoint.is_some());
+                    for component in option.components.iter().chain(
+                        option
+                            .packages
+                            .iter()
+                            .flat_map(|package| &package.components),
+                    ) {
+                        assert!(
+                            component
+                                .tensor_data_bytes
+                                .is_none_or(|bytes| bytes <= component.size_bytes)
+                        );
+                    }
+                }
             }
             if let Some(source) = fixture.as_deref().filter(|_| !fixture_exercised) {
                 if let Some(option) = options
@@ -1557,10 +1955,11 @@ mod tests {
                         inspect(&client, repo, &option.revision, &part)
                             .await
                             .unwrap()
+                            .layout
                     else {
                         panic!("expected a complete checkpoint")
                     };
-                    let recipe = plan(
+                    let recipe = plans(
                         repo,
                         &option.revision,
                         license(&listing),
@@ -1569,6 +1968,8 @@ mod tests {
                         true,
                         &[],
                     )
+                    .unwrap()
+                    .pop()
                     .unwrap();
                     assert_eq!(option.id, recipe.id());
                     groups::audit_stage_image_fixture(&destination, &recipe, source).unwrap();
@@ -1609,12 +2010,14 @@ mod tests {
                     let weights = resolve(&destination, &recipe.id()).unwrap().weights;
                     assert_eq!(std::fs::metadata(&weights).unwrap().len(), part.size_bytes);
                     let restored = Downloads::load(&destination.join("data")).unwrap();
-                    assert!(restored
-                        .jobs
-                        .lock()
-                        .unwrap()
-                        .values()
-                        .all(|job| job.status == "completed"));
+                    assert!(
+                        restored
+                            .jobs
+                            .lock()
+                            .unwrap()
+                            .values()
+                            .all(|job| job.status == "completed")
+                    );
                     remove_install(&restored, &destination, &recipe.id())
                         .await
                         .unwrap();

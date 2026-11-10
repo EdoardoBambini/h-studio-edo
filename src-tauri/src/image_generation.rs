@@ -24,7 +24,8 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const LOCK: &str = include_str!("../../image.runtime.lock.json");
 const MANIFEST_SHA256: &str = env!("H_STUDIO_IMAGE_MANIFEST_SHA256");
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ImageBackend {
     Cpu,
     Vulkan,
@@ -68,6 +69,7 @@ pub struct ImageModel {
     pub t5xxl: Option<PathBuf>,
     pub vae: Option<PathBuf>,
     pub complete_checkpoint: bool,
+    pub sigma_preset: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -205,10 +207,6 @@ pub fn available_backends(resources: &Path) -> Vec<ImageBackend> {
                 && fs::symlink_metadata(directory.join(file)).is_ok_and(|meta| meta.is_file())
         })
         .collect()
-}
-
-pub fn runtime_available(resources: &Path) -> bool {
-    !available_backends(resources).is_empty()
 }
 
 fn verified_file(directory: &Path, name: &str, expected: &str) -> Result<PathBuf, String> {
@@ -578,6 +576,9 @@ fn generation_command(
     if let Some(guidance) = request.guidance {
         command.arg("--cfg-scale").arg(guidance.to_string());
     }
+    if let Some(preset) = model.sigma_preset {
+        command.arg("--sigmas").arg(preset);
+    }
     if let Some(input) = input {
         command.arg("--init-img").arg(input);
     }
@@ -775,6 +776,7 @@ mod tests {
                 t5xxl: None,
                 vae: None,
                 complete_checkpoint: true,
+                sigma_preset: None,
             },
             digest,
         )

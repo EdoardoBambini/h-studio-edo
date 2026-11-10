@@ -967,9 +967,11 @@ impl CoreState {
         let image_settings = settings.clone();
         let image_models = tauri::async_runtime::spawn_blocking(move || downloads::images::library_installed(&image_settings))
             .await.map_err(|error| error.to_string())?;
-        let image_runtime_ready = image_generation::runtime_available(&self.resources);
+        let image_backends = image_generation::available_backends(&self.resources);
+        let image_runtime_ready = !image_backends.is_empty();
+        let image_gpu_count = system["gpus"].as_array().map(Vec::len);
         Ok(
-            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"hstudioCpuPercent":system["hstudioCpuPercent"],"hstudioMemoryBytes":system["hstudioMemoryBytes"],"hstudioMemoryAccounting":system["hstudioMemoryAccounting"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"imageModels":image_models,"imageRuntimeReady":image_runtime_ready,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
+            json!({"timestamp":chrono::Utc::now().to_rfc3339(),"runner":{"mutation":mutation,"active":running || self.runner_transition.load(std::sync::atomic::Ordering::Acquire) != 0,"state":match self.runner_transition.load(std::sync::atomic::Ordering::Acquire){1=>"starting",2=>"stopping",_=>if health{"ready"}else if error.is_some(){"error"}else if running{"starting"}else{"stopped"}},"endpoint":format!("{endpoint}/v1"),"version":version.as_str(),"pid":pid,"latencyMs":latency,"error":error,"runtimePath":runtime_path},"system":{"hostname":system["hostname"].as_str().unwrap_or("This computer"),"os":system["os"].as_str().unwrap_or(std::env::consts::OS),"cpuName":system["cpuName"],"cpuPercent":system["cpuPercent"],"hstudioCpuPercent":system["hstudioCpuPercent"],"hstudioMemoryBytes":system["hstudioMemoryBytes"],"hstudioMemoryAccounting":system["hstudioMemoryAccounting"],"memoryUsedBytes":system["memoryUsedBytes"],"memoryTotalBytes":system["memoryTotalBytes"],"memoryTopology":system["memoryTopology"],"gpu":gpu},"models":models,"imageModels":image_models,"imageRuntimeReady":image_runtime_ready,"imageBackends":image_backends,"imageGpuCount":image_gpu_count,"slots":slots,"metrics":metrics,"downloads":downloads,"downloadQueueReady":self.downloads.is_ready(),"downloadQueueError":self.download_restore_error.lock().ok().and_then(|error| error.clone()),"library":library,"logs":logs}),
         )
     }
     fn file_snapshot(&self) -> Result<(Vec<DownloadJob>, Vec<LocalModel>), String> {
@@ -1871,9 +1873,6 @@ async fn start_image_model_download(
 ) -> Result<DownloadJob, String> {
     if state.gui_exit_state.load(std::sync::atomic::Ordering::Acquire) != 0 {
         return Err("hStudio is preparing to quit".into());
-    }
-    if !image_generation::runtime_available(&state.resources) {
-        return Err("This build does not have an image generation runtime.".into());
     }
     let directory = state.settings_snapshot()?.download_directory;
     if directory.is_empty() {
