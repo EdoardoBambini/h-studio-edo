@@ -71,6 +71,12 @@ export interface AgentUsage {
   cachedPromptTokens?: number;
   lastRequestCompleted?: boolean;
 }
+export interface ImageGenerationProgress {
+  width: number;
+  height: number;
+  percent: number;
+  previewPng?: string;
+}
 export interface AgentSession {
   id: string;
   title: string;
@@ -88,6 +94,7 @@ export interface AgentSession {
   contextStart: number;
   contextSummary: string;
   toolIcons?: Record<string, string>;
+  imageGeneration?: ImageGenerationProgress;
 }
 export interface AgentApproval {
   id: string;

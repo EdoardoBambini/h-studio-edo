@@ -1,4 +1,5 @@
 //! Isolated execution of the bundled stable-diffusion.cpp image engine.
+use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{ImageFormat, ImageReader};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -20,6 +21,12 @@ const MAX_RUNTIME_FILE: u64 = 128 * 1024 * 1024;
 const MAX_OUTPUT_SIDE: u32 = 1536;
 const MAX_INPUT_SIDE: u32 = 4096;
 const MAX_INPUT_PIXELS: u32 = 8 * 1024 * 1024;
+const PREVIEW_FRAMES: u32 = 4;
+const PREVIEW_SIDE: u32 = 96;
+const MAX_PREVIEW_SIDE: u32 = 384;
+const MAX_PREVIEW_FILE: u64 = 1024 * 1024;
+const MAX_PREVIEW_BASE64: usize = 48 * 1024;
+const PREVIEW_FILE: &str = "preview.png";
 const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const LOCK: &str = include_str!("../../image.runtime.lock.json");
 const MANIFEST_SHA256: &str = env!("H_STUDIO_IMAGE_MANIFEST_SHA256");
@@ -72,6 +79,12 @@ pub struct ImageModel {
     pub sigma_preset: Option<&'static str>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VulkanPlacement {
+    pub budget_mib: u64,
+    pub text_encoder_cpu: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ImageRequest {
     pub prompt: String,
@@ -81,6 +94,7 @@ pub struct ImageRequest {
     pub seed: Option<i64>,
     pub input_image: Option<PathBuf>,
     pub guidance: Option<f32>,
+    pub(crate) vulkan: Option<VulkanPlacement>,
 }
 
 #[derive(Deserialize)]
@@ -102,7 +116,7 @@ fn runtime_manifest(resources: &Path) -> Result<(PathBuf, RuntimeManifest, Vec<u
     runtime_manifest_bound(resources, MANIFEST_SHA256)
 }
 
-fn regular_file(path: &Path, limit: u64) -> io::Result<File> {
+pub(crate) fn regular_file(path: &Path, limit: u64) -> io::Result<File> {
     fn ordinary(metadata: fs::Metadata, limit: u64) -> io::Result<()> {
         if !metadata.is_file() || metadata.len() == 0 || metadata.len() > limit {
             return Err(io::Error::other("invalid image runtime file"));
@@ -292,51 +306,61 @@ fn engine_command(binary: &Path) -> Command {
     command
 }
 
-/// A bundled Vulkan executable can exist even if the system has no usable ICD.
-/// Refuse ambiguous device numbering rather than guessing which GPU was measured.
-pub async fn supports_device(resources: &Path, backend: ImageBackend) -> bool {
+/// A bundled executable can exist without a working Vulkan ICD. Require a
+/// single Vulkan device so its ordinal matches the single VRAM pool sampled
+/// by the caller. A missing INT8 diagnostic is treated as unsupported.
+pub(crate) async fn probe_vulkan(resources: &Path) -> Option<bool> {
     let root = resources.to_owned();
-    let Ok(Ok(binary)) = tokio::task::spawn_blocking(move || engine_binary(&root, backend)).await
-    else {
-        return false;
-    };
-    let mut command = engine_command(&binary);
-    command
+    let binary = tokio::task::spawn_blocking(move || engine_binary(&root, ImageBackend::Vulkan))
+        .await
+        .ok()?
+        .ok()?;
+    let mut child = engine_command(&binary)
         .arg("--list-devices")
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let Ok(mut child) = command.spawn() else {
-        return false;
-    };
-    let stdout = child.stdout.take().expect("image device probe stdout");
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?.take(64 * 1024);
+    let mut stderr = child.stderr.take()?.take(64 * 1024);
     let probe = async {
-        let mut output = Vec::new();
-        stdout.take(64 * 1024).read_to_end(&mut output).await.ok()?;
-        let status = child.wait().await.ok()?;
-        status.success().then_some(output)
+        let mut devices = Vec::new();
+        let mut diagnostics = Vec::new();
+        tokio::try_join!(
+            stdout.read_to_end(&mut devices),
+            stderr.read_to_end(&mut diagnostics),
+        )
+        .ok()?;
+        child.wait().await.ok()?.success().then_some(())?;
+        parse_vulkan_probe(&devices, &diagnostics)
     };
-    let Ok(Some(output)) = tokio::time::timeout(Duration::from_secs(25), probe).await else {
-        return false;
-    };
-    let prefix = if backend == ImageBackend::Metal {
-        "mtl"
-    } else {
-        backend.directory()
-    };
-    let names: Vec<_> = String::from_utf8_lossy(&output)
+    tokio::time::timeout(Duration::from_secs(25), probe).await.ok()?
+}
+
+fn parse_vulkan_probe(devices: &[u8], diagnostics: &[u8]) -> Option<bool> {
+    let devices = String::from_utf8_lossy(devices);
+    let mut names = devices.lines().filter_map(|line| {
+        let (name, _) = line.split_once('\t')?;
+        let name = name.trim().to_ascii_lowercase();
+        let ordinal = name.strip_prefix("vulkan")?;
+        ordinal.parse::<usize>().ok()
+    });
+    if names.next() != Some(0) || names.next().is_some() {
+        return None;
+    }
+    let has_int8_dot = String::from_utf8_lossy(diagnostics)
         .lines()
-        .filter_map(|line| {
-            line.split_once('\t')
-                .map(|(name, _)| name.trim().to_ascii_lowercase())
+        .find_map(|line| {
+            let diagnostic = line.strip_prefix("ggml_vulkan: 0 = ")?;
+            let (_, features) = diagnostic.split_once(" | ")?;
+            features.split(" | ").find_map(|feature| match feature.trim() {
+                "int dot: 0" => Some(false),
+                "int dot: 1" => Some(true),
+                _ => None,
+            })
         })
-        .filter(|name| {
-            name == prefix
-                || name.strip_prefix(prefix).is_some_and(|rest| {
-                    !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
-                })
-        })
-        .collect();
-    names.len() == 1 && names[0].eq_ignore_ascii_case(backend.device())
+        .unwrap_or(false);
+    Some(has_int8_dot)
 }
 
 struct Scratch(PathBuf);
@@ -476,13 +500,45 @@ fn progress_line(line: &[u8]) -> Option<(u32, u32)> {
     (0 < step && step <= total && total <= 100).then_some((step, total))
 }
 
+async fn read_preview(path: &Path) -> Option<String> {
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PREVIEW_FILE + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    if bytes.len() as u64 > MAX_PREVIEW_FILE {
+        return None;
+    }
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PREVIEW_SIDE);
+    limits.max_image_height = Some(MAX_PREVIEW_SIDE);
+    limits.max_alloc = Some(2 * 1024 * 1024);
+    reader.limits(limits);
+    let mut image = reader.decode().ok()?;
+    if image.width() > PREVIEW_SIDE || image.height() > PREVIEW_SIDE {
+        image = image.thumbnail(PREVIEW_SIDE, PREVIEW_SIDE);
+    }
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image.into_rgb8())
+        .write_to(&mut png, ImageFormat::Png)
+        .ok()?;
+    let encoded = STANDARD.encode(png.into_inner());
+    (encoded.len() <= MAX_PREVIEW_BASE64).then_some(encoded)
+}
+
 async fn monitor(
     mut stream: impl AsyncRead + Unpin,
-    mut progress: impl FnMut(u32, u32),
+    preview_path: &Path,
+    preview_interval: u32,
+    mut progress: impl FnMut(u32, u32, Option<String>),
 ) -> io::Result<()> {
     let mut chunk = [0; 4096];
     let mut line = Vec::new();
     let mut oversized = false;
+    let mut sent_previews = 0;
+    let mut last_preview = None;
     loop {
         let count = stream.read(&mut chunk).await?;
         if count == 0 {
@@ -492,7 +548,22 @@ async fn monitor(
             if matches!(byte, b'\r' | b'\n' | b'\x1b') {
                 if !oversized {
                     if let Some((step, total)) = progress_line(&line) {
-                        progress(step, total);
+                        // Repeated and intermediate denoiser steps can replace the same
+                        // frame. Read only complete images and bound traffic per run.
+                        let preview = if sent_previews < PREVIEW_FRAMES
+                            && (step.is_multiple_of(preview_interval) || step == total)
+                        {
+                            read_preview(preview_path)
+                                .await
+                                .filter(|image| last_preview.as_ref() != Some(image))
+                        } else {
+                            None
+                        };
+                        if let Some(image) = &preview {
+                            sent_previews += 1;
+                            last_preview = Some(image.clone());
+                        }
+                        progress(step, total, preview);
                     }
                 }
                 line.clear();
@@ -527,7 +598,11 @@ fn generation_command(
             "--log-level",
             "warn",
             "--backend",
-            backend.device(),
+            if request.vulkan.is_some_and(|placement| placement.text_encoder_cpu) {
+                "Vulkan0,te=cpu"
+            } else {
+                backend.device()
+            },
         ])
         .args([
             "--batch-count",
@@ -552,6 +627,14 @@ fn generation_command(
             "--seed",
             &request.seed.unwrap_or(-1).to_string(),
         ])
+        .args([
+            "--preview",
+            "proj",
+            "--preview-interval",
+            &request.steps.div_ceil(PREVIEW_FRAMES).to_string(),
+            "--preview-path",
+            PREVIEW_FILE,
+        ])
         .arg("--output")
         .arg(output)
         .arg(if model.complete_checkpoint {
@@ -573,6 +656,12 @@ fn generation_command(
             command.arg(flag).arg(file_path(path)?);
         }
     }
+    if let Some(placement) = request.vulkan {
+        // Round down to a whole MiB before converting to the engine's GiB.
+        // An explicit budget keeps its native fitter inside our VRAM policy.
+        let budget_gib = placement.budget_mib as f64 / 1024.0;
+        command.args(["--auto-fit", "on", "--max-vram", &budget_gib.to_string()]);
+    }
     if let Some(guidance) = request.guidance {
         command.arg("--cfg-scale").arg(guidance.to_string());
     }
@@ -591,7 +680,7 @@ pub async fn generate(
     request: &ImageRequest,
     backend: ImageBackend,
     cancel: &mut watch::Receiver<bool>,
-    progress: impl FnMut(u32, u32) + Send,
+    progress: impl FnMut(u32, u32, Option<String>) + Send,
 ) -> Result<Vec<u8>, String> {
     generate_bound(
         resources,
@@ -612,7 +701,7 @@ async fn generate_bound(
     request: &ImageRequest,
     backend: ImageBackend,
     cancel: &mut watch::Receiver<bool>,
-    progress: impl FnMut(u32, u32) + Send,
+    progress: impl FnMut(u32, u32, Option<String>) + Send,
 ) -> Result<Vec<u8>, String> {
     validate_request(request)?;
     if *cancel.borrow() {
@@ -642,6 +731,7 @@ async fn generate_bound(
         .await
         .map_err(|_| "Could not prepare the image prompt.")?;
     let output = scratch.0.join("generated.png");
+    let preview = scratch.0.join(PREVIEW_FILE);
     let mut child =
         generation_command(&binary, backend, model, request, input.as_deref(), &output)?
             .spawn()
@@ -654,7 +744,10 @@ async fn generate_bound(
             return Err("Cancelled".into());
         }
         result = tokio::time::timeout(RUN_TIMEOUT, async {
-            let (status, ()) = tokio::try_join!(child.wait(), monitor(stdout, progress))?;
+            let (status, ()) = tokio::try_join!(
+                child.wait(),
+                monitor(stdout, &preview, request.steps.div_ceil(PREVIEW_FRAMES), progress),
+            )?;
             Ok::<_, io::Error>(status)
         }) => match result {
             Ok(Ok(status)) => status,
@@ -688,6 +781,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_the_pinned_vulkan_probe_without_assuming_a_vendor() {
+        let devices = b"Vulkan0\tAdapter\nCPU\tHost\n";
+        assert_eq!(parse_vulkan_probe(devices, b"ggml_vulkan: 0 = Adapter | int dot: 0 | next: 1"), Some(false));
+        assert_eq!(parse_vulkan_probe(devices, b"ggml_vulkan: 0 = Adapter | int dot: 1"), Some(true));
+        assert_eq!(parse_vulkan_probe(devices, b""), Some(false));
+        assert_eq!(parse_vulkan_probe(b"Vulkan0\tAdapter\nVulkan1\tAdapter\n", b""), None);
+    }
+
+    #[test]
     fn only_sampling_bars_report_generation_progress() {
         assert_eq!(
             progress_line(b"  |====>  |  5/20 -     0.50s/it - ETA 00:08"),
@@ -719,6 +821,19 @@ mod tests {
         assert!(image_dimensions(&fs::read(wide).unwrap(), false).is_err());
     }
 
+    #[tokio::test]
+    async fn preview_reader_ignores_missing_incomplete_and_oversized_files() {
+        let scratch = Scratch::create().unwrap();
+        let path = scratch.0.join(PREVIEW_FILE);
+        assert!(read_preview(&path).await.is_none());
+        fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(read_preview(&path).await.is_none());
+        image::RgbImage::new(MAX_PREVIEW_SIDE + 1, 1)
+            .save(&path)
+            .unwrap();
+        assert!(read_preview(&path).await.is_none());
+    }
+
     #[test]
     fn rejects_non_finite_options_and_unsupported_resolutions() {
         let mut request = ImageRequest {
@@ -729,6 +844,7 @@ mod tests {
             seed: None,
             input_image: None,
             guidance: Some(1.0),
+            vulkan: None,
         };
         assert!(validate_request(&request).is_ok());
         request.guidance = Some(f32::NAN);
@@ -751,6 +867,9 @@ mod tests {
         fs::write(engine.join("LICENSE"), "fixture").unwrap();
         image::RgbImage::new(512, 512)
             .save(binary.with_file_name("fixture.png"))
+            .unwrap();
+        image::RgbImage::new(128, 64)
+            .save(binary.with_file_name("preview.png"))
             .unwrap();
         let lock: serde_json::Value = serde_json::from_str(LOCK).unwrap();
         let manifest = serde_json::json!({
@@ -789,7 +908,8 @@ mod tests {
         let script = concat!(
             "#!/bin/sh\nset -eu\n",
             "case $(cat prompt.txt) in 'cancel') exec /bin/sleep 30;; esac\n",
-            "while [ \"$#\" -gt 0 ]; do if [ \"$1\" = '--output' ]; then out=$2; break; fi; shift; done\n",
+            "while [ \"$#\" -gt 0 ]; do case \"$1\" in '--preview-path') preview=$2;; '--output') out=$2; break;; esac; shift; done\n",
+            "cp \"$(dirname \"$0\")/preview.png\" \"$preview\"\n",
             "printf '\\r  |==>| 1/2 -   1.00s/it\\033[K\\r  |====| 2/2 -   1.00s/it\\033[K\\n'\n",
             "cp \"$(dirname \"$0\")/fixture.png\" \"$out\"\n"
         );
@@ -803,6 +923,7 @@ mod tests {
             seed: None,
             input_image: None,
             guidance: Some(1.0),
+            vulkan: None,
         };
         let (cancel, mut receiver) = watch::channel(false);
         let mut progress = vec![];
@@ -813,11 +934,16 @@ mod tests {
             &request,
             ImageBackend::Cpu,
             &mut receiver,
-            |step, total| progress.push((step, total)),
+            |step, total, preview| progress.push((step, total, preview)),
         )
         .await
         .unwrap();
-        assert_eq!(progress, vec![(1, 2), (2, 2)]);
+        assert_eq!(progress.len(), 2);
+        let (step, total, preview) = &progress[0];
+        assert_eq!((*step, *total), (1, 2));
+        let preview = STANDARD.decode(preview.as_deref().unwrap()).unwrap();
+        assert_eq!(image_dimensions(&preview, true), Ok((ImageFormat::Png, 96, 48)));
+        assert_eq!(progress[1], (2, 2, None));
         assert_eq!(
             image_dimensions(&image, true),
             Ok((ImageFormat::Png, 512, 512))
@@ -837,7 +963,7 @@ mod tests {
                     &request,
                     ImageBackend::Cpu,
                     &mut receiver,
-                    |_, _| {}
+                    |_, _, _| {}
                 ),
                 delayed_cancel
             )

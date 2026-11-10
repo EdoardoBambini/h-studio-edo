@@ -348,6 +348,17 @@ pub struct AgentSession {
     pub project_revision: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_icons: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_generation: Option<ImageGenerationProgress>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageGenerationProgress {
+    width: u32,
+    height: u32,
+    percent: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_png: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -371,6 +382,7 @@ impl AgentSession {
             usage: self.usage.clone(), last_error: self.last_error.clone(), send_error: self.send_error.clone(),
             context_start: self.context_start, context_summary: String::new(), project_revision: self.project_revision,
             tool_icons: BTreeMap::new(),
+            image_generation: None,
         }
     }
     pub fn draft() -> Self {
@@ -393,6 +405,7 @@ impl AgentSession {
             context_summary: String::new(),
             project_revision: 0,
             tool_icons: BTreeMap::new(),
+            image_generation: None,
         }
     }
 }
@@ -676,6 +689,7 @@ pub struct AgentManager {
     skills_directory: PathBuf,
     sessions: Mutex<HashMap<String, AgentSession>>,
     active: Mutex<HashMap<String, ActiveRun>>,
+    image_progress: Mutex<HashMap<String, ImageGenerationProgress>>,
     closing: AtomicBool,
     background_cancel: watch::Sender<u64>,
     pub providers: crate::agent_providers::ExternalModelStore,
@@ -773,6 +787,7 @@ impl AgentManager {
             skills_directory,
             sessions: Mutex::new(sessions),
             active: Mutex::new(HashMap::new()),
+            image_progress: Mutex::new(HashMap::new()),
             closing: AtomicBool::new(false),
             background_cancel: watch::channel(0).0,
             providers: crate::agent_providers::ExternalModelStore::new(data_dir)?,
@@ -924,6 +939,12 @@ impl AgentManager {
         let session = sessions.get(id).ok_or("Session not found")?;
         let current_turn = session.messages.iter().rposition(|message| message.role == "user");
         let working = matches!(session.status.as_str(), "running" | "approval" | "awaiting_approval");
+        // Generation frames are transient and belong to the active turn.
+        let image_generation = if working {
+            self.image_progress.lock().map_err(|_| "Agent state unavailable")?.get(id).cloned()
+        } else {
+            None
+        };
         // Include the assistant that issued the latest known tool result.
         // Other calls in its batch can still gain presentation metadata.
         let Some(start) = current_turn.filter(|_| working).and_then(|turn| {
@@ -935,9 +956,12 @@ impl AgentManager {
                     .map_or(turn, |assistant| turn + assistant)
             })
         }) else {
-            return Ok(session.clone());
+            let mut full = session.clone();
+            full.image_generation = image_generation;
+            return Ok(full);
         };
         let mut tail = session.summary();
+        tail.image_generation = image_generation;
         tail.messages = session.messages[start..].to_vec();
         tail.tool_icons = session.tool_icons.clone();
         Ok(tail)
@@ -1487,6 +1511,16 @@ impl AgentManager {
             crate::agent_attachments::remove_uploads(self.data_dir(), &id, &attachments);
             return Err(error);
         }
+        if let TurnTarget::Image { model, .. } = &target {
+            if let Ok(mut images) = self.image_progress.lock() {
+                images.insert(id.clone(), ImageGenerationProgress {
+                    width: model.width,
+                    height: model.height,
+                    percent: 0,
+                    preview_png: None,
+                });
+            }
+        }
         runs.insert(
             id.clone(),
             ActiveRun {
@@ -1522,6 +1556,9 @@ impl AgentManager {
                     user.turn_error = error.clone().filter(|_| !cancelled);
                 }
             });
+            if let Ok(mut images) = this.image_progress.lock() {
+                images.remove(&id);
+            }
             if let Ok(mut runs) = this.active.lock() {
                 runs.remove(&id);
             }
@@ -1546,14 +1583,22 @@ impl AgentManager {
         let session = self.get(id)?;
         let user = session.messages.last().ok_or("Image prompt unavailable")?;
         let input = user.attachments.first().map(|file| crate::agent_images::artifact_path(self.data_dir(), &file.id, Some(id))).transpose()?;
-        emit(app, id, run, "image_progress", Some("Generating image".into()), None);
-        let mut last_percent = 0;
-        let bytes = crate::image_tasks::generate(core, model, user.content.clone(), input, &mut cancel, |step, total| {
+        emit(app, id, run, "image_progress", None, None);
+        let bytes = crate::image_tasks::generate(core, model, user.content.clone(), input, &mut cancel, |step, total, preview| {
             if total == 0 { return; }
             let percent = step.saturating_mul(100).checked_div(total).unwrap_or(0).min(100);
-            if percent > last_percent {
-                last_percent = percent;
-                emit(app, id, run, "image_progress", Some(format!("Generating image · {percent}%")), None);
+            let changed = if let Ok(mut images) = self.image_progress.lock() {
+                if let Some(progress) = images.get_mut(id) {
+                    let changed = percent > progress.percent || preview.is_some();
+                    progress.percent = progress.percent.max(percent);
+                    if let Some(preview) = preview {
+                        progress.preview_png = Some(preview);
+                    }
+                    changed
+                } else { false }
+            } else { false };
+            if changed {
+                emit(app, id, run, "image_progress", None, None);
             }
         }).await?;
         cancelled(&cancel)?;
@@ -4928,6 +4973,38 @@ for line in sys.stdin:
         }
         manager.update(&session.id, |session| session.status = "idle".into()).unwrap();
         assert_eq!(manager.get_for_chat(&session.id, Some(&result.id)).unwrap().messages.len(), 6);
+    }
+
+    #[test]
+    fn image_progress_survives_chat_refresh_and_service_transport_without_entering_history() {
+        let temp = Temp::new();
+        let manager = AgentManager::new(&temp.0).unwrap();
+        let session = manager.create(String::new(), "image:test".into()).unwrap();
+        let user = AgentMessage::text("user", "A coast at dawn".into());
+        manager.update(&session.id, |session| {
+            session.messages.push(user.clone());
+            session.status = "running".into();
+        }).unwrap();
+        manager.image_progress.lock().unwrap().insert(session.id.clone(), ImageGenerationProgress {
+            width: 1024,
+            height: 768,
+            percent: 25,
+            preview_png: Some("test-frame".into()),
+        });
+
+        for anchor in [None, Some(user.id.as_str())] {
+            let snapshot = manager.get_for_chat(&session.id, anchor).unwrap();
+            let received: AgentSession = serde_json::from_value(serde_json::to_value(snapshot).unwrap()).unwrap();
+            let progress = received.image_generation.unwrap();
+            assert_eq!((progress.width, progress.height, progress.percent), (1024, 768, 25));
+            assert_eq!(progress.preview_png.as_deref(), Some("test-frame"));
+        }
+        let on_disk = std::fs::read_to_string(manager.directory.join(format!("{}.json", session.id))).unwrap();
+        assert!(!on_disk.contains("imageGeneration"));
+        assert!(manager.list_summaries().unwrap()[0].image_generation.is_none());
+
+        manager.update(&session.id, |session| session.status = "cancelled".into()).unwrap();
+        assert!(manager.get_for_chat(&session.id, None).unwrap().image_generation.is_none());
     }
 
     #[test]

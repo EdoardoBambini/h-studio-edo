@@ -106,8 +106,8 @@ export function estimateImageMemory(model: ImagePackage, options: EstimateOption
   const tensorBytes = model.components.every(file => positive(file.tensorDataBytes) && file.tensorDataBytes <= file.sizeBytes)
     ? model.components.reduce((sum, file) => sum + file.tensorDataBytes!, 0) : null;
   const weightsBytes = tensorBytes ?? diskBytes;
-  // Keep the engine's separate pre-load safety check visible. Its workspace
-  // reserve also covers expansion of weights in component-based packages.
+  // CPU and Metal keep a conservative allowance for expanded parameters.
+  // Vulkan reports a separate fit based on stored weights and workspace.
   const complete = model.completeCheckpoint ?? model.components.length === 1;
   const reserve = (complete ? 1536 : 2048) * MiB;
   const admissionBytes = diskBytes * (complete ? 1 : 2) + reserve;
@@ -152,25 +152,34 @@ export function estimateImageMemory(model: ImagePackage, options: EstimateOption
   result.vramAvailableBytes = vramFree;
 
   const staging = diskBytes + GiB;
+  const vulkanAdmission = diskBytes + reserve;
+  const vulkanEstimate = Math.max(vulkanAdmission, weightsBytes + workspaceBytes);
   const candidates = [
-    ...(useMetal ? [{placement: "shared" as const, capacity: ram, available: ramFree}] : []),
+    ...(useMetal ? [{placement: "shared" as const, capacity: ram, available: ramFree,
+      admission: admissionBytes, estimate: estimatedBytes}] : []),
     ...(vram !== null && ram >= staging ? [{placement: "gpu" as const, capacity: vram,
-      available: vramFree === null || ramFree === null ? null : ramFree < staging ? 0 : vramFree}] : []),
-    ...(backends.includes("cpu") ? [{placement: "cpu" as const, capacity: ram, available: ramFree}] : []),
+      available: vramFree === null || ramFree === null ? null : ramFree < staging ? 0 : vramFree,
+      admission: vulkanAdmission, estimate: vulkanEstimate}] : []),
+    ...(backends.includes("cpu") ? [{placement: "cpu" as const, capacity: ram, available: ramFree,
+      admission: admissionBytes, estimate: estimatedBytes}] : []),
   ];
-  const fit = candidates.find(pool => pool.capacity >= estimatedBytes && (pool.available ?? Infinity) >= estimatedBytes)
-    ?? candidates.find(pool => pool.capacity >= estimatedBytes);
+  const fit = candidates.find(pool => pool.capacity >= pool.estimate && (pool.available ?? Infinity) >= pool.estimate)
+    ?? candidates.find(pool => pool.capacity >= pool.estimate);
   if (fit) {
-    const insufficient = fit.available === null ? null : fit.available < estimatedBytes;
+    const insufficient = fit.available === null ? null : fit.available < fit.estimate;
     const pool = fit.placement === "gpu" ? "VRAM" : fit.placement === "shared" ? "shared memory" : "RAM";
     return {
       ...result, placement: fit.placement, currentHeadroomInsufficient: insufficient,
+      admissionBytes: fit.admission, estimatedBytes: fit.estimate,
+      reason: fit.placement === "gpu"
+        ? `${basis} The estimate covers weights and working buffers${selected ? ` at ${selected.width} × ${selected.height}` : ""}. Vulkan measures and places the components at load time and can use RAM for some of them.`
+        : result.reason,
       tone: insufficient ? "warning" : "success",
       label: insufficient ? `Current ${pool} is low` : `Fits ${pool} capacity · estimate`,
     };
   }
   const loadBlocked = (!useVulkan || vram !== null) &&
-    candidates.length > 0 && candidates.every(pool => pool.capacity < admissionBytes);
+    candidates.length > 0 && candidates.every(pool => pool.capacity < pool.admission);
   return {
     ...result, tone: loadBlocked ? "error" : "warning",
     label: loadBlocked ? "Exceeds image load budget" : candidates.length ? "May need more memory" : "Memory fit unverified",

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AgentMessage, AgentSession, AgentToolCall, ActiveWork } from "./lib/agent";
+import type { AgentMessage, AgentSession, AgentToolCall, ActiveWork, ImageGenerationProgress } from "./lib/agent";
 import { agentIsWorking, humanTool } from "./lib/agent";
 import {
   finalTurnMessage,
@@ -54,6 +54,7 @@ export function ChatTranscript({
             workingLabel={latest ? workingLabel : "Working"}
             deferLayout={index < turns.length - 4}
             activeWork={latest ? activeWork : null}
+            imageGeneration={latest ? session.imageGeneration : undefined}
             failure={(latest ? currentFailure : null) || turn.user?.turnError}
             onCopy={onCopy}
             baseline={baseline.current!.messages}
@@ -87,6 +88,7 @@ const Turn = memo(function Turn({
   workingLabel,
   deferLayout,
   activeWork,
+  imageGeneration,
   failure,
   onCopy,
   children,
@@ -98,6 +100,7 @@ const Turn = memo(function Turn({
   status: string;
   workingLabel: string;
   activeWork?: ActiveWork | null;
+  imageGeneration?: ImageGenerationProgress;
   failure?: string | null;
   onCopy: (text: string) => void;
   children?: ReactNode;
@@ -267,6 +270,11 @@ const Turn = memo(function Turn({
         </Disclosure>
       )}
       {children}
+      {active && imageGeneration && (
+        <div className="agent-turn-final has-work">
+          <ImageGenerationPreview progress={imageGeneration} />
+        </div>
+      )}
       {final && (
         <div
           className={
@@ -300,6 +308,18 @@ const Turn = memo(function Turn({
       && Object.entries(beforeIcons || {}).every(([id, icon]) => afterIcons?.[id] === icon)
     ));
 });
+function ImageGenerationPreview({progress}: {progress: ImageGenerationProgress}) {
+  const {width, height, percent, previewPng} = progress;
+  const displayWidth = Math.min(width, 700, 700 * width / height);
+  return <div
+    className={`chat-image-generation${previewPng ? " has-preview" : ""}`}
+    style={{width: displayWidth, aspectRatio: `${width} / ${height}`}}
+    role="progressbar" aria-label="Generating image" aria-valuenow={percent}
+  >
+    {previewPng && <img src={`data:image/png;base64,${previewPng}`} alt="" />}
+    <span>{percent}%</span>
+  </div>;
+}
 function CompactionStep({message, active, onCopy}: {message: AgentMessage; active: boolean; onCopy: (text: string) => void}) {
   const running = message.compactionStatus === "running" && active;
   const failed = message.compactionStatus === "failed";

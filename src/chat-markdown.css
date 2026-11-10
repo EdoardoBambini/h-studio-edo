@@ -177,3 +177,46 @@
 .chat-attachment-file .chat-attachment-download { display:grid; place-items:center; flex:none; width:26px; height:26px; padding:0; border:0; border-radius:6px; background:transparent; color:inherit; text-decoration:none; }
 .chat-attachment-file .chat-attachment-download:hover { background:var(--neutral-tint-08); color:var(--text); }
 .chat-attachment-file .chat-attachment-download svg { width:15px; height:15px; }
+
+.chat-image-generation {
+  position: relative;
+  display: grid;
+  place-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface-inset);
+  isolation: isolate;
+}
+.chat-image-generation:not(.has-preview)::before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: linear-gradient(105deg, transparent 22%, var(--neutral-tint-08) 50%, transparent 78%);
+  animation: chat-image-sweep 2.2s ease-in-out infinite;
+}
+.chat-image-generation > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.chat-image-generation > span {
+  position: relative;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--surface-inset);
+  color: var(--text);
+  font-size: var(--font-control);
+  font-variant-numeric: tabular-nums;
+}
+@keyframes chat-image-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-image-generation:not(.has-preview)::before { animation: none; }
+}

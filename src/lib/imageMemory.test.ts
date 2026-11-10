@@ -86,6 +86,22 @@ describe("image download memory estimate", () => {
     expect(cpuOnly.vramCapacityBytes).toBeNull();
   });
 
+  it("uses the separate Vulkan working set for large component packages", () => {
+    const qwen = {
+      family: "Qwen Image 2.1", width: 1024, height: 1024, completeCheckpoint: false,
+      sizeBytes: 17_283_091_112,
+      components: [7_256_783_064, 9_350_798_360, 675_509_688].map(sizeBytes => ({sizeBytes})),
+    };
+    const result = estimateImageMemory(qwen, {
+      hardware: {...desktop, memoryTotalBytes: 64 * GiB,
+        gpu: {...desktop.gpu, memoryTotalBytes: 24 * GiB}},
+      backends: ["vulkan", "cpu"], protection: DEFAULT_SETTINGS, vulkanDeviceCount: 1,
+    });
+    expect(result.placement).toBe("gpu");
+    expect(result.admissionBytes).toBe(qwen.sizeBytes + 2 * GiB);
+    expect(result.estimatedBytes).toBe(qwen.sizeBytes + 2 * GiB);
+  });
+
   it("compares current headroom separately and never adds shared GPU memory to RAM", () => {
     const options = {
       hardware: {...desktop, os: "Darwin", memoryTopology: "unified" as const, memoryUsedBytes: 24 * GiB},

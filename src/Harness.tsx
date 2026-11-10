@@ -516,15 +516,11 @@ export function Harness({
           void refreshList().catch(report);
         return;
       }
-      if (event.kind === "image_progress") {
-        setWorkingLabel(event.text || "Generating image");
-        return;
-      }
       if (
         event.kind === "delta" ||
         event.kind === "reasoning" ||
         event.kind === "tool_delta" ||
-        event.kind === "context" || event.kind === "prompt_progress"
+        event.kind === "context" || event.kind === "prompt_progress" || event.kind === "image_progress"
       ) {
         if (!streamTimer)
           streamTimer = setTimeout(() => {
@@ -533,7 +529,7 @@ export function Harness({
           }, 120);
         // Occupancy arrives independently of content or reasoning; preserve
         // the current work indicator while sharing the stream refresh batch.
-        if (event.kind === "context") return;
+        if (event.kind === "context" || event.kind === "image_progress") return;
         const kind = event.kind === "prompt_progress" ? "idle" : event.kind === "reasoning"
           ? "reasoning" : event.kind === "tool_delta" ? "tool" : "response";
         setActiveWork(current => current?.kind === kind ? current : {kind});
@@ -823,7 +819,7 @@ export function Harness({
           textRef.current = "";
           setText("");
           setApproval(null);
-          setWorkingLabel(usesImageModel ? "Generating image" : "Working");
+          setWorkingLabel("Working");
         }
         await refreshSession(target.id, false);
         await refreshList();

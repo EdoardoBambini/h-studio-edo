@@ -68,9 +68,9 @@ attachment before it is shared with the conversation.
 2. Open **hChat** and choose the downloaded model in the model selector. Enter
    a prompt describing the image. For a model marked **Image editing**, attach
    a PNG or JPEG and describe the change.
-3. Send the prompt. The chat shows generation progress and displays the PNG
-   in the conversation. Use **Stop response** to cancel, or save a completed
-   image from its attachment.
+3. Send the prompt. The chat shows the percentage where the PNG will appear.
+   Models that support a live preview show a rough image as generation progresses.
+   Use **Stop response** to cancel, or save the finished PNG from its attachment.
 
 hStudio runs the image model on this computer, including when you send a
 prompt through Chat sharing. If the local provider has a request in progress,

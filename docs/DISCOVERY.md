@@ -27,6 +27,12 @@ as a proxy. Working buffers are a planning allowance. Attention kernels,
 backend placement and tiling can change the amount allocated. The resolution
 control changes the estimate only. Generation uses the model's defaults.
 
+On a detected single dedicated Vulkan GPU, the admission check uses the
+stored weights and working-buffer allowance. The image engine then measures
+the components at load time and fits them under the available VRAM budget.
+A packed INT8 text encoder can use CPU when the device lacks packed INT8 dot
+products, while the image model still uses Vulkan.
+
 ## Disk size and memory are different
 
 A file's **Disk** value is its published download size in decimal GB. It is not the RAM or VRAM needed to run it. The selected file's memory panel uses **GiB** (1,024³ bytes) and separates:
