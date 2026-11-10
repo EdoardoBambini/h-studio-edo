@@ -345,6 +345,7 @@ pub(super) async fn start(
         downloaded_bytes: 0,
         total_bytes: total,
         bytes_per_second: 0.0,
+        component: None,
         verification: None,
         sha256: sha,
         error: None,
@@ -766,18 +767,22 @@ async fn verify_member(
     split: Option<(usize, usize)>,
     image: Option<(&images::Recipe, usize)>,
     cancel: &AtomicBool,
+    component: VerificationComponent,
+    transferred: Option<((u64, u64), FileFingerprint)>,
 ) -> Result<(FileFingerprint, u64), String> {
     let handle = read_regular(path)?;
     let identity = download_file_identity(&handle)?;
     let before = FileFingerprint::read(path).ok_or("The saved split shard is unavailable")?;
-    let mut file = tokio::fs::File::from_std(handle);
     if before.size != part.size_bytes {
         return Err(
             "A saved split shard has an unexpected size; remove this download and retry".into(),
         );
     }
-    if hash_with_progress(downloads, job_id, &mut file, part.size_bytes, cancel).await? != part.sha256 {
-        return Err("A saved split shard does not match its published SHA-256; remove this download and retry".into());
+    if transferred.as_ref() != Some(&(identity, before.clone())) {
+        let mut file = tokio::fs::File::from_std(handle);
+        if hash_with_progress(downloads, job_id, &mut file, part.size_bytes, cancel, Some(component)).await? != part.sha256 {
+            return Err("A saved component does not match its published SHA-256; remove this download and retry".into());
+        }
     }
     check_partial_identity(path, identity)?;
     let header_bytes = if let Some((index, count)) = split {
@@ -857,13 +862,19 @@ async fn run_group_inner(
             return Err("The split download parent changed".into());
         }
         let path = directory.join(group.filename(part)?);
+        let component = VerificationComponent {
+            index: index + 1,
+            count: group.parts.len(),
+            file: part.file.clone(),
+        };
+        let mut transferred = None;
         if !path.try_exists().map_err(|e| e.to_string())? {
             if already_published {
                 return Err("The published split model is incomplete. Its files were kept; move the damaged folder before downloading again".into());
             }
             let progress = TransferProgress {
                 offset: completed,
-                grouped: true,
+                component: Some(component.clone()),
                 #[cfg(test)]
                 fixture_origin: fixture_origin.map(str::to_owned),
             };
@@ -872,7 +883,7 @@ async fn run_group_inner(
                     reuse_local_component(&source, &path, part, cancel).await?;
                 }
             }
-            transfer_scoped(
+            transferred = transfer_scoped(
                 downloads,
                 &job.id,
                 client,
@@ -890,7 +901,7 @@ async fn run_group_inner(
         }
         let split = group.image_recipe.is_none().then_some((index, group.parts.len()));
         let (fingerprint, bytes) =
-            verify_member(downloads, &job.id, &path, part, split, group.image_recipe.as_ref().map(|recipe| (recipe, index)), cancel).await?;
+            verify_member(downloads, &job.id, &path, part, split, group.image_recipe.as_ref().map(|recipe| (recipe, index)), cancel, component, transferred).await?;
         header_bytes = header_bytes.saturating_add(bytes);
         if header_bytes > 512 * 1024 * 1024 {
             return Err("Split GGUF headers exceed the 512 MiB aggregate scan budget".into());
@@ -1318,6 +1329,7 @@ mod tests {
                 downloaded_bytes: 0,
                 total_bytes: total_size(&parts).unwrap(),
                 bytes_per_second: 0.0,
+                component: None,
                 verification: None,
                 sha256: sha,
                 error: None,

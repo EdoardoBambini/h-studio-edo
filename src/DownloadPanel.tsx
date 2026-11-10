@@ -216,6 +216,8 @@ export function DownloadPanel({
               const cleaningPartial = cleaning && job.state !== "completed";
               const verifying = job.state === "verifying";
               const progressing = verifying || job.state === "downloading";
+              const component = progressing && (job.component?.count ?? 0) > 1 ? job.component : undefined;
+              const componentCount = component ? ` (${component.index}/${component.count})` : "";
               const phase = downloadPhase(job);
               const percent = phase && phase.totalBytes > 0
                 ? Math.min(progressing ? 99 : 100, Math.max(0, 100 * phase.processedBytes / phase.totalBytes))
@@ -251,21 +253,21 @@ export function DownloadPanel({
                 </div>
                 <div className={`meter${indeterminate ? " is-indeterminate" : ""}`}
                   role={cleaningPartial || progressing ? "progressbar" : undefined}
-                  aria-label={cleaningPartial ? `Cleaning up ${job.file}` : progressing ? `${verifying ? "Verifying SHA-256 for" : "Downloading"} ${job.file}` : undefined}
+                  aria-label={cleaningPartial ? `Cleaning up ${job.file}` : progressing ? `${verifying ? "Verifying SHA-256 for" : "Downloading"} ${component?.file ?? job.file}` : undefined}
                   aria-valuenow={cleaningPartial ? removing[job.id] || 0 : progressing && percent !== null ? Math.floor(percent) : undefined}>
                   <i style={indeterminate ? undefined : {width: `${cleaningPartial ? removing[job.id] || 0 : percent ?? 0}%`}} />
                 </div>
                 <div className="compact-download-meta">
-                  <span>
+                  <span className="compact-download-phase" title={component?.file}>
                     {cleaning ? job.state === "completed" ? "Removing…" : "Cleaning up…" : job.state === "verifying"
-                      ? "Verifying SHA-256"
+                      ? `Verifying SHA-256${componentCount}`
                       : job.state === "completed"
                         ? "Completed"
                         : job.state === "paused"
                           ? "Paused"
                           : job.state === "failed"
                             ? "Failed"
-                            : `${bytes(job.downloadedBytes)} / ${bytes(job.totalBytes)}`}
+                            : component ? `Downloading${componentCount}` : `${bytes(job.downloadedBytes)} / ${bytes(job.totalBytes)}`}
                   </span>
                   <span className="compact-download-progress-label">
                     {cleaningPartial ? `${Math.round(removing[job.id] || 0)}%` : !cleaning && [

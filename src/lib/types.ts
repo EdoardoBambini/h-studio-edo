@@ -307,6 +307,7 @@ export interface DownloadJob {
   totalBytes: number | null;
   bytesPerSecond: number | null;
   verification?: { processedBytes: number; totalBytes: number; bytesPerSecond: number };
+  component?: { index: number; count: number; file: string };
   sha256: string | null;
   error: string | null;
   path: string | null;

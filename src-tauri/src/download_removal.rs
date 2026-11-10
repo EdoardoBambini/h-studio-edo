@@ -211,6 +211,7 @@ mod tests {
             downloaded_bytes: 3,
             total_bytes: 1024,
             bytes_per_second: 0.0,
+            component: None,
             verification: None,
             sha256: "b".repeat(64),
             error: None,

@@ -436,6 +436,7 @@ impl Recipe {
             downloaded_bytes: 0,
             total_bytes: self.size(),
             bytes_per_second: 0.0,
+            component: None,
             verification: None,
             sha256,
             error: None,

@@ -43,6 +43,8 @@ pub struct DownloadJob {
     pub bytes_per_second: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<VerificationComponent>,
     pub sha256: String,
     pub error: Option<String>,
 }
@@ -52,6 +54,14 @@ pub struct VerificationProgress {
     processed_bytes: u64,
     total_bytes: u64,
     bytes_per_second: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationComponent {
+    index: usize,
+    count: usize,
+    file: String,
 }
 
 pub struct Downloads {
@@ -235,6 +245,7 @@ impl Downloads {
             for entry in journal.jobs {
                 let mut job = entry.job;
                 job.verification = None;
+                job.component = None;
                 validate_job(&job)?;
                 if let Some(group) = entry.group {
                     group.validate(&job)?;
@@ -354,7 +365,7 @@ impl Downloads {
         let mut entries: Vec<_> = jobs
             .values()
             .map(|job| JournalEntry {
-                job: DownloadJob { verification: None, ..job.clone() },
+                job: DownloadJob { component: None, verification: None, ..job.clone() },
                 verified_file: verified.get(&job.id).cloned(),
                 group: groups.get(&job.id).cloned(),
             })
@@ -1273,6 +1284,9 @@ fn update(downloads: &Downloads, id: &str, f: impl FnOnce(&mut DownloadJob)) -> 
         if job.status != "verifying" {
             job.verification = None;
         }
+        if !matches!(job.status.as_str(), "downloading" | "verifying") {
+            job.component = None;
+        }
         if changed_state && job.status == "completed" {
             if let Some(fingerprint) = FileFingerprint::read(Path::new(&job.destination)) {
                 downloads
@@ -1487,6 +1501,7 @@ async fn resume_existing(
     let previous = job.clone();
     job.status = "verifying".into();
     job.verification = None;
+    job.component = None;
     job.downloaded_bytes = job.total_bytes;
     job.bytes_per_second = 0.0;
     job.error = None;
@@ -1664,6 +1679,7 @@ async fn start_inner(
         downloaded_bytes: partial_bytes,
         total_bytes: total,
         bytes_per_second: 0.0,
+        component: None,
         verification: None,
         sha256: expected.clone(),
         error: None,
@@ -1825,11 +1841,13 @@ async fn hash_with_progress(
     input: &mut tokio::fs::File,
     total: u64,
     cancel: &AtomicBool,
+    component: Option<VerificationComponent>,
 ) -> Result<String, String> {
     let mut progress = VerificationProgress { processed_bytes: 0, total_bytes: total, bytes_per_second: 0.0 };
     update(downloads, id, |job| {
         job.status = "verifying".into();
         job.bytes_per_second = 0.0;
+        job.component = component;
         job.verification = Some(progress.clone());
     })?;
     let started = Instant::now();
@@ -1872,7 +1890,7 @@ async fn verify_existing(
     let mut input = tokio::fs::File::open(destination)
         .await
         .map_err(|e| e.to_string())?;
-    if hash_with_progress(downloads, &job.id, &mut input, job.total_bytes, cancel).await? != job.sha256
+    if hash_with_progress(downloads, &job.id, &mut input, job.total_bytes, cancel, None).await? != job.sha256
         || FileFingerprint::read(destination).as_ref() != Some(&before)
     {
         return Err("The existing file does not match the pinned SHA-256 or changed during verification. It was kept unchanged".into());
@@ -2100,12 +2118,13 @@ async fn transfer(
         TransferProgress::default(),
     )
     .await
+    .map(|_| ())
 }
 
 #[derive(Default, Clone)]
 struct TransferProgress {
     offset: u64,
-    grouped: bool,
+    component: Option<VerificationComponent>,
     #[cfg(test)]
     fixture_origin: Option<String>,
 }
@@ -2124,7 +2143,7 @@ async fn transfer_scoped(
     expected: &str,
     cancel: &AtomicBool,
     progress: TransferProgress,
-) -> Result<(), String> {
+) -> Result<Option<((u64, u64), FileFingerprint)>, String> {
     tokio::fs::create_dir_all(destination.parent().ok_or("Invalid destination")?)
         .await
         .map_err(|e| e.to_string())?;
@@ -2206,6 +2225,7 @@ async fn transfer_scoped(
         let mut stream = response.bytes_stream();
         update(downloads, id, |j| {
             j.status = "downloading".into();
+            j.component = progress.component.clone();
             j.downloaded_bytes = progress.offset.saturating_add(position);
         })?;
         loop {
@@ -2260,14 +2280,16 @@ async fn transfer_scoped(
         .seek(std::io::SeekFrom::Start(0))
         .await
         .map_err(|e| e.to_string())?;
-    let actual = hash_with_progress(downloads, id, &mut partial_file, total, cancel).await?;
+    let fingerprint = FileFingerprint::read(&partial).ok_or("Cannot inspect the download partial")?;
+    let grouped = progress.component.is_some();
+    let actual = hash_with_progress(downloads, id, &mut partial_file, total, cancel, progress.component).await?;
     check_partial_identity(&partial, identity)?;
     if actual != expected {
         let quarantined = quarantine_partial(&partial).await?;
         drop(partial_lock);
         return Err(format!("SHA-256 verification failed. The corrupt partial was quarantined as {}. Retry will start a fresh download",quarantined.display()));
     }
-    if !progress.grouped {
+    if !grouped {
         verify_not_standalone_shard(&mut partial_file, file).await?;
         check_partial_identity(&partial, identity)?;
     }
@@ -2286,12 +2308,17 @@ async fn transfer_scoped(
         .await
         .map_err(|e| format!("Model verified and saved; cannot remove partial link: {e}"))?;
     drop(partial_lock);
-    if progress.grouped {
-        return update(downloads, id, |job| {
+    if grouped {
+        check_partial_identity(destination, identity)?;
+        if FileFingerprint::read(destination).as_ref() != Some(&fingerprint) {
+            return Err("The downloaded component changed during verification".into());
+        }
+        update(downloads, id, |job| {
             job.status = "verifying".into();
             job.downloaded_bytes = progress.offset.saturating_add(total);
             job.bytes_per_second = 0.0;
-        });
+        })?;
+        return Ok(Some((identity, fingerprint)));
     }
     let marketplace_source_id = downloads
         .jobs
@@ -2316,7 +2343,7 @@ async fn transfer_scoped(
         j.bytes_per_second = 0.0;
         j.error = None;
     })?;
-    Ok(())
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2451,6 +2478,7 @@ mod tests {
             downloaded_bytes: 1,
             total_bytes: 1024,
             bytes_per_second: 1_000_000.0,
+            component: None,
             verification: None,
             sha256: "b".repeat(64),
             error: None,
