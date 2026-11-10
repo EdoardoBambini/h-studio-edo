@@ -41,7 +41,7 @@ describe("metadata-based memory guidance", () => {
     expect(automatic.contextTokens).toBeNull();
     expect(automatic.kvCacheBytes).toBeNull();
     expect(automatic.estimatedBytes).toBeNull();
-    expect(automatic.reason).toContain("Auto context is fitted when the model loads");
+    expect(automatic.reason).toContain("Auto context sets the KV cache size when the model loads.");
   });
 
   it("does not confuse zero GPU weight layers with an explicitly disabled accelerator", () => {

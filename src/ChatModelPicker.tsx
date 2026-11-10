@@ -1,4 +1,5 @@
 import { Tooltip } from "./Tooltip";
+import { AUTO_CONTEXT_STATUS } from "./lib/modelContext";
 import { supportedReasoningEffort } from "./lib/modelReasoning";
 import {
   useEffect,
@@ -22,6 +23,7 @@ export interface ChatModelOption {
   editDisabledReason?: string;
   provider?: string;
   contextSize?: number | null;
+  autoContext?: boolean;
   capabilities?: readonly string[];
 }
 
@@ -63,7 +65,7 @@ export function ChatModelMenuRow({
 function ModelInfo({option, internalLabel}: {option: ChatModelOption; internalLabel: string}) {
   const context = option.contextSize && option.contextSize > 0 && Number.isFinite(option.contextSize)
     ? `${new Intl.NumberFormat(undefined, {notation: "compact", maximumFractionDigits: 1}).format(option.contextSize)} context`
-    : "Context unavailable";
+    : option.autoContext ? AUTO_CONTEXT_STATUS : "Context limit not reported";
   return <div className="chat-model-info" role="presentation">
     <span>{option.provider || (option.source === "external" ? "Remote provider" : internalLabel)}</span>
     <span>{context}</span>

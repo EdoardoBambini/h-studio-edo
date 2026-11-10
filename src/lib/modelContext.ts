@@ -2,6 +2,8 @@ import type { ModelProfile, ScannedModel } from "./types";
 
 /** Policy sentinel, never a token budget. Zero remains the declared Model limit. */
 export const AUTO_CONTEXT = 1;
+export const AUTO_CONTEXT_LABEL = "Auto (determined when loaded)";
+export const AUTO_CONTEXT_STATUS = "Auto context (determined when loaded)";
 export const isAutoContext = (profile: Pick<ModelProfile, "contextSize">, defaultContext: number) =>
   (profile.contextSize ?? defaultContext) === AUTO_CONTEXT;
 
@@ -41,8 +43,7 @@ export function resolveModelContext(
     : resolved;
 }
 
-export function contextLabel(tokens: number | null): string {
-  return tokens === null
-    ? "Determined when loaded"
-    : `${tokens.toLocaleString()} tokens`;
+export function contextLabel(tokens: number | null, automatic = false): string {
+  if (tokens !== null) return `${tokens.toLocaleString()} tokens`;
+  return automatic ? AUTO_CONTEXT_LABEL : "Not reported";
 }

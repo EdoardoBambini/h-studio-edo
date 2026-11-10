@@ -1,12 +1,15 @@
 import { contextOccupancy, type AgentUsage } from "./lib/agent";
+import { AUTO_CONTEXT_STATUS } from "./lib/modelContext";
 import { Tooltip } from "./ui";
 
 export function ContextUsage({
   context,
+  autoContext,
   usage,
   estimatedTokens,
 }: {
   context: number | null;
+  autoContext?: boolean;
   usage: AgentUsage;
   estimatedTokens?: number | null;
 }) {
@@ -14,16 +17,13 @@ export function ContextUsage({
   const count = (value: number) => value.toLocaleString();
   const usedFraction = Math.min(1, Math.max(0, fraction ?? 0));
   const details = [
-    fraction === null
-      ? "Context usage unavailable"
-      : `Context used ${estimated ? "~" : ""}${Math.round(fraction * 100)}%`,
-    tokens === null
-      ? context === null
-        ? "Context limit unavailable"
-        : `Capacity: ${count(context)} tokens`
-      : context === null
-      ? `${count(tokens)} tokens · limit unavailable`
-      : `${count(tokens)} / ${count(context)} tokens`,
+    ...(context === null ? [
+      autoContext ? AUTO_CONTEXT_STATUS : "Context limit not reported",
+      ...(tokens === null ? [] : [`${count(tokens)} tokens`]),
+    ] : [
+      fraction === null ? "No usage recorded yet" : `Context used ${estimated ? "~" : ""}${Math.round(fraction * 100)}%`,
+      tokens === null ? `Capacity: ${count(context)} tokens` : `${count(tokens)} / ${count(context)} tokens`,
+    ]),
     ...(estimated ? ["Estimated"] : []),
     ...(context === null ? [] : ["Compacts automatically"]),
   ].join("\n");

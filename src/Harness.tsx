@@ -24,7 +24,7 @@ import {
   sessionLabel,
   verifyPermissionChange,
 } from "./lib/agent";
-import { resolveModelContext } from "./lib/modelContext";
+import { isAutoContext, resolveModelContext } from "./lib/modelContext";
 import { Icon } from "./icons";
 import {
   Badge,
@@ -268,14 +268,20 @@ export function Harness({
     : profiles.find((item) => item.apiAlias === session?.profileAlias);
   const showStartProvider = remote && !!profile;
   const model = library.find((item) => item.path === profile?.modelPath);
+  const autoContext = !!profile && isAutoContext(profile, settings.contextSize);
   const configuredContext = usesExternal
     ? externalModel?.contextTokens || null
     : profile
     ? resolveModelContext(profile, settings.contextSize, model)
     : null;
   const allocatedContext = session?.usage.contextUsageCurrent !== false ? session?.usage.contextLimitTokens : undefined;
-  const residentContext = !usesExternal ? runnerModels?.find(item => item.id === profile?.apiAlias && ["loaded", "running"].includes(item.state))?.contextSize : null;
-  const context = (typeof allocatedContext === "number" && allocatedContext >= 512 ? allocatedContext : null) ?? (typeof residentContext === "number" && residentContext >= 512 ? residentContext : null) ?? configuredContext;
+  const residentContext = (alias: string) => {
+    const size = runnerModels?.find(item => item.id === alias && ["loaded", "running"].includes(item.state))?.contextSize;
+    return typeof size === "number" && size >= 512 ? size : null;
+  };
+  const context = (typeof allocatedContext === "number" && allocatedContext >= 512 ? allocatedContext : null)
+    ?? (profile ? residentContext(profile.apiAlias) : null)
+    ?? configuredContext;
   const modelAvailable = usesExternal ? !!externalModel : !!profile;
   const localImageInput = (projectorPath?: string | null) => !!projectorPath &&
     library.some(item => item.path === projectorPath && item.capabilities?.imageInput === true);
@@ -1130,7 +1136,9 @@ export function Harness({
                                     label: profileLabel(item),
                                     source: "internal" as const,
                                     provider: "llama.cpp",
-                                    contextSize: item.apiAlias === profile?.apiAlias ? context : resolveModelContext(item, settings.contextSize, data),
+                                    contextSize: item.apiAlias === profile?.apiAlias ? context
+                                      : residentContext(item.apiAlias) ?? resolveModelContext(item, settings.contextSize, data),
+                                    autoContext: isAutoContext(item, settings.contextSize),
                                     capabilities: ["Text", ...(localImageInput(item.projectorPath) ? ["Image input"] : []),
                                       ...(data?.capabilities?.toolCalls === true ? ["Tools"] : [])],
                                     editDisabledReason: onEditInternalModel ? internalProfileEditBlockedReason
@@ -1218,6 +1226,7 @@ export function Harness({
                           </div>
                           <ContextUsage
                             context={context}
+                            autoContext={autoContext}
                             usage={session.usage}
                             estimatedTokens={estimate?.requestTokens}
                           />

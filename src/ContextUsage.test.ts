@@ -18,7 +18,7 @@ const usage: AgentUsage = {
   lastRequestCompleted: true,
 };
 const render = (
-  changes: Partial<{ usage: AgentUsage; context: number | null; estimatedTokens: number | null }> = {}
+  changes: Partial<{ usage: AgentUsage; context: number | null; autoContext: boolean; estimatedTokens: number | null }> = {}
 ) =>
   renderToStaticMarkup(
     createElement(ContextUsage, { context: 8192, usage, ...changes })
@@ -91,7 +91,7 @@ describe("context usage", () => {
       { lastCompletionTokens: undefined },
     ]) {
       const html = render({ usage: { ...usage, ...changes } });
-      expect(html).toContain("Context usage unavailable");
+      expect(html).toContain("No usage recorded yet");
       expect(html).toContain("Capacity: 8,192 tokens");
       expect(html).toContain('stroke-opacity="0"');
       expect(html).not.toContain("aria-valuenow=");
@@ -99,10 +99,22 @@ describe("context usage", () => {
   });
   it("keeps unknown context limits neutral", () => {
     const html = render({ context: null });
-    expect(html).toContain("2,048 tokens · limit unavailable");
+    expect(html).toContain("Context limit not reported\n2,048 tokens");
     expect(html).not.toContain("aria-valuemax=");
     expect(html).not.toContain("Compacts automatically");
     expect(html).toContain('stroke-opacity="0"');
+  });
+  it("explains Auto before allocation and reports actual usage once the model is loaded", () => {
+    const pending = render({
+      context: null, autoContext: true, usage: { ...usage, requests: 0 }, estimatedTokens: 1024,
+    });
+    expect(pending).toContain("Auto context (determined when loaded)\n1,024 tokens\nEstimated");
+    expect(pending).not.toContain("Context limit not reported");
+    expect(pending).not.toContain("Compacts automatically");
+    expect(pending).not.toContain("aria-valuenow=");
+    const loaded = render({ autoContext: true });
+    expect(loaded).toContain("Context used 25%\n2,048 / 8,192 tokens\nCompacts automatically");
+    expect(loaded).not.toContain("determined when loaded");
   });
   it("uses the latest request rather than accumulating previous inputs and cache hits", () => {
     const html = render({

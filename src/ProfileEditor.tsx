@@ -5,7 +5,7 @@ import { DeviceSelect, GpuLayersSelect } from "./InferenceControls";
 import { draftCandidates, draftMethodLabel } from "./lib/draftModels";
 import { ProfileMemoryPreview } from "./ProfileMemoryPreview";
 import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
-import { AUTO_CONTEXT, contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
+import { AUTO_CONTEXT, AUTO_CONTEXT_LABEL, contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
 import type {
   ModelDefaults,
   ModelProfile,
@@ -247,6 +247,10 @@ export function ProfileEditor({
   );
   const adapters = library.filter((file) => file.role === "adapter" && !file.error && !file.compatibilityError);
   const inheritedContext = resolveModelContext({ contextSize: null }, settings.contextSize, model);
+  const modelLimitLabel = modelMaximum === null ? "Model limit" : `Model limit · ${contextLabel(modelMaximum)}`;
+  const inheritedContextLabel = settings.contextSize === 0
+    ? modelLimitLabel
+    : contextLabel(inheritedContext, settings.contextSize === AUTO_CONTEXT);
   const contextChoices = [
     ...new Set([
       ...CONTEXT_PRESETS,
@@ -461,7 +465,7 @@ export function ProfileEditor({
           </Field>
           <Field
             label="Context window"
-            help={modelMaximum ? `This GGUF declares a maximum of ${modelMaximum.toLocaleString()} tokens.` : "The GGUF header does not declare a usable context limit. The engine determines its allocation when the model loads."}
+            help={modelMaximum ? `This GGUF declares a maximum of ${modelMaximum.toLocaleString()} tokens.` : "The GGUF does not report a context limit."}
           >
             <Select
               id="context-window"
@@ -475,10 +479,10 @@ export function ProfileEditor({
               }
             >
               <option value="">
-                Provider default · {settings.contextSize === AUTO_CONTEXT ? "Auto · " : settings.contextSize === 0 ? "Model limit · " : ""}{inheritedContext === null ? "determined when loaded" : contextLabel(inheritedContext)}
+                Provider default · {inheritedContextLabel}
               </option>
-              <option value={AUTO_CONTEXT}>Auto · Fit to available memory</option>
-              <option value="0">Model limit · {modelMaximum === null ? "determined when loaded" : contextLabel(modelMaximum)}</option>
+              <option value={AUTO_CONTEXT}>{AUTO_CONTEXT_LABEL}</option>
+              <option value="0">{modelLimitLabel}</option>
               {contextChoices.map((value) => (
                 <option key={value} value={value}>
                   {value.toLocaleString()} tokens

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { Disclosure } from "./Disclosure";
 import { modelFit } from "./lib/discovery";
 import { profileMemoryConfiguration } from "./lib/memoryConfiguration";
+import { AUTO_CONTEXT_LABEL, isAutoContext } from "./lib/modelContext";
 import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
 import type { AppSnapshot, ModelProfile, ScannedModel, Settings } from "./lib/types";
 import "./profile-memory.css";
@@ -20,14 +21,21 @@ export function ProfileMemoryPreview({profile, settings, library, hardware, runt
     return {...estimate, reason: `${config.deviceReason} ${estimate.reason}`.trim()};
   }, [profile, settings, library, hardware, runtimeReport]);
   if (!fit) return null;
+  const autoContext = isAutoContext(profile, settings.contextSize);
+  const memoryValues = [
+    ["Weights", amount(fit.weightsBytes)],
+    ["KV cache", autoContext ? AUTO_CONTEXT_LABEL : amount(fit.kvCacheBytes)],
+    ["Working buffers", amount(fit.runtimeReserveBytes)],
+    ...(profile.draft || profile.projectorPath || profile.lora ? [["Auxiliaries", amount(fit.auxiliaryBytes)]] : []),
+  ];
   return <Disclosure className="profile-memory-preview" summary={<>
     <span>Memory estimate</span>
-    <span className="profile-memory-summary">{fit.estimatedBytes === null || fit.confidence === "incomplete" ? "Incomplete" : fit.placement === "shared"
+    <span className="profile-memory-summary">{fit.estimatedBytes === null || fit.confidence === "incomplete" ? "Partial estimate" : fit.placement === "shared"
       ? `${amount(fit.estimatedBytes)} shared`
       : `${amount(fit.ramEstimateBytes ?? (fit.placement === "cpu" ? fit.estimatedBytes : null))} RAM${fit.placement === "cpu" ? "" : ` · ${amount(fit.vramEstimateBytes)} VRAM`}`}</span>
   </>}>
     <dl className="profile-memory-values">
-      {[["Weights", fit.weightsBytes], ["KV cache", fit.kvCacheBytes], ["Working buffers", fit.runtimeReserveBytes], ...(profile.draft || profile.projectorPath || profile.lora ? [["Auxiliaries", fit.auxiliaryBytes]] : [])].map(([label, value]) => <div key={String(label)}><dt>{String(label)}</dt><dd>{amount(value as number | null)}</dd></div>)}
+      {memoryValues.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
     </dl>
     <p className="form-help">{fit.reason}</p>
   </Disclosure>;

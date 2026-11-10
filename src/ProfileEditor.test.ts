@@ -67,7 +67,7 @@ describe("new API profile allocation", () => {
       })
     );
     expect(html).toContain(
-      `<span>Provider default · Auto · determined when loaded</span>`
+      `<span>Provider default · Auto (determined when loaded)</span>`
     );
     expect(html).not.toContain("Model maximum");
   });

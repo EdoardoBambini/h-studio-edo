@@ -197,7 +197,7 @@ export function modelFit(
           bytes: null,
           reason:
             contextSize === AUTO_CONTEXT
-              ? "Auto context is fitted when the model loads; its KV allocation is not known yet."
+              ? "Auto context sets the KV cache size when the model loads."
               : "The model maximum is not available until its GGUF header is inspected.",
           paddedTokens: null,
         }

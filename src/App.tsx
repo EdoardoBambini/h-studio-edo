@@ -46,7 +46,7 @@ import "./workspaces.css";
 import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerControls } from "./RunnerControls";
 import { DesktopSurface, desktopPlatform, WindowControls } from "./DesktopChrome";
-import { AUTO_CONTEXT, resolveModelContext, contextLabel, declaredModelContext } from "./lib/modelContext";
+import { AUTO_CONTEXT, AUTO_CONTEXT_LABEL, resolveModelContext, contextLabel, declaredModelContext, isAutoContext } from "./lib/modelContext";
 import {
   bootServiceFailureReason,
   bootStartupBlockedReason,
@@ -847,7 +847,10 @@ export default function App() {
                                 </div>
                               </td>
                               <td>
-                                {contextLabel(resolveModelContext(profile, settings.contextSize, library.find((model) => model.path === profile.modelPath)))}
+                                {contextLabel(
+                                  resolveModelContext(profile, settings.contextSize, library.find((model) => model.path === profile.modelPath)),
+                                  isAutoContext(profile, settings.contextSize),
+                                )}
                               </td>
                               <td>
                                 {profile.draft
@@ -1091,8 +1094,9 @@ export default function App() {
                           </dt>
                           <dd>
                             {activeModel
-                              ? context === null ? "Not reported" : contextLabel(context)
-                              : settings.contextSize === AUTO_CONTEXT ? "Auto" : settings.contextSize === 0 ? "Model limit" : contextLabel(declaredModelContext(settings.contextSize))}
+                              ? contextLabel(context)
+                              : settings.contextSize === AUTO_CONTEXT ? AUTO_CONTEXT_LABEL
+                                : settings.contextSize === 0 ? "Model limit" : contextLabel(declaredModelContext(settings.contextSize))}
                           </dd>
                         </div>
                         <div>
@@ -1586,7 +1590,7 @@ export default function App() {
                               }))
                             }
                           >
-                            <option value={AUTO_CONTEXT}>Auto</option>
+                            <option value={AUTO_CONTEXT}>{AUTO_CONTEXT_LABEL}</option>
                             <option value={0}>Model limit</option>
                             {CONTEXT_PRESETS.map((n) => (
                               <option key={n} value={n}>
