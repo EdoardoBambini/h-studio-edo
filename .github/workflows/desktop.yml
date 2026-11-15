@@ -267,7 +267,7 @@ jobs:
           name: installers-${{ matrix.id }}
           path: release-assets/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - name: Preserve Linux source-validation executable
         if: runner.os == 'Linux' && !inputs.release
         uses: actions/upload-artifact@v7
