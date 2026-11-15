@@ -136,7 +136,7 @@ export function DownloadPanel({
       {open && (
         <section
           id="app-downloads"
-          className="downloads-popover"
+          className="surface-popover downloads-popover"
           role="dialog"
           aria-label="Downloads"
         >

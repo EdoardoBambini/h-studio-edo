@@ -1,4 +1,5 @@
 import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
+import { Tabs } from "./Tabs";
 import { TailscaleSetup } from "./TailscaleSetup";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/bridge";
@@ -235,7 +236,7 @@ export function RemoteChatDialog({
       className="remote-chat-dialog"
       onClose={onClose}
     >
-      {enabled && <div className="tabs remote-chat-tabs" role="group" aria-label="Chat sharing connection">
+      {enabled && <Tabs className="remote-chat-tabs" role="group" aria-label="Chat sharing connection">
         <button
           type="button"
           aria-pressed={!remote}
@@ -250,7 +251,7 @@ export function RemoteChatDialog({
         >
           Remote · Tailscale
         </button>
-      </div>}
+      </Tabs>}
       {!status ? (
         error ? (
           <Notice tone="error">

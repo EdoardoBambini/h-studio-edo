@@ -385,8 +385,24 @@ pub fn configured_project_directories(data: &Path) -> Vec<String> {
         }
     }
     let mut projects = HashSet::new();
+    // Named projects can contain several folders, including projects with no
+    // chats yet. Read their small registry without instantiating the agent or
+    // loading any conversation payload.
+    let registry = data.join("agent/projects.json");
+    if fs::symlink_metadata(&registry).is_ok_and(|metadata| metadata.is_file()
+        && !metadata.file_type().is_symlink() && metadata.len() <= 2 * 1024 * 1024) {
+        if let Ok(bytes) = fs::read(&registry) {
+            if let Ok(saved) = serde_json::from_slice::<Vec<crate::agent::AgentProject>>(&bytes) {
+                for project in saved.into_iter().take(256) {
+                    for path in project.directories.into_iter().take(16) {
+                        if Path::new(&path).is_absolute() && !path.contains(['\n', '\r', '\0']) { projects.insert(path); }
+                    }
+                }
+            }
+        }
+    }
     let Ok(entries) = fs::read_dir(data.join("agent/sessions")) else {
-        return vec![];
+        let mut values = projects.into_iter().collect::<Vec<_>>(); values.sort(); return values;
     };
     for entry in entries.take(4096).filter_map(Result::ok) {
         let path = entry.path();
@@ -943,6 +959,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(configured_project_directories(&data), vec![project]);
+        fs::remove_dir_all(data).unwrap();
+    }
+    #[test]
+    fn named_project_registry_includes_all_folders_without_requiring_a_chat() {
+        let data=temporary();
+        fs::create_dir_all(data.join("agent")).unwrap();
+        let a=data.join("a").to_string_lossy().into_owned();
+        let b=data.join("b").to_string_lossy().into_owned();
+        fs::write(data.join("agent/projects.json"),serde_json::to_vec(&serde_json::json!([
+            {"id":uuid::Uuid::new_v4().to_string(),"name":"Workspace","directories":[a,b,"relative","/invalid\n[Service]"],"sharedContext":true,"createdAt":"now","updatedAt":"now"}
+        ])).unwrap()).unwrap();
+        assert_eq!(configured_project_directories(&data),vec![a,b]);
         fs::remove_dir_all(data).unwrap();
     }
     #[test]

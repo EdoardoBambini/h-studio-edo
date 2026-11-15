@@ -43,7 +43,7 @@ export function ModelMemoryEstimate({title = "Memory estimate", description, con
   controls?: ReactNode;
   children: ReactNode;
 }) {
-  return <section className="memory-estimate" aria-label={`Selected file ${title.toLowerCase()}`}>
+  return <section className="surface-inset memory-estimate" aria-label={`Selected file ${title.toLowerCase()}`}>
     <div className="memory-estimate-heading">
       <div><h3>{title}</h3>{description && <p>{description}</p>}</div>
       {controls}

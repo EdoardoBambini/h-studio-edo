@@ -29,7 +29,7 @@ pub(super) fn startup_issue(description: &str) -> Option<String> {
         (true, Some(code)) => format!("status {code}"),
         (true, None) => "failed".into(),
     };
-    Some(format!("The provider's systemd service could not start ({details}). Repair provider setup in Settings and inspect Activity for the startup details."))
+    Some(format!("The provider's systemd service could not start ({details}). Repair provider setup in Settings and inspect the runtime log in Home for the startup details."))
 }
 
 #[cfg(test)]

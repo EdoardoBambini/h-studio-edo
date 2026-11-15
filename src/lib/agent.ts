@@ -14,6 +14,16 @@ export interface AgentConfig {
   imageSize?: ImageSize | null;
   skillDirectories: string[];
 }
+export type ChatSettings = Pick<AgentConfig, "systemPrompt" | "projectFiles" | "editFiles" | "shell" | "internet" | "skills" | "integrations" | "searxngUrl" | "skillDirectories">;
+export interface AgentProject {
+  id: string;
+  name: string;
+  directories: string[];
+  sharedContext: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+export type AgentProjectInput = Pick<AgentProject, "name" | "directories" | "sharedContext"> & {id?: string};
 export interface AgentToolPresentation {
   displayName: string;
   iconName?: string;
@@ -83,6 +93,9 @@ export interface AgentSession {
   id: string;
   title: string;
   projectDirectory: string;
+  projectId?: string | null;
+  projectName?: string;
+  projectDirectories?: string[];
   profileAlias: string;
   externalModelId?: string | null;
   config: AgentConfig;

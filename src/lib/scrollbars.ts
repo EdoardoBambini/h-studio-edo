@@ -37,14 +37,13 @@ export function draggedScrollOffset(
   startOffset: number,
   pointerDelta: number,
   metrics: ScrollbarMetrics,
+  currentMaxScroll = metrics.maxScroll,
 ): number {
   const travel = metrics.trackLength - metrics.thumbLength;
-  if (travel <= 0 || metrics.maxScroll <= 0) return 0;
-  return Math.max(
-    0,
-    Math.min(
-      metrics.maxScroll,
-      startOffset + (pointerDelta / travel) * metrics.maxScroll,
-    ),
-  );
+  if (travel <= 0 || metrics.maxScroll <= 0 || currentMaxScroll <= 0) return 0;
+  // Keep the grab's proportional position, but use the current content extent.
+  // A streaming response can grow after pointer-down; its old max is no longer
+  // the end, even when the thumb has travelled to the bottom of its track.
+  const fraction = startOffset / metrics.maxScroll + pointerDelta / travel;
+  return Math.max(0, Math.min(1, fraction)) * currentMaxScroll;
 }

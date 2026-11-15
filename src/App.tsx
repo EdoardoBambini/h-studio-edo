@@ -38,10 +38,13 @@ import {
   Switch,
   bytes,
   number,
-  relativeTime,
 } from "./ui";
 import { Connections } from "./Connections";
-import { Sessions } from "./Sessions";
+import { RuntimeLog } from "./RuntimeLog";
+import { SettingsWorkspace, SettingsSection } from "./SettingsWorkspace";
+import { ChatPreferences } from "./ChatPreferences";
+import { AboutModal } from "./AboutModal";
+import { listen } from "@tauri-apps/api/event";
 import { Models } from "./Models";
 import { hasConfiguredVision, localModelCapabilities, ModelCapabilityList } from "./ModelCapabilities";
 import { DownloadPanel } from "./DownloadPanel";
@@ -89,10 +92,10 @@ const NAV: { id: Page; label: string; icon: IconName }[] = [
   { id: "overview", label: "Home", icon: "home" },
   { id: "agent", label: "hChat", icon: "message" },
   { id: "library", label: "Models", icon: "model" },
-  { id: "integrations", label: "Extensions", icon: "blocks" },
   { id: "connections", label: "API access", icon: "network" },
-  { id: "sessions", label: "Activity", icon: "activity" },
+  { id: "integrations", label: "Extensions", icon: "blocks" },
 ];
+const SIDEBAR_PAGES: Page[] = ["agent", "help", "library", "integrations", "connections", "settings"];
 const PAGE_ORDER: Page[] = [...NAV.map(item => item.id), "help", "settings"];
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function normalizedSettings(value: Settings): Settings {
@@ -106,6 +109,7 @@ function normalizedSettings(value: Settings): Settings {
     lanAccess: { ...DEFAULT_SETTINGS.lanAccess, ...value.lanAccess },
     sshAccess: { ...DEFAULT_SETTINGS.sshAccess, ...value.sshAccess },
     remoteChat: { ...DEFAULT_SETTINGS.remoteChat, ...value.remoteChat },
+    chat: {...DEFAULT_SETTINGS.chat, ...value.chat},
   };
 }
 export default function App() {
@@ -124,6 +128,8 @@ export default function App() {
   const [powerError, setPowerError] = useState<string | null>(null);
   const [powerEnabled, setPowerEnabled] = useState<boolean | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const menuAction = useRef<(action: string) => void>(() => {});
   const [chatRemoteOpen, setChatRemoteOpen] = useState(false);
   const [chatRemoteSection,setChatRemoteSection]=useState<"lan"|"tailscale">("lan");
   const [chatRemoteBusy, setChatRemoteBusy] = useState(false);
@@ -137,6 +143,7 @@ export default function App() {
   const [requestedIntegration, setRequestedIntegration] = useState<string | null>(null);
   const [chatCreationRequest, setChatCreationRequest] = useState<{id: number; text: string} | null>(null);
   const chatCreationSequence = useRef(0);
+  const pendingChatCreation = useRef<{destination: AppLocation; text: string} | null>(null);
   const startupPageApplied = useRef(false);
   const userNavigated = useRef(false);
   const [pageMotion, setPageMotion] = useState<"up" | "down" | "none">("none");
@@ -507,16 +514,57 @@ export default function App() {
     if(historyTarget.current!==null) { navigationHistory.current.index=historyTarget.current;setHistoryIndex(historyTarget.current); historyTarget.current=null; }
     else { const update=visitLocation(navigationHistory.current.history,navigationHistory.current.index,next);navigationHistory.current=update;setPageHistory(update.history);setHistoryIndex(update.index); }
     setPage(next.page); locationRef.current=next;setLocation(next);
+    const creation = pendingChatCreation.current;
+    pendingChatCreation.current = null;
+    if (creation && sameLocation(creation.destination, next)) {
+      setChatCreationRequest({id: ++chatCreationSequence.current, text: creation.text});
+    }
     pendingNavigationRef.current=null; setPendingNavigation(null);
   };
   const navigate = (next: Page | AppLocation, target: number | null = null) => {
     userNavigated.current=true;
     const destination=typeof next==="string" ? lastVisited.current.get(next)||{page:next} : next;
+    if (pendingChatCreation.current && !sameLocation(pendingChatCreation.current.destination, destination)) pendingChatCreation.current = null;
     historyTarget.current=target;
     if(sameLocation(destination,locationRef.current)) { historyTarget.current=null; return; }
-    if(page==="settings" && settingsDirty) { setSettingsSaveError(null); pendingNavigationRef.current=destination;setPendingNavigation(destination);return; }
+    if(page==="settings" && destination.page!=="settings" && settingsDirty) { setSettingsSaveError(null); pendingNavigationRef.current=destination;setPendingNavigation(destination);return; }
     showPage(destination);
   };
+  const createChat = (text = "") => {
+    const destination: AppLocation = {page:"agent",chatId:null};
+    if (page === "settings" && settingsDirty) {
+      pendingChatCreation.current = {destination, text};
+      navigate(destination);
+      return;
+    }
+    pendingChatCreation.current = null;
+    setChatCreationRequest({id: ++chatCreationSequence.current, text});
+    navigate(destination);
+  };
+  const openRailPage = (next: Page) => {
+    if (next === page && SIDEBAR_PAGES.includes(next)) { setSidebarOpen(value => !value); return; }
+    navigate(next);
+  };
+  menuAction.current = action => {
+    if (action === "about") setAboutOpen(true);
+    else if (action === "toggleSidebar") { if (SIDEBAR_PAGES.includes(page)) setSidebarOpen(value => !value); }
+    else if (action === "newChat") createChat();
+    else {
+      const destinations: Record<string, Page> = {settings:"settings",manual:"help",home:"overview",chat:"agent",models:"library",apiAccess:"connections",extensions:"integrations"};
+      if (destinations[action]) navigate(destinations[action]);
+    }
+  };
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false, unlisten: (() => void) | undefined;
+    void listen<{action: string}>("hstudio-menu", event => menuAction.current(event.payload.action)).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
+    return () => { disposed = true; unlisten?.(); };
+  }, [native]);
+  useEffect(() => {
+    const failed = (event: Event) => { const detail = (event as CustomEvent<unknown>).detail; if (typeof detail === "string") notify(detail, true); };
+    window.addEventListener("hstudio-action-error", failed);
+    return () => window.removeEventListener("hstudio-action-error", failed);
+  }, [notify]);
   const openManualAction = (action: ManualAction) => {
     if (action === "provider") { if (native) setManualPanelRequest(value => value + 1); return; }
     if (action === "sharing") { if (native) setChatRemoteOpen(true); return; }
@@ -524,7 +572,9 @@ export default function App() {
       home: {page:"overview"}, chat: {page:"agent"}, models: {page:"library"},
       profiles: {page:"connections",section:"profiles"}, connections: {page:"connections",section:"guide"},
       plugins: {page:"integrations",section:"plugins"}, skills: {page:"integrations",section:"skills"},
-      activity: {page:"sessions"}, settings: {page:"settings"},
+      settings: {page:"settings",section:"preferences"}, startup: {page:"settings",section:"startup"}, memory: {page:"settings",section:"memory"},
+      providerDefaults: {page:"settings",section:"provider-defaults"}, chatSettings: {page:"settings",section:"chat-sharing"},
+      chatTools: {page:"settings",section:"chat-tools"}, chatInstructions: {page:"settings",section:"chat-instructions"}, webSearch: {page:"settings",section:"chat-search"},
     };
     navigate(targets[action]);
   };
@@ -602,6 +652,22 @@ export default function App() {
   }, [native, notify]);
   const saveSettings = async (destination?: AppLocation) => {
     if (settingsApplyReason) return;
+    const invalidDraftField = (section: string, field: string, explanation: string) => {
+      historyTarget.current = null;
+      showPage({page:"settings",section});
+      requestAnimationFrame(() => reportFieldError(field, explanation));
+    };
+    const chatDraft = settingsDraftRef.current.chat;
+    if (new TextEncoder().encode(chatDraft.systemPrompt).length > 65536) {
+      invalidDraftField("chat-instructions", "global-chat-prompt", "System prompt must be at most 64 KiB."); return;
+    }
+    if (new TextEncoder().encode(chatDraft.searxngUrl).length > 2048) {
+      invalidDraftField("chat-search", "global-search-address", "Search endpoint must be at most 2 KiB."); return;
+    }
+    if (chatDraft.searxngUrl.trim()) {
+      try { new URL(chatDraft.searxngUrl); }
+      catch { invalidDraftField("chat-search", "global-search-address", "Enter a complete search server URL."); return; }
+    }
     const invalid = document.querySelector<HTMLInputElement>(".settings-layout input:invalid");
     if (invalid) { setPendingNavigation(null); invalid.reportValidity(); return; }
     if (pending.current.has("settings")) return;
@@ -613,8 +679,7 @@ export default function App() {
       return;
     }
     if (!/^(all|auto|[0-9]+)$/.test(settingsDraftRef.current.gpuLayers.trim())) {
-      setPendingNavigation(null);
-      reportFieldError("gpu-layers", "Use all, auto or a non-negative number of layers."); return;
+      invalidDraftField("provider-defaults", "gpu-layers", "Use all, auto or a non-negative number of layers."); return;
     }
     const submitted = {
       ...structuredClone(settingsDraftRef.current),
@@ -842,6 +907,7 @@ export default function App() {
                   action={
                     <Button
                       small
+                      variant="primary"
                       icon="plus"
                       disabled={
                         !!profileReason() || (!availableModels.length && !availableImageModels.length)
@@ -977,10 +1043,10 @@ export default function App() {
       <DesktopSurface native={native} platform={platform} theme={appearanceTheme} resolvedTheme={resolvedTheme} />
       <header className="topbar" data-tauri-drag-region>
         <div className="section-controls" data-tauri-drag-region>
-          <Tooltip content="Back"><button className="icon-button" aria-label="Back" disabled={historyIndex === 0} onClick={() => navigate(pageHistory[historyIndex - 1], historyIndex - 1)}><Icon name="arrowLeft" /></button></Tooltip>
-          <Tooltip content="Forward"><button className="icon-button" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><Icon name="arrowRight" /></button></Tooltip>
-          {["agent","help","library","integrations","connections"].includes(page) && <Tooltip content={sidebarOpen?"Hide sidebar":"Show sidebar"}>
-            <button className="icon-button section-sidebar-toggle" aria-label={sidebarOpen?"Hide sidebar":"Show sidebar"} aria-expanded={sidebarOpen}
+          <Tooltip content="Back"><button className="icon-button icon-control" aria-label="Back" disabled={historyIndex === 0} onClick={() => navigate(pageHistory[historyIndex - 1], historyIndex - 1)}><Icon name="arrowLeft" /></button></Tooltip>
+          <Tooltip content="Forward"><button className="icon-button icon-control" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><Icon name="arrowRight" /></button></Tooltip>
+          {SIDEBAR_PAGES.includes(page) && <Tooltip content={sidebarOpen?"Hide sidebar":"Show sidebar"}>
+            <button className="icon-control icon-button section-sidebar-toggle" aria-label={sidebarOpen?"Hide sidebar":"Show sidebar"} aria-expanded={sidebarOpen}
               onClick={()=>setSidebarOpen(value=>!value)}><Icon name={sidebarOpen?"panelLeftClose":"panelLeftOpen"}/></button>
           </Tooltip>}
           <DownloadPanel downloads={snapshot?.downloads||[]} ready={snapshot?snapshot.downloadQueueReady??true:!native} error={snapshot?.downloadQueueError} native={native} onNotify={notify} onRefresh={refresh}/>
@@ -1003,14 +1069,13 @@ export default function App() {
           {NAV.map((item) => (
             <Tooltip content={item.label} side="right" key={item.id}>
               <button
-                className={`rail-button ${page === item.id ? "active" : ""}`}
-                onClick={() => navigate(item.id)}
+                className={`icon-control rail-button ${page === item.id ? "active" : ""}`}
+                onClick={() => openRailPage(item.id)}
                 aria-label={item.label}
                 aria-current={page === item.id ? "page" : undefined}
               >
-                <Icon name={item.icon} />
+                <Icon name={item.icon} selected={page === item.id} />
                 {item.id === "agent" && <ActivityIndicator state={aggregateChatIndicator(chatIndicators)} badge />}
-                {item.id === "sessions" && processing.length > 0 && <ActivityIndicator state="working" badge />}
               </button>
             </Tooltip>
           ))}
@@ -1018,17 +1083,17 @@ export default function App() {
         <div className="rail-bottom">
           <UpdaterButton />
           <Tooltip content="User manual" side="right">
-            <button className={`rail-button ${page === "help" ? "active" : ""}`}
-              onClick={() => navigate("help")} aria-label="User manual"
+            <button className={`icon-control rail-button ${page === "help" ? "active" : ""}`}
+              onClick={() => openRailPage("help")} aria-label="User manual"
               aria-current={page === "help" ? "page" : undefined}>
-              <Icon name="help" />
+              <Icon name="help" selected={page === "help"} />
             </button>
           </Tooltip>
           <Tooltip content="Settings" side="right">
-            <button className={`rail-button ${page === "settings" ? "active" : ""}`}
-              onClick={() => navigate("settings")} aria-label="Settings"
+            <button className={`icon-control rail-button ${page === "settings" ? "active" : ""}`}
+              onClick={() => openRailPage("settings")} aria-label="Settings"
               aria-current={page === "settings" ? "page" : undefined}>
-              <Icon name="settings" />
+              <Icon name="settings" selected={page === "settings"} />
             </button>
           </Tooltip>
         </div>
@@ -1036,11 +1101,11 @@ export default function App() {
       <main className="main">
         <div ref={criticalNoticesRef} className="critical-notices" aria-label="Important notices">
           <Presence show={desktopNeedsRestart} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart hStudio.</div></div></Presence>
-          <Presence show={!!error} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>{error}</div><button className="icon-button" aria-label="Dismiss connection error" onClick={() => setError(null)}><Icon name="close" /></button></div></Presence>
+          <Presence show={!!error} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>{error}</div><button className="icon-button icon-control" aria-label="Dismiss connection error" onClick={() => setError(null)}><Icon name="close" /></button></div></Presence>
           <Presence show={!!importantRunnerError} gap={10}><div className="notice warning critical-notice" role="alert">
             <Icon name="alert" />
             <div>{importantRunnerError}</div>
-            <button className="icon-button" aria-label="Dismiss provider error" disabled={!!busy.dismissRunnerError} aria-busy={!!busy.dismissRunnerError}
+            <button className="icon-button icon-control" aria-label="Dismiss provider error" disabled={!!busy.dismissRunnerError} aria-busy={!!busy.dismissRunnerError}
               onClick={() => void action("dismissRunnerError", async () => {
                 if (!importantRunnerError) return;
                 await api.dismissRunnerError(importantRunnerError);
@@ -1050,7 +1115,7 @@ export default function App() {
               })}><Icon name="close" /></button>
           </div></Presence>
         </div>
-        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["library","integrations","connections"].includes(page)?"content-workspace":"content-with-version"}`}>
+        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["library","integrations","connections","settings"].includes(page)?"content-workspace":"content-with-version"}`}>
           {!settingsReady ? <div className="app-loading" role="status"><Spinner /><span>Opening hStudio…</span></div> : <>
           {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual sidebarOpen={sidebarOpen} selectedSection={location.section} onNavigateSection={section=>navigate({page:"help",section})} onOpenAction={openManualAction} unavailableActions={native?[]:["provider","sharing"]} appVersion={appVersion} /></Suspense>}
           {!native && (
@@ -1187,40 +1252,7 @@ export default function App() {
                       </div>
                     </div>
                   </Panel>
-                  <Panel title="Recent activity" icon="activity">
-                    {snapshot?.logs.length ? (
-                      <ul className="activity-list">
-                        {snapshot.logs
-                          .slice(-5)
-                          .reverse()
-                          .map((log, i) => (
-                            <li
-                              className="activity-row"
-                              key={`${log.timestamp}-${i}`}
-                            >
-                              <div className="activity-symbol">
-                                <Icon
-                                  name={
-                                    log.level === "error" ? "alert" : "terminal"
-                                  }
-                                />
-                              </div>
-                              <div className="activity-copy">
-                                <strong>{log.message}</strong>
-                                <p>{log.level}</p>
-                              </div>
-                              <span className="activity-time">
-                                {relativeTime(log.timestamp)}
-                              </span>
-                            </li>
-                          ))}
-                      </ul>
-                    ) : (
-                      <Empty icon="activity" title="No runtime events">
-                        Provider events appear here.
-                      </Empty>
-                    )}
-                  </Panel>
+                  <RuntimeLog snapshot={snapshot}/>
                 </div>
                 <div className="stack">
                   <Panel
@@ -1332,7 +1364,7 @@ export default function App() {
           )}
           {page === "integrations" && <Suspense fallback={<div className="app-loading" role="status"><Spinner /><span>Opening extensions…</span></div>}><Integrations appVersion={appVersion} native={native} onNotify={notify} sidebarOpen={sidebarOpen}
             section={location.section==="skills"?"skills":"plugins"} onNavigate={({section})=>navigate({page:"integrations",section})}
-            onCreate={kind => { setChatCreationRequest({id: ++chatCreationSequence.current, text: `Help me create a ${kind}`}); navigate({page:"agent",chatId:null}); }}
+            onCreate={kind => createChat(`Help me create a ${kind}`)}
             requestedCatalogId={requestedIntegration} onSetupRequestHandled={() => setRequestedIntegration(null)} /></Suspense>}
           {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} imageModels={snapshot?.imageModels} imageRuntimeReady={snapshot?.imageRuntimeReady} imageBackends={snapshot?.imageBackends} imageGpuCount={snapshot?.imageGpuCount} settings={settings} system={snapshot?.system||null} runtimeReport={runtimeDevices.report}
             downloads={snapshot?.downloads||[]} downloadsReady={snapshot?snapshot.downloadQueueReady??true:!native} downloadError={snapshot?.downloadQueueError}
@@ -1356,19 +1388,14 @@ export default function App() {
               }}
               runnerModels={snapshot?.models} imageModels={snapshot?.imageModels} imageRuntimeReady={snapshot?.imageRuntimeReady} deviceName={snapshot?.system.hostname} sidebarOpen={sidebarOpen} native={native} settings={settings} library={library} running={running} runner={snapshot?.runner} runnerService={serviceStatus} runnerOperation={runnerOperation}
               onRefreshRunner={refresh}
-              runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("library")} onManageIntegrations={section=>navigate({page:"integrations",section})} navigationSessionId={location.chatId} onNavigateSession={visitChat} onChatRemotely={native ? () => setChatRemoteOpen(true) : undefined} />
+              runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("library")} navigationSessionId={location.chatId} onNavigateSession={visitChat} />
             </Suspense>
           )}
-          {page === "sessions" && (
-            <Sessions
-              snapshot={snapshot}
-            />
-          )}
           {page === "connections" && <div className="workspace">
-            <aside className={`workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`} aria-label="API access" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
-              <h2>API access</h2>
+            <aside className={`section-sidebar workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`} aria-label="API access" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
+              <div className="section-sidebar-inner"><h2>API access</h2>
               <button aria-current={location.section !== "guide" ? "page" : undefined} onClick={() => navigate({page:"connections",section:"profiles"})}><Icon name="apiProfile"/><span>API profiles</span></button>
-              <button aria-current={location.section === "guide" ? "page" : undefined} onClick={() => navigate({page:"connections",section:"guide"})}><Icon name="plug"/><span>How to connect</span></button>
+              <button aria-current={location.section === "guide" ? "page" : undefined} onClick={() => navigate({page:"connections",section:"guide"})}><Icon name="plug"/><span>How to connect</span></button></div>
             </aside>
             <div className="workspace-scroll" data-workspace-scroll="api-access">
             {location.section !== "guide" && <><PageHeading title="API profiles" description="Manage the models and inference settings exposed to harnesses"/>{profilesPanel}</>}
@@ -1397,13 +1424,9 @@ export default function App() {
             </div>
           </div>}
           {page === "settings" && (
-            <>
-              <PageHeading
-                title="Settings"
-                description="Appearance, startup, provider defaults and downloads"
-              />
-              {settingsDirty && (
-                <div className="settings-save-bar" role="status">
+            <SettingsWorkspace sidebarOpen={sidebarOpen} section={location.section} onNavigate={section => navigate({page:"settings",section})} appVersion={appVersion}
+              floating={settingsDirty && (
+                <div className="settings-save-bar surface-popover" role="status">
                   <div>
                     <strong>Unsaved changes</strong>
                     <p>Save to apply these settings.</p>
@@ -1436,13 +1459,12 @@ export default function App() {
                   </div>
                 </div>
               )}
-              {settingsSaveError && !pendingNavigation && (
+              notice={settingsSaveError && !pendingNavigation && (
                 <div className="settings-save-error">
                   <Notice tone="warning">{settingsSaveError}</Notice>
                 </div>
-              )}
-              <div className="settings-layout">
-                <Panel title="General" icon="settings">
+              )}>
+                <SettingsSection id="preferences"><Panel title="App preferences" icon="settings">
                   <Setting title="Start page" description="Choose the page shown when you open hStudio.">
                     <Select aria-label="Start page" value={settingsDraft.startPage} fitContent
                       optionIcons={Object.fromEntries(NAV.map(item => [item.id, item.icon]))}
@@ -1460,8 +1482,8 @@ export default function App() {
                       <option value="dark">Dark</option>
                     </Select>
                   </Setting>
-                </Panel>
-                <Panel title="Desktop startup" icon="sun">
+                </Panel></SettingsSection>
+                <SettingsSection id="startup"><Panel title="Desktop startup" icon="sun">
                   <div className="boot-startup-setting">
                   <Setting
                     title="Provider before login"
@@ -1629,13 +1651,16 @@ export default function App() {
                       }
                     />
                   </Setting>
-                </Panel>
-                <Panel title="Chat sharing" icon="chatSharing">
+                </Panel></SettingsSection>
+                <SettingsSection id="chat-sharing"><Panel title="Chat sharing" icon="chatSharing">
                   <Setting title="Chat sharing" description="Enable LAN and Tailscale access to your chats from another device.">
                     <div className="remote-chat-setting-controls"><Button small disabled={!native || chatRemoteBusy} onClick={() => setChatRemoteOpen(true)}>Connection details</Button><Switch label="Chat sharing" checked={settings.remoteChat.enabled} disabled={!native || chatRemoteBusy} disabledReason={!native ? nativeReason : "Updating chat sharing."} onChange={() => void setChatSharing(!(settings.remoteChat.enabled)).catch((e) => notify(message(e), true))}/></div>
                   </Setting>
-                </Panel>
-                <Panel title="Provider defaults" icon="cpu">
+                </Panel></SettingsSection>
+                <SettingsSection id="chat-instructions"><ChatPreferences section="instructions" value={settingsDraft.chat} onChange={chat => setSettingsDraft(value => ({...value,chat}))} disabled={!settingsReady || !!busy.settings} native={native} onManage={section => navigate({page:"integrations",section})}/></SettingsSection>
+                <SettingsSection id="chat-tools"><ChatPreferences section="tools" value={settingsDraft.chat} onChange={chat => setSettingsDraft(value => ({...value,chat}))} disabled={!settingsReady || !!busy.settings} native={native} onManage={section => navigate({page:"integrations",section})}/></SettingsSection>
+                <SettingsSection id="chat-search"><ChatPreferences section="search" value={settingsDraft.chat} onChange={chat => setSettingsDraft(value => ({...value,chat}))} disabled={!settingsReady || !!busy.settings} native={native} onManage={section => navigate({page:"integrations",section})}/></SettingsSection>
+                <SettingsSection id="provider-defaults"><Panel title="Provider defaults" icon="cpu">
                   <div className="panel-body">
                     <div className="two-col-fields">
                       <Field
@@ -1772,12 +1797,12 @@ export default function App() {
                       disabledReason={!native ? nativeReason : configReason || "Stop the provider before changing its GPU runtime."}
                     />
                   </Setting>}
-                </Panel>
-                <MemoryProtectionSettings settings={settingsDraft} system={snapshot?.system} onChange={setSettingsDraft}
+                </Panel></SettingsSection>
+                <SettingsSection id="memory"><MemoryProtectionSettings settings={settingsDraft} system={snapshot?.system} onChange={setSettingsDraft}
                   disabledReason={!native ? nativeReason : configReason}
                   ramFitBlockedReason={memoryFitReason("ram")} vramFitBlockedReason={memoryFitReason("vram")}
-                  modeBlockedReasons={memoryModeBlockedReasons} />
-                <Panel title="Model downloads" icon="download">
+                  modeBlockedReasons={memoryModeBlockedReasons} /></SettingsSection>
+                <SettingsSection id="downloads"><Panel title="Model downloads" icon="download">
                   <div className="panel-body">
                     <Field
                       label="Download folder"
@@ -1816,25 +1841,24 @@ export default function App() {
                       </div>
                     </Field>
                   </div>
-                </Panel>
-                <UpdateSettings />
-              </div>
-            </>
+                </Panel></SettingsSection>
+                <SettingsSection id="updates">{native && !import.meta.env.DEV ? <UpdateSettings /> : <Panel title="App updates" icon="download"><div className="panel-body"><p className="status-description">Installed builds check for app updates automatically.</p></div></Panel>}</SettingsSection>
+            </SettingsWorkspace>
           )}
-          {!["agent","help","library","integrations","connections"].includes(page) && <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>}
+          {!SIDEBAR_PAGES.includes(page) && <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>}
           </>}
         </div>
       </main>
       <div className="toast-stack" aria-live="polite">
         <PresenceList items={toasts} gap={9}>{(t) => (
-          <div key={t.id} className={`toast ${t.error ? "error" : ""}`}>
+          <div key={t.id} className={`toast surface-popover ${t.error ? "error" : ""}`}>
             <Icon name={t.error ? "alert" : "check"} />
             <span>{t.text}</span>
             <button
               aria-label="Dismiss notification"
               onClick={() => setToasts((v) => v.filter((x) => x.id !== t.id))}
             >
-              <Icon name="close" style={{ width: 12, height: 12 }} />
+              <Icon name="close" />
             </button>
           </div>
         )}</PresenceList>
@@ -1858,6 +1882,7 @@ export default function App() {
             }}>Restart provider</Button></>}>
         <p className="guard-description">{activeModel ? `${activeModel.name || activeModel.id} is currently running. ` : ""}Restarting the provider interrupts any generations in progress.</p>
       </Modal>}
+      {aboutOpen && <AboutModal version={appVersion} onClose={() => setAboutOpen(false)}/>}
       {powerModal && <Modal className="permission-dialog power-access-dialog" title="Power readings" description="The standard GPU power reading is unavailable. A fallback sampler requires administrator permission." onClose={() => { if (!powerBusy) setPowerModal(false); }} footer={<Button variant="primary" busy={powerBusy} onClick={async () => {
         setPowerBusy(true); setPowerError(null);
         try { const enabled = !(powerEnabled ?? (gpu?.powerAccess === "enabled")); await api.setPowerAccess(enabled); setPowerEnabled(enabled); setPowerModal(false); }
@@ -1876,6 +1901,7 @@ export default function App() {
           title="Save your settings?"
           description="You have unsaved changes. Save or discard them before leaving Settings."
           onClose={() => {
+            pendingChatCreation.current = null;
             pendingNavigationRef.current = null;
             historyTarget.current = null;
             setPendingNavigation(null);

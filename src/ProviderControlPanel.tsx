@@ -66,10 +66,10 @@ export function ProviderControlPanel({snapshot,settings,busy=false,onStart,onSto
   }
   return <Modal title="Provider control panel" onClose={onClose} className="provider-control-panel">
     <div className="provider-control-summary">
-      <div><span className={`status-dot ${running?((imageJob || models?.models.some(model=>model.state==="loaded"))?"ready":"online"):""}`}/><strong>{transitioning?(snapshot?.runner.state==="stopping"?"Stopping provider":"Starting provider"):running?"Provider online":"Provider stopped"}</strong>
+      <div className="provider-control-identity"><span className={`status-dot ${running?((imageJob || models?.models.some(model=>model.state==="loaded"))?"ready":"online"):""}`}/><strong>{transitioning?(snapshot?.runner.state==="stopping"?"Stopping provider":"Starting provider"):running?"Provider online":"Provider stopped"}</strong>
         {models&&<small>Up to {models.maxLoadedModels} text models can stay loaded · {models.idleTimeoutSeconds?`Release after ${models.idleTimeoutSeconds}s idle`:"Automatic release off"}</small>}
       </div>
-      <Button icon={running?"stop":"play"} busy={transitioning} disabled={Object.keys(working).length>0} disabledReason="Wait for the model operation to finish." onClick={()=>{if(running)requestStop();else void providerAction(true);}}>{running?"Stop provider":"Start provider"}</Button>
+      <div className="provider-control-action"><Button variant={running ? "" : "primary"} icon={running?"stop":"play"} busy={transitioning} disabled={Object.keys(working).length>0} disabledReason="Wait for the model operation to finish." onClick={()=>{if(running)requestStop();else void providerAction(true);}}>{running?"Stop provider":"Start provider"}</Button></div>
     </div>
     {models?.sharedMemoryScheduling&&<p className="form-help">Idle models may be released before loading another.</p>}
     {error&&!transitioning&&<p className="form-help" role="status">{error}</p>}
@@ -83,7 +83,7 @@ export function ProviderControlPanel({snapshot,settings,busy=false,onStart,onSto
             {remaining!==null&&model.state==="loaded"&&model.activeRequests===0&&<small>{idleLabel(remaining)}</small>}
             {model.error&&<small className="danger-text">{model.error}</small>}
           </div>
-          <Button small icon={action==="load"?"play":"stop"} busy={!!local} disabled={!!blocked} disabledReason={blocked||undefined} onClick={()=>void change(model.id,action)}>{action==="load"?"Load":"Unload"}</Button>
+          <div className="provider-control-action"><Button small icon={action==="load"?"play":"stop"} busy={!!local} disabled={!!blocked} disabledReason={blocked||undefined} onClick={()=>void change(model.id,action)}>{action==="load"?"Load":"Unload"}</Button></div>
         </div>;
       })}
       {imageProfiles.map(profile => {
@@ -97,7 +97,7 @@ export function ProviderControlPanel({snapshot,settings,busy=false,onStart,onSto
           </div>
         </div>;
       })}
-      {withoutProfile.map(model=><div className="provider-control-model" key={model.id}><span className="provider-control-icon"><Icon name="model"/></span><div className="provider-control-model-info"><strong title={model.name}>{model.name}</strong><span className="danger-text">No API profile</span></div>{onManageProfiles&&<Button small icon="plus" title="Create an API profile" onClick={()=>onManageProfiles(model)}/>}</div>)}
+      {withoutProfile.map(model=><div className="provider-control-model" key={model.id}><span className="provider-control-icon"><Icon name="model"/></span><div className="provider-control-model-info"><strong title={model.name}>{model.name}</strong><span className="danger-text">No API profile</span></div>{onManageProfiles&&<div className="provider-control-action"><Button small icon="plus" title="Create an API profile" onClick={()=>onManageProfiles(model)}/></div>}</div>)}
       {models&&!models.models.length&&!imageProfiles.length&&!withoutProfile.length&&<div className="provider-control-empty"><Icon name="model"/><p>No API profiles</p>{onManageProfiles&&<Button onClick={()=>onManageProfiles()}>Manage API profiles</Button>}</div>}
     </div>
   </Modal>;

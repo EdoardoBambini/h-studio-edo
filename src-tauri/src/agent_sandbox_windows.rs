@@ -142,9 +142,11 @@ fn check_hardlinks(root: &Path, budget: &Budget<'_>) -> Result<(), String> {
     Ok(())
 }
 
-fn request(root: &Path, command: &str, budget: &Budget<'_>) -> Result<ContainerRequest, String> {
-    let root = normal_project(root, budget)?;
-    let roots = local_read_roots()?;
+fn request_roots(projects: &[PathBuf], command: &str, budget: &Budget<'_>) -> Result<ContainerRequest, String> {
+    if projects.is_empty() || projects.len() > 16 { return Err("Choose between 1 and 16 project folders for scoped commands".into()); }
+    let projects = projects.iter().map(|root| normal_project(root, budget)).collect::<Result<Vec<_>,_>>()?;
+    let root = projects.first().ok_or("Choose a project folder for scoped commands")?;
+    let read_roots = local_read_roots()?;
     let mut container = ProcessContainerConfig::default();
     // Read-only registry access is needed by Windows shell/runtime startup.
     // The native policy never grants registry writes, network or host UI access.
@@ -190,7 +192,7 @@ fn request(root: &Path, command: &str, budget: &Budget<'_>) -> Result<ContainerR
     // Do not inherit cloud/API token variables from the GUI or user profile.
     Ok(ContainerRequest {
         containment: Containment::ProcessContainer(container),
-        filesystem: Some(FilesystemPolicy {readwrite_paths: vec![root.to_string_lossy().into()], readonly_paths: roots, clear_policy_on_exit: Some(true), ..Default::default()}),
+        filesystem: Some(FilesystemPolicy {readwrite_paths: projects.iter().map(|path| path.to_string_lossy().into_owned()).collect(), readonly_paths: read_roots, clear_policy_on_exit: Some(true), ..Default::default()}),
         network: Some(NetworkPolicy {
             egress: Some(NetworkEgressPolicy {default: Some(NetworkAction::Deny), ..Default::default()}),
             ingress: Some(NetworkIngressPolicy {default: Some(NetworkAction::Deny), host_loopback: Some(NetworkAction::Deny)}), ..Default::default()
@@ -205,8 +207,8 @@ fn request(root: &Path, command: &str, budget: &Budget<'_>) -> Result<ContainerR
     })
 }
 
-fn spawn(root: &Path, command: &str, budget: &Budget<'_>) -> Result<MxcProcess, String> {
-    let request = request(root, command, budget)?;
+fn spawn_roots(roots: &[PathBuf], command: &str, budget: &Budget<'_>) -> Result<MxcProcess, String> {
+    let request = request_roots(roots, command, budget)?;
     budget.check()?;
     let support = v1::probe(Some(&request))
         .map_err(|e| format!("Windows project isolation is unavailable: {e}"))?;
@@ -241,9 +243,14 @@ fn spawn(root: &Path, command: &str, budget: &Budget<'_>) -> Result<MxcProcess, 
         .map_err(|e| format!("Cannot start the isolated Windows command: {e}"))
 }
 
+#[cfg(test)]
 pub(crate) fn available(root: &Path) -> Result<(), String> {
+    available_roots(&[root.to_owned()])
+}
+
+pub(crate) fn available_roots(roots: &[PathBuf]) -> Result<(), String> {
     let cancelled = AtomicBool::new(false);
-    let result = execute(root, "exit 0", Duration::from_secs(8), &cancelled)?;
+    let result = execute_roots(roots, "exit 0", Duration::from_secs(8), &cancelled)?;
     if result.exit_code == 0 {
         Ok(())
     } else if result.exit_code as u32 == 0xC000_0142 {
@@ -277,19 +284,21 @@ fn capture(mut stream: Box<dyn Read + Send>) -> std::thread::JoinHandle<String> 
         String::from_utf8_lossy(&kept).into_owned()
     })
 }
+#[cfg(test)]
 fn execute(
     root: &Path,
     command: &str,
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Output, String> {
-    let budget = Budget {
-        deadline: Instant::now() + timeout,
-        timeout,
-        cancelled,
-    };
+    execute_roots(&[root.to_owned()], command, timeout, cancelled)
+}
+fn execute_roots(
+    roots: &[PathBuf], command: &str, timeout: Duration, cancelled: &AtomicBool,
+) -> Result<Output, String> {
+    let budget = Budget { deadline: Instant::now() + timeout, timeout, cancelled };
     budget.check()?;
-    let mut process = spawn(root, command, &budget)?;
+    let mut process = spawn_roots(roots, command, &budget)?;
     budget.check()?;
     let stdout = capture(
         process
@@ -340,11 +349,18 @@ fn execute(
     })
 }
 
+#[cfg(test)]
 pub(crate) async fn run(
     root: PathBuf,
     command: String,
     timeout: Duration,
     cancel: &mut watch::Receiver<bool>,
+) -> Result<String, String> {
+    run_roots(vec![root], command, timeout, cancel).await
+}
+
+pub(crate) async fn run_roots(
+    roots: Vec<PathBuf>, command: String, timeout: Duration, cancel: &mut watch::Receiver<bool>,
 ) -> Result<String, String> {
     struct CancelOnDrop(Arc<AtomicBool>);
     impl Drop for CancelOnDrop {
@@ -356,7 +372,7 @@ pub(crate) async fn run(
     let _guard = CancelOnDrop(interrupted.clone());
     let worker_flag = interrupted.clone();
     let mut worker =
-        tokio::task::spawn_blocking(move || execute(&root, &command, timeout, &worker_flag));
+        tokio::task::spawn_blocking(move || execute_roots(&roots, &command, timeout, &worker_flag));
     let result = tokio::select! {
         result = &mut worker => result.map_err(|e| format!("Windows command worker failed: {e}"))?,
         _ = cancel.changed() => {

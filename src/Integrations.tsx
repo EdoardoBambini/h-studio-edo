@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { Tabs } from "./Tabs";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./lib/bridge";
 import type { AgentSkill } from "./lib/agent";
@@ -16,7 +17,7 @@ import {
   type IntegrationCatalogEntry, type IntegrationDraft, type IntegrationCredentialsDraft, type IntegrationCredentialRow, type IntegrationSecretRow, type McpIntegration, type IntegrationCheckResult,
 } from "./lib/integrations";
 import { MarketplaceManager } from "./MarketplaceManager";
-import { CatalogAddMenu, CatalogHeader, CatalogItemMenu } from "./CatalogControls";
+import { CatalogAddMenu, CatalogHeader, CatalogItemMenu, CatalogSectionHeading } from "./CatalogControls";
 import { CatalogSettings } from "./CatalogSettings";
 import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { useIntegrationProbes } from "./lib/useIntegrationProbes";
@@ -75,7 +76,7 @@ function ConnectionStatus({item, checking = false}: {item: McpIntegration; check
 }
 
 function PluginConnectionCard({item, checking = false, busy = false, onOpen}: {item: McpIntegration; checking?: boolean; busy?: boolean; onOpen: () => void}) {
-  return <div className="plugin-connection-card plugin-connection-card-interactive" role="button" aria-label={`Open ${item.name} connection`} aria-disabled={busy || undefined} tabIndex={busy ? -1 : 0}
+  return <div className="surface-inset plugin-connection-card plugin-connection-card-interactive" role="button" aria-label={`Open ${item.name} connection`} aria-disabled={busy || undefined} tabIndex={busy ? -1 : 0}
     onClick={() => { if (!busy) onOpen(); }} onKeyDown={event => { if (!busy && ["Enter", " "].includes(event.key)) { event.preventDefault(); onOpen(); } }}>
     <div className="plugin-connection-copy"><h4>{item.name}</h4><ConnectionStatus item={item} checking={checking}/></div>
     <Icon name="chevron"/>
@@ -138,12 +139,12 @@ function ExtensionCard({name, description, icon, installed, enabled = true, supp
   supported?: boolean; pending?: boolean; onOpen: () => void; onInstall?: () => void;
   onToggle?: () => void; onUninstall?: () => void; uninstallReason?: string; busy?: boolean;
 }) {
-  return <div className={`plugin-catalog-card${installed && !enabled ? " is-disabled" : ""}`} role="button" tabIndex={0} aria-label={`Open ${name}`} onClick={onOpen}
+  return <div className={`surface-card catalog-entry plugin-catalog-card${installed && !enabled ? " is-disabled" : ""}`} role="button" tabIndex={0} aria-label={`Open ${name}`} onClick={onOpen}
     onKeyDown={event => { if (event.target === event.currentTarget && ["Enter", " "].includes(event.key)) { event.preventDefault(); onOpen(); } }}>
     <div className="plugin-card-icon">{icon}</div><div className="plugin-card-copy"><h3>{name}</h3><p>{shortDescription(description)}</p></div>
     {pending ? <span className="plugin-card-marker" role="status" aria-label="Installing"><Spinner/></span>
-      : installed ? <span className="plugin-card-action"><CatalogItemMenu label={`Actions for ${name}`} items={[{id: "enabled", label: enabled ? "Disable" : "Enable", icon: enabled ? "disabled" : "check", disabled: !onToggle || busy, reason: busy ? "Wait for the update to finish." : undefined, onSelect: () => onToggle?.()}, {id: "uninstall", label: "Uninstall", icon: "trash", disabled: !onUninstall || !!uninstallReason || busy, reason: busy ? "Wait for the update to finish." : uninstallReason, danger: true, onSelect: () => onUninstall?.()}]}/></span>
-      : supported && onInstall ? <span className="plugin-card-action" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><Button small icon="plus" ariaLabel={`Install ${name}`} title={`Install ${name}`} onClick={onInstall}/></span>
+      : installed ? <span className="plugin-card-action catalog-entry-action"><CatalogItemMenu label={`Actions for ${name}`} items={[{id: "enabled", label: enabled ? "Disable" : "Enable", icon: enabled ? "disabled" : "check", disabled: !onToggle || busy, reason: busy ? "Wait for the update to finish." : undefined, onSelect: () => onToggle?.()}, {id: "uninstall", label: "Uninstall", icon: "trash", disabled: !onUninstall || !!uninstallReason || busy, reason: busy ? "Wait for the update to finish." : uninstallReason, danger: true, onSelect: () => onUninstall?.()}]}/></span>
+      : supported && onInstall ? <span className="plugin-card-action catalog-entry-action" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><Button small variant="accent" icon="plus" ariaLabel={`Install ${name}`} title={`Install ${name}`} onClick={onInstall}/></span>
       : <span className="plugin-card-marker" aria-label="See details"><Icon name="info"/></span>}
   </div>;
 }
@@ -736,18 +737,18 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const availableCards = <>{availableEntries.map(packageCard)}</>;
   return <>
     <div className={`plugins-workspace workspace${sidebarOpen ? "" : " sidebar-collapsed"}`}>
-      <aside className={`plugins-sidebar workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`} aria-hidden={!sidebarOpen} inert={!sidebarOpen} aria-label="Extensions"><h2 className="plugins-workspace-title">Extensions</h2>
+      <aside className={`section-sidebar plugins-sidebar workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`} aria-hidden={!sidebarOpen} inert={!sidebarOpen} aria-label="Extensions"><div className="section-sidebar-inner"><h2>Extensions</h2>
         <nav className="plugins-primary-navigation" aria-label="Browse capabilities">
           <button className={activeSection === "plugins" && !activeSelectedId ? "selected" : ""} onClick={() => { navigate({section: "plugins"}); setQuery(""); }}><Icon name="plug"/>Plugins</button>
           <button className={activeSection === "skills" && !activeSelectedId ? "selected" : ""} onClick={() => { navigate({section: "skills"}); setQuery(""); }}><Icon name="file"/>Skills</button>
         </nav>
-        <div className="plugins-sidebar-heading">Installed</div>
+        <h3>Installed</h3>
         <nav className="plugins-installed-navigation" aria-label="Installed plugins and skills">
           {sidebarPackages.map(entry => <button key={installedPackageKey(entry)} className={activeSelectedId === installedPackageKey(entry) ? "selected" : ""} onClick={() => navigate({section: entry.kind === "skills" ? "skills" : "plugins", selectedId: installedPackageKey(entry)})}>{marketplaceIcon(entry.icon) ? <img className="workspace-item-icon" src={marketplaceIcon(entry.icon)} alt=""/> : <Icon name={entry.kind === "skills" ? "file" : "plug"}/>}<span>{packageName(entry)}</span></button>)}
           {quickConnections.map(item => <button key={item.id} className={activeSelectedId === item.id ? "selected" : ""} onClick={() => navigate({section: "plugins", selectedId: item.id})}>{marketplaceIcon(item.icon) ? <img className="workspace-item-icon" src={marketplaceIcon(item.icon)} alt=""/> : <Icon name="plug"/>}<span>{item.name}</span>{item.status === "connecting" && <Spinner/>}</button>)}
           {quickSkills.map(skill => <button key={skill.id} className={activeSelectedId === skill.id ? "selected" : ""} onClick={() => navigate({section: "skills", selectedId: skill.id})}>{marketplaceIcon(skill.icon) ? <img className="workspace-item-icon" src={marketplaceIcon(skill.icon)} alt=""/> : <Icon name={skillIcon(skill)}/>}<span>{skillName(skill)}</span></button>)}
           {!installedPackages.length && !quickConnections.length && !quickSkills.length && !loading && !skillsLoading && <p>No plugins or skills installed.</p>}
-        </nav>
+        </nav></div>
       </aside>
       <div className="plugins-main plugins-browser workspace-scroll" data-workspace-scroll="plugins">
         <CatalogHeader title={activeSection === "plugins" ? "Plugins" : "Skills"} subtitle={activeSection === "plugins" ? "Seamlessly connect hChat to tools using plugins" : "Specialise hChat with skills"} query={query} onQueryChange={setQuery} searchLabel={`Search ${activeSection}`} onSettings={() => setCatalogSettingsOpen(true)} settingsLabel={`${activeSection === "plugins" ? "Plugin" : "Skill"} settings`}>
@@ -767,14 +768,14 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
             {id: "marketplace", label: "Marketplace", icon: "globe", disabled: !native, reason: "Open the desktop app to add a marketplace.", onSelect: () => {setMarketplaceOpen(true);setMarketplaceAdding(true);}},
           ]}/>
         </CatalogHeader>
-        {!isSearching && <div className="plugins-source-row"><div className="tabs" role="tablist" aria-label="Catalog filters">{extensionFilters(activeSection).map(value => <button key={value} type="button" role="tab" aria-selected={activeFilter === value} onClick={() => setFilter(value)}>{{all: "All", public: "Public", system: "System", custom: "Custom"}[value]}</button>)}</div></div>}
+        {!isSearching && <div className="plugins-source-row"><Tabs role="tablist" aria-label="Catalog filters">{extensionFilters(activeSection).map(value => <button key={value} type="button" role="tab" aria-selected={activeFilter === value} onClick={() => setFilter(value)}>{{all: "All", public: "Public", system: "System", custom: "Custom"}[value]}</button>)}</Tabs></div>}
         {(loading || (activeSection === "skills" && skillsLoading)) && <div className="integration-loading"><Spinner/>Loading {activeSection}…</div>}
         {searchLoading && <div className="plugins-catalog-status" role="status"><Spinner/>Searching marketplaces…</div>}
         {registryQueryPending && <div className="plugins-catalog-status" role="status">Type at least 3 characters to search the MCP Registry.</div>}
         {(loadError || searchError || (activeSection === "skills" && skillsError)) && <div className="integration-search-error" role="status"><span>{loadError || searchError || skillsError}</span></div>}
         <>
-          {!!installedCount && <section className="extension-catalog-section"><h2>Installed</h2><div className="plugins-catalog-grid">{installedCards}</div></section>}
-          {!!availableCount && <section className="extension-catalog-section"><h2>Discover {activeSection}</h2><div className="plugins-catalog-grid">{availableCards}</div></section>}
+          {!!installedCount && <section className="extension-catalog-section"><CatalogSectionHeading title="Installed"/><div className="plugins-catalog-grid">{installedCards}</div></section>}
+          {!!availableCount && <section className="extension-catalog-section"><CatalogSectionHeading title={`Discover ${activeSection}`}/><div className="plugins-catalog-grid">{availableCards}</div></section>}
         </>
         {!loading && !searchLoading && !hasResults && (!registryQueryPending || !!sourceKey) && <Empty icon="search" title={isSearching ? "No matching results" : activeFilter === "custom" ? `No custom ${activeSection}` : `No ${activeSection} available`}/>}
         {!!Object.keys(marketCursors).length && <div className="integration-catalog-more"><Button small busy={searchLoading} onClick={searchMore}>View more</Button></div>}
@@ -788,7 +789,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       <p className="guard-description">{reviewEntry.shortDescription || reviewEntry.description}</p>
       {packageDetailLoading && <p className="plugins-catalog-status" role="status"><Spinner/>Reading package…</p>}
       {packageDetailError && <div className="integration-search-error"><span>{packageDetailError}</span></div>}
-      {!!packageContent(reviewEntry) && <div className="extension-content extension-skill-source" tabIndex={0} role="region" aria-label={reviewEntry.kind === "skills" ? "Skill instructions" : "Plugin description"}><ChatMarkdown text={packageContent(reviewEntry)} onCopy={copy}/></div>}
+      {!!packageContent(reviewEntry) && <div className="surface-inset extension-content extension-skill-source" tabIndex={0} role="region" aria-label={reviewEntry.kind === "skills" ? "Skill instructions" : "Plugin description"}><ChatMarkdown text={packageContent(reviewEntry)} onCopy={copy}/></div>}
       <dl className="plugin-review-metadata"><div><dt>Marketplace</dt><dd>{sources.find(source => source.id === reviewEntry.sourceId)?.name || reviewEntry.sourceId}</dd></div>{reviewEntry.version && <div><dt>Version</dt><dd>{reviewEntry.version}</dd></div>}<div><dt>Revision</dt><dd><code>{reviewEntry.revision.slice(0, 12)}</code></dd></div></dl>
       {reviewEntry.setupNotes && <p className="form-help">{reviewEntry.setupNotes}</p>}
       {openLink(reviewEntry.website) && <a className="plugin-documentation-link" href={openLink(reviewEntry.website)} target="_blank" rel="noopener noreferrer">Documentation<Icon name="external"/></a>}
@@ -815,7 +816,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       {packageDetailError && <div className="integration-search-error"><span>{packageDetailError}</span></div>}
       {(!!packageDetails.installedIntegrationIds?.length || !!reviewRecords(packageDetails.review.bundledConnections).length) && <section className="extension-detail-section"><h3>Connections</h3>
         {(packageDetails.installedIntegrationIds || []).map(id => items.find(item => item.id === id)).filter((item): item is McpIntegration => !!item).map(item => <PluginConnectionCard key={item.id} item={item} checking={connectionProbes[item.id]} busy={!!busy[`enable:${item.id}`] || !!busy[`enable-package:${packageDetails.sourceId}:${packageDetails.id}`]} onOpen={() => openPackageConnection(item)}/>) }
-        {!packageDetails.installed && reviewRecords(packageDetails.review.bundledConnections).map((connection, index) => <div className="plugin-connection-card" key={index}><header><h4>{recordText(connection, "name")}</h4></header><div className="plugin-connection-state"><Icon name="plug"/><span>{recordText(connection, "transport") === "stdio" ? "Local MCP tools" : recordText(connection, "transport") === "http" ? "Remote MCP tools" : "MCP tools"}</span></div></div>)}
+        {!packageDetails.installed && reviewRecords(packageDetails.review.bundledConnections).map((connection, index) => <div className="surface-inset plugin-connection-card" key={index}><header><h4>{recordText(connection, "name")}</h4></header><div className="plugin-connection-state"><Icon name="plug"/><span>{recordText(connection, "transport") === "stdio" ? "Local MCP tools" : recordText(connection, "transport") === "http" ? "Remote MCP tools" : "MCP tools"}</span></div></div>)}
       </section>}
       {!!reviewRecords(packageDetails.review.registeredApps).length && <section className="extension-detail-section"><h3>Apps</h3>{reviewRecords(packageDetails.review.registeredApps).map((app, index) => <div className="extension-included-item" key={index}><Icon name="plug"/><div><h4>{recordText(app, "name") || recordText(app, "id")}</h4>{recordText(app, "reason") && <p>{recordText(app, "reason")}</p>}{openLink(recordText(app, "documentationUrl")) && <a className="plugin-documentation-link" href={openLink(recordText(app, "documentationUrl"))} target="_blank" rel="noopener noreferrer">Documentation<Icon name="external"/></a>}</div></div>)}</section>}
       {!(packageDetails.kind === "skills" && (packageDetails.installedSkillIds || []).length <= 1 && !!packageContent(packageDetails)) && (!!packageDetails.installedSkillIds?.length || !!reviewRecords(packageDetails.review.bundledSkills).length) && <section className="extension-detail-section"><h3>Skills</h3>
@@ -825,7 +826,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       {packageDetails.setupNotes && !(packageDetails.installed && packageDetails.kind === "skills") && <p className="form-help">{packageDetails.setupNotes}</p>}
       <dl className="plugin-review-metadata"><div><dt>Marketplace</dt><dd>{sources.find(source => source.id === packageDetails.sourceId)?.name || packageDetails.sourceId}</dd></div>{packageDetails.version && <div><dt>Version</dt><dd>{packageDetails.version}</dd></div>}{packageDetails.kind === "skills" && packageDetails.installedSkillIds?.length === 1 && skills.some(skill => skill.id === packageDetails.installedSkillIds[0]) && <div><dt>When loaded</dt><dd>≈{number(skills.find(skill => skill.id === packageDetails.installedSkillIds[0])?.estimatedLoadTokens || 0)} tokens</dd></div>}</dl>
       {openLink(packageDetails.website) && <a className="plugin-documentation-link" href={openLink(packageDetails.website)} target="_blank" rel="noopener noreferrer">Documentation<Icon name="external"/></a>}
-      {!!packageContent(packageDetails) && <div className="extension-content extension-skill-source" tabIndex={0} role="region" aria-label={packageDetails.kind === "skills" ? "Skill instructions" : "Plugin description"}><ChatMarkdown text={packageContent(packageDetails)} onCopy={copy}/></div>}
+      {!!packageContent(packageDetails) && <div className="surface-inset extension-content extension-skill-source" tabIndex={0} role="region" aria-label={packageDetails.kind === "skills" ? "Skill instructions" : "Plugin description"}><ChatMarkdown text={packageContent(packageDetails)} onCopy={copy}/></div>}
     </Modal>}
     {skillDetails && <Modal title={skillName(skillDetails)} className="plugin-details-dialog" onClose={closeSkill}
       onBack={skillParent ? backToPlugin : undefined} backLabel={skillParent ? `Back to ${packageName(skillParent)}` : undefined}
@@ -834,7 +835,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       <ExtensionIdentity icon={marketplaceIcon(skillDetails.icon) ? <img src={marketplaceIcon(skillDetails.icon)} alt=""/> : <Icon name={skillIcon(skillDetails)}/>} description={skillDetails.shortDescription || skillDetails.description}/>
       <dl className="plugin-review-metadata"><div><dt>Source</dt><dd>{skillDetails.id.startsWith("builtin:") ? "Included with hStudio" : skillDetails.source}</dd></div><div><dt>When loaded</dt><dd>≈{number(skillDetails.estimatedLoadTokens)} tokens</dd></div></dl>
       {skillDetails.requirement && <p className="form-help">{skillDetails.requirement}</p>}
-      {skillDetailLoading ? <p className="plugins-catalog-status" role="status"><Spinner/>Reading skill…</p> : skillDetailError ? <div className="integration-search-error"><span>{skillDetailError}</span></div> : skillDetails.content && <div className="extension-content extension-skill-source" tabIndex={0} role="region" aria-label="Skill instructions"><ChatMarkdown text={skillDetails.content} onCopy={copy}/></div>}
+      {skillDetailLoading ? <p className="plugins-catalog-status" role="status"><Spinner/>Reading skill…</p> : skillDetailError ? <div className="integration-search-error"><span>{skillDetailError}</span></div> : skillDetails.content && <div className="surface-inset extension-content extension-skill-source" tabIndex={0} role="region" aria-label="Skill instructions"><ChatMarkdown text={skillDetails.content} onCopy={copy}/></div>}
     </Modal>}
     {credentialsDraft && <ConnectionCredentialsEditor draft={credentialsDraft} setDraft={setCredentialsDraft} busy={!!busy.credentials} onSave={saveCredentials} onClose={closeCredentials}/>}
     {draft && <IntegrationEditor draft={draft} onBack={connectionParent ? backFromConnection : undefined} backLabel={connectionParent ? `Back to ${packageName(connectionParent)}` : undefined} setDraft={setDraft} busy={!!busy.editor || !!busy["choose-icon"] || !!(draft.id && busy[draft.id])} onSave={save} onClose={closeEditor}
@@ -847,7 +848,7 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
         busy={!!busy[`skill-import:${importingSkill}`]} disabled={!trustedSkill} disabledReason="Review and approve the skill before importing."
         onClick={importSkill}>Import skill</Button></>}>
       <p className="guard-description">Import the instructions and supporting files from this folder into hStudio. Scripts remain inactive during import.</p>
-      <code className="integration-import-path">{importingSkill}</code>
+      <code className="surface-inset integration-import-path">{importingSkill}</code>
       <label className="integration-trust"><input type="checkbox" checked={trustedSkill} disabled={!!busy[`skill-import:${importingSkill}`]}
         onChange={event => setTrustedSkill(event.target.checked)}/><span>I trust this skill's instructions and files.</span></label>
     </Modal>}

@@ -20,6 +20,15 @@ describe("workspace navigation", () => {
     expect(pageLocation({page: "agent", chatId: "one"})).toEqual({page: "agent", chatId: "one"});
     expect(visitLocation([{page: "connections", section: "profiles"}], 0, {page: "connections", section: "guide", itemId: "ssh"})).toEqual({history: [{page: "connections", section: "profiles"}, {page: "connections", section: "guide"}], index: 1});
   });
+  it("normalizes settings groups and preserves real setting subpage history", () => {
+    expect(pageLocation({page: "settings"})).toEqual({page: "settings", section: "preferences"});
+    expect(pageLocation({page: "settings", section: "provider"})).toEqual({page: "settings", section: "provider-defaults"});
+    expect(pageLocation({page: "settings", section: "chat-tools"})).toEqual({page: "settings", section: "chat-tools"});
+    expect(pageLocation({page: "settings", section: "unknown"})).toEqual({page: "settings", section: "preferences"});
+    const routes: AppLocation[] = [{page: "settings", section: "preferences"}];
+    expect(visitLocation(routes, 0, {page: "settings", section: "memory"})).toEqual({history: [...routes, {page: "settings", section: "memory"}], index: 1});
+    expect(visitLocation(routes, 0, {page: "settings", section: "general"})).toEqual({history: routes, index: 0});
+  });
   it("records chat and sidebar subpage visits without duplicating the same route", () => {
     let history: AppLocation[] = [{ page: "overview" }];
     let index = 0;

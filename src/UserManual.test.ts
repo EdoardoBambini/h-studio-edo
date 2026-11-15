@@ -11,7 +11,8 @@ describe("offline user manual", () => {
     expect(html).toContain("hStudio user manual");
     expect(html).toContain("Quick guides");
     expect(html).toContain("From model file to conversation");
-    expect(html).toContain("Search manual");
+    expect(html).toContain('aria-label="Search topics"');
+    expect(html).not.toContain('type="search"');
     expect(html).not.toContain("The Auto RAM process budget");
     expect(html).not.toContain("<iframe");
     expect(html).not.toContain("<img");

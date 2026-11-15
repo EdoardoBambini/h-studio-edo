@@ -92,10 +92,9 @@ function roundedScrollClips(host: HTMLElement) {
 
 // Keep overlays in their own page/dialog/menu stacking context. A global
 // layer cannot sit above local content and below floating siblings.
+const scrollSurfaceSelector = ".select-menu, .chat-model-menu, .floating-tooltip, .modal, .downloads-popover, .catalog-action-menu, .agent-session-menu, .agent-sessions, .manual-sidebar, .workspace-sidebar, .content, .remote-chat-app";
 function scrollSurface(host: HTMLElement) {
-  return host.closest<HTMLElement>(
-    ".select-menu, .chat-model-menu, .floating-tooltip, .modal, .downloads-popover, .catalog-action-menu, .agent-session-menu, .agent-sessions, .manual-sidebar, .workspace-sidebar, .content, .remote-chat-app"
-  ) || document.body;
+  return host.closest<HTMLElement>(scrollSurfaceSelector) || document.body;
 }
 
 function alignOverlayViewport(layer: HTMLDivElement) {
@@ -306,7 +305,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
     const hosts = new Map<HTMLElement, string>();
     const surfaceColors = new Map<HTMLElement, string>();
     const disclosureRegions = new Set<HTMLElement>();
-    const movingPages = new Set<Element>();
+    const movingSurfaces = new Map<Element, Set<string>>();
     const generatedIds = new Set<HTMLElement>();
     // ResizeObserver runs after layout and before paint. Deferring its geometry
     // to another frame leaves the overlay at the old bounds during live resize.
@@ -570,8 +569,8 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
           sameTracks(before, unobscured) ? before : unobscured
         );
       }
-      for (const page of movingPages) if (!page.isConnected) movingPages.delete(page);
-      if (movingPages.size) schedule();
+      for (const surface of movingSurfaces.keys()) if (!surface.isConnected) movingSurfaces.delete(surface);
+      if (movingSurfaces.size) schedule();
     }
     function synchronizeGeometry(discover = true, publish = true) {
       if (disposed) return;
@@ -591,11 +590,40 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       pendingRoots.add(document.body);
       schedule();
     };
-    const pageMotion = (event: AnimationEvent) => {
-      if (event.animationName !== "page-section-in" || !(event.target instanceof Element) || !event.target.matches(".content")) return;
-      if (event.type === "animationstart") movingPages.add(event.target);
-      else movingPages.delete(event.target);
-      schedule();
+    const geometryProperties = new Set(["transform", "translate", "scale", "rotate", "top", "right", "bottom", "left", "inset", "offsetPath", "offsetDistance"]);
+    const containsScrollSurface = (element: Element) =>
+      !element.closest(".captured-scrollbar-layer") && (
+        element.matches(scrollSurfaceSelector) || !!element.querySelector(scrollSurfaceSelector) ||
+        [...hosts.keys()].some(host => element === host || element.contains(host))
+      );
+    const surfaceMotion = (event: AnimationEvent | TransitionEvent) => {
+      const element = event.target;
+      if (!(element instanceof Element)) return;
+      const animation = "animationName" in event;
+      const name = animation ? event.animationName : event.propertyName;
+      const key = `${animation ? "animation" : "transition"}:${name}`;
+      const starting = event.type === "animationstart" || event.type === "transitionrun";
+      if (starting) {
+        if (!containsScrollSurface(element)) return;
+        const changesGeometry = animation ? element.getAnimations().some(item =>
+          "animationName" in item && item.animationName === name &&
+          item.effect instanceof KeyframeEffect && item.effect.getKeyframes().some(frame =>
+            Object.keys(frame).some(property => geometryProperties.has(property))))
+          : geometryProperties.has(name);
+        if (!changesGeometry) return;
+        const motions = movingSurfaces.get(element) || new Set<string>();
+        motions.add(key);
+        movingSurfaces.set(element, motions);
+      } else {
+        const motions = movingSurfaces.get(element);
+        const tracked = motions?.delete(key);
+        if (!motions?.size) movingSurfaces.delete(element);
+        if (!tracked && (!containsScrollSurface(element) || (!animation && !geometryProperties.has(name)))) return;
+      }
+      // A transform becoming `none` changes the containing block of fixed
+      // overlays. Reconcile in this event's delivery frame, including the end
+      // frame, rather than leaving a stale counter-transform until another poll.
+      synchronizeGeometry();
     };
     const resized = () => {
       synchronizeGeometry();
@@ -639,9 +667,12 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
     document.addEventListener("scroll", geometry, true);
     document.addEventListener("load", geometry, true);
     document.addEventListener("input", geometry, true);
-    document.addEventListener("animationstart", pageMotion, true);
-    document.addEventListener("animationend", pageMotion, true);
-    document.addEventListener("animationcancel", pageMotion, true);
+    document.addEventListener("animationstart", surfaceMotion, true);
+    document.addEventListener("animationend", surfaceMotion, true);
+    document.addEventListener("animationcancel", surfaceMotion, true);
+    document.addEventListener("transitionrun", surfaceMotion, true);
+    document.addEventListener("transitionend", surfaceMotion, true);
+    document.addEventListener("transitioncancel", surfaceMotion, true);
     window.addEventListener("resize", resized);
     window.addEventListener("hstudio-theme-changed", appearanceChanged);
     resize.observe(document.documentElement);
@@ -655,9 +686,12 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       document.removeEventListener("scroll", geometry, true);
       document.removeEventListener("load", geometry, true);
       document.removeEventListener("input", geometry, true);
-      document.removeEventListener("animationstart", pageMotion, true);
-      document.removeEventListener("animationend", pageMotion, true);
-      document.removeEventListener("animationcancel", pageMotion, true);
+      document.removeEventListener("animationstart", surfaceMotion, true);
+      document.removeEventListener("animationend", surfaceMotion, true);
+      document.removeEventListener("animationcancel", surfaceMotion, true);
+      document.removeEventListener("transitionrun", surfaceMotion, true);
+      document.removeEventListener("transitionend", surfaceMotion, true);
+      document.removeEventListener("transitioncancel", surfaceMotion, true);
       window.removeEventListener("resize", resized);
       window.removeEventListener("hstudio-theme-changed", appearanceChanged);
       window.clearTimeout(resizeTimer);
@@ -670,9 +704,21 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
     };
   }, [showScrollbars]);
 
+  const maxOffset = (track: ScrollTrack) => Math.max(0, track.axis === "vertical"
+    ? track.host.scrollHeight - track.host.clientHeight
+    : track.host.scrollWidth - track.host.clientWidth);
   const setOffset = (track: ScrollTrack, value: number) => {
-    if (track.axis === "vertical") track.host.scrollTop = value;
-    else track.host.scrollLeft = value;
+    const current = track.axis === "vertical" ? track.host.scrollTop : track.host.scrollLeft;
+    const maximum = maxOffset(track);
+    // RTL elements use negative native horizontal offsets. Preserve those
+    // coordinates for keyboard input rather than clamping them to the origin.
+    const rtl = track.axis === "horizontal" && getComputedStyle(track.host).direction === "rtl";
+    const target = rtl ? Math.max(-maximum, Math.min(0, value)) : Math.max(0, Math.min(maximum, value));
+    if (Math.abs(target - current) > 0.5 || maximum - target <= 0.5) track.host.dispatchEvent(new CustomEvent("hstudio-scroll-intent", {
+      detail: {axis: track.axis, direction: target < current - 0.5 ? "backward" : "forward", offset: target, maximum},
+    }));
+    if (track.axis === "vertical") track.host.scrollTop = target;
+    else track.host.scrollLeft = target;
   };
   const coordinate = (track: ScrollTrack, event: PointerEvent) =>
     track.axis === "vertical" ? event.clientY : event.clientX;
@@ -688,14 +734,17 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
     event.preventDefault();
     event.stopPropagation();
     const startPointer = coordinate(track, event);
-    let startOffset = track.offset;
+    let startOffset = track.axis === "vertical" ? track.host.scrollTop : track.host.scrollLeft;
+    const metrics = scrollbarMetrics(track.metrics.trackLength,
+      track.axis === "vertical" ? track.host.clientHeight : track.host.clientWidth,
+      track.axis === "vertical" ? track.host.scrollHeight : track.host.scrollWidth, startOffset);
     if (!(event.target as HTMLElement).closest(".captured-scrollbar-thumb")) {
       const pointerOnTrack =
         startPointer - (track.axis === "vertical" ? track.top : track.left);
       startOffset = draggedScrollOffset(
         0,
-        pointerOnTrack - track.metrics.thumbLength / 2,
-        track.metrics
+        pointerOnTrack - metrics.thumbLength / 2,
+        metrics
       );
       setOffset(track, startOffset);
     }
@@ -711,12 +760,12 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       pointerId: event.pointerId,
       startPointer,
       startOffset,
-      metrics: track.metrics,
+      metrics,
     };
     const active = drag.current;
     if (isNative() && event.pointerType === "mouse") {
       active.native = true;
-      let anchor: { pointer: number; offset: number } | null = null;
+      let anchor: { pointer: number; offset: number; metrics: ScrollbarMetrics } | null = null;
       const ratio = window.devicePixelRatio || 1;
       stopNative.current = watchScrollPointer(
         () => invoke<NativePointerSample>("get_scroll_pointer"),
@@ -726,12 +775,13 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
             (track.axis === "vertical" ? sample.y : sample.x) /
             (sample.physical ? ratio : 1);
           if (!anchor) {
+            const offset = track.axis === "vertical" ? track.host.scrollTop : track.host.scrollLeft;
             anchor = {
               pointer: point,
-              offset:
-                track.axis === "vertical"
-                  ? track.host.scrollTop
-                  : track.host.scrollLeft,
+              offset,
+              metrics: scrollbarMetrics(track.metrics.trackLength,
+                track.axis === "vertical" ? track.host.clientHeight : track.host.clientWidth,
+                track.axis === "vertical" ? track.host.scrollHeight : track.host.scrollWidth, offset),
             };
             active.nativeReady = true;
           } else
@@ -740,7 +790,8 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
               draggedScrollOffset(
                 anchor.offset,
                 point - anchor.pointer,
-                active.metrics
+                anchor.metrics,
+                maxOffset(track)
               )
             );
         },
@@ -770,12 +821,13 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
       draggedScrollOffset(
         active.startOffset,
         coordinate(track, event) - active.startPointer,
-        active.metrics
+        active.metrics,
+        maxOffset(track)
       )
     );
   };
   const key = (track: ScrollTrack, event: KeyboardEvent<HTMLDivElement>) => {
-    let value = track.offset;
+    let value = track.axis === "vertical" ? track.host.scrollTop : track.host.scrollLeft;
     const page =
       track.axis === "vertical"
         ? track.host.clientHeight
@@ -788,7 +840,7 @@ export function CapturedScrollbars({ showScrollbars = true }: {showScrollbars?: 
     else if (event.key === "PageDown" || event.key === " ")
       value += page * (event.shiftKey ? -0.9 : 0.9);
     else if (event.key === "Home") value = 0;
-    else if (event.key === "End") value = track.metrics.maxScroll;
+    else if (event.key === "End") value = maxOffset(track);
     else return;
     event.preventDefault();
     setOffset(track, value);

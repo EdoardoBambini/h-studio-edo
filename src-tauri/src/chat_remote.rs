@@ -986,6 +986,11 @@ async fn chat_artifact(
         ],
         Body::from(bytes),
     ).into_response();
+    // Fetching clients use metadata to build a safe local preview. Downloads
+    // remain octet-stream/nosniff, so an HTML upload never becomes an app page.
+    let encoded_name = url::form_urlencoded::byte_serialize(attachment.file_name.as_bytes()).collect::<String>().replace('+', "%20");
+    response.headers_mut().insert("x-hstudio-file-name", HeaderValue::from_str(&encoded_name).map_err(|_| unavailable())?);
+    response.headers_mut().insert("x-hstudio-file-type", HeaderValue::from_str(&attachment.mime_type).map_err(|_| unavailable())?);
     if !image || query.download.unwrap_or(false) {
         let encoded = url::form_urlencoded::byte_serialize(attachment.file_name.as_bytes())
             .collect::<String>()
@@ -1076,7 +1081,7 @@ async fn guard(
     );
     headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    headers.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"));
+    headers.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self'; font-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"));
     response
 }
 async fn index(State(server): State<HttpState>) -> Response {
@@ -1107,7 +1112,7 @@ async fn serve_asset(root: &Path, path: &str) -> Response {
     };
     let mime = match canonical.extension().and_then(|s| s.to_str()).unwrap_or("") {
         "html" => "text/html; charset=utf-8",
-        "js" => "text/javascript; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "svg" => "image/svg+xml",
         "woff2" => "font/woff2",
@@ -1256,7 +1261,7 @@ async fn rpc(
     if !args.is_object() {
         return Err("Expected command arguments".to_string().into());
     }
-    if matches!(command.as_str(), "agent_send" | "agent_create" | "agent_configure" | "agent_rename" | "agent_delete" | "agent_save_external_model" | "agent_delete_external_model") {
+    if matches!(command.as_str(), "agent_send" | "agent_create" | "agent_configure" | "agent_set_project" | "agent_rename" | "agent_delete" | "agent_save_external_model" | "agent_delete_external_model") {
         if let Some(blocked) = unavailable(&server.controller).await? { return Ok(Json(blocked)); }
     }
     let value = dispatch(&server.controller, &command, args).await?;
@@ -1289,7 +1294,7 @@ async fn dispatch_command(owner: &Arc<ChatRemote>, command: &str, args: Value, d
     let _operation = owner.manager.begin_local_operation()?;
     let changed_id = args["id"].as_str().unwrap_or_default().to_owned();
     let value = dispatch_inner(owner, command, args, desktop).await?;
-    if ["agent_create", "agent_configure", "agent_rename", "agent_delete", "agent_save_external_model", "agent_delete_external_model"].contains(&command) {
+    if ["agent_create", "agent_configure", "agent_set_project", "agent_save_project", "agent_delete_project", "agent_rename", "agent_delete", "agent_save_external_model", "agent_delete_external_model"].contains(&command) {
         let id = value["id"].as_str().unwrap_or(&changed_id);
         agent::session_changed(owner.app.as_ref(), id, command == "agent_delete");
     }
@@ -1345,7 +1350,26 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             if args["reconnect"] == false { json_value(manager.interruptible_read(manager.integrations.probe(&id,&mut cancel), "Integration check cancelled").await?) }
             else { json_value(manager.integrations.check(&id,&mut cancel).await?) }
         }
-        "agent_draft" => json_value(AgentSession::draft()),
+        "agent_projects" => blocking(move || json_value(manager.projects()?)).await,
+        "agent_save_project" if desktop => {
+            let project = field(&args, "project")?;
+            blocking(move || json_value(manager.save_project(project)?)).await
+        }
+        "agent_delete_project" if desktop => {
+            let id: String = field(&args, "id")?;
+            blocking(move || manager.delete_project(&id)).await?;
+            Ok(Value::Null)
+        }
+        "agent_set_project" => {
+            let session_id: String = field(&args, "sessionId")?;
+            let project_id: Option<String> = optional(&args, "projectId")?;
+            blocking(move || json_value(manager.set_project(&session_id, project_id.as_deref())?)).await
+        }
+        "agent_draft" => {
+            let mut draft = AgentSession::draft();
+            owner.core.settings_snapshot()?.chat.apply(&mut draft.config);
+            json_value(draft)
+        }
         "agent_sessions" => blocking(move || json_value(manager.list_summaries()?)).await,
         "agent_sessions_page" if desktop => {
             let offset = args["offset"].as_u64().unwrap_or(0) as usize;
@@ -1369,7 +1393,8 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
         "agent_configure" => {
             let id = field::<String>(&args, "id")?;
             let alias = field(&args, "profileAlias")?;
-            let config: AgentConfig = field(&args, "config")?;
+            let mut config: AgentConfig = field(&args, "config")?;
+            owner.core.settings_snapshot()?.chat.apply(&mut config);
             let project = optional::<String>(&args, "projectDirectory")?;
             let external = optional(&args, "externalModelId")?;
             blocking(move || {
@@ -1558,6 +1583,21 @@ mod tests {
     use super::*;
     fn temporary() -> PathBuf {
         std::env::temp_dir().join(format!("h-studio-chat-test-{}", uuid::Uuid::new_v4()))
+    }
+    #[tokio::test]
+    async fn remote_chat_serves_module_workers_without_opening_other_asset_types() {
+        let directory = temporary();
+        std::fs::create_dir_all(directory.join("assets")).unwrap();
+        let root = directory.canonicalize().unwrap();
+        std::fs::write(root.join("assets/pdf.worker.mjs"), "export const ready = true;").unwrap();
+        std::fs::write(root.join("assets/unsupported.txt"), "not a public asset").unwrap();
+        let response = serve_asset(&root, "assets/pdf.worker.mjs").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert_eq!(axum::body::to_bytes(response.into_body(), 1024).await.unwrap().as_ref(), b"export const ready = true;");
+        assert_eq!(serve_asset(&root, "assets/unsupported.txt").await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(serve_asset(&root, "assets/../pdf.worker.mjs").await.status(), StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(directory).unwrap();
     }
     #[tokio::test]
     async fn paired_full_access_chat_cannot_manage_integrations_credentials_or_skill_packages() {
@@ -2284,6 +2324,8 @@ mod tests {
         assert_eq!(response.status(), 200);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/octet-stream");
         assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(response.headers()["x-hstudio-file-name"], "summary%20example.pdf");
+        assert_eq!(response.headers()["x-hstudio-file-type"], "application/pdf");
         assert!(response.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().contains("summary%20example.pdf"));
         assert_eq!(response.bytes().await.unwrap().as_ref(), b"%PDF-1.7");
         let response = client.get(format!("{image_url}?download=true")).header(header::COOKIE, &cookie).send().await.unwrap();
@@ -2318,6 +2360,13 @@ mod tests {
             "set_power_access",
             "chat_remote_pairing",
             "choose_agent_directory",
+            "chat_pick_attachments",
+            "chat_read_attachments",
+            "chat_reveal_attachment",
+            "agent_reveal_artifact",
+            "show_system_context_menu",
+            "agent_save_project",
+            "agent_delete_project",
         ] {
             let response = client
                 .post(format!("{base}/api/{command}"))
@@ -2357,6 +2406,25 @@ mod tests {
         let created: Value = created.json().await.unwrap();
         assert_eq!(created["config"]["permissionMode"], "ask");
         let session_id = created["id"].as_str().unwrap();
+        // A paired client may organize chats into already-authorized projects,
+        // but it cannot create/edit a project's filesystem scope.
+        let project = owner.manager.save_project(crate::agent::AgentProjectInput {
+            id: None, name: "Host project".into(),
+            directories: vec![owner.core.data_dir.to_string_lossy().into_owned()],
+            shared_context: false,
+        }).unwrap();
+        let projects = client.post(format!("{base}/api/agent_projects"))
+            .header(header::ORIGIN, &origin).header(header::COOKIE, &cookie)
+            .json(&json!({})).send().await.unwrap();
+        assert_eq!(projects.status(),200);
+        assert_eq!(projects.json::<Value>().await.unwrap()[0]["id"],project.id);
+        for project_id in [Some(project.id.clone()),None] {
+            let assigned = client.post(format!("{base}/api/agent_set_project"))
+                .header(header::ORIGIN, &origin).header(header::COOKIE, &cookie)
+                .json(&json!({"sessionId":session_id,"projectId":project_id})).send().await.unwrap();
+            assert_eq!(assigned.status(),200);
+            assert_eq!(owner.manager.get(session_id).unwrap().project_id,project_id);
+        }
         let host_project = owner.core.data_dir.to_string_lossy().to_string();
         let forbidden_create = client
             .post(format!("{base}/api/agent_create"))

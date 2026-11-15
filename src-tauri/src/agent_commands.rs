@@ -2,7 +2,7 @@
 use crate::{
     agent::{
         AgentApproval, AgentConfig, AgentEstimate, AgentManager, AgentSession, AgentSkill,
-        AgentTarget,
+        AgentTarget, AgentProject, AgentProjectInput,
     },
     agent_providers::{ExternalModel, ExternalModelInput},
     library, settings, CoreState,
@@ -16,7 +16,7 @@ use tauri::{Manager, State};
 /// Passive chat inspection remains available while the optional boot provider
 /// is stopped. Mutations still belong to that provider until it is restarted.
 fn read_only_agent_command(command: &str) -> bool {
-    matches!(command, "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval" | "integrations_list" | "integration_skills" | "integration_catalog_entry" | "marketplaces_list" | "integration_skill_detail" | "marketplace_detail" | "marketplace_installed" | "agent_read_artifact")
+    matches!(command, "agent_projects" | "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval" | "integrations_list" | "integration_skills" | "integration_catalog_entry" | "marketplaces_list" | "integration_skill_detail" | "marketplace_detail" | "marketplace_installed" | "agent_read_artifact")
 }
 pub(crate) async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command: &str, args: Value) -> Option<Result<T, String>> {
     if let Some(result) = crate::service::forward(manager.data_dir(), "agent_command", json!({"command":command,"args":args})).await {
@@ -101,6 +101,26 @@ async fn read_task<T: Send + 'static>(
 }
 
 #[tauri::command]
+pub async fn agent_projects(manager: State<'_, Arc<AgentManager>>) -> Result<Vec<AgentProject>, String> {
+    if let Some(result) = forward_agent(&manager, "agent_projects", json!({})).await { return result; }
+    read_task(&manager, |manager| manager.projects()).await
+}
+#[tauri::command]
+pub async fn agent_save_project(manager: State<'_, Arc<AgentManager>>, project: AgentProjectInput) -> Result<AgentProject, String> {
+    if let Some(result) = forward_agent(&manager, "agent_save_project", json!({"project":project})).await { return result; }
+    task(&manager, move |manager| manager.save_project(project)).await
+}
+#[tauri::command]
+pub async fn agent_delete_project(manager: State<'_, Arc<AgentManager>>, id: String) -> Result<(), String> {
+    if let Some(result) = forward_agent::<Value>(&manager, "agent_delete_project", json!({"id":id})).await { return result.map(|_| ()); }
+    task(&manager, move |manager| manager.delete_project(&id)).await
+}
+#[tauri::command]
+pub async fn agent_set_project(manager: State<'_, Arc<AgentManager>>, session_id: String, project_id: Option<String>) -> Result<AgentSession, String> {
+    if let Some(result) = forward_agent(&manager, "agent_set_project", json!({"sessionId":session_id,"projectId":project_id})).await { return result; }
+    task(&manager, move |manager| manager.set_project(&session_id, project_id.as_deref())).await
+}
+#[tauri::command]
 pub async fn agent_sessions(
     manager: State<'_, Arc<AgentManager>>,
 ) -> Result<Vec<AgentSession>, String> {
@@ -133,8 +153,10 @@ pub async fn agent_session(
     read_task(&manager, move |manager| manager.get_for_chat(&id, from_message.as_deref())).await
 }
 #[tauri::command]
-pub fn agent_draft() -> AgentSession {
-    AgentSession::draft()
+pub fn agent_draft(state: State<'_, CoreState>) -> Result<AgentSession, String> {
+    let mut draft = AgentSession::draft();
+    state.settings_snapshot()?.chat.apply(&mut draft.config);
+    Ok(draft)
 }
 #[tauri::command]
 pub async fn agent_create(
@@ -155,11 +177,12 @@ pub async fn agent_configure(
     manager: State<'_, Arc<AgentManager>>,
     id: String,
     profile_alias: String,
-    config: AgentConfig,
+    mut config: AgentConfig,
     project_directory: Option<String>,
     external_model_id: Option<String>,
 ) -> Result<AgentSession, String> {
     if let Some(result) = forward_agent(&manager, "agent_configure", json!({"id":id,"profileAlias":profile_alias,"config":config,"projectDirectory":project_directory,"externalModelId":external_model_id})).await { return result; }
+    settings::load(&manager.data_dir().join("settings.json"))?.chat.apply(&mut config);
     task(&manager, move |manager| match external_model_id {
         Some(external_id) => manager.configure_selection(
             &id,
@@ -240,7 +263,9 @@ pub async fn estimate_for_client(
     let settings = state.settings_snapshot()?;
     read_task(manager, move |manager| {
         let session = if let Some(id) = id {
-            manager.get(&id)?
+            let mut session = manager.get(&id)?;
+            settings.chat.apply(&mut session.config);
+            session
         } else {
             draft.ok_or("No chat to estimate")?
         };
@@ -372,7 +397,11 @@ async fn send_request(
     {
         return Err("hStudio is preparing to quit".into());
     }
-    let session = manager.get(&id)?;
+    let chat_settings = state.settings_snapshot()?.chat;
+    let for_settings = manager.clone();
+    let settings_id = id.clone();
+    let session = tauri::async_runtime::spawn_blocking(move || for_settings.apply_chat_settings(&settings_id, &chat_settings))
+        .await.map_err(|error| error.to_string())??;
     if session.uses_image_profile() {
         if !state.is_runner_running() {
             return Err("Start the provider before generating an image.".into());
@@ -714,4 +743,138 @@ pub async fn agent_save_artifact(
     let path = path.into_path().map_err(|error| error.to_string())?;
     tokio::fs::write(path, bytes).await.map_err(|error| format!("Cannot save the attachment: {error}"))?;
     Ok(true)
+}
+
+// These controls belong to the local desktop only. They are not registered in
+// either the remote-chat command allowlist or the provider-owner IPC API.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeAttachmentFile {
+    path: String,
+    file_name: String,
+    mime_type: String,
+    data_base64: String,
+}
+static SELECTED_ATTACHMENT_PATHS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn selected_attachment_files(paths: Vec<String>) -> Result<Vec<NativeAttachmentFile>, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if paths.len() > 6 { return Err("Attach up to six files totaling 10 MiB per message.".into()); }
+    let mut total = 0;
+    let mut files = Vec::new();
+    let mut selected = Vec::new();
+    for path in paths {
+        if path.len() > 32768 { return Err("The attachment path is too long.".into()); }
+        let path = std::path::PathBuf::from(path);
+        if !path.is_absolute() { return Err("The attachment path must be absolute.".into()); }
+        let path = path.canonicalize().map_err(|_| "The attachment is unavailable.")?;
+        let bytes = crate::agent_images::read_attachment_file(&path)?;
+        total += bytes.len();
+        if bytes.is_empty() { return Err("Empty files cannot be attached.".into()); }
+        if total > crate::agent_images::MAX_ARTIFACT_BYTES { return Err("Attach up to six files totaling 10 MiB per message.".into()); }
+        let name = path.file_name().and_then(|name| name.to_str()).ok_or("Invalid attachment filename.")?.to_string();
+        files.push(NativeAttachmentFile { path: path.to_string_lossy().into_owned(), file_name: name,
+            mime_type: crate::agent_images::mime_type(&bytes).into(), data_base64: STANDARD.encode(bytes) });
+        selected.push(path);
+    }
+    let mut allowed = SELECTED_ATTACHMENT_PATHS.lock().map_err(|_| "Attachment selection is busy.")?;
+    for path in selected { if !allowed.contains(&path) { allowed.push(path); } }
+    // The list contains paths only and is scoped to this desktop process.
+    if allowed.len() > 512 { let remove = allowed.len() - 512; allowed.drain(..remove); }
+    Ok(files)
+}
+
+#[tauri::command]
+pub async fn chat_read_attachments(paths: Vec<String>) -> Result<Vec<NativeAttachmentFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || selected_attachment_files(paths)).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn chat_pick_attachments(app: tauri::AppHandle) -> Result<Vec<NativeAttachmentFile>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_title("Attach files").pick_files(move |files| { let _ = send.send(files); });
+    let Some(files) = receive.await.map_err(|error| error.to_string())? else { return Ok(Vec::new()); };
+    let paths = files.into_iter().map(|file| file.into_path().map(|path| path.to_string_lossy().into_owned()).map_err(|error| error.to_string())).collect::<Result<Vec<_>, _>>()?;
+    chat_read_attachments(paths).await
+}
+
+#[tauri::command]
+pub async fn chat_reveal_attachment(path: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(path);
+    let permitted = SELECTED_ATTACHMENT_PATHS.lock().map_err(|_| "Attachment selection is busy.")?.contains(&path);
+    if !permitted { return Err("Select or drop this file in the desktop app first.".into()); }
+    if !path.is_file() { return Err("This file is no longer available.".into()); }
+    tauri::async_runtime::spawn_blocking(move || tauri_plugin_opener::reveal_item_in_dir(path).map_err(|error| error.to_string())).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn agent_reveal_artifact(manager: State<'_, Arc<AgentManager>>, id: String) -> Result<(), String> {
+    // Both owners use the configured app data directory. Reveal the original;
+    // never create extra persistent copies that could outlive a deleted chat.
+    let data = manager.data_dir().to_path_buf();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        let path = crate::agent_images::artifact_path(&data, &id, None)?;
+        std::fs::File::open(&path).map_err(|_| "This attachment is not accessible to the signed-in desktop account.")?;
+        Ok::<_, String>(path)
+    }).await.map_err(|error| error.to_string())??;
+    tauri::async_runtime::spawn_blocking(move || tauri_plugin_opener::reveal_item_in_dir(path).map_err(|error| error.to_string())).await.map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod desktop_attachment_tests {
+    use super::*;
+    fn directory() -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("hstudio-attachment-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap(); path
+    }
+    #[test]
+    fn selection_is_bounded_regular_and_preserves_filename_and_type() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let directory = directory(); let file = directory.join("notes.txt");
+        std::fs::write(&file, "Hello attachment").unwrap();
+        let selected = selected_attachment_files(vec![file.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(selected[0].file_name, "notes.txt"); assert_eq!(selected[0].mime_type, "text/plain");
+        assert_eq!(STANDARD.decode(&selected[0].data_base64).unwrap(), b"Hello attachment");
+        assert!(SELECTED_ATTACHMENT_PATHS.lock().unwrap().contains(&file.canonicalize().unwrap()));
+        assert!(selected_attachment_files(vec![directory.to_string_lossy().into_owned()]).is_err());
+        assert!(selected_attachment_files(vec!["relative.txt".into()]).is_err());
+        assert!(selected_attachment_files(vec![file.to_string_lossy().into_owned(); 7]).is_err());
+        let large = directory.join("large.bin"); std::fs::write(&large, vec![0u8; crate::agent_images::MAX_ARTIFACT_BYTES + 1]).unwrap();
+        assert!(selected_attachment_files(vec![large.to_string_lossy().into_owned()]).is_err());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn failed_batch_does_not_authorize_its_first_file_for_reveal() {
+        let directory = directory(); let file = directory.join("first.txt"); std::fs::write(&file, "first").unwrap();
+        let missing = directory.join("missing.txt");
+        assert!(selected_attachment_files(vec![file.to_string_lossy().into_owned(), missing.to_string_lossy().into_owned()]).is_err());
+        assert!(!SELECTED_ATTACHMENT_PATHS.lock().unwrap().contains(&file.canonicalize().unwrap()));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn selected_symlink_is_resolved_once_to_its_regular_target() {
+        let directory = directory(); let file = directory.join("target.txt"); let link = directory.join("alias.txt");
+        std::fs::write(&file, "target").unwrap(); std::os::unix::fs::symlink(&file, &link).unwrap();
+        let files = selected_attachment_files(vec![link.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(std::path::PathBuf::from(&files[0].path), file.canonicalize().unwrap());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod attachment_reveal_tests {
+    use super::*;
+    #[tokio::test]
+    async fn reveal_rejects_unselected_and_removed_files_before_calling_the_os() {
+        let missing = std::env::temp_dir().join(format!("hstudio-unselected-{}.txt", uuid::Uuid::new_v4()));
+        let error = chat_reveal_attachment(missing.to_string_lossy().into_owned()).await.unwrap_err();
+        assert!(error.contains("Select or drop"));
+        std::fs::write(&missing, "selected").unwrap();
+        let selected = selected_attachment_files(vec![missing.to_string_lossy().into_owned()]).unwrap();
+        std::fs::remove_file(&missing).unwrap();
+        let error = chat_reveal_attachment(selected[0].path.clone()).await.unwrap_err();
+        assert!(error.contains("no longer available"));
+    }
 }

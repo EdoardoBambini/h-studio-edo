@@ -292,7 +292,7 @@ export function Select({
                     ?.textContent || undefined
                 : undefined)
             }
-            className={`select-menu ${
+            className={`select-menu surface-popover ${
               fitContent ? "select-menu-fit-content" : ""
             } ${menuClassName}`}
             data-side={position?.side}

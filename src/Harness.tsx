@@ -1,14 +1,18 @@
 import { IMAGE_PROFILE_PREFIX, LEGACY_IMAGE_MODEL_PREFIX, resolveImageProfile } from "./lib/imageProfiles";
 import { ActivityIndicator } from "./ActivityIndicator";
 import { ToolIcon } from "./ToolIcon";
-import { groupChatSessions } from "./lib/chatSidebar";
 import { markChatRead, updateChatIndicators, useChatIndicators } from "./lib/chatIndicators";
 import { BrandMark } from "./BrandMark";
+import { Spinner } from "./Spinner";
 import { supportedReasoningEffort } from "./lib/modelReasoning";
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { api, listenAgentEvents } from "./lib/bridge";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api, isNative, listenAgentEvents, type NativeAttachmentFile } from "./lib/bridge";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { nativeDropPlatform, nativeFileDropInside, nativeFileDropPoint, type NativeDropViewport } from "./lib/nativeFileDrop";
+import { artifactDataFile, rememberAttachmentPath } from "./lib/chatAttachments";
+import { ChatArtifact } from "./ChatArtifact";
 import { copyText } from "./lib/remoteChatTransport";
-import { Tooltip } from "./Tooltip";
 import type { Settings, ScannedModel, BootIssue, ImageCatalogEntry } from "./lib/types";
 import type {
   AgentApproval,
@@ -17,6 +21,7 @@ import type {
   AgentEvent,
   ActiveWork,
   AgentSession,
+  AgentProject,
 } from "./lib/agent";
 import {
   agentIsWorking,
@@ -35,18 +40,24 @@ import {
   Modal,
   Notice,
   Select,
-  Switch,
   bytes,
-  number,
 } from "./ui";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { ContextUsage } from "./ContextUsage";
 import { Disclosure } from "./Disclosure";
-import { ChatTranscript } from "./ChatTranscript";
+import { ChatTranscript, type ChatTranscriptScrollControl } from "./ChatTranscript";
+import { TranscriptScrollIntent, TRANSCRIPT_END_TOLERANCE, transcriptWheelPixels, transcriptInputTargetsEnd, transcriptReceivesWheel } from "./lib/transcriptScroll";
 import { AgentModelDialog } from "./AgentModelDialog";
 import { Presence } from "./Presence";
 import { RunnerControls } from "./RunnerControls";
 import { ChatSessionMenu } from "./ChatSessionMenu";
+import { ProjectEditor } from "./ProjectEditor";
+import { SidebarTitle } from "./SidebarTitle";
+import { SidebarSearchHeader } from "./SidebarSearchHeader";
+import { useChatProjectDrag } from "./useChatProjectDrag";
+import { ChatDragPreview } from "./ChatDragPreview";
+import { ActionMenu } from "./ActionMenu";
+import { showNativeActionMenu, type ActionMenuItem } from "./lib/actionMenu";
 import type { AgentExternalModel, AgentExternalModelInput } from "./lib/agent";
 export { ChatMarkdown as Markdown } from "./ChatMarkdown";
 import "./workspaces.css";
@@ -59,11 +70,11 @@ const SESSION_DRAFTS = new Map<string, string>();
 const SESSION_ATTACHMENTS = new Map<string, File[]>();
 const SESSION_SCROLL = new Map<string, {top: number; atBottom: boolean}>();
 const PROJECT_EXPANSION = new Map<string, boolean>();
+const SIDEBAR_GROUP_EXPANSION = new Map<string, boolean>();
 const NEW_CHAT_KEY = "__new_chat__";
 let pendingChatDraft: AgentSession | null = null;
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS = 6;
-const isPhoto = (file: File) => file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|heic|heif|bmp|avif|tiff?|svg)$/i.test(file.name);
 const isImageEditInput = (file: File) => ["image/png", "image/jpeg"].includes(file.type) || /\.(png|jpe?g)$/i.test(file.name);
 function attachmentUpload(file: File) {
   return new Promise<{fileName: string; dataBase64: string}>((resolve, reject) => {
@@ -79,19 +90,6 @@ function attachmentUpload(file: File) {
   });
 }
 let preferDraft = false;
-const FEATURES = [
-  { key: "projectFiles", label: "Read files", detail: "List, read, search and attach files on this computer.", icon: "folder" },
-  { key: "editFiles", label: "Edit files", detail: "Create and edit files using the selected permissions.", icon: "edit" },
-  { key: "shell", label: "Terminal", detail: "Run commands using the selected permissions.", icon: "terminal" },
-  { key: "internet", label: "Internet", detail: "Search the web and read pages.", icon: "globe" },
-  { key: "integrations", label: "Plugins", detail: "Use tools from enabled plugins on this computer.", icon: "plug" },
-  {
-    key: "skills",
-    label: "Skills",
-    detail: "Send a small index; load full instructions only when needed.",
-    icon: "layers",
-  },
-] as const;
 
 export function Harness({
   native,
@@ -108,7 +106,6 @@ export function Harness({
   onDiscover,
   onEditInternalModel,
   internalProfileEditBlockedReason,
-  onChatRemotely,
   remote = false,
   externalModelsSnapshot,
   remoteDeviceName,
@@ -118,13 +115,11 @@ export function Harness({
   runnerModels,
   imageModels = [],
   imageRuntimeReady = false,
-  onManageIntegrations,
   navigationSessionId,
   onNavigateSession,
   newChatRequest,
   onNewChatRequestHandled,
 }: {
-  onManageIntegrations?: (section: "skills" | "plugins") => void;
   navigationSessionId?: string | null;
   onNavigateSession?: (id: string | null) => void;
   newChatRequest?: {id: number; text: string} | null;
@@ -139,7 +134,6 @@ export function Harness({
   onDiscover?: () => void;
   onEditInternalModel?: (alias: string) => void;
   internalProfileEditBlockedReason?: string;
-  onChatRemotely?: () => void;
   remote?: boolean;
   externalModelsSnapshot?: AgentExternalModel[];
   sidebarOpen?: boolean;
@@ -169,6 +163,15 @@ export function Harness({
     return duplicate ? `${label} · ${item.apiAlias}` : label;
   };
   const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [projects, setProjects] = useState<AgentProject[]>([]);
+  const [chatQuery, setChatQuery] = useState("");
+  const [projectsExpanded, setProjectsExpanded] = useState(() => SIDEBAR_GROUP_EXPANSION.get("projects") ?? true);
+  const [recentsExpanded, setRecentsExpanded] = useState(() => SIDEBAR_GROUP_EXPANSION.get("recents") ?? true);
+  const [projectEditor, setProjectEditor] = useState<AgentProject | "new" | null>(null);
+  const [deleteProject, setDeleteProject] = useState<AgentProject | null>(null);
+  const [projectMenu, setProjectMenu] = useState<{id: string; x: number; y: number} | null>(null);
+  const [draggedChat, setDraggedChat] = useState<string | null>(null);
+  const [dropProject, setDropProject] = useState<string | null>(null);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>(() => Object.fromEntries(PROJECT_EXPANSION));
   const chatIndicators = useChatIndicators(native && remote);
   const deletedChats = useRef(new Set<string>());
@@ -210,12 +213,14 @@ export function Harness({
   const draftMode = useRef(routeControlled ? !navigationSessionId : preferDraft);
   const defaultExternalModel = !pendingChat?.profileAlias && !profiles.length ? externalModels[0]?.id || null : null;
   const defaultImageProfile = imageOptions[0]?.profile;
-  const session = selected ? savedSession : pendingChat && {
+  const baseSession = selected ? savedSession : pendingChat && {
     ...pendingChat,
     profileAlias: pendingChat.profileAlias || profiles[0]?.apiAlias || (!defaultExternalModel && defaultImageProfile ? IMAGE_PROFILE_PREFIX + defaultImageProfile.apiAlias : ""),
     externalModelId: pendingChat.externalModelId || defaultExternalModel,
   };
-  const selectedProject = selected ? session?.projectDirectory ?? sessions.find(item => item.id === selected)?.projectDirectory : undefined;
+  const session = useMemo(() => baseSession && {...baseSession, config: {...baseSession.config, ...settings.chat}},
+    [selected, savedSession, pendingChat, baseSession?.profileAlias, baseSession?.externalModelId, settings.chat]);
+  const selectedProject = selected ? session?.projectId ?? sessions.find(item => item.id === selected)?.projectId : undefined;
   useEffect(() => {
     if (!selectedProject) return;
     PROJECT_EXPANSION.set(selectedProject, true);
@@ -236,22 +241,21 @@ export function Harness({
   textRef.current = text;
   const [activeWork, setActiveWork] = useState<ActiveWork | null>(null);
   const [workingLabel, setWorkingLabel] = useState("Working");
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const [projectOpen, setProjectOpen] = useState(false);
-  const [project, setProject] = useState("");
-  const [systemPromptDraft, setSystemPromptDraft] = useState("");
-  useEffect(() => {
-    setSystemPromptDraft(session?.config.systemPrompt || "");
-  }, [session?.id, session?.config.systemPrompt]);
   const [fullAccessConfirm, setFullAccessConfirm] = useState(false);
-  const [searchUrl, setSearchUrl] = useState("");
   const transcript = useRef<HTMLDivElement>(null);
-  const autoScroll = useRef(true);
+  const transcriptScroll = useRef<ChatTranscriptScrollControl | null>(null);
+  const transcriptIntent = useRef(new TranscriptScrollIntent());
+  const transcriptTouchY = useRef<number | null>(null);
+  const transcriptEndFrame = useRef<number | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const refreshEpoch = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
+  const fileDropHost = useRef<HTMLElement>(null);
+  const fileDragDepth = useRef(0);
+  const [fileDragOver, setFileDragOver] = useState(false);
+  const [pickingAttachments, setPickingAttachments] = useState(false);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const [, updateAttachmentDraft] = useState(0);
   const attachmentKey = selected || NEW_CHAT_KEY;
@@ -323,6 +327,77 @@ export function Harness({
     if (files.some(file => file.size === 0)) { onNotify("Empty files cannot be attached.", true); return; }
     saveAttachments(attachmentKey, all);
   };
+  const receiveNativeAttachments = (values: NativeAttachmentFile[]) => {
+    if (!values.length) return;
+    const files = values.map(value => { const file = artifactDataFile(value); rememberAttachmentPath(file, value.path); return file; });
+    addAttachments(files);
+  };
+  const attachmentActions = useRef({busy: false, add: receiveNativeAttachments, notify: onNotify});
+  attachmentActions.current = {busy: busy || isWorking || !native, add: receiveNativeAttachments, notify: onNotify};
+  useEffect(() => {
+    if (!isNative() || remote) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let unlistenScale: (() => void) | undefined;
+    const webview = getCurrentWebview();
+    const nativeWindow = getCurrentWindow();
+    const platform = nativeDropPlatform(navigator.userAgent);
+    let viewport: NativeDropViewport | null = null;
+    let pendingMetrics: Promise<NativeDropViewport | null> = Promise.resolve(null);
+    let hover: {x: number; y: number} | null = null;
+    let metricsSequence = 0;
+    const contains = (position: {x: number; y: number}, geometry = viewport) => nativeFileDropInside(
+      nativeFileDropPoint(position, platform, {width: window.innerWidth, height: window.innerHeight}, geometry, window.devicePixelRatio),
+      fileDropHost.current?.getBoundingClientRect(),
+    );
+    const updateHover = () => { if (!disposed) setFileDragOver(!!hover && !attachmentActions.current.busy && contains(hover)); };
+    const refreshMetrics = () => {
+      const request = ++metricsSequence;
+      pendingMetrics = Promise.all([webview.size(), nativeWindow.scaleFactor()]).then(([size, scaleFactor]) => {
+        const geometry = {physicalWidth: size.width, physicalHeight: size.height, scaleFactor};
+        if (!disposed && request === metricsSequence) {
+          viewport = geometry;
+          updateHover();
+        }
+        return geometry;
+      }).catch(() => null); // The initial fallback still supports an unzoomed native view.
+      return pendingMetrics;
+    };
+    const resized = () => { viewport = null; void refreshMetrics(); };
+    void refreshMetrics();
+    window.addEventListener("resize", resized);
+    window.addEventListener("focus", resized);
+    void nativeWindow.onScaleChanged(resized).then(stop => { if (disposed) stop(); else unlistenScale = stop; }).catch(() => { /* Enter refreshes monitor metrics as well. */ });
+    void webview.onDragDropEvent(({payload}) => {
+      if (payload.type === "leave") { hover = null; setFileDragOver(false); return; }
+      if (payload.type === "drop") {
+        hover = null; setFileDragOver(false);
+        if (attachmentActions.current.busy) return;
+        const receive = attachmentActions.current.add;
+        // A drop may immediately follow a resize/monitor transition. Wait for
+        // current native geometry before accepting it, without per-move IPC.
+        void (async () => {
+          let request = refreshMetrics();
+          // A newer resize/scale event can supersede this request while it is
+          // in flight. Accept only a settled current geometry, with a bounded
+          // retry count rather than waiting indefinitely during resize storms.
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const geometry = await request;
+            if (disposed) return;
+            if (request !== pendingMetrics) { request = pendingMetrics; continue; }
+            if (contains(payload.position, geometry)) await api.chatReadAttachments(payload.paths).then(receive);
+            return;
+          }
+          throw new Error("Drop the files again once the window has finished resizing.");
+        })().catch(error => attachmentActions.current.notify(errorText(error), true));
+      } else {
+        hover = payload.position;
+        updateHover();
+        if (payload.type === "enter") void refreshMetrics();
+      }
+    }).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(error => attachmentActions.current.notify(errorText(error), true));
+    return () => { disposed = true; unlisten?.(); unlistenScale?.(); window.removeEventListener("resize", resized); window.removeEventListener("focus", resized); };
+  }, [remote]);
   const nativeToolsReady =
     !!session &&
     [
@@ -349,11 +424,12 @@ export function Harness({
   const refreshList = useCallback(async () => {
     if (!native) return;
     const epoch = ++listEpoch.current;
-    const received = await api.agentSessions();
+    const [received, receivedProjects] = await Promise.all([api.agentSessions(), api.agentProjects()]);
     if (epoch !== listEpoch.current) return;
     const list = received.filter((item) => !deletedChats.current.has(item.id));
     updateChatIndicators(list);
     setSessions(list);
+    setProjects(receivedProjects);
     setLoaded(true);
     setSelected((current) =>
       routeControlledRef.current ? current : draftMode.current ? null : current && list.some((item) => item.id === current)
@@ -466,22 +542,25 @@ export function Harness({
     setApproval(null);
     setEstimate(null);
     setError(null);
-    autoScroll.current = true;
+    transcriptIntent.current.setFollowing(true);
     setShowScrollToBottom(false);
     if (selected && native) void refreshSession(selected).catch(report);
   }, [selected, native, refreshSession, report]);
   useEffect(() => {
-    setSearchUrl(session?.config.searxngUrl || "");
-  }, [session?.id, session?.config.searxngUrl]);
-  useEffect(() => {
     if (!native || selected || !pendingChat) return;
     let cancelled = false;
-    const draft = {...pendingChat, profileAlias: session?.profileAlias || "", externalModelId: session?.externalModelId || null};
+    const draft = {...pendingChat, config: {...pendingChat.config, ...settings.chat}, profileAlias: session?.profileAlias || "", externalModelId: session?.externalModelId || null};
     void api.agentEstimate(null, draft)
       .then((cost) => { if (!cancelled) setEstimate(cost); })
       .catch(error => { if (!cancelled) report(error); });
     return () => { cancelled = true; };
-  }, [native, selected, pendingChat, session?.profileAlias, session?.externalModelId, report]);
+  }, [native, selected, pendingChat, session?.profileAlias, session?.externalModelId, settings.chat, report]);
+  useEffect(() => {
+    if (!native || !selected) return;
+    let cancelled = false;
+    void api.agentEstimate(selected).then(cost => { if (!cancelled && selectedRef.current === selected) setEstimate(cost); }).catch(error => { if (!cancelled) report(error); });
+    return () => { cancelled = true; };
+  }, [native, selected, settings.chat, report]);
   useEffect(() => {
     if (!native || !selected) return;
     let inFlight = false;
@@ -627,29 +706,171 @@ export function Harness({
     return () => window.removeEventListener("h-studio-chat-resync", sync);
   }, [remote, refreshList, refreshModels, refreshSession, report]);
   const restoredScroll = useRef<string | null>(null);
+  const requestTranscriptEnd = useCallback(() => {
+    if (!transcriptIntent.current.following) return;
+    const alignEnd = () => {
+      const node = transcript.current;
+      if (!node) return false;
+      const measured = transcriptScroll.current ? transcriptScroll.current.scrollToEnd() : true;
+      if (!transcriptScroll.current) node.scrollTo({top: node.scrollHeight, behavior: "instant"});
+      return measured;
+    };
+    // Commit-follow also runs before paint. A pending settling frame must not
+    // delay a new streamed chunk by a frame or let it grow below the viewport.
+    if (transcriptEndFrame.current !== null) {alignEnd(); return;}
+    let previousHeight = -1;
+    let settledFrames = 0;
+    const settle = () => {
+      transcriptEndFrame.current = null;
+      const scroller = transcript.current;
+      if (!scroller || !transcriptIntent.current.following) return;
+      // Dynamic virtual rows must be rendered and measured before the final
+      // position is known. Never smooth-scroll across their estimated heights:
+      // that suppresses intermediate measurements in the virtualizer.
+      const measured = alignEnd();
+      const height = scroller.scrollHeight;
+      const atEnd = height - scroller.clientHeight - scroller.scrollTop <= TRANSCRIPT_END_TOLERANCE;
+      settledFrames = measured && atEnd && height === previousHeight ? settledFrames + 1 : 0;
+      previousHeight = height;
+      if (settledFrames >= 2) {
+        transcriptIntent.current.finishJump();
+        return;
+      }
+      transcriptEndFrame.current = requestAnimationFrame(settle);
+    };
+    settle();
+  }, []);
+  const setTranscriptFollowing = useCallback((following: boolean) => {
+    transcriptIntent.current.setFollowing(following);
+    if (!following) {
+      if (transcriptEndFrame.current !== null) cancelAnimationFrame(transcriptEndFrame.current);
+      transcriptEndFrame.current = null;
+      transcriptScroll.current?.cancelPendingScroll();
+    }
+  }, []);
+  const scrollToLatest = useCallback(() => {
+    transcriptIntent.current.beginJump();
+    requestTranscriptEnd();
+  }, [requestTranscriptEnd]);
+  const userTranscriptScroll = useCallback((direction: "backward" | "forward") => {
+    if (direction === "backward") setTranscriptFollowing(false);
+    else {
+      const following = transcriptIntent.current.following;
+      if (!following) transcriptScroll.current?.cancelPendingScroll();
+      transcriptIntent.current.userScroll(direction);
+      const node = transcript.current;
+      if (node && !following && node.scrollHeight - node.clientHeight - node.scrollTop <= TRANSCRIPT_END_TOLERANCE &&
+        transcriptIntent.current.observeScroll(0))
+        requestTranscriptEnd();
+    }
+  }, [requestTranscriptEnd, setTranscriptFollowing]);
+  useEffect(() => () => {
+    if (transcriptEndFrame.current !== null) cancelAnimationFrame(transcriptEndFrame.current);
+    transcriptEndFrame.current = null;
+  }, []);
   useLayoutEffect(() => {
     const scroller = transcript.current;
     if (!scroller || !session?.id || restoredScroll.current === session.id) return;
     restoredScroll.current = session.id;
     const position = SESSION_SCROLL.get(session.id);
-    autoScroll.current = position?.atBottom ?? true;
-    scroller.scrollTop = autoScroll.current ? scroller.scrollHeight : position?.top || 0;
+    setTranscriptFollowing(position?.atBottom ?? true);
+    if (transcriptIntent.current.following) scrollToLatest();
+    else if (transcriptScroll.current) transcriptScroll.current.scrollToOffset(position?.top || 0, {behavior: "instant"});
+    else scroller.scrollTop = position?.top || 0;
     setShowScrollToBottom(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 160);
-  }, [session?.id]);
+  }, [session?.id, scrollToLatest, setTranscriptFollowing]);
   useEffect(() => {
     const scroller = transcript.current;
     if (!scroller) return;
     // Keep the newest message in view as the window/sidebar changes width.
     // A reader who has scrolled up retains control of the transcript.
     const observer = new ResizeObserver(() => {
-      if (autoScroll.current) scroller.scrollTop = scroller.scrollHeight;
+      // Use the transcript's controller when present, so viewport/keyboard
+      // resizing preserves end-follow in the same measured coordinate system.
+      if (transcriptIntent.current.following) requestTranscriptEnd();
       setShowScrollToBottom(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 160);
     });
     observer.observe(scroller);
     if (scroller.firstElementChild)
       observer.observe(scroller.firstElementChild);
-    return () => observer.disconnect();
-  }, [session?.id]);
+    const scrollIntent = (event: Event) => {
+      if (event.target !== scroller) return;
+      const detail = (event as CustomEvent<{axis: string; direction: "backward" | "forward"; offset: number}>).detail;
+      if (detail?.axis !== "vertical") return;
+      userTranscriptScroll(detail.direction);
+      if (detail.direction === "forward" && detail.offset >= scroller.scrollHeight - scroller.clientHeight - TRANSCRIPT_END_TOLERANCE) {
+        setTranscriptFollowing(true);
+        requestTranscriptEnd();
+      }
+    };
+    const wheelIntent = (event: WheelEvent) => {
+      if (!event.deltaY || event.ctrlKey || event.metaKey || !transcriptReceivesWheel(event.target, scroller, event.deltaY)) return;
+      const delta = transcriptWheelPixels(event.deltaY, event.deltaMode, parseFloat(getComputedStyle(scroller).lineHeight) || 16, scroller.clientHeight);
+      userTranscriptScroll(delta < 0 ? "backward" : "forward");
+      // This listener is deliberately non-passive (without cancelling the
+      // event): it records the requested endpoint before compositor scrolling.
+      // New streamed content may already exist when the later scroll arrives.
+      if (transcriptInputTargetsEnd(scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, delta)) {
+        setTranscriptFollowing(true);
+        requestTranscriptEnd();
+      }
+    };
+    const touchStarted = (event: TouchEvent) => {
+      transcriptTouchY.current = event.touches.length === 1 ? event.touches[0].clientY : null;
+      if (event.touches.length !== 1) transcriptIntent.current.endUserScroll(true);
+    };
+    const touchMoved = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        transcriptTouchY.current = null;
+        transcriptIntent.current.endUserScroll(true);
+        return;
+      }
+      const y = event.touches[0].clientY;
+      const previous = transcriptTouchY.current;
+      transcriptTouchY.current = y;
+      if (previous === null || previous === y) return;
+      const delta = previous - y;
+      if (!transcriptReceivesWheel(event.target, scroller, delta)) return;
+      userTranscriptScroll(delta < 0 ? "backward" : "forward");
+      if (transcriptInputTargetsEnd(scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, delta)) {
+        setTranscriptFollowing(true);
+        requestTranscriptEnd();
+      }
+    };
+    const touchEnded = () => {transcriptTouchY.current = null;};
+    const touchCancelled = () => {
+      transcriptTouchY.current = null;
+      transcriptIntent.current.endUserScroll(true);
+    };
+    const scrollEnded = () => transcriptIntent.current.endUserScroll();
+    let scrollEndTimer: number | undefined;
+    const idleScrollEnd = () => {
+      clearTimeout(scrollEndTimer);
+      scrollEndTimer = window.setTimeout(scrollEnded, 150);
+    };
+    scroller.addEventListener("hstudio-scroll-intent", scrollIntent);
+    scroller.addEventListener("wheel", wheelIntent, {capture: true, passive: false});
+    scroller.addEventListener("touchstart", touchStarted, {capture: true, passive: false});
+    scroller.addEventListener("touchmove", touchMoved, {capture: true, passive: false});
+    scroller.addEventListener("touchend", touchEnded, {capture: true, passive: false});
+    scroller.addEventListener("touchcancel", touchCancelled, {capture: true, passive: false});
+    scroller.addEventListener("scrollend", scrollEnded);
+    // Older WebKit versions lack scrollend. Match the virtualizer's standard
+    // scroll-idle interval rather than retaining an old forward gesture.
+    if (!Reflect.has(scroller, "onscrollend")) scroller.addEventListener("scroll", idleScrollEnd, {passive: true});
+    return () => {
+      observer.disconnect();
+      scroller.removeEventListener("hstudio-scroll-intent", scrollIntent);
+      scroller.removeEventListener("wheel", wheelIntent, true);
+      scroller.removeEventListener("touchstart", touchStarted, true);
+      scroller.removeEventListener("touchmove", touchMoved, true);
+      scroller.removeEventListener("touchend", touchEnded, true);
+      scroller.removeEventListener("touchcancel", touchCancelled, true);
+      scroller.removeEventListener("scrollend", scrollEnded);
+      scroller.removeEventListener("scroll", idleScrollEnd);
+      clearTimeout(scrollEndTimer);
+    };
+  }, [session?.id, requestTranscriptEnd, userTranscriptScroll, setTranscriptFollowing]);
   useEffect(() => {
     if (session?.id && !remote) messageInput.current?.focus({preventScroll: true});
   }, [session?.id, remote]);
@@ -659,13 +880,9 @@ export function Harness({
     input.style.height = "auto";
     input.style.height = `${Math.min(180, input.scrollHeight)}px`;
   }, [text, session?.id]);
-  useEffect(() => {
-    if (autoScroll.current)
-      transcript.current?.scrollTo({
-        top: transcript.current.scrollHeight,
-        behavior: "auto",
-      });
-  }, [session?.messages, approval]);
+  useLayoutEffect(() => {
+    if (transcriptIntent.current.following) requestTranscriptEnd();
+  }, [session?.messages, approval, requestTranscriptEnd]);
 
   const copyMessage = useCallback(
     (value: string) => {
@@ -709,7 +926,6 @@ export function Harness({
     setText("");
     textRef.current = "";
     setSendError(null);
-    setToolsOpen(false);
     if (!remote) requestAnimationFrame(() => messageInput.current?.focus({preventScroll: true}));
   };
   useImperativeHandle(remoteControlsRef, () => ({newChat: create}));
@@ -728,7 +944,7 @@ export function Harness({
     });
   }, [newChatRequest, remote, native, loaded, busy, pendingChat, onNewChatRequestHandled]);
   const remoteTitle = selected ? session?.title || "Opening chat…" : "New chat";
-  const remoteProject = session?.projectDirectory ? sessionLabel(session) : "";
+  const remoteProject = session?.projectName || (session?.projectDirectory ? sessionLabel(session) : "");
   const canCreateRemote = native && !busy && loaded && !!draftTemplate.current;
   useEffect(() => {
     onRemoteViewChange?.({title: remoteTitle, project: remoteProject, canCreate: canCreateRemote});
@@ -773,28 +989,14 @@ export function Harness({
         throw Error(
           "The desktop process did not apply the model selection. Rebuild and restart hStudio."
         );
-      if (
-        patch.systemPrompt !== undefined &&
-        (saved.config.systemPrompt ?? "") !== patch.systemPrompt
-      ) {
-        throw new Error(
-          "The desktop process did not save the system prompt. Rebuild and restart hStudio."
-        );
-      }
       if (selectedRef.current === id) setSession(saved);
       await refreshSession(id);
-    });
-  };
-  const applyProject = () => {
-    if (!session || isWorking) return;
-    void configure({}, session.profileAlias, project).then(saved => {
-      if (saved) setProjectOpen(false);
     });
   };
   const send = () => {
     if (!session || !loaded || !hasMessage || isWorking || busy || !canInfer) return;
     const submitted = text;
-    autoScroll.current = true;
+    setTranscriptFollowing(true);
     setSendError(null);
     void operation(async () => {
       let target = session;
@@ -837,43 +1039,72 @@ export function Harness({
       }
     });
   };
-  const groupedSessions = groupChatSessions(sessions);
-  const chatButton = (item: AgentSession) => (
-    <button
-      key={item.id}
-      className={`agent-session-item ${
-        selected === item.id ? "selected" : ""
-      }`}
-      onClick={() => { draftMode.current = preferDraft = false; setSelected(item.id); initialSessionPublished.current = true; onNavigateSession?.(item.id); }}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        setChatMenu({
-          id: item.id,
-          x: event.clientX,
-          y: event.clientY,
-        });
-      }}
-      onKeyDown={(event) => {
-        if (
-          event.key === "ContextMenu" ||
-          (event.shiftKey && event.key === "F10")
-        ) {
-          event.preventDefault();
-          const bounds =
-            event.currentTarget.getBoundingClientRect();
-          setChatMenu({
-            id: item.id,
-            x: bounds.left + 12,
-            y: bounds.bottom,
-          });
-        }
-      }}
-      aria-current={selected === item.id ? "page" : undefined}
-    >
-      <span className="agent-session-title"><span>{item.title}</span>
-        <ActivityIndicator state={agentIsWorking(item.status) ? "working" : chatIndicators[item.id]} />
-      </span>
-    </button>
+  const assignProject = (item: AgentSession, projectId: string | null) => {
+    if (busy || agentIsWorking(item.status)) return;
+    void operation(async () => {
+      const saved = await api.agentSetProject(item.id, projectId);
+      setSessions(items => items.map(chat => chat.id === saved.id ? saved : chat));
+      if (selectedRef.current === saved.id) setSession(saved);
+      if (projectId) {
+        PROJECT_EXPANSION.set(projectId, true);
+        setExpandedProjects(current => ({...current, [projectId]: true}));
+        SIDEBAR_GROUP_EXPANSION.set("projects", true); setProjectsExpanded(true);
+      }
+      await refreshList();
+    });
+  };
+  const projectDrag = useChatProjectDrag({enabled: native && !remote && !busy, contextKey: selected,
+    onDrop: (chatId, projectId) => {
+      const chat = sessions.find(item => item.id === chatId);
+      if (chat && chat.projectId !== projectId) assignProject(chat, projectId);
+    }});
+  const searchQuery = chatQuery.trim().toLocaleLowerCase();
+  const matchingChats = searchQuery ? sessions.filter(chat => `${chat.title} ${chat.projectName ?? ""}`.toLocaleLowerCase().includes(searchQuery)) : sessions;
+  const matchingProjects = searchQuery ? projects.filter(project => project.name.toLocaleLowerCase().includes(searchQuery) || matchingChats.some(chat => chat.projectId === project.id)) : projects;
+  const chatActions = (item: AgentSession): ActionMenuItem[] => [
+    { id: "rename", label: "Rename", icon: "edit", disabled: busy, action: () => { setRenameChat(item); setRenameTitle(item.title); } },
+    { id: "project", label: "Project", icon: "folder", disabled: busy || agentIsWorking(item.status), items: [
+      ...projects.filter(project => project.id !== item.projectId).map(project => ({id: `project:${project.id}`, label: project.name, icon: "folder" as const, action: () => assignProject(item, project.id)})),
+      ...(item.projectId ? [{id: "project:remove", label: `Remove from ${item.projectName || projects.find(project => project.id === item.projectId)?.name || "project"}`, icon: "close" as const, separatorBefore: true, action: () => assignProject(item, null)}] : []),
+      ...(!projects.length ? [{id: "project:none", label: "No projects", disabled: true}] : []),
+    ] },
+    { id: "delete", label: "Delete chat", icon: "trash", danger: true, disabled: busy || agentIsWorking(item.status), action: () => setDeleteChat(item) },
+  ];
+  const projectActions = (project: AgentProject): ActionMenuItem[] => {
+    const active = sessions.some(chat => chat.projectId === project.id && agentIsWorking(chat.status));
+    return [
+      {id: "edit", label: "Edit project", icon: "edit", disabled: busy || active || remote, reason: remote ? `Manage projects on ${remoteDeviceName || deviceName || "the host computer"}.` : active ? "Stop this project’s current turns before editing it." : undefined, action: () => setProjectEditor(project)},
+      {id: "delete", label: "Delete project", icon: "trash", danger: true, disabled: busy || active || remote, reason: remote ? `Manage projects on ${remoteDeviceName || deviceName || "the host computer"}.` : active ? "Stop this project’s current turns before deleting it." : undefined, action: () => setDeleteProject(project)},
+    ];
+  };
+  const showChatContext = (item: AgentSession, x: number, y: number) => {
+    setChatMenu(null);
+    void showNativeActionMenu(chatActions(item), {x, y}).then(opened => {
+      if (!opened) setChatMenu({id: item.id, x, y});
+    }).catch(error => onNotify(errorText(error), true));
+  };
+  const showProjectContext = (project: AgentProject, x: number, y: number) => {
+    setProjectMenu(null);
+    void showNativeActionMenu(projectActions(project), {x, y}).then(opened => {
+      if (!opened) setProjectMenu({id: project.id, x, y});
+    }).catch(error => onNotify(errorText(error), true));
+  };
+  const chatButton = (item: AgentSession, place: string) => (
+    <div key={`${place}:${item.id}`} className={`agent-session-row${selected === item.id ? " selected" : ""}${remote ? " is-remote" : ""}${chatMenu?.id === item.id ? " menu-open" : ""}${projectDrag.draggedId === item.id ? " is-dragging" : ""}`}
+      draggable={remote && !busy && !agentIsWorking(item.status)}
+      onDragStart={event => { event.dataTransfer.setData("application/x-hstudio-chat", item.id); event.dataTransfer.effectAllowed = "move"; setDraggedChat(item.id); }}
+      onDragEnd={() => { setDraggedChat(null); setDropProject(null); }}
+      onContextMenu={event => { event.preventDefault(); event.stopPropagation(); showChatContext(item, event.clientX, event.clientY); }}>
+      <button className={`agent-session-item${selected === item.id ? " selected" : ""}`}
+        onPointerDown={event => { if (!agentIsWorking(item.status)) projectDrag.start(event, item.id, item.title); }}
+        onClick={event => { if (projectDrag.consumeClick(event)) { event.preventDefault(); return; } draftMode.current = preferDraft = false; setSelected(item.id); initialSessionPublished.current = true; onNavigateSession?.(item.id); }}
+        onKeyDown={event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); showChatContext(item, rect.left + 12, rect.bottom); } }}
+        aria-current={selected === item.id ? "page" : undefined}>
+        <span className="agent-session-title"><SidebarTitle title={item.title}/><ActivityIndicator state={agentIsWorking(item.status) ? "working" : chatIndicators[item.id]} /></span>
+      </button>
+      <button type="button" className="agent-sidebar-more icon-control" aria-label={`Actions for ${item.title}`} aria-haspopup="menu" aria-expanded={chatMenu?.id === item.id}
+        onClick={event => { event.stopPropagation(); event.currentTarget.focus({preventScroll: true}); const bounds = event.currentTarget.getBoundingClientRect(); setChatMenu({id: item.id, x: bounds.right, y: bounds.bottom}); }}><Icon name="dots"/></button>
+    </div>
   );
 
   if (storageIssue) return <div className="agent-unavailable" role="status">
@@ -883,51 +1114,55 @@ export function Harness({
   </div>;
   return (
     <div className="agent-page">
+      <ChatDragPreview preview={projectDrag.preview} previewRef={projectDrag.previewRef}/>
       {
         <div className={`agent-workspace ${sidebarOpen ? "with-sidebar" : ""}`}>
             <aside
-              className={`agent-sessions workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`}
+              className={`agent-sessions section-sidebar workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`}
               aria-hidden={!sidebarOpen}
               inert={!sidebarOpen}
               id="agent-session-sidebar"
               aria-label="hChat"
             >
-              <h2>hChat</h2>
-              <Button
-                icon="compose"
-                disabled={!native || busy || !loaded || !draftTemplate.current}
-                disabledReason={
-                  !native
-                    ? "Open the desktop app to chat."
-                    : "Wait for the current action."
-                }
-                onClick={create}
-              >
-                New chat
-              </Button>
-              {!loaded ? (
-                <p className="workspace-empty">Loading chats…</p>
-              ) : <nav aria-label="hChat conversations">
-                {groupedSessions.projects.length > 0 && <>
-                  <h3>Projects</h3>
-                  {groupedSessions.projects.map(project => <Disclosure key={project.path} className="agent-project-group"
-                    summary={<><Icon name="folder"/><span title={project.path}>{project.name}</span></>}
-                    open={expandedProjects[project.path] ?? project.path === selectedProject}
-                    onOpenChange={expanded => {
-                      PROJECT_EXPANSION.set(project.path, expanded);
-                      setExpandedProjects(current => ({...current, [project.path]: expanded}));
-                    }}>
-                    <div className="agent-project-chats">{project.chats.map(chatButton)}</div>
-                  </Disclosure>)}
-                </>}
-                {(groupedSessions.recent.length > 0 || !groupedSessions.projects.length) && <>
-                  <h3>Recent chats</h3>
-                  {groupedSessions.recent.map(chatButton)}
-                  {!groupedSessions.recent.length && <p className="workspace-empty">Your conversations will appear here.</p>}
-                </>}
+              <div className="section-sidebar-inner">
+              <div className="agent-sidebar-header">
+              <SidebarSearchHeader title="hChat" placeholder="Search chats..." query={chatQuery} onQueryChange={setChatQuery}/>
+              <Button icon="compose" disabled={!native || busy || !loaded || !draftTemplate.current}
+                disabledReason={!native ? "Open the desktop app to chat." : "Wait for the current action."} onClick={create}>New chat</Button>
+              </div>
+              <div className="agent-sidebar-scroll">
+              {!loaded ? <p className="workspace-empty">Loading chats…</p> : <nav aria-label="hChat conversations">
+                <Disclosure className="agent-sidebar-section" summary="Projects" open={searchQuery ? true : projectsExpanded} onOpenChange={expanded => { SIDEBAR_GROUP_EXPANSION.set("projects", expanded); setProjectsExpanded(expanded); }}>
+                  {matchingProjects.map(project => <div key={project.id} data-chat-project-id={project.id} data-drop-disabled={busy || undefined}
+                    className={`agent-project-wrap${(projectDrag.targetId ?? dropProject) === project.id ? " is-drop-target" : ""}${remote ? " is-remote" : ""}${projectMenu?.id === project.id ? " menu-open" : ""}`}
+                    onContextMenu={event => { event.preventDefault(); showProjectContext(project, event.clientX, event.clientY); }}
+                    onDragOver={event => { if (!busy && event.dataTransfer.types.includes("application/x-hstudio-chat")) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDropProject(project.id); } }}
+                    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropProject(null); }}
+                    onDrop={event => { const id = event.dataTransfer.getData("application/x-hstudio-chat") || draggedChat; if (!id) return; event.preventDefault(); event.stopPropagation(); setDropProject(null); setDraggedChat(null); const chat = sessions.find(item => item.id === id); if (chat && chat.projectId !== project.id) assignProject(chat, project.id); }}>
+                    <Disclosure className="agent-project-group" summary={<><Icon name={(searchQuery || (expandedProjects[project.id] ?? true)) ? "folderOpen" : "folder"}/><SidebarTitle title={project.name}/></>}
+                      open={searchQuery ? true : expandedProjects[project.id] ?? true}
+                      onOpenChange={expanded => { PROJECT_EXPANSION.set(project.id, expanded); setExpandedProjects(current => ({...current, [project.id]: expanded})); }}
+                      headerActions={<button type="button" className="agent-sidebar-more icon-control" aria-label={`Actions for project ${project.name}`} aria-haspopup="menu" aria-expanded={projectMenu?.id === project.id}
+                        onClick={event => { event.stopPropagation(); event.currentTarget.focus({preventScroll: true}); const bounds = event.currentTarget.getBoundingClientRect(); setProjectMenu({id: project.id, x: bounds.right, y: bounds.bottom}); }}><Icon name="dots"/></button>}>
+                      <div className="agent-project-chats">{matchingChats.filter(chat => chat.projectId === project.id).map(chat => chatButton(chat, project.id))}</div>
+                    </Disclosure>
+                  </div>)}
+                  {!remote && <Button icon="plus" disabled={!native || busy || !loaded} onClick={() => setProjectEditor("new")}>Create project</Button>}
+                </Disclosure>
+                <Disclosure className="agent-sidebar-section" summary="Recents" open={searchQuery ? true : recentsExpanded} onOpenChange={expanded => { SIDEBAR_GROUP_EXPANSION.set("recents", expanded); setRecentsExpanded(expanded); }}>
+                  {matchingChats.map(chat => chatButton(chat, "recent"))}
+                  {!matchingChats.length && <p className="workspace-empty">{searchQuery ? "No matching chats" : "Your conversations will appear here."}</p>}
+                </Disclosure>
               </nav>}
+              </div>
+              </div>
             </aside>
-          <section className="agent-main" aria-label="hChat conversation">
+          <section className="agent-main agent-file-drop-zone" aria-label="hChat conversation" ref={fileDropHost}
+            onDragEnter={event => { if (!event.dataTransfer.types.includes("Files")) return; event.preventDefault(); fileDragDepth.current++; if (native && !busy && !isWorking) setFileDragOver(true); }}
+            onDragOver={event => { if (!event.dataTransfer.types.includes("Files")) return; event.preventDefault(); event.dataTransfer.dropEffect = native && !busy && !isWorking ? "copy" : "none"; }}
+            onDragLeave={event => { if (!event.dataTransfer.types.includes("Files")) return; fileDragDepth.current = Math.max(0, fileDragDepth.current - 1); if (!fileDragDepth.current) setFileDragOver(false); }}
+            onDrop={event => { if (!event.dataTransfer.types.includes("Files")) return; event.preventDefault(); event.stopPropagation(); fileDragDepth.current = 0; setFileDragOver(false); if (native && !busy && !isWorking) addAttachments(Array.from(event.dataTransfer.files)); }}>
+            {fileDragOver && <div className="agent-file-drop-overlay" role="status"><span className="agent-file-drop-instruction surface-popover"><Icon name="attachment"/><strong>Drop to attach</strong></span></div>}
             {!session ? (
               selected ? (
                 <Empty icon="message" title="Opening chat…" />
@@ -941,11 +1176,33 @@ export function Harness({
                     <div
                       className="agent-transcript"
                       ref={transcript}
+                      onKeyDownCapture={event => {
+                        const target = event.target as HTMLElement;
+                        if (target.closest("input, textarea, select, [contenteditable='true']")) return;
+                        if (event.key === " " && target.closest("button, a[href], [role='button'], [role='tab'], [role='menuitem']")) return;
+                        const backward = ["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey);
+                        const forward = ["ArrowDown", "PageDown", "End", " "].includes(event.key);
+                        if ((backward || forward) && !transcriptReceivesWheel(event.target, event.currentTarget, backward ? -1 : 1)) return;
+                        if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey))
+                          userTranscriptScroll("backward");
+                        else if (["ArrowDown", "PageDown", "End", " "].includes(event.key)) {
+                          userTranscriptScroll("forward");
+                          const node = event.currentTarget;
+                          const delta = event.key === "End" || (event.key === "ArrowDown" && event.metaKey) ? Infinity : event.key === "ArrowDown" ?
+                            (parseFloat(getComputedStyle(node).lineHeight) || 16) : node.clientHeight;
+                          if (transcriptInputTargetsEnd(node.scrollTop, node.scrollHeight, node.clientHeight, delta)) {
+                            setTranscriptFollowing(true);
+                            requestTranscriptEnd();
+                          }
+                        }
+                      }}
                       onScroll={(event) => {
                         const node = event.currentTarget;
                         const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
-                        autoScroll.current = distance < 100;
-                        if (session?.id) SESSION_SCROLL.set(session.id, {top: node.scrollTop, atBottom: autoScroll.current});
+                        const wasFollowing = transcriptIntent.current.following;
+                        const following = transcriptIntent.current.observeScroll(distance);
+                        if (!wasFollowing && following) requestTranscriptEnd();
+                        if (session?.id) SESSION_SCROLL.set(session.id, {top: node.scrollTop, atBottom: following});
                         setShowScrollToBottom(distance > 160);
                       }}
                       aria-label="Conversation history"
@@ -959,16 +1216,20 @@ export function Harness({
                       >
                         {!session.messages.length && !sendError && !session.sendError && !session.lastError && <ChatWelcome />}
                         <ChatTranscript
+                          key={session.id}
                           session={session}
                           workingLabel={workingLabel}
                           activeWork={activeWork}
                           failure={sendError}
                           onCopy={copyMessage}
+                          scrollElementRef={transcript}
+                          scrollControlRef={transcriptScroll}
+                          scrollIntent={transcriptIntent.current}
                         >
                           <Presence show={!!approval}>
                           {approval && (
                             <section
-                              className="agent-approval"
+                              className="agent-approval surface-card"
                               aria-label="Tool approval required"
                             >
                               <div className="agent-approval-heading">
@@ -1025,83 +1286,24 @@ export function Harness({
                       </div>
                     </div>
                     <div className="agent-composer-wrap">
-                      <button className={`agent-scroll-bottom${showScrollToBottom ? " is-visible" : ""}`}
+                      <button className={`agent-scroll-bottom icon-control${showScrollToBottom ? " is-visible" : ""}`}
                         aria-label="Scroll to latest message" aria-hidden={!showScrollToBottom}
                         tabIndex={showScrollToBottom ? 0 : -1} disabled={!showScrollToBottom}
-                        onClick={() => transcript.current?.scrollTo({
-                          top: transcript.current.scrollHeight,
-                          behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-                        })}>
-                        <Icon name="arrowDown" />
+                        onClick={scrollToLatest}>
+                        {isWorking ? <Spinner label="Working" /> : <Icon name="arrowDown" />}
                       </button>
-                      <div className="agent-composer"
-                        onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
-                        onDrop={event => {
-                          if (!event.dataTransfer.files.length) return;
-                          event.preventDefault();
-                          if (native && !busy && !isWorking) addAttachments(Array.from(event.dataTransfer.files));
-                        }}>
-                        <div className="agent-composer-model-row">
-                          {!remote ? <Button
-                            small
-                            icon="folder"
-                            title={session.projectDirectory || "Choose a project folder."}
-                            disabled={busy || isWorking || !native}
-                            disabledReason={isWorking ? "Stop this turn before changing project." : !native ? "Open the desktop app to choose a project." : "Wait for the current action."}
-                            onClick={() => {
-                              setProject(session.projectDirectory);
-                              setProjectOpen(true);
-                            }}
-                          >
-                            <span className="agent-project-label">
-                              {session.projectDirectory ? sessionLabel(session) : "Add project"}
-                            </span>
-                          </Button> : session.projectDirectory ? <Tooltip content={session.projectDirectory} focusable>
-                            <span className="agent-project-readonly"><Icon name="folder"/><span className="agent-project-label">{sessionLabel(session)}</span></span>
-                          </Tooltip> : null}
-                          {!usesImageModel && <Button
-                            small
-                            icon="tools"
-                            ariaLabel="Tools"
-                            title="Tools, skills and token estimates"
-                            onClick={() => setToolsOpen(true)}
-                          >
-                            <span className="agent-tools-label">Tools</span>
-                            <span className="agent-enabled-count">
-                              {estimate?.tools.length || ""}
-                            </span>
-                          </Button>}
-                          {(showStartProvider || onChatRemotely) && (
-                            <div className="agent-composer-runner">
-                            {onChatRemotely && <Button small icon="chatSharing" onClick={onChatRemotely}>Chat sharing</Button>}
-                            {showStartProvider &&
-                              <RunnerControls
-                                runner={
-                                  runner ||
-                                  ({
-                                    state: "stopped",
-                                    active: false,
-                                  } as import("./lib/types").AppSnapshot["runner"])
-                                }
-                                service={runnerService}
-                                models={runnerModels}
-                                remoteDeviceName={remoteDeviceName}
-                                native={native}
-                                busy={runnerBusy}
-                                operation={runnerOperation}
-                                onRefresh={onRefreshRunner}
-                                settings={remote ? undefined : settings} library={library} onNotify={onNotify}
-                              />}
-                            </div>
-                          )}
-                        </div>
+                      <div className="agent-composer surface-card">
+                        {showStartProvider && <div className="agent-composer-model-row">
+                          <div className="agent-composer-runner">
+                            <RunnerControls runner={runner || ({state: "stopped", active: false} as import("./lib/types").AppSnapshot["runner"])}
+                              service={runnerService} models={runnerModels} remoteDeviceName={remoteDeviceName} native={native}
+                              busy={runnerBusy} operation={runnerOperation} onRefresh={onRefreshRunner}
+                              settings={remote ? undefined : settings} library={library} onNotify={onNotify}/>
+                          </div>
+                        </div>}
                         {attachments.length > 0 && <div className="agent-attachment-draft">
-                          {attachments.map((file, index) => <div className="agent-attachment-chip" key={`${index}:${file.name}`}>
-                            <Icon name={isPhoto(file) ? "image" : "file"} />
-                            <span title={file.name}>{file.name}</span>
-                            <Button small icon="close" ariaLabel={`Remove ${file.name}`} disabled={busy || isWorking}
-                              onClick={() => saveAttachments(attachmentKey, attachments.filter((_, i) => i !== index))} />
-                          </div>)}
+                          {attachments.map((file, index) => <ChatArtifact key={`${index}:${file.name}`} file={file} disabled={busy || isWorking}
+                            onRemove={() => saveAttachments(attachmentKey, attachments.filter((_, i) => i !== index))}/>)}
                         </div>}
                         <textarea
                           ref={messageInput}
@@ -1112,7 +1314,7 @@ export function Harness({
                           }}
                           aria-label="Message the agent"
                           placeholder={
-                            usesImageModel ? "Describe an image…" : session.projectDirectory
+                            usesImageModel ? "Describe an image…" : session.projectId || session.projectDirectory
                               ? "Describe a task for this project…"
                               : "Message the model…"
                           }
@@ -1149,8 +1351,12 @@ export function Harness({
                               icon="plus"
                               ariaLabel="Attach files"
                               title="Attach files"
-                              disabled={busy || isWorking || !native || (usesImageModel && !imageModel?.supportsEdit)}
-                              onClick={() => fileInput.current?.click()}
+                              disabled={busy || isWorking || pickingAttachments || !native || (usesImageModel && !imageModel?.supportsEdit)}
+                              onClick={() => {
+                                if (!isNative() || remote) { fileInput.current?.click(); return; }
+                                setPickingAttachments(true);
+                                void api.chatPickAttachments().then(receiveNativeAttachments).catch(error => onNotify(errorText(error), true)).finally(() => setPickingAttachments(false));
+                              }}
                             />
                             <ChatModelPicker
                               internalLabel={remoteDeviceName || deviceName || "This device"}
@@ -1315,250 +1521,7 @@ export function Harness({
                       </div>
                     </div>
                   </div>
-                  {toolsOpen && (
-                    <Modal
-                      title="Tools & instructions"
-                      description="Tools, skills and instructions for this chat."
-                      onClose={() => setToolsOpen(false)}
-                      footer={selected ?
-                        <Button
-                          icon="trash"
-                          variant="danger"
-                          disabled={busy || isWorking}
-                          disabledReason="Stop the current turn before deleting this chat."
-                          onClick={() => {
-                            setToolsOpen(false);
-                            setDeleteChat(session);
-                          }}
-                        >
-                          Delete chat
-                        </Button> : undefined
-                      }
-                    >
-                      <div className="agent-tools">
-                        {error && <Notice tone="warning">{error}</Notice>}
-                        {externalModel && (
-                          <section className="agent-model-connection">
-                            <div>
-                              <strong>{externalModel.displayName}</strong>
-                              <small>
-                                {externalModel.providerName} ·{" "}
-                                {externalModel.baseUrl}
-                              </small>
-                            </div>
-                            <Button
-                              small
-                              icon="settings"
-                              disabled={busy || isWorking}
-                              disabledReason="Stop this turn before changing its connection."
-                              onClick={() => {
-                                setToolsOpen(false);
-                                setEditingModel(externalModel);
-                                setModelDialogOpen(true);
-                              }}
-                            >
-                              Edit connection
-                            </Button>
-                          </section>
-                        )}
-                        <div className="agent-tools-cost">
-                          <span>Added instructions</span>
-                          <strong>
-                            {estimate?.exact ? "" : "≈"}
-                            {number(estimate?.totalOverheadTokens)} tokens
-                          </strong>
-                        </div>
-                        <p className="agent-small">
-                          Tool results and skills loaded later add their own
-                          tokens.{" "}
-                          {session.config.permissionMode === "fullAccess"
-                            ? "Full access: enabled tools run without approval. New integration setup still requires confirmation."
-                            : "Reads, project edits and sandboxed commands run directly. Other changes, unrestricted commands, internet requests and integration calls ask for approval."}
-                        </p>
-                        <Field
-                          label="System prompt"
-                          help={
-                            isWorking
-                              ? "Stop this turn before changing the system prompt."
-                              : "Applies from the next message in this chat."
-                          }
-                        >
-                          <textarea
-                            className="text-input agent-system-prompt"
-                            aria-label="System prompt"
-                            rows={6}
-                            value={systemPromptDraft}
-                            disabled={busy || isWorking}
-                            placeholder="Enter instructions for the model…"
-                            onChange={(event) =>
-                              setSystemPromptDraft(event.target.value)
-                            }
-                          />
-                          {systemPromptDraft !==
-                            (session.config.systemPrompt || "") && (
-                            <div className="inline-actions agent-system-prompt-actions">
-                              <Button
-                                small
-                                disabled={busy}
-                                onClick={() =>
-                                  setSystemPromptDraft(
-                                    session.config.systemPrompt || ""
-                                  )
-                                }
-                              >
-                                Cancel
-                              </Button>
-                              <Button
-                                small
-                                variant="primary"
-                                busy={busy}
-                                disabled={
-                                  busy ||
-                                  isWorking ||
-                                  new TextEncoder().encode(systemPromptDraft)
-                                    .length > 65536
-                                }
-                                disabledReason={
-                                  isWorking
-                                    ? "Stop this turn first."
-                                    : "System prompt must be at most 64 KiB."
-                                }
-                                onClick={() =>
-                                  void configure({
-                                    systemPrompt: systemPromptDraft.trim()
-                                      ? systemPromptDraft
-                                      : "",
-                                  })
-                                }
-                              >
-                                Save system prompt
-                              </Button>
-                            </div>
-                          )}
-                        </Field>
-                        {FEATURES.map((feature) => (
-                          <div className="agent-feature" key={feature.key}>
-                            <div>
-                              <div className="agent-feature-name">
-                                <Icon name={feature.icon} />
-                                <strong>{feature.label}</strong>
-                                <span>
-                                  ≈
-                                  {number(
-                                    estimate?.featureTokens?.[feature.key]
-                                  )}{" "}
-                                  tok
-                                </span>
-                              </div>
-                              <p>{feature.detail}</p>
-                              {(feature.key === "skills" || feature.key === "integrations") && <Tooltip content={remote ? `Manage ${feature.key === "skills" ? "skills" : "plugins"} on ${remoteDeviceName || deviceName || "the host computer"}.` : ""}>
-                                <button className="agent-feature-manage" disabled={remote || !onManageIntegrations} onClick={() => {
-                                  setToolsOpen(false);
-                                  onManageIntegrations?.(feature.key === "skills" ? "skills" : "plugins");
-                                }}>Manage {feature.key === "skills" ? "skills" : "plugins"}</button>
-                              </Tooltip>}
-                            </div>
-                            <Switch
-                              label={feature.label}
-                              checked={session.config[feature.key]}
-                              disabled={busy || isWorking}
-                              disabledReason="Stop this turn before changing its tools."
-                              onChange={() =>
-                                configure({
-                                  [feature.key]: !session.config[feature.key],
-                                })
-                              }
-                            />
-                          </div>
-                        ))}
-                        <div className="agent-token-breakdown">
-                          <div>
-                            <span>Core instructions</span>
-                            <strong>
-                              {estimate?.exact ? "" : "≈"}
-                              {number(estimate?.coreTokens)}
-                            </strong>
-                          </div>
-                          <div>
-                            <span>Tool definitions</span>
-                            <strong>
-                              {estimate?.exact ? "" : "≈"}
-                              {number(estimate?.toolTokens)}
-                            </strong>
-                          </div>
-                          <div>
-                            <span>Skill index</span>
-                            <strong>
-                              {estimate?.exact ? "" : "≈"}
-                              {number(estimate?.skillIndexTokens)}
-                            </strong>
-                          </div>
-                          {!!estimate?.templateTokens && (
-                            <div>
-                              <span>Chat template</span>
-                              <strong>
-                                {estimate.exact ? "" : "≈"}
-                                {number(estimate.templateTokens)}
-                              </strong>
-                            </div>
-                          )}
-                          <div>
-                            <span>Conversation before next message</span>
-                            <strong>
-                              {estimate?.exact ? "" : "≈"}
-                              {number(estimate?.conversationTokens)}
-                            </strong>
-                          </div>
-                        </div>
-                        {estimate?.method && (
-                          <p className="agent-small agent-estimate-method">
-                            {estimate.method}
-                          </p>
-                        )}
-                        <Disclosure
-                          className="agent-tool-settings"
-                          summary="Web search provider"
-                        >
-                          <p className="agent-small">
-                            Searches use Exa without an API key, subject to its
-                            public limits. Each query is sent to the provider
-                            {session.config.permissionMode === "fullAccess"
-                              ? "when a tool runs."
-                              : "only after your approval."}{" "}
-                            You can use a SearXNG server with JSON search
-                            enabled instead.
-                          </p>
-                          <Field
-                            label="SearXNG HTTPS address (optional)"
-                            help="Leave empty to use Exa."
-                          >
-                            <input
-                              className="text-input"
-                              type="url"
-                              aria-label="SearXNG HTTPS address (optional)"
-                              placeholder="https://search.example.net"
-                              value={searchUrl}
-                              disabled={isWorking || busy}
-                              onChange={(event) =>
-                                setSearchUrl(event.target.value)
-                              }
-                            />
-                          </Field>
-                          <Button
-                            small
-                            disabled={
-                              busy ||
-                              isWorking ||
-                              searchUrl === session.config.searxngUrl
-                            }
-                            onClick={() => configure({ searxngUrl: searchUrl })}
-                          >
-                            Apply search provider
-                          </Button>
-                        </Disclosure>
-                      </div>
-                    </Modal>
-                  )}
+
                 </div>
               </>
             )}
@@ -1599,30 +1562,18 @@ export function Harness({
           }}
         />
       )}
-      {chatMenu && (
-        <ChatSessionMenu
-          x={chatMenu.x}
-          y={chatMenu.y}
-          busy={busy}
-          active={agentIsWorking(
-            sessions.find((item) => item.id === chatMenu.id)?.status
-          )}
-          onClose={() => setChatMenu(null)}
-          onRename={() => {
-            const item = sessions.find((item) => item.id === chatMenu.id);
-            setChatMenu(null);
-            if (item) {
-              setRenameChat(item);
-              setRenameTitle(item.title);
-            }
-          }}
-          onDelete={() => {
-            const item = sessions.find((item) => item.id === chatMenu.id);
-            setChatMenu(null);
-            if (item) setDeleteChat(item);
-          }}
-        />
-      )}
+      {chatMenu && sessions.some(item => item.id === chatMenu.id) && <ChatSessionMenu x={chatMenu.x} y={chatMenu.y}
+        items={chatActions(sessions.find(item => item.id === chatMenu.id)!)} onClose={() => setChatMenu(null)}/>}
+      {projectMenu && projects.some(item => item.id === projectMenu.id) && <ActionMenu x={projectMenu.x} y={projectMenu.y}
+        items={projectActions(projects.find(item => item.id === projectMenu.id)!)} label="Project actions" onClose={() => setProjectMenu(null)}/>}
+      {!remote && projectEditor && <ProjectEditor project={projectEditor === "new" ? null : projectEditor} onClose={() => setProjectEditor(null)}
+        onSave={saved => { setProjects(current => current.some(project => project.id === saved.id) ? current.map(project => project.id === saved.id ? saved : project) : [...current, saved]); setProjectEditor(null); void refreshList().catch(report); }}/>}
+      {!remote && deleteProject && <Modal title={`Delete ${deleteProject.name}?`} onClose={() => { if (!busy) setDeleteProject(null); }}
+        footer={<><Button disabled={busy} onClick={() => setDeleteProject(null)}>Cancel</Button><Button variant="danger" busy={busy} onClick={() => void operation(async () => {
+          await api.agentDeleteProject(deleteProject.id); setDeleteProject(null); await refreshList(); if (selectedRef.current) await refreshSession(selectedRef.current);
+        })}>Delete project</Button></>}>
+        <p>This removes the local project. Its chats remain in Recents, and files on this computer are kept.</p>
+      </Modal>}
       {renameChat && (
         <Modal
           title="Rename chat"
@@ -1670,67 +1621,6 @@ export function Harness({
           </Field>
         </Modal>
       )}
-      {!remote && projectOpen && session && (
-        <Modal
-          title={session.projectDirectory ? "Change project" : "Add a project"}
-          description="Choose the working folder for this chat."
-          onClose={() => {
-            if (!busy) setProjectOpen(false);
-          }}
-          footer={
-            <>
-              <Button disabled={busy} onClick={() => setProjectOpen(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                busy={busy}
-                disabled={project === session.projectDirectory || isWorking}
-                onClick={applyProject}
-              >
-                {project ? "Use project" : "Remove project"}
-              </Button>
-            </>
-          }
-        >
-          <Field label="Project folder">
-            <div className="form-row">
-              <input
-                className="text-input"
-                value={project}
-                placeholder="No project selected"
-                readOnly
-                onChange={(event) => setProject(event.target.value)}
-              />
-              {!remote && <Button
-                icon="folder"
-                disabled={busy}
-                onClick={() =>
-                  void operation(async () => {
-                    const path = await api.chooseAgentDirectory();
-                    if (path) setProject(path);
-                  })
-                }
-              >
-                Browse
-              </Button>}
-              {project && (
-                <Button
-                  icon="close"
-                  ariaLabel="Remove project folder"
-                  disabled={busy}
-                  onClick={() => setProject("")}
-                />
-              )}
-            </div>
-          </Field>
-          <p className="form-help">
-            In Ask for approval mode, edits inside this folder and sandboxed
-            project commands can run without asking. Changes outside it need
-            approval.
-          </p>
-        </Modal>
-      )}
       {fullAccessConfirm && session && (
         <Modal
           className="permission-dialog"
@@ -1748,7 +1638,7 @@ export function Harness({
                 Cancel
               </Button>
               <Button
-                variant="primary"
+                variant="danger"
                 busy={busy}
                 disabled={isWorking}
                 onClick={async () => {

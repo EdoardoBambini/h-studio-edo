@@ -1,8 +1,8 @@
 .disclosure {
-  --disclosure-inset: 14px;
+  --disclosure-inset: var(--space-3);
   min-width: 0;
-  border: 0;
-  border-radius: 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
   background: var(--surface-inset);
   box-shadow: none;
 }
@@ -10,13 +10,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: var(--space-3);
   width: 100%;
   min-width: 0;
-  min-height: 42px;
-  padding: 11px var(--disclosure-inset);
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--disclosure-inset);
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--control-radius);
   background: transparent;
   color: var(--text-secondary);
   font-size: var(--font-control);
@@ -25,19 +25,21 @@
   text-align: left;
   -webkit-user-select: none;
   user-select: none;
-  transition: background-color 180ms var(--ease-out),
-    color 180ms var(--ease-out);
+  transition: none;
 }
-.disclosure-trigger:hover {
+.disclosure-heading { display: flex; align-items: center; min-width: 0; }
+.disclosure-heading > .disclosure-trigger { flex: 1; width: auto; }
+.disclosure-header-actions { display: flex; align-items: center; flex: 0 0 auto; padding-right: var(--disclosure-inset); }
+.disclosure-trigger:hover:not(:disabled) {
   color: var(--text);
-  background: var(--neutral-tint-05);
+  background: var(--surface-hover);
 }
-.disclosure-trigger:active {
-  background: var(--neutral-tint-09);
+.disclosure-trigger:active:not(:disabled) {
+  background: var(--surface-selected-hover);
 }
 .disclosure-trigger:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  outline-offset: -1px;
 }
 .disclosure-label {
   display: flex;
@@ -56,9 +58,10 @@
 .disclosure-chevron {
   color: var(--muted);
   transform: rotate(0deg);
-  transition: transform 240ms var(--ease-out), color 180ms var(--ease-out);
+  transition: transform 240ms var(--ease-out);
 }
-.disclosure[data-expanded="true"] > .disclosure-trigger .disclosure-chevron {
+.disclosure[data-expanded="true"] > .disclosure-trigger .disclosure-chevron,
+.disclosure[data-expanded="true"] > .disclosure-heading > .disclosure-trigger .disclosure-chevron {
   transform: rotate(90deg);
 }
 .disclosure-shine {
@@ -84,27 +87,25 @@
   grid-template-rows: 0fr;
   visibility: hidden;
   opacity: 0;
-  transition: grid-template-rows 260ms var(--ease-out), opacity 180ms ease,
-    visibility 0s 260ms;
+  transition: grid-template-rows 260ms var(--ease-out), opacity 180ms ease, visibility 0s 260ms;
 }
 .disclosure[data-expanded="true"] > .disclosure-region {
   grid-template-rows: 1fr;
   visibility: visible;
   opacity: 1;
-  transition: grid-template-rows 260ms var(--ease-out), opacity 220ms ease,
-    visibility 0s;
+  transition: grid-template-rows 260ms var(--ease-out), opacity 220ms ease, visibility 0s;
 }
 .disclosure-clip {
   min-height: 0;
   overflow: hidden;
-  border-radius: 0 0 12px 12px;
+  border-radius: var(--control-radius);
 }
 .disclosure-content {
   min-width: 0;
-  padding: 2px var(--disclosure-inset) var(--disclosure-inset);
+  padding: var(--space-2) var(--disclosure-inset) var(--disclosure-inset);
   color: var(--muted);
   font-size: var(--font-control);
-  line-height: 1.75;
+  line-height: var(--leading-body);
 }
 .disclosure-content > :first-child {
   margin-top: 0;

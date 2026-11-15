@@ -20,12 +20,12 @@
         "minHeight": 680,
         "backgroundColor": "#151515",
         "decorations": false,
-        "dragDropEnabled": false,
+        "dragDropEnabled": true,
         "shadow": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'self'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data: blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' blob:; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {

@@ -72,4 +72,6 @@ gtk = "0.18"
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1.10"
 macmon = { version = "=0.10.0", default-features = false }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSView", "NSButton", "NSControl", "NSResponder"] }
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSObject", "NSString", "NSGeometry"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSView", "NSButton", "NSControl", "NSResponder", "NSMenu", "NSMenuItem", "NSImage"] }

@@ -1,0 +1,9 @@
+.action-menu { position:fixed; z-index:1100; min-width:184px; max-width:calc(100vw - 16px); max-height:calc(100dvh - 16px); padding:var(--space-1); overflow:auto; animation:overlay-fade-in 120ms var(--ease-out); }
+.action-menu > .control-hint { display:block; }
+.action-menu button { display:flex; align-items:center; width:100%; min-height:var(--control-height); gap:var(--space-2); padding:6px var(--space-2); text-align:left; font-size:var(--font-control); line-height:var(--leading-compact); white-space:nowrap; color:var(--text); }
+.action-menu button > span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.action-menu button > svg { width:16px; height:16px; flex:0 0 16px; }
+.action-menu button:not(:disabled):is(:hover,:focus-visible), .action-menu button[aria-expanded="true"] { background:var(--surface-hover); outline:none; }
+.action-menu button.danger { color:var(--danger); }
+.action-menu-separator { height:1px; margin:var(--space-1) var(--space-2); background:var(--line); }
+@media(prefers-reduced-motion:reduce) { .action-menu { animation:none; } }

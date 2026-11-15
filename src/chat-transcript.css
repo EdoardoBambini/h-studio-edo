@@ -1,0 +1,7 @@
+.virtual-chat-transcript { position:relative; width:100%; min-width:0; }
+.virtual-chat-block { position:absolute; top:0; left:0; width:100%; }
+.virtual-chat-row { display:flow-root; width:100%; min-width:0; }
+.virtual-chat-row.has-leading-gap { padding-top:var(--space-6); }
+/* The virtualizer owns anchor compensation; browser scroll anchoring would
+   otherwise apply the same measurement correction a second time. */
+.agent-transcript[data-virtual-transcript] { overflow-anchor:none; }

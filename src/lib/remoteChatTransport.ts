@@ -20,7 +20,7 @@ export function remoteChatLimitation(value: unknown): RemoteChatUnavailable | nu
 }
 
 export const CHAT_COMMANDS = new Set([
-  "agent_sessions", "agent_session", "agent_draft", "agent_create",
+  "agent_sessions", "agent_session", "agent_projects", "agent_set_project", "agent_draft", "agent_create",
   "agent_configure", "agent_rename", "agent_external_models",
   "agent_refresh_external_model", "stop_runner",
   "agent_save_external_model", "agent_delete_external_model", "agent_delete",

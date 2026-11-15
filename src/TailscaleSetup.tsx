@@ -32,7 +32,7 @@ export function TailscaleSetup({setup, beforeLogin, busy = false, pending = fals
   onSetup: () => void;
 }) {
   const state = tailscaleSetupState(setup, beforeLogin, busy, pending);
-  return <section className="tailscale-setup">
+  return <section className="surface-inset tailscale-setup">
     <strong>{state.label}</strong>
     {state.ready ? <p>Also <a href="https://tailscale.com/download" target="_blank" rel="noreferrer">install Tailscale</a> on your <strong>other device</strong>, sign in to the same account and connect.</p>
       : <><p>{setup ? state.description : "Checking the connection on this computer."}</p>

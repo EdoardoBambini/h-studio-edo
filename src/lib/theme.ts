@@ -41,7 +41,7 @@ export function applyTheme(preference: ThemePreference): ResolvedTheme {
     browserChrome.name = "theme-color";
     document.head.append(browserChrome);
   }
-  browserChrome.content = resolved === "light" ? "#f7f7f8" : "#171717";
+  browserChrome.content = resolved === "light" ? "#f8f8f8" : "#101010";
   if (previous !== resolved) window.dispatchEvent(new CustomEvent("hstudio-theme-changed", {detail: resolved}));
   return resolved;
 }

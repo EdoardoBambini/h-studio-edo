@@ -202,7 +202,7 @@ fn image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn mime_type(bytes: &[u8]) -> &'static str {
+pub(crate) fn mime_type(bytes: &[u8]) -> &'static str {
     if let Some((_, mime)) = image_format(bytes) {
         mime
     } else if bytes.starts_with(b"%PDF-") {

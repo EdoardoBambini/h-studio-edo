@@ -1,4 +1,5 @@
 import { MarketplaceManager } from "./MarketplaceManager";
+import { Tabs } from "./Tabs";
 import { useState } from "react";
 import type { MarketplaceKind, MarketplaceSource } from "./lib/marketplaces";
 import { Icon } from "./icons";
@@ -16,15 +17,15 @@ export function CatalogSettings({kind, native, onNotify, onClose, onSourcesChang
   const closingBlocked = marketplaceBusy || !!folders?.busy;
   return <Modal title={`${label} settings`} className="catalog-settings" onClose={() => { if (!closingBlocked) onClose(); }}
     footer={<Button disabled={closingBlocked} disabledReason="Wait for the settings update to finish." onClick={onClose}>Done</Button>}>
-    {folders && <div className="tabs catalog-settings-tabs" role="tablist" aria-label="Model settings">
+    {folders && <Tabs className="catalog-settings-tabs" role="tablist" aria-label="Model settings">
       <button type="button" role="tab" aria-selected={tab === "folders"} aria-controls="catalog-folders" id="catalog-folders-tab" onClick={() => setTab("folders")}>Folders</button>
       <button type="button" role="tab" aria-selected={tab === "marketplaces"} aria-controls="catalog-marketplaces" id="catalog-marketplaces-tab" onClick={() => setTab("marketplaces")}>Marketplaces</button>
-    </div>}
+    </Tabs>}
     {folders && <div className="catalog-settings-tab-panel" role="tabpanel" id="catalog-folders" aria-labelledby="catalog-folders-tab" hidden={tab !== "folders"}><section className="catalog-settings-section">
       <header className="catalog-settings-heading"><h2>Model folders</h2><Button icon="plus" disabled={!native || folders.busy || !!folders.blockedReason}
         disabledReason={folders.blockedReason} onClick={folders.onAdd}>{folders.choosing ? "Select folders…" : "Add folder"}</Button></header>
       <p>Models in these folders appear automatically</p>
-      <div className="catalog-folder-list">{folders.paths.map(path => <div className="catalog-folder-row" key={path}>
+      <div className="catalog-folder-list">{folders.paths.map(path => <div className="surface-inset catalog-folder-row" key={path}>
         <Icon name="folder"/><Tooltip content={path} className="catalog-folder-path"><span>{path}</span></Tooltip><Button small icon="close" ariaLabel={`Remove ${path} from scanning`} title="Remove folder"
           disabled={folders.busy || !!folders.blockedReason} disabledReason={folders.blockedReason} onClick={() => folders.onRemove(path)}/>
       </div>)}</div>

@@ -41,6 +41,9 @@ describe("bundled manual navigation", () => {
     expect(manualActionForLabel("API access → API profiles")).toBe("profiles");
     expect(manualActionForLabel("Provider control panel")).toBe("provider");
     expect(manualActionForLabel("Chat sharing")).toBe("sharing");
+    expect(manualActionForLabel("Settings → Desktop startup")).toBe("startup");
+    expect(manualActionForLabel("Settings → Memory protection")).toBe("memory");
+    expect(manualActionForLabel("Settings → Tools")).toBe("chatTools");
     for (const label of ["Start provider", "Delete model", "Full access", "Install Tailscale", "Save changes", "Run setup"]) {
       expect(manualActionForLabel(label)).toBeUndefined();
     }

@@ -1,0 +1,25 @@
+.chat-drag-preview {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  min-height: var(--sidebar-row-height);
+  max-width: calc(100vw - 16px);
+  padding: 6px var(--space-2);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-selected);
+  box-shadow: var(--shadow-popover);
+  color: var(--text);
+  font-size: var(--font-control);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-compact);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* Tracking must be immediate, independently of the app's movement rules. */
+  transition: none;
+  animation: none;
+}
+.chat-drag-preview > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

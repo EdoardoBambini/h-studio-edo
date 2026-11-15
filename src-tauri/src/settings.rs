@@ -52,6 +52,7 @@ impl<'de> Deserialize<'de> for VulkanMemoryWorkaround {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub chat: ChatSettings,
     pub theme: AppTheme,
     pub start_page: StartPage,
     pub api_port: u16,
@@ -90,6 +91,42 @@ pub struct Settings {
     pub boot_desktop_startup: Option<DesktopStartup>,
 }
 
+/// Tools and instructions are shared by hChat. Approval, model and reasoning
+/// remain conversation choices.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChatSettings {
+    pub system_prompt: String,
+    pub project_files: bool,
+    pub edit_files: bool,
+    pub shell: bool,
+    pub internet: bool,
+    pub skills: bool,
+    pub integrations: bool,
+    pub searxng_url: String,
+    pub skill_directories: Vec<String>,
+}
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self { system_prompt: String::new(), project_files: true, edit_files: true,
+            shell: true, internet: true, skills: true, integrations: true,
+            searxng_url: String::new(), skill_directories: Vec::new() }
+    }
+}
+impl ChatSettings {
+    pub(crate) fn apply(&self, config: &mut crate::agent::AgentConfig) {
+        config.system_prompt.clone_from(&self.system_prompt);
+        config.project_files = self.project_files;
+        config.edit_files = self.edit_files;
+        config.shell = self.shell;
+        config.internet = self.internet;
+        config.skills = self.skills;
+        config.integrations = self.integrations;
+        config.searxng_url.clone_from(&self.searxng_url);
+        config.skill_directories.clone_from(&self.skill_directories);
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum AppTheme {
@@ -103,11 +140,11 @@ pub enum AppTheme {
 #[serde(rename_all = "lowercase")]
 pub enum StartPage {
     #[default]
+    #[serde(alias = "sessions")]
     Overview,
     Agent,
     Library,
     Discover,
-    Sessions,
     Connections,
     Integrations,
 }
@@ -333,6 +370,7 @@ impl Default for Settings {
             }
         }
         Self {
+            chat: ChatSettings::default(),
             theme: AppTheme::System,
             start_page: StartPage::Overview,
             api_port: 8082,
@@ -455,6 +493,9 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     result
 }
 fn validate(settings: &Settings) -> Result<(), String> {
+    let mut chat_config = crate::agent::AgentConfig::default();
+    settings.chat.apply(&mut chat_config);
+    crate::agent::validate_config(&chat_config)?;
     if settings.memory_reserve_mib > 1_048_576 {
         return Err("System memory reserve must be automatic (0) or at most 1,048,576 MiB".into());
     }
@@ -734,7 +775,7 @@ mod tests {
                 assert!(!crate::provider_mutation::catalog_settings_changed(&previous, &next));
                 let serialized = serde_json::to_value(next).unwrap();
                 assert_eq!(serialized["theme"], theme);
-                assert_eq!(serialized["startPage"], page);
+                assert_eq!(serialized["startPage"], if page == "sessions" { "overview" } else { page });
             }
         }
         for page in ["settings", "help", "unknown"] {

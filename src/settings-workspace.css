@@ -1,0 +1,29 @@
+.settings-sidebar .settings-group-title { margin:0; }
+.settings-sidebar .settings-index-section { padding-left:34px; }
+.settings-section { min-width:0; scroll-margin-top:20px; }
+.settings-section > .panel { margin:0; }
+.settings-section > .panel > .setting-row { flex-wrap:wrap; }
+.settings-section > .panel > .setting-row > .setting-copy { flex:1 1 180px; min-width:0; }
+.settings-scroll { scroll-padding-top:20px; }
+.settings-workspace:has(.settings-save-bar) .settings-scroll { padding-bottom:var(--settings-save-clearance,104px); scroll-padding-bottom:var(--settings-save-clearance,104px); }
+.settings-workspace .settings-save-bar { left:calc(var(--window-gutter,0px) + var(--sidebar-width) + var(--workspace-sidebar-width) + var(--content-inset)); }
+.settings-workspace.sidebar-is-collapsed .settings-save-bar { left:calc(var(--window-gutter,0px) + var(--sidebar-width) + var(--content-inset)); }
+.settings-save-error { width:100%; }
+.settings-chat-prompt { min-height:180px; resize:vertical; }
+.settings-tool-cost { margin-left:auto; color:var(--muted); font-size:var(--font-caption); font-weight:var(--weight-regular); white-space:nowrap; }
+.settings-tool-link { margin-top:var(--space-1); padding:0; background:transparent; border:0; color:var(--muted); font-size:var(--font-caption); text-decoration:underline; text-underline-offset:3px; }
+.settings-tool-link:is(:hover,:focus-visible):not(:disabled) { color:var(--text); }
+.settings-tool-heading { display:flex; align-items:center; gap:var(--space-2); }
+.settings-tool-heading > svg { width:16px; height:16px; }
+.settings-overhead { display:flex; align-items:center; justify-content:space-between; gap:var(--space-3); margin-bottom:var(--space-3); font-size:var(--font-control); }
+.settings-overhead strong { font-weight:var(--weight-medium); }
+.settings-all-tools > .disclosure-region > .disclosure-clip > .disclosure-content { padding:0; }
+.settings-all-tools .setting-row { padding:var(--space-3) var(--space-3) var(--space-3) 28px; }
+.settings-all-tools .setting-copy { flex:1 1 auto; min-width:0; max-width:none; }
+.settings-all-tools .setting-copy > p { margin:0; }
+.settings-tool-breakdown { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--space-3); margin-top:var(--space-3); padding-top:var(--space-3); border-top:1px solid var(--line); }
+.settings-tool-breakdown span { display:block; color:var(--muted); font-size:var(--font-caption); margin-bottom:var(--space-1); }
+.settings-tool-breakdown strong { font-size:var(--font-control); font-weight:var(--weight-medium); }
+.settings-tools-help { color:var(--muted); font-size:var(--font-caption); line-height:var(--leading-support); margin:var(--space-3) 0 0; }
+@media (max-width:760px) { .settings-workspace .settings-save-bar { left:calc(var(--window-gutter,0px) + var(--sidebar-width) + var(--content-inset)); } .settings-tool-breakdown { grid-template-columns:1fr; } }
+@media (max-width:1000px) { .settings-workspace:not(.sidebar-is-collapsed) .two-col-fields { grid-template-columns:minmax(0,1fr); } }

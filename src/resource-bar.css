@@ -2,9 +2,9 @@
 .resource-usage-track {
   display: flex;
   width: 100%;
-  height: 6px;
+  height: 5px;
   overflow: hidden;
-  border-radius: 99px;
+  border-radius: 0;
   background: var(--surface-hover);
 }
 .resource-usage-track > span {
@@ -14,19 +14,23 @@
   transition: width 240ms var(--ease-out);
 }
 .resource-usage-system { background: var(--control-fill); }
-.resource-usage-app { background: var(--info); }
+.resource-usage-app { background: var(--accent); }
+.resource-usage-track.has-segment-divider > .resource-usage-app {
+  box-shadow: inset 1px 0 0 var(--surface-hover);
+}
 .resource-usage-legend {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 14px;
-  margin-top: 7px;
-  color: var(--text-subtle);
+  gap: var(--space-1) var(--space-3);
+  margin-top: var(--space-2);
+  color: var(--muted);
   font-size: var(--font-micro);
   line-height: var(--leading-compact);
+  font-weight: var(--weight-light);
 }
 .resource-usage-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.resource-usage-key > i { width: 5px; height: 5px; flex: none; border-radius: 50%; }
+.resource-usage-key > i { width: 5px; height: 5px; flex: none; border-radius: 0; }
 .resource-usage.compact .resource-usage-track { height: 3px; }
 @media (prefers-reduced-motion: reduce) {
   .resource-usage-track > span { transition: none; }

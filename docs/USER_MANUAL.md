@@ -48,16 +48,25 @@ available for external hStudio providers that advertise model-loading support.
 
 ### Attach files in hChat
 
-Use **+**, drop a file on the composer, or paste a photo. Each message accepts up
+Use **+**, drop a file anywhere in the conversation, or paste a photo. Each message accepts up
 to six files totaling 10 MiB. With a model that supports image input, hChat sends
 PNG, JPEG and WebP as visual input. Attachments are also available as files to
 enabled tools on the hStudio computer, including for models without vision.
 For example, an agent with a suitable image utility can resize a photo as a file.
 Other binary formats, such as PDFs, may require tools that can read the format.
 
-To receive a file, ask the agent to attach it to its reply. Images can appear
-inline, and the download button saves the original file. In Ask mode, review the
-attachment before it is shared with the conversation.
+Attachments use the same compact card in the composer and conversation: the
+filename, file type, size and a thumbnail when available. Click the card to
+preview an image, PDF or text file. Other formats show their type instead.
+Remove an unsent attachment with **×**. Sent and received attachments have a
+download button; the preview also includes it. On the desktop, right-click an
+attachment to reveal its original file in Finder or the system file manager.
+
+To receive a file, ask the agent to attach it to its reply. Its attachments appear
+after the response, above the date and copy controls. Your attachments appear
+above your message. In Ask mode, review a file before the agent shares it with
+the conversation. PDF previews render one page at a time and never run document
+scripts or open embedded links.
 
 ### Generate and edit images
 
@@ -93,23 +102,37 @@ loaded-model capacity and idle timeout configure text inference.
 
 ## Navigating the app
 
-The left navigation opens **Home**, **hChat**, **Models**, **Extensions**,
-**API access** and **Activity**. **Settings**, updates when available, and this
-manual are at the bottom. Home shows status and resources; Activity contains
-inference activity and logs.
+The left navigation opens **Home**, **hChat**, **Models**, **API access** and
+**Extensions**. **Settings**, updates when available, and this manual are at
+the bottom. Home shows provider status, resources and the **Runtime log**.
 
-The top-bar sidebar button opens or closes the current page's sidebar. Desktop
+The top-bar sidebar button opens or closes the current page's sidebar. Clicking
+the current page's navigation button does the same. Desktop
 sidebars share a fixed width. Back and Forward follow pages, visited chats and
 sidebar sections. Dialogs and inline connection choices do not create history
 entries. Returning to a chat restores
 its position without loading its model. Search text and filters remain when
 returning to the Models page.
 
+Use the search button beside **hChat**, **User manual** or **Settings** in its
+sidebar to find chats, topics or settings. The button stays highlighted while
+search is open. Press Escape or click the button again to close search and show
+the full index. Selecting a manual topic or setting jumps to that section;
+Back and Forward retain the position you left.
+The Settings and manual indexes highlight the section you are reading as you
+scroll, without adding entries to Back and Forward.
+
 Desktop scrollbars appear while scrolling and fade after one second without
 activity. Hovering a visible scrollbar keeps it visible and widens its thumb;
 leaving it starts the one-second delay again. Dragging keeps it visible until
 release. Popups and dialogs remain above background scrollbars.
 
+
+Settings has a searchable index with **General**, **hChat** and **Provider**
+groups. General contains app preferences, desktop startup, model downloads and
+updates. hChat contains sharing, instructions, tools and web search. Provider
+contains inference defaults and memory protection. Subsection navigation keeps
+unsaved changes together until you save, cancel or leave Settings.
 
 In **Settings → General**, choose the **Start page** shown when you open hStudio
 (Home by default) and the **Theme**: Auto follows the device's appearance,
@@ -307,9 +330,26 @@ The composer is available before a conversation exists. Send a first message
 to create one. Model selection belongs to that conversation and can be changed
 between turns.
 
-hChat groups conversations with the same project under **Projects**. Expand a
-project to open its chats; conversations without a project appear under
-**Recent chats**.
+Use **Create project** under **Projects** to choose a name, add one or more
+folders and choose whether its chats share context. A project may also be used
+without folders to organize conversations. Expand it to open its chats.
+**Recents** contains every conversation, including chats inside projects;
+opening either entry opens the same conversation. Both lists can be collapsed.
+
+Open a chat's three-dot menu and use **Project** to add it to a project, move it
+or remove its project assignment. On desktop, you can also drag a chat onto a
+project. The project menu edits its name, folders and context sharing. Deleting
+a project removes that local grouping and its folder permissions; it keeps the
+chats and does not delete files. Remote chat can move conversations among
+existing projects; create, edit or delete projects on the host computer.
+
+Shared context lets a chat reference other conversations in the same project
+when Read files is enabled in **Settings → Tools**. It supplies bounded recent
+references and lets the model search older project messages when needed. It
+does not merge transcripts or approval modes. Turning sharing off stops new
+cross-chat references and searches, while preserving the chat's own visible
+history. A project with several folders treats all of them as its workspace
+for the selected approval mode.
 
 The selector groups the app's profiles under the device’s name and saved connections
 under **remote**. **Download model** opens Models. **Add model** connects an
@@ -335,17 +375,28 @@ provider is stopped. Changing to an external model sends the conversation's
 retained context and enabled tool definitions to that endpoint on the next turn.
 Tools still run on the computer hosting this chat.
 
-**Add project** sets the working folder for file edits and terminal commands.
-You can change or remove it between turns. **Tools** controls available
-capabilities and the chat's system prompt. The default prompt is shown in the
-field; saving it empty sends no system prompt.
+Assign a project from the conversation's menu to choose its working folders
+for file edits and terminal commands. You can change that assignment between
+turns. **Settings → Tools** controls available capabilities for all chats.
+Set a global system prompt in **Settings → Instructions**;
+leaving it empty sends no custom system prompt.
 
 Responses render Markdown and highlighted code. Expand work, reasoning and tool
 rows to inspect the steps and results. **Stop** interrupts the active turn;
-interruptions and errors appear in its work flow. Right-click a conversation in
-the sidebar to rename it or permanently delete it. Delete has no undo.
+interruptions and errors appear in its work flow. Use a conversation's three-dot
+menu to rename, move or permanently delete it. On the desktop, right-click
+opens the equivalent native OS menu. Catalog cards with a three-dot menu also
+support native right-click actions. Delete chat has no undo.
 
-Compatible hStudio models show **Loading (X%)** while processing the input for
+You can jump directly to either end of a long conversation. Messages are drawn
+near the visible area and may appear just after a fast jump; there is no need
+to reveal older sections one at a time. Expanded work keeps its state when you
+return to it. The button above the composer goes directly to the latest message
+and keeps following new output; its arrow becomes a loading indicator while the
+chat is working. Scroll up to read earlier messages. Returning to the bottom
+resumes following the conversation.
+
+Compatible hStudio models show **Loading X%** while processing the input for
 the next inference. This input can include the conversation, instructions and
 tool results, so loading can appear again during a task. The row disappears when
 processing finishes and does not split grouped work steps. Models that do not
@@ -354,8 +405,12 @@ report this progress do not show a fabricated percentage.
 ## Tools, permissions and skills
 
 File reading, writing, terminal and internet tools are enabled by default and
-can be changed in **Tools**. Disabled tools stay unavailable in both permission
+can be changed in **Settings → Tools** for all chats and models. Disabled tools stay unavailable in both permission
 modes.
+
+Use **All tools** to enable or disable the six tool groups together. Expand the
+card to change individual groups. A centred switch with a dash means that only
+some groups are enabled. Changing tools does not change the approval mode.
 
 | Permission mode | Behavior |
 | --- | --- |
@@ -368,13 +423,13 @@ sandbox causes an approval request rather than silently removing confinement.
 
 **Skills** are optional instructions for tasks such as debugging, research or
 code review. hStudio discovers the project's `.agents/skills`, its own skills
-folder and folders added in Tools. Each skill uses a `SKILL.md` file. The app
+folder and installed custom skills. Each skill uses a `SKILL.md` file. The app
 adds the skill index first and loads a skill's instructions only when needed;
 loading a skill does not grant extra permissions.
 
 Web tools need internet access and use a search service separately from the
 model. The default search service receives the search query; a custom SearXNG
-HTTPS address can be set in Tools. A model's local inference endpoint alone
+HTTPS address can be set in **Settings → Web search**. A model's local inference endpoint alone
 does not give an external harness web or file tools; that harness supplies them.
 
 ## Extensions: plugins and skills
@@ -417,9 +472,9 @@ packages; **Custom** includes manual connections, imports and custom sources.
 Skills also has **System**, for skills included with hStudio. The sidebar provides
 shortcuts to installed packages using their published names and icons. Use
 **Add → Import skill** to review and import a folder containing `SKILL.md`; supporting
-files are copied but never executed during import. Tools settings control skill
-and plugin use per chat, with token estimates and links to their management
-pages. The Tools modal does not list individual skills. Skill bodies load on demand.
+files are copied but never executed during import. **Settings → Tools** controls skill
+and plugin use for all chats, with token estimates and links to their management
+pages. Global tool preferences do not list individual skills. Skill bodies load on demand.
 
 Open a plugin or skill card to read its details. The installed card's three-dot
 menu offers **Enable/Disable** and **Uninstall**. System skills can be disabled
@@ -494,7 +549,7 @@ The composer ring shows current context use; hover it, or tap it on touch
 devices, for details. Counts may be estimated before a request or when an
 external provider does not support exact counting.
 
-The Tools panel estimates how much instructions, tools and skills add to a
+**Settings → Tools** estimates how much instructions, tools and skills add to a
 request. Enabling or inspecting them does not load a model. Reported token
 usage measures requests actually processed; a conversation's cumulative usage
 can exceed its context size because the same retained input can be sent in
@@ -583,8 +638,8 @@ separate paired-device lists. Revoke a device in its route's list to remove
 access. The browser remembers a successful pairing for up to 90 days.
 
 > **Pair trusted devices only.** A paired device can use the host's chat, models and tools, including approval
-responses. The desktop-selected project is read-only
-in the browser: projects cannot be added, changed or removed remotely. File and
+responses. The browser can move chats among projects already on the host;
+project names, folders, context sharing and deletion are managed on the desktop. File and
 terminal actions still execute on the host under the selected permission mode.
 
 LAN chat uses HTTP on a trusted private network. Tailscale carries remote chat
@@ -698,7 +753,7 @@ just because the app or Settings is opened. Existing inference continues while
 a component is prepared; use it after the next provider start. A failed or
 cancelled setup leaves the previous working runtime available.
 
-If generation is slow, check Activity for CPU fallback and loading errors.
+If generation is slow, check the runtime log in Home for CPU fallback and loading errors.
 macOS uses Metal. Windows/Linux select from prepared, available backends: compatible
 CUDA on NVIDIA, Vulkan as the conservative AMD default, and usable SYCL on Windows
 Intel devices or Vulkan on Linux Intel devices. HIP/ROCm is a fallback only when
@@ -735,8 +790,8 @@ does not erase copies held by an external backup system.
 | --- | --- |
 | No internal models in the chat or harness | Check the model folder and create/enable an API profile. Refresh or import the harness's generated model configuration. |
 | Model loads only when sending | Expected: selection and chat opening do not load models. |
-| Model unloads while provider stays online | Check the idle timeout, new model loads and allocation errors in Activity. Active reasoning and generation count as work. |
-| Model fails to load or runs out of memory | Read the affected model’s error in Activity or in the chat. Use a lighter model, reduce context or close other applications using memory before retrying. |
+| Model unloads while provider stays online | Check the idle timeout, new model loads and allocation errors in the runtime log in Home. Active reasoning and generation count as work. |
+| Model fails to load or runs out of memory | Read the affected model’s error in the runtime log in Home or in the chat. Use a lighter model, reduce context or close other applications using memory before retrying. |
 | Provider before login cannot start; controls wait for its connection | Open Settings → Desktop startup and use **Repair setup** in the startup warning. Confirm OS authorization if requested. A healthy stopped provider does not require repair. |
 | Port already in use | Close the previous app/provider or choose an unused port in API access. Do not start two providers against the same port. |
 | Tool-call tags appear as text | The model/template may not support structured tool calls. Read the saved compatibility error and use a compatible model. |
@@ -746,5 +801,5 @@ does not erase copies held by an external backup system.
 | Remote chat stops after quitting | Keep the desktop app running/in the tray, or configure Provider before login and its network dependencies. |
 
 For a bug report, include the app version, OS, GPU/driver, steps to reproduce
-and the relevant Activity error. Remove API keys, pairing links, private prompts
+and the relevant runtime-log error. Remove API keys, pairing links, private prompts
 and file contents from diagnostics before sharing them.

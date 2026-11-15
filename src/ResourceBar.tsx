@@ -12,11 +12,12 @@ export function ResourceBar({ label, value, appValue, compact = false, attributi
   attribution?: string;
 }) {
   const segments = resourceSegments(value, appValue);
+  const hasDivider = (segments.system ?? 0) > 0 && (segments.app ?? 0) > 0;
   const description = segments.used == null ? "Usage unavailable" : segments.app == null
     ? `${percent(segments.used)} used`
     : `${percent(segments.used)} used; System ${percent(segments.system!)}; hStudio ${percent(segments.app)}`;
   return <div className={`resource-usage${compact ? " compact" : ""}`}>
-    <div className="resource-usage-track" role="progressbar" aria-label={label}
+    <div className={`resource-usage-track${hasDivider ? " has-segment-divider" : ""}`} role="progressbar" aria-label={label}
       aria-valuemin={0} aria-valuemax={100} aria-valuenow={segments.used ?? undefined}
       aria-valuetext={description}>
       <span className="resource-usage-system" style={{ width: `${segments.system ?? 0}%` }} />

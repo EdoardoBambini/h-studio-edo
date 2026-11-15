@@ -45,7 +45,7 @@ async fn request(backend: &str, path: &str, body: Option<Value>) -> Result<Value
     }
     if !status.is_success() {
         return Err(format!(
-            "The model engine rejected the operation ({status}). Check Activity for details."
+            "The model engine rejected the operation ({status}). Check the runtime log in Home for details."
         ));
     }
     serde_json::from_slice(&bytes)
@@ -186,7 +186,7 @@ pub(crate) async fn models(core: &CoreState) -> Result<Value, String> {
             "enabled":profile.enabled,"state":if transition {"transitioning"}else if queued {"queued"}else if sleeping {"sleeping"}else{state},
             "activeRequests":activity["activeByAlias"][&profile.api_alias].as_u64().unwrap_or(0),"contextSize":context,
             "idleRemainingSeconds":remaining,"idleCountdownEstimated":true,
-            "error":if row.is_some_and(|row|row.pointer("/status/failed")==Some(&Value::Bool(true))){Some("Model failed to load. Check Activity.")}else{None}}));
+            "error":if row.is_some_and(|row|row.pointer("/status/failed")==Some(&Value::Bool(true))){Some("Model failed to load. Check the runtime log in Home.")}else{None}}));
     }
     let image_profiles = settings.image_profiles.iter().map(|profile| json!({
         "id":profile.id, "apiAlias":profile.api_alias, "name":profile.name, "enabled":profile.enabled,
@@ -401,7 +401,7 @@ async fn load_profile(
             }
         }
     }
-    Err("The model failed to load. Check Activity for details.".into())
+    Err("The model failed to load. Check the runtime log in Home for details.".into())
 }
 async fn request_text(backend: &str, path: &str) -> Result<String, String> {
     let mut response = reqwest::Client::builder()

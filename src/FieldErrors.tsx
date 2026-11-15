@@ -81,7 +81,7 @@ export function FieldErrors() {
   if (!issue) return null;
   const rect = issue.target.getBoundingClientRect();
   const arrow = Math.max(14, Math.min((popup.current?.offsetWidth || 320) - 14, rect.left + rect.width / 2 - (position?.left || 0)));
-  return createPortal(<div ref={popup} id="field-validation-error" role="alert" className="floating-tooltip field-validation-error" data-side={position?.side}
+  return createPortal(<div ref={popup} id="field-validation-error" role="alert" className="floating-tooltip surface-popover field-validation-error" data-side={position?.side}
     style={{top: position?.top ?? 0, left: position?.left ?? 0, maxWidth: position?.maxWidth, visibility: position?.visible ? "visible" : "hidden", "--field-error-arrow": `${arrow}px`} as CSSProperties}>
     {issue.message}
   </div>, document.body);

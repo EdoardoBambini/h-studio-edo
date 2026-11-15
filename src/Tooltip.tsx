@@ -16,13 +16,20 @@ export function Tooltip({
   focusable = false,
   className = "",
   side = "top",
+  keepMounted = false,
+  hoverOnly = false,
 }: {
   content: string;
   children: ReactNode;
   focusable?: boolean;
   className?: string;
   side?: OverlaySide;
+  /** Preserve the trigger DOM while an optional hint appears/disappears. */
+  keepMounted?: boolean;
+  /** Inline labels inside an enabled control must not intercept touch selection. */
+  hoverOnly?: boolean;
 }) {
+  const hasContent = !!content.trim();
   const id = useId();
   const anchor = useRef<HTMLSpanElement>(null);
   const floating = useRef<HTMLDivElement>(null);
@@ -47,6 +54,7 @@ export function Tooltip({
     setOpen(false);
   };
   useEffect(() => () => clearTimeout(delay.current), []);
+  useEffect(() => { if (!hasContent) dismiss(); }, [hasContent]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -72,20 +80,20 @@ export function Tooltip({
     isValidElement<{ "aria-describedby"?: string }>(children) && !focusable
       ? cloneElement(children, {
           "aria-describedby":
-            [children.props["aria-describedby"], open ? id : ""]
+            [children.props["aria-describedby"], open && hasContent ? id : ""]
               .filter(Boolean)
               .join(" ") || undefined,
         })
       : children;
-  if (!content.trim()) return <>{children}</>;
+  if (!hasContent && !keepMounted) return <>{children}</>;
   return (
     <>
       <span
         ref={anchor}
         className={`tooltip-trigger ${className}`}
-        tabIndex={focusable ? 0 : undefined}
-        aria-description={focusable ? content : undefined}
-        aria-describedby={focusable && open ? id : undefined}
+        tabIndex={focusable && hasContent ? 0 : undefined}
+        aria-description={focusable && hasContent ? content : undefined}
+        aria-describedby={focusable && hasContent && open ? id : undefined}
         onPointerEnter={(event) => { if (event.pointerType === "mouse") show(); }}
         onPointerLeave={(event) => { if (event.pointerType === "mouse") hide(); }}
         onPointerDownCapture={(event) => {
@@ -94,6 +102,8 @@ export function Tooltip({
           if (event.pointerType === "mouse") dismiss();
         }}
         onPointerUpCapture={(event) => {
+          if (hoverOnly) return;
+          if (!hasContent) return;
           if (!["touch", "pen"].includes(event.pointerType)) return;
           const target = anchor.current;
           const information = focusable || target?.querySelector(":disabled,[aria-disabled='true']") || !target?.querySelector("button,a,input,select,textarea,[role='button']");
@@ -105,20 +115,20 @@ export function Tooltip({
         onPointerCancel={dismiss}
         onClickCapture={() => { if (pointer.current.type === "mouse") dismiss(); }}
         onKeyDown={event => {
-          if (focusable && ["Enter", " "].includes(event.key)) {
+          if (focusable && hasContent && ["Enter", " "].includes(event.key)) {
             event.preventDefault(); cancelDelay(); setOpen(value => !value);
           }
         }}
       >
         {described}
       </span>
-      {open &&
+      {open && hasContent &&
         createPortal(
           <div
             ref={floating}
             id={id}
             role="tooltip"
-            className="floating-tooltip"
+            className="floating-tooltip surface-popover"
             data-side={position?.side}
             style={{
               top: position?.top ?? 0,

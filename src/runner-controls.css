@@ -12,37 +12,36 @@
   justify-content: center;
   gap: 7px;
   min-width: 118px;
-  height: 30px;
-  padding: 0 13px;
+  height: var(--control-height);
+  padding: 0 12px;
   border: 1px solid var(--border, var(--neutral-tint-14));
-  border-radius: 999px;
-  background: var(--neutral-tint-05);
-  box-shadow: 0 2px 8px #00000010;
+  border-radius: 0;
+  background: var(--surface-inset);
+  box-shadow: none;
   color: var(--text-secondary);
   font-size: var(--font-control);
   font-weight: 500;
   white-space: nowrap;
-  transition: background 180ms ease, border-color 180ms ease,
-    box-shadow 180ms ease, transform 140ms ease;
+  transition: transform 140ms ease;
 }
 .runner-status-button:not(:disabled):hover,
 .runner-status-button:not(:disabled):focus-visible {
-  background: var(--neutral-tint-0b);
+  background: var(--surface-hover);
   border-color: var(--border-strong, var(--neutral-tint-24));
-  box-shadow: 0 3px 12px #00000020;
+  box-shadow: none;
 }
 .runner-status-button:not(:disabled):active {
-  transform: scale(0.96);
-  background: var(--neutral-tint-0d);
-  box-shadow: 0 1px 4px #00000014;
+  transform: translateY(1px);
+  background: var(--surface-selected-hover);
+  box-shadow: none;
 }
 .runner-controls .runner-status-button.is-online {
   --provider-accent: var(--info);
   --provider-accent-rgb: var(--info-rgb);
   --provider-status-text: var(--info);
-  border-color: rgb(var(--provider-accent-rgb) / .17);
+  border-color: rgb(var(--provider-accent-rgb) / .5);
   background: rgb(var(--provider-accent-rgb) / .045);
-  box-shadow: 0 0 16px rgb(var(--provider-accent-rgb) / .045), 0 2px 8px #00000010;
+  box-shadow: 0 0 10px rgb(var(--provider-accent-rgb) / .1);
   color: var(--provider-status-text);
 }
 .runner-controls .runner-status-button.is-online.is-model-loaded {
@@ -51,14 +50,13 @@
   --provider-status-text: var(--success);
 }
 .runner-status-button.is-online:not(:disabled):is(:hover, :focus-visible) {
-  border-color: rgb(var(--provider-accent-rgb) / .29);
-  background: rgb(var(--provider-accent-rgb) / .075);
-  box-shadow: 0 0 20px rgb(var(--provider-accent-rgb) / .07), 0 3px 12px #00000020;
+  border-color: var(--provider-accent);
+  background: color-mix(in srgb, var(--provider-accent) 12%, var(--surface-hover));
+  box-shadow: 0 0 10px rgb(var(--provider-accent-rgb) / .1);
 }
 .runner-status-button.is-online .dot {
   background: var(--provider-accent);
-  box-shadow: 0 0 7px rgb(var(--provider-accent-rgb) / .36);
-  animation: runner-online-pulse 3.8s ease-in-out infinite;
+  box-shadow: 0 0 7px rgb(var(--provider-accent-rgb) / var(--status-glow-opacity));
 }
 .runner-tag-text {
   display: grid;
@@ -107,18 +105,12 @@
     opacity: 0.4;
   }
 }
-@keyframes runner-online-pulse {
-  50% {
-    box-shadow: 0 0 10px rgb(var(--provider-accent-rgb) / .54);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .runner-status-button,
   .runner-tag-text > span {
     transition: none;
   }
-  .runner-status-button.is-transitioning .dot,
-  .runner-status-button.is-online .dot {
+  .runner-status-button.is-transitioning .dot {
     animation: none;
   }
 }

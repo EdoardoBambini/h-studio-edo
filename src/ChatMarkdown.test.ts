@@ -40,7 +40,7 @@ describe("chat Markdown", () => {
       const html = render(
         "```html\n<script>unsafe()</script>\n**literal**" + ending
       );
-      expect(html).toContain('class="agent-code"');
+      expect(html).toMatch(/class="agent-code(?: [^"]*)?"/);
       expect(html).toContain("language-html");
       expect(html).toContain('aria-label="Copy code"');
       expect(html.replace(/<[^>]*>/g, "")).toContain(

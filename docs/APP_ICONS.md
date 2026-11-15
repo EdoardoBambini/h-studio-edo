@@ -1,6 +1,8 @@
 # Application icons
 
-`assets/icon.svg` is the shared, unpadded artwork. Generate desktop resources with:
+`assets/mark.svg` is the shared vector artwork. The generator derives
+`assets/icon.svg` with a solid orange foreground `h`, no outline, and the
+existing background and depth. Generate desktop resources with:
 
 ```sh
 npm run icons:generate
@@ -9,7 +11,8 @@ npm run icons:generate
 The script uses the installed Tauri SVG renderer, runs on all three supported
 platforms and does not need additional image tools. It writes the tracked PNG,
 ICO and ICNS assets; generated application packages remain outside Git. The
-in-app logo is unchanged.
+desktop and remote-chat logos share the same orange foreground artwork, with
+only the gray back layer adapted for light surfaces.
 
 ## Optical sizing
 

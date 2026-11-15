@@ -1,7 +1,7 @@
 //! Project-scoped shell execution. Unsupported or unavailable confinement is an
 //! approval boundary; callers must never turn a failed sandbox into a silent
 //! unrestricted retry.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 #[cfg(windows)]
 #[path = "agent_sandbox_windows.rs"]
@@ -14,17 +14,22 @@ pub(crate) struct SandboxedCommand {
 /// Probe the exact confinement mechanism before deciding whether a command can
 /// run without approval. Kernel features and platform policies can prevent
 /// confinement even when the required APIs exist.
+#[cfg(test)]
 pub(crate) async fn project_shell_available(root: &Path) -> Result<(), String> {
-    let root = root.to_owned();
+    project_shell_available_roots(&[root.to_owned()]).await
+}
+
+pub(crate) async fn project_shell_available_roots(roots: &[PathBuf]) -> Result<(), String> {
+    let roots = roots.to_vec();
     #[cfg(windows)]
     {
-        tokio::task::spawn_blocking(move || windows::available(&root))
+        tokio::task::spawn_blocking(move || windows::available_roots(&roots))
             .await
             .map_err(|e| format!("Windows project isolation check failed: {e}"))?
     }
     #[cfg(not(windows))]
     {
-        let mut sandbox = tokio::task::spawn_blocking(move || prepare_project_shell(&root, ":"))
+        let mut sandbox = tokio::task::spawn_blocking(move || prepare_project_shell_roots(&roots, ":"))
             .await
             .map_err(|error| format!("Cannot prepare project command sandbox: {error}"))??;
         sandbox
@@ -55,19 +60,25 @@ pub(crate) async fn project_shell_available(root: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_project_shell(
     root: &Path,
     command: &str,
 ) -> Result<SandboxedCommand, String> {
-    let root = root
-        .canonicalize()
-        .map_err(|error| format!("Cannot access project folder: {error}"))?;
-    if !root.is_dir() {
-        return Err("Choose a project folder for scoped commands".into());
+    prepare_project_shell_roots(&[root.to_owned()], command)
+}
+
+pub(crate) fn prepare_project_shell_roots(roots: &[PathBuf], command: &str) -> Result<SandboxedCommand, String> {
+    if roots.is_empty() || roots.len() > 16 { return Err("Choose between 1 and 16 project folders for scoped commands".into()); }
+    let mut verified = Vec::new();
+    for root in roots {
+        let root = root.canonicalize().map_err(|error| format!("Cannot access project folder: {error}"))?;
+        if !root.is_dir() { return Err("Choose a project folder for scoped commands".into()); }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        check_project_links(&root)?;
+        if !verified.contains(&root) { verified.push(root); }
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    check_project_links(&root)?;
-    prepare_platform_shell(&root, command)
+    prepare_platform_shell_roots(&verified, command)
 }
 
 /// A writable project alias to an inode linked outside the project would make
@@ -99,14 +110,19 @@ fn check_project_links(root: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn prepare_platform_shell(root: &Path, command: &str) -> Result<SandboxedCommand, String> {
+fn prepare_platform_shell_roots(roots: &[PathBuf], command: &str) -> Result<SandboxedCommand, String> {
     let executable = Path::new("/usr/bin/sandbox-exec");
     if !executable.is_file() {
         return Err("Project command sandbox is unavailable on this system".into());
     }
-    let root = root
-        .to_str()
-        .ok_or("This project path cannot be used by the command sandbox")?;
+    let root = roots.first().ok_or("Choose a project folder for scoped commands")?;
+    let mut definitions = Vec::new();
+    let mut grants = String::new();
+    for (index, path) in roots.iter().enumerate() {
+        let path = path.to_str().ok_or("This project path cannot be used by the command sandbox")?;
+        definitions.push(format!("LD_PROJECT_{index}={path}"));
+        grants.push_str(&format!("(allow file-write* (subpath (param \"LD_PROJECT_{index}\")))\n"));
+    }
     // Parameters are separate argv entries: project names are never interpolated
     // into executable policy syntax. Mach/IPC access and all network operations
     // remain denied, including connections to local agents and Unix sockets.
@@ -117,30 +133,29 @@ fn prepare_platform_shell(root: &Path, command: &str) -> Result<SandboxedCommand
 (allow process-info* (target same-sandbox))
 (allow file-read*)
 (allow sysctl-read)
-(allow file-write* (subpath (param "LD_PROJECT")))
 (allow file-write-data (require-all (literal "/dev/null") (vnode-type CHARACTER-DEVICE)))
 (deny file-link)
 "#;
     let mut process = Command::new(executable);
-    process
-        .args(["-D", &format!("LD_PROJECT={root}"), "-p", POLICY])
-        .args(["/bin/sh", "-c", command])
-        .current_dir(root);
+    for definition in definitions { process.args(["-D", &definition]); }
+    process.args(["-p", &format!("{POLICY}{grants}")])
+        .args(["/bin/sh", "-c", command]).current_dir(root);
     Ok(SandboxedCommand { command: process })
 }
 
 #[cfg(target_os = "linux")]
-fn prepare_platform_shell(root: &Path, command: &str) -> Result<SandboxedCommand, String> {
-    prepare_landlock_shell(root, command)
+fn prepare_platform_shell_roots(roots: &[PathBuf], command: &str) -> Result<SandboxedCommand, String> {
+    prepare_landlock_shell_roots(roots, command)
 }
 
 /// Landlock needs no privileged helper or user namespaces. This matters on
 /// distributions that restrict unprivileged namespace setup through AppArmor.
 #[cfg(target_os = "linux")]
-fn prepare_landlock_shell(root: &Path, command: &str) -> Result<SandboxedCommand, String> {
+fn prepare_landlock_shell_roots(roots: &[PathBuf], command: &str) -> Result<SandboxedCommand, String> {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
-    let ruleset = linux_landlock_ruleset(root)?;
+    let root = roots.first().ok_or("Choose a project folder for scoped commands")?;
+    let ruleset = linux_landlock_ruleset_roots(roots)?;
     let filter = linux_filter()?;
     let mut process = Command::new("/bin/sh");
     process.args(["-c", command]).current_dir(root);
@@ -167,7 +182,7 @@ fn prepare_landlock_shell(root: &Path, command: &str) -> Result<SandboxedCommand
 }
 
 #[cfg(target_os = "linux")]
-fn linux_landlock_ruleset(root: &Path) -> Result<std::fs::File, String> {
+fn linux_landlock_ruleset_roots(roots: &[PathBuf]) -> Result<std::fs::File, String> {
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::OpenOptionsExt;
     #[repr(C)]
@@ -213,10 +228,8 @@ fn linux_landlock_ruleset(root: &Path) -> Result<std::fs::File, String> {
         ));
     }
     let ruleset = unsafe { std::fs::File::from_raw_fd(fd as i32) };
-    for (path, allowed_access) in [
-        (root, WRITE_ACCESS),
-        (Path::new("/dev/null"), WRITE_FILE | TRUNCATE),
-    ] {
+    for (path, allowed_access) in roots.iter().map(|path| (path.as_path(), WRITE_ACCESS))
+        .chain(std::iter::once((Path::new("/dev/null"), WRITE_FILE | TRUNCATE))) {
         let directory = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
@@ -246,7 +259,7 @@ fn linux_landlock_ruleset(root: &Path) -> Result<std::fs::File, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn prepare_platform_shell(_root: &Path, _command: &str) -> Result<SandboxedCommand, String> {
+fn prepare_platform_shell_roots(_roots: &[PathBuf], _command: &str) -> Result<SandboxedCommand, String> {
     Err(
         "Project command isolation is not yet available in this Windows app; approval is required"
             .into(),
@@ -254,7 +267,7 @@ fn prepare_platform_shell(_root: &Path, _command: &str) -> Result<SandboxedComma
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn prepare_platform_shell(_root: &Path, _command: &str) -> Result<SandboxedCommand, String> {
+fn prepare_platform_shell_roots(_roots: &[PathBuf], _command: &str) -> Result<SandboxedCommand, String> {
     Err("Project command confinement is unavailable on this system; approval is required".into())
 }
 

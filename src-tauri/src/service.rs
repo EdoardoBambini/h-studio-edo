@@ -434,7 +434,7 @@ fn committed_removal_status(
     }
     status.warning = Some(match status.warning {
         Some(previous) => format!("Desktop inference is available. {previous}"),
-        None => "The system provider and its access permissions were removed. Windows profile cleanup is pending. Desktop inference is available; review Activity and retry cleanup from Settings.".into(),
+        None => "The system provider and its access permissions were removed. Windows profile cleanup is pending. Desktop inference is available; review the runtime log in Home and retry cleanup from Settings.".into(),
     });
     status.control_ready = false;
     status.setup_required = false;
@@ -788,7 +788,7 @@ mod unix {
             match tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(5), result).await {
                 Ok(result) => result,
                 Err(_) => Err(
-                    "The hStudio service operation timed out; check Activity before retrying"
+                    "The hStudio service operation timed out; check the runtime log in Home before retrying"
                         .into(),
                 ),
             },

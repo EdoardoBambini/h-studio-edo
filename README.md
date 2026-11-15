@@ -183,6 +183,7 @@ separates real application workflows from automated suites and simulated UI fixt
 - [Disk unlock and resource access](docs/STARTUP_ACCESS.md)
 - [App updates](docs/UPDATES.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Interface design system](docs/UI-DESIGN-SYSTEM.md) and [typography](docs/UI-TYPOGRAPHY.md)
 - [Offline use and backups](docs/OFFLINE.md)
 - [Platform coverage](docs/PLATFORM_PARITY.md)
 - [Provider implementation comparison](docs/PROVIDER-COMPARISON.md)

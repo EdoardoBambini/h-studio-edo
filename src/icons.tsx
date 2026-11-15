@@ -1,6 +1,8 @@
 import type { CSSProperties } from "react";
-import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Box, Blocks, Bot, Check, CircleOff, ChevronDown, ChevronRight, CircleHelp, Clock, Compass, Copy, Cpu, Download, Ellipsis, ExternalLink, Eye, FileText, Folder, Globe, Gpu, Hand, HardDrive, House, Image, Info, Layers, LayoutGrid, MemoryStick, MessageCircle, Monitor, MonitorSmartphone, Minus, Network, PanelLeftClose, PanelLeftOpen, Pencil, PencilLine, Play, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, SlidersHorizontal, Square, Store, SquareTerminal, Sun, Trash2, TriangleAlert, Type, View, MessageSquareText, SquareSparkles, ImageUpscale, Upload, Wrench, X, Zap, type LucideIcon } from "lucide-react";
+import { materialGlyphs, materialIconNames, materialSelectedIconNames } from "./materialSymbols";
+
 export type IconName =
+  | "attachment"
   | "blocks"
   | "disabled"
   | "image"
@@ -28,6 +30,7 @@ export type IconName =
   | "layers"
   | "grid"
   | "folder"
+  | "folderOpen"
   | "compass"
   | "message"
   | "plug"
@@ -69,83 +72,22 @@ export type IconName =
   | "upload"
   | "trash"
   | "edit";
-const icons: Record<IconName, LucideIcon> = {
-  blocks: Blocks,
-  disabled: CircleOff,
-  image: Image,
-  text: Type,
-  vision: View,
-  textGeneration: MessageSquareText,
-  imageGeneration: SquareSparkles,
-  imageEditing: ImageUpscale,
-  model: Box,
-  apiProfile: SlidersHorizontal,
-  store: Store,
-  network: Network,
-  chatSharing: MonitorSmartphone,
-  monitor: Monitor,
-  compose: PencilLine,
-  hand: Hand,
-  tools: Wrench,
-  robot: Bot,
-  eye: Eye,
-  home: House,
-  panelLeftOpen: PanelLeftOpen,
-  panelLeftClose: PanelLeftClose,
-  maximize: Square,
-  restore: Copy,
-  layers: Layers,
-  grid: LayoutGrid,
-  folder: Folder,
-  compass: Compass,
-  message: MessageCircle,
-  plug: Plug,
-  settings: Settings,
-  chevron: ChevronRight,
-  chevronDown: ChevronDown,
-  arrow: ArrowUpRight,
-  arrowDown: ArrowDown,
-  arrowUp: ArrowUp,
-  arrowLeft: ArrowLeft,
-  arrowRight: ArrowRight,
-  refresh: RefreshCw,
-  play: Play,
-  stop: Square,
-  plus: Plus,
-  close: X,
-  check: Check,
-  search: Search,
-  download: Download,
-  cpu: Cpu,
-  memory: MemoryStick,
-  gpu: Gpu,
-  activity: Activity,
-  bolt: Zap,
-  shield: ShieldCheck,
-  copy: Copy,
-  terminal: SquareTerminal,
-  globe: Globe,
-  external: ExternalLink,
-  file: FileText,
-  harddrive: HardDrive,
-  clock: Clock,
-  info: Info,
-  help: CircleHelp,
-  alert: TriangleAlert,
-  minus: Minus,
-  sun: Sun,
-  dots: Ellipsis,
-  upload: Upload,
-  trash: Trash2,
-  edit: Pencil,
-};
+// The semantic API stays independent of the upstream library's glyph names.
+const icons: Record<IconName, keyof typeof materialGlyphs> = materialIconNames;
+const selectedIcons: Partial<Record<IconName, keyof typeof materialGlyphs>> = materialSelectedIconNames;
 
-export function Icon({name, className, style}: {
+export function Icon({name, className, style, selected = false}: {
   name: IconName;
   className?: string;
   style?: CSSProperties;
+  selected?: boolean;
 }) {
-  const Glyph = icons[name];
-  return <Glyph data-icon={name} className={className} style={style}
-    size={18} strokeWidth={1.65} aria-hidden="true" />;
+  const selectedIcon = selected ? selectedIcons[name] : undefined;
+  const glyph = materialGlyphs[selectedIcon || icons[name]];
+  return <svg data-icon={name} data-icon-variant={selectedIcon ? "filled" : undefined} className={className} style={style}
+    xmlns="http://www.w3.org/2000/svg" viewBox={glyph.viewBox}
+    width={18} height={18} fill="currentColor" stroke="none"
+    aria-hidden="true" focusable="false">
+    {glyph.paths.map((path, index) => <path key={index} {...path} />)}
+  </svg>;
 }

@@ -586,7 +586,7 @@ export function Discover({
                     const imageModel = model.kind === "image";
                     const open = () => imageModel && onOpenImageRepository ? onOpenImageRepository(model.id) : openRepository(model);
                     const present = imageModel ? installedImageRepos?.has(model.id) : downloads.some(job=>job.repo===model.id&&job.state==="completed"&&(!localModels||localModels.some(local=>local.path===job.path||!!local.downloadSha256&&local.downloadSha256===job.sha256)));
-                    return <article className="catalog-card model-repository-row" key={model.id} role="button" tabIndex={0} aria-label={`View files for ${model.id}`}
+                    return <article className="surface-card catalog-entry catalog-card model-repository-row" key={model.id} role="button" tabIndex={0} aria-label={`View files for ${model.id}`}
                       onClick={open} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();open();}}}>
                       <div className="unified-model-icon"><Icon name={imageModel ? "image" : "model"}/></div>
                       <div className="unified-model-copy"><ModelTitle capabilities={repositoryCapabilities(model)}>{model.id.split("/").slice(1).join("/")||model.id}</ModelTitle>
@@ -753,7 +753,7 @@ export function Discover({
                 </p>
               )}
               {auxiliaryPlan && !!(auxiliaryPlan.vision.candidates.length || auxiliaryPlan.acceleration.candidates.length) && (
-                <section className="model-download-auxiliaries" aria-label="Optional model files">
+                <section className="surface-inset model-download-auxiliaries" aria-label="Optional model files">
                   <DownloadAuxiliary
                     label="Include vision" description="Let the model interpret images."
                     choiceLabel="Choose a vision projector" enabled={includeVision} group={auxiliaryPlan.vision}

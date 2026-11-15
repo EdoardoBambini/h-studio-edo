@@ -81,7 +81,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       const language = className?.match(/language-([a-z\d_+#.-]+)/i)?.[1];
       const code = nodeText(children);
       return (
-        <div className="agent-code">
+        <div className="agent-code surface-inset">
           <div>
             <span>{language || "Code"}</span>
             <Button

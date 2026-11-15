@@ -889,7 +889,7 @@ async fn forward_transport<T: DeserializeOwned>(
         serde_json::from_value(reply.result.unwrap_or(Value::Null))
             .map_err(|error| error.to_string())
     };
-    Some(tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(5), operation).await.unwrap_or_else(|_| Err("The Windows provider service operation timed out; check Activity before retrying".into())))
+    Some(tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(5), operation).await.unwrap_or_else(|_| Err("The Windows provider service operation timed out; check the runtime log in Home before retrying".into())))
 }
 struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
 impl Drop for SecurityDescriptor {
@@ -952,7 +952,7 @@ async fn serve_client(
             tokio::time::timeout(REQUEST_TIMEOUT, control::dispatch(control.clone(), request))
                 .await
                 .unwrap_or_else(|_| {
-                    Err("The service operation timed out; check Activity before retrying".into())
+                    Err("The service operation timed out; check the runtime log in Home before retrying".into())
                 })
         }
         Err(error) => Err(error),

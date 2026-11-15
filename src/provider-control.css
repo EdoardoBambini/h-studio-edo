@@ -1,21 +1,28 @@
 .provider-control-panel { width: min(680px, calc(100vw - 32px)); }
-.provider-control-summary {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:4px 0 20px;}
-.provider-control-summary>div {display:grid;grid-template-columns:8px minmax(0,1fr);align-items:center;gap:6px 9px;}
-.provider-control-summary small {grid-column:2;color:var(--muted);font-size:var(--font-caption);}
-.provider-control-models {display:flex;flex-direction:column;max-height:min(55vh,560px);overflow:auto;gap:4px;}
-.provider-control-model {position:relative;display:flex;align-items:center;gap:12px;padding:14px 10px;border-radius:14px;}
+.provider-control-summary {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 0 var(--space-4);}
+.provider-control-identity {display:grid;flex:1;min-width:0;grid-template-columns:8px minmax(0,1fr);align-items:center;gap:6px 9px;}
+.provider-control-action {display:flex;flex:0 0 auto;}
+.provider-control-action :is(.button,.control-hint) {flex:0 0 auto;}
+.provider-control-action .button {gap:var(--space-1);}
+/* Reclaim the leading blank canvas of the 16px Material glyphs (960-unit
+   viewBox), so their painted edges share the label's opposite inset. */
+.provider-control-action .button > svg[data-icon="play"] {margin-inline-start:calc(-16px * 340 / 960);}
+.provider-control-action .button > svg[data-icon="stop"] {margin-inline-start:calc(-16px * 260 / 960);}
+.provider-control-summary small {grid-column:2;color:var(--muted);font-size:var(--font-caption);font-weight: var(--weight-light);}
+.provider-control-models {display:flex;flex-direction:column;max-height:min(55vh,560px);overflow:auto;gap:var(--space-1);}
+.provider-control-model {position:relative;display:flex;align-items:center;gap:12px;padding:var(--space-3) 0 var(--space-3) var(--space-2);}
 .provider-control-model+.provider-control-model::before {content:"";position:absolute;top:-2px;left:10px;right:10px;height:1px;background:var(--border);}
 .provider-control-panel [data-icon="play"],.provider-control-panel [data-icon="stop"] {fill:currentColor;}
-.provider-control-icon {display:grid;place-items:center;width:34px;height:34px;flex-shrink:0;color:var(--muted);}
+.provider-control-icon {display:grid;place-items:center;width:32px;height:32px;flex-shrink:0;color:var(--muted);}
 .provider-control-icon svg {width:22px;height:22px;}
-.provider-control-model-info {min-width:0;flex:1;display:flex;flex-direction:column;gap:4px;}
-.provider-control-model-info strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--font-body);font-weight:550;}
-.provider-control-model-info span {color:var(--muted);font-size:var(--font-control);}
-.provider-control-model-info small {color:var(--muted);font-size:var(--font-caption);}
+.provider-control-model-info {min-width:0;flex:1;display:flex;flex-direction:column;gap:var(--space-1);}
+.provider-control-model-info strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--font-body);font-weight:var(--weight-medium);}
+.provider-control-model-info span {color:var(--muted);font-size:var(--font-caption);font-weight: var(--weight-light);}
+.provider-control-model-info small {color:var(--muted);font-size:var(--font-caption);font-weight: var(--weight-light);}
 .provider-control-model-info .danger-text {color:var(--danger);}
-.provider-control-empty {display:flex;flex-direction:column;align-items:center;gap:12px;padding:30px;color:var(--muted);}
-@media(max-width:520px){.provider-control-summary {align-items:flex-start;}.provider-control-summary small {max-width:180px;line-height:1.5;}.provider-control-model{gap:8px;padding-inline:0;}}
+.provider-control-empty {display:flex;flex-direction:column;align-items:center;gap:12px;padding:var(--space-6);color:var(--muted);}
+@media(max-width:520px){.provider-control-summary {align-items:flex-start;}.provider-control-summary small {max-width:180px;line-height:1.5;font-weight: var(--weight-light);}.provider-control-model{gap:8px;padding-inline:0;}}
 
-.provider-control-summary .status-dot {display:block;width:6px;height:6px;border-radius:50%;background:var(--control-fill);}
+.provider-control-summary .status-dot {display:block;width:6px;height:6px;border-radius:0;background:var(--control-fill);}
 .provider-control-summary .status-dot.online {background:var(--info);}
 .provider-control-summary .status-dot.ready {background:var(--success);}

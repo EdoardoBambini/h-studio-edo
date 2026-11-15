@@ -3,6 +3,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import manual from "../docs/USER_MANUAL.md?raw";
 import { Icon, type IconName } from "./icons";
+import { SidebarSearchHeader } from "./SidebarSearchHeader";
 import { hasRememberedLocationScroll } from "./lib/navigation";
 import { manualActionForLabel, manualChapterForSection, manualDocument, manualHeadingId, manualLink, searchManualChapters, type ManualAction } from "./lib/manual";
 import "./chat-markdown.css";
@@ -48,8 +49,12 @@ export function UserManual({sidebarOpen = true, appVersion, selectedSection, onN
   const chapter = manualChapterForSection(document.chapters, section);
   const [active, setActive] = useState(section || "");
   const [query, setQuery] = useState("");
+  const [anchorRequest, setAnchorRequest] = useState(0);
+  const requestedAnchor = useRef<{id: string | undefined} | null>(null);
   const matches = useMemo(() => searchManualChapters(document.chapters, query), [document, query]);
   const selectSection = (id: string | undefined) => {
+    requestedAnchor.current = {id};
+    setAnchorRequest(value => value + 1);
     if (onNavigateSection) onNavigateSection(id);
     else setLocalSection(id);
     setActive(id || "");
@@ -64,17 +69,19 @@ export function UserManual({sidebarOpen = true, appVersion, selectedSection, onN
     const frame = requestAnimationFrame(() => {
       // App's history restorer owns saved positions. An anchor jump must not
       // replace that position when returning from another page or dialog link.
-      if (onNavigateSection && hasRememberedLocationScroll({page:"help",section})) {
+      const explicit = requestedAnchor.current?.id === section && requestedAnchor.current !== null;
+      if (!explicit && onNavigateSection && hasRememberedLocationScroll({page:"help",section})) {
         setActive(section || "");
         return;
       }
       const heading = section ? host.querySelector<HTMLElement>(`[id="${CSS.escape(section)}"]`) : null;
       host.scrollTo({top: heading ? host.scrollTop + heading.getBoundingClientRect().top - host.getBoundingClientRect().top - 20 : 0, behavior: "instant"});
+      requestedAnchor.current = null;
       setActive(section || "");
       if (heading) { heading.tabIndex = -1; heading.focus({preventScroll: true}); }
     });
     return () => cancelAnimationFrame(frame);
-  }, [section]);
+  }, [section, anchorRequest]);
   useEffect(() => {
     const host = scroll.current;
     if (!host || !chapter) return;
@@ -126,14 +133,12 @@ export function UserManual({sidebarOpen = true, appVersion, selectedSection, onN
   };
   const flowNode = (action: ManualAction, icon: IconName, title: string, description: string) => {
     const body = <><Icon name={icon}/><strong>{title}</strong><span>{description}</span></>;
-    return onOpenAction ? <button type="button" onClick={() => onOpenAction(action)} disabled={unavailableActions.includes(action)}>{body}</button> : <div>{body}</div>;
+    return onOpenAction ? <button type="button" className="surface-inset" onClick={() => onOpenAction(action)} disabled={unavailableActions.includes(action)}>{body}</button> : <div className="surface-inset">{body}</div>;
   };
   return <div className="manual-workspace">
-    <aside id="manual-index" className={`manual-sidebar${sidebarOpen ? "" : " is-collapsed"}`}
+    <aside id="manual-index" className={`section-sidebar manual-sidebar${sidebarOpen ? "" : " is-collapsed"}`}
       aria-label="Manual contents" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
-      <h2>User manual</h2>
-      <label className="manual-search"><Icon name="search"/><input aria-label="Search manual" type="search" placeholder="Find a topic" value={query}
-        autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={event => setQuery(event.target.value)}/></label>
+      <div className="section-sidebar-inner"><SidebarSearchHeader title="User manual" placeholder="Search topics..." query={query} onQueryChange={setQuery}/>
       <nav aria-label="Manual sections">
         {!query.trim() && <a href="#manual-overview" aria-current={!chapter ? "page" : undefined}
           onClick={event => {event.preventDefault(); selectSection(undefined);}}><Icon name="grid"/><span>Overview</span></a>}
@@ -147,7 +152,7 @@ export function UserManual({sidebarOpen = true, appVersion, selectedSection, onN
               onClick={event => {event.preventDefault(); selectSection(child.id);}}>{child.title}</a>)}
         </div>)}
         {!matches.length && <p className="manual-search-empty" role="status">No matching topics</p>}
-      </nav>
+      </nav></div>
     </aside>
     <div className="manual-scroll" ref={scroll}>
       <article className={`user-manual chat-markdown${chapter ? " manual-topic" : " manual-overview"}`} aria-label="User manual">
@@ -159,7 +164,7 @@ export function UserManual({sidebarOpen = true, appVersion, selectedSection, onN
             {document.chapters.slice(Math.max(0, document.chapters.indexOf(chapter) - 1), document.chapters.indexOf(chapter) + 2)
               .filter(item => item.id !== chapter.id).map(item => {
                 const previous = document.chapters.indexOf(item) < document.chapters.indexOf(chapter);
-                return <button type="button" key={item.id} className={previous ? "is-previous" : "is-next"}
+                return <button type="button" key={item.id} className={`surface-card ${previous ? "is-previous" : "is-next"}`}
                   aria-label={`${previous ? "Previous" : "Next"} topic: ${item.title}`} onClick={() => selectSection(item.id)}>
                   <Icon name={previous ? "arrowLeft" : topics[item.title]?.icon || "file"}/><span>{item.title}</span>
                   <Icon name={previous ? topics[item.title]?.icon || "file" : "arrowRight"}/>
@@ -168,17 +173,17 @@ export function UserManual({sidebarOpen = true, appVersion, selectedSection, onN
           </nav>
         </> : <>
           <div id="manual-overview">{render(document.introduction)}</div>
-          <div className="manual-quick-topics" aria-label="Quick guides">{quickTopics.map(title => <button type="button" key={title} onClick={() => openTopic(title)}>
+          <div className="manual-quick-topics" aria-label="Quick guides">{quickTopics.map(title => <button type="button" className="surface-card" key={title} onClick={() => openTopic(title)}>
             <Icon name={topics[title].icon}/><span><strong>{title}</strong><span>{topics[title].description}</span></span><Icon name="arrowRight"/>
           </button>)}</div>
-          <section className="manual-concept" aria-label="How models reach the chat">
+          <section className="surface-card manual-concept" aria-label="How models reach the chat">
             <h2>From model file to conversation</h2>
             <div className="manual-model-flow">
               {flowNode("models", "model", "Model", "The GGUF files on disk")}
               <Icon name="arrowRight"/>
               {flowNode("profiles", "apiProfile", "API profile", "A model, alias and inference settings")}
               <Icon name="arrowRight"/>
-              <div><Icon name="message"/><strong>Conversation</strong><span className="manual-client-links">
+              <div className="surface-inset"><Icon name="message"/><strong>Conversation</strong><span className="manual-client-links">
                 {onOpenAction ? <><button type="button" onClick={() => onOpenAction("chat")}>hChat</button><span>or</span><button type="button" onClick={() => onOpenAction("connections")}>a harness</button></> : "hChat or a harness"}
               </span></div>
             </div>
@@ -186,7 +191,7 @@ export function UserManual({sidebarOpen = true, appVersion, selectedSection, onN
           </section>
           <section className="manual-browse" aria-label="All manual topics">
             <h2>Browse the manual</h2>
-            <div className="manual-topic-grid">{document.chapters.filter(item => !quickTopics.includes(item.title)).map(item => <button type="button" key={item.id} onClick={() => selectSection(item.id)}>
+            <div className="manual-topic-grid">{document.chapters.filter(item => !quickTopics.includes(item.title)).map(item => <button type="button" className="surface-card" key={item.id} onClick={() => selectSection(item.id)}>
               <Icon name={topics[item.title]?.icon || "file"}/><span><strong>{item.title}</strong><span>{topics[item.title]?.description}</span></span><Icon name="chevron"/>
             </button>)}</div>
           </section>

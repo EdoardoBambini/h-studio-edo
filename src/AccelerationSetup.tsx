@@ -89,7 +89,7 @@ export function AccelerationSettings(props: AccelerationSetupProps) {
   const {status} = props;
   if (!status?.candidate || status.phase === "unavailable") return null;
   const busy = accelerationBusy(status);
-  return <section className="acceleration-settings" aria-label="GPU acceleration">
+  return <section className="surface-inset acceleration-settings" aria-label="GPU acceleration">
     <div className="acceleration-settings-heading">
       <div className={`acceleration-heading${status.phase === "ready" ? " ready" : ""}`}>
         {busy ? <Spinner /> : <Icon name={status.phase === "ready" ? "check" : "gpu"} />}

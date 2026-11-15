@@ -1,6 +1,6 @@
 const DOCS_URL = "https://github.com/hammon5tl/h-studio/blob/main/docs/";
 
-export type ManualAction = "home" | "chat" | "models" | "profiles" | "connections" | "plugins" | "skills" | "activity" | "settings" | "provider" | "sharing";
+export type ManualAction = "home" | "chat" | "models" | "profiles" | "connections" | "plugins" | "skills" | "settings" | "provider" | "sharing" | "startup" | "memory" | "providerDefaults" | "chatSettings" | "chatTools" | "chatInstructions" | "webSearch";
 export interface ManualChapter {
   id: string;
   title: string;
@@ -11,14 +11,15 @@ export interface ManualChapter {
 /** UI names are deliberately allowlisted: guide links can navigate, never run setup. */
 export function manualActionForLabel(label: string): ManualAction | undefined {
   const names: Record<string, ManualAction> = {
-    Home: "home", hChat: "chat", Models: "models", Activity: "activity", Settings: "settings",
+    Home: "home", hChat: "chat", Models: "models", Settings: "settings",
     "API access": "profiles", "API profiles": "profiles", "API access → API profiles": "profiles",
     "How to connect": "connections", "API access → How to connect": "connections",
     "Extensions": "plugins", "Extensions → Plugins": "plugins", "Extensions → Skills": "skills",
     "Provider control panel": "provider", "Chat sharing": "sharing", "hChat → Chat sharing": "sharing",
-    "Settings → General": "settings", "Settings → Desktop startup": "settings",
-    "Settings → Memory protection": "settings", "Settings → Provider defaults": "settings",
-    "Settings → Chat sharing": "settings",
+    "Settings → General": "settings", "Settings → App preferences": "settings", "Settings → Desktop startup": "startup",
+    "Settings → Memory protection": "memory", "Settings → Provider defaults": "providerDefaults",
+    "Settings → Chat sharing": "chatSettings", "Settings → hChat": "chatSettings",
+    "Settings → Tools": "chatTools", "Settings → Instructions": "chatInstructions", "Settings → Web search": "webSearch",
   };
   return names[label.replace(/\s+/g, " ").trim()];
 }

@@ -1,11 +1,11 @@
 .boot-startup-setting { border-bottom: 1px solid var(--line); }
 .boot-startup-setting > .setting-row { border-bottom: 0; }
-.boot-limitations { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; padding: 0 22px 20px; }
-.boot-limitation { display: flex; min-width: 0; align-items: flex-start; gap: 10px; padding: 13px 15px; border: 0; border-radius: 12px; background: var(--surface-hover, var(--neutral-tint-04)); }
-.boot-limitation > svg { flex: 0 0 15px; width: 15px; height: 15px; margin-top: 3px; color: var(--muted); }
+.boot-limitations { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--space-2); padding: 0 var(--space-4) var(--space-4); }
+.boot-limitation { display: flex; min-width: 0; align-items: flex-start; gap: var(--space-2); padding: var(--space-3); }
+.boot-limitation > svg { flex: 0 0 16px; width: 16px; height: 16px; margin-top: 3px; color: var(--muted); }
 .boot-limitation > div { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; gap: 8px; min-width: 0; }
-.boot-limitation h4 { margin: 0; font-size: var(--font-control); font-weight: 550; }
-.boot-limitation p { margin: 0; color: var(--muted); font-size: var(--font-control); line-height: 1.65; }
+.boot-limitation h4 { margin: 0; font-size: var(--font-control); font-weight: 500; }
+.boot-limitation p { margin: 0; color: var(--muted); font-size: var(--font-control); line-height: var(--leading-body); }
 .boot-limitation code { overflow-wrap: anywhere; font-size: var(--font-caption); color: var(--muted); user-select: text; }
 .boot-limitation .button { justify-self: start; margin-top: 2px; }
 .boot-limitation a {
@@ -16,7 +16,7 @@
   text-decoration-color: var(--neutral-tint-55);
   text-underline-offset: 3px;
   justify-self: start;
-  transition: color 150ms var(--ease-out), text-decoration-color 150ms var(--ease-out), opacity 100ms var(--ease-out);
+  transition: opacity 100ms var(--ease-out);
 }
 .boot-limitation a:hover,
 .boot-limitation a:focus-visible {

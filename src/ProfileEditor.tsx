@@ -1,4 +1,5 @@
 import { reportFieldError } from "./FieldErrors";
+import { Tabs } from "./Tabs";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./lib/bridge";
 import { DeviceSelect, GpuLayersSelect } from "./InferenceControls";
@@ -422,7 +423,7 @@ export function ProfileEditor({
         </>
       }
     >
-      <div className="tabs" role="group" aria-label="Profile sections">
+      <Tabs role="group" aria-label="Profile sections">
         {[
           ["profile", "Profile"],
           ["reasoning", "Reasoning"],
@@ -440,7 +441,7 @@ export function ProfileEditor({
             {label}
           </button>
         ))}
-      </div>
+      </Tabs>
       {tab === "profile" && (
         <>
           <ProfileMemoryPreview profile={effectiveProfile} settings={settings} library={library} hardware={hardware} runtimeReport={runtimeReport} />

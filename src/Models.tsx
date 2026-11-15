@@ -1,11 +1,12 @@
 import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
+import { Tabs } from "./Tabs";
 import { useEffect, useRef, useState } from "react";
 import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { modelCatalogAvailability } from "./lib/modelCatalog";
 import { Discover } from "./Discover";
 import { ImageDownloadDialog, InstalledImageModelDialog, imageModelDetails } from "./ImageModels";
 import { hasConfiguredVision, imageModelCapabilities, localModelCapabilities, ModelCapabilityList, ModelSubtitle, ModelTitle, repositoryCapabilities } from "./ModelCapabilities";
-import { CatalogAddMenu, CatalogHeader, CatalogItemMenu } from "./CatalogControls";
+import { CatalogAddMenu, CatalogHeader, CatalogItemMenu, CatalogSectionHeading } from "./CatalogControls";
 import { CatalogSettings } from "./CatalogSettings";
 import {
   marketplaceApi,
@@ -239,12 +240,12 @@ export function Models({
     <div className="workspace models-workspace">
       <aside
         id="models-sidebar"
-        className={`workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`}
+        className={`section-sidebar workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`}
         aria-label="Models"
         aria-hidden={!sidebarOpen}
         inert={!sidebarOpen}
       >
-        <h2>Models</h2>
+        <div className="section-sidebar-inner"><h2>Models</h2>
         <h3>On this computer</h3>
         {orderedModels.map(entry => (
             <button
@@ -259,6 +260,7 @@ export function Models({
         {!models.length && !imageModels.length && (
           <span className="workspace-empty">No models added.</span>
         )}
+        </div>
       </aside>
       <div className="workspace-scroll" data-workspace-scroll="models">
         <CatalogHeader title="Models" subtitle="Find and manage chat and image models" query={query} onQueryChange={setQuery} searchLabel="Search models" settingsLabel="Model folders and marketplaces" onSettings={()=>{setAddingMarketplace(false);setMarketplaces(true);}}>
@@ -268,8 +270,8 @@ export function Models({
             {id: "marketplace", label: "Marketplace", icon: "globe", onSelect: () => {setAddingMarketplace(true);setMarketplaces(true);}},
           ]}/>
         </CatalogHeader>
-        {!searching && <nav
-          className="tabs"
+        {!searching && <div className="catalog-filter-row"><Tabs
+          as="nav"
           aria-label="Model filter"
           role="tablist"
         >
@@ -290,13 +292,12 @@ export function Models({
               {label}
             </button>
           ))}
-        </nav>}
+        </Tabs></div>}
         {(local.length > 0 || effectiveFilter !== "all") && (
           <>
-            <div className="catalog-section-heading">
-              <h2>On this computer</h2>
+            <CatalogSectionHeading title="On this computer">
               <span>{local.length} {local.length === 1 ? "model" : "models"}</span>
-            </div>
+            </CatalogSectionHeading>
             <div className="unified-model-grid">
               {local.map(entry => {
                 const {model} = entry;
@@ -325,7 +326,7 @@ export function Models({
                   text?.isAuxiliary ? "Auxiliary" : null,
                 ].filter(Boolean).join(" · ");
                 return (
-                  <article className="unified-model" key={`${entry.kind}:${model.id}`} role="button" tabIndex={0} aria-label={`Details for ${model.name}`}
+                  <article className="surface-card catalog-entry unified-model" key={`${entry.kind}:${model.id}`} role="button" tabIndex={0} aria-label={`Details for ${model.name}`}
                     onClick={() => openModel(entry)}
                     onKeyDown={event => {
                       if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
@@ -349,19 +350,21 @@ export function Models({
                           <Icon name="info" />
                           <span>
                             No API profile.{" "}
-                            <button
-                              className="model-profile-create-link"
-                              disabled={!!createReason}
-                              onClick={event => {event.stopPropagation();create();}}
-                            >
-                              Create one
-                            </button>{" "}
-                            to use this model.
+                            <span className="catalog-entry-action">
+                              <button
+                                className="model-profile-create-link"
+                                disabled={!!createReason}
+                                onClick={event => {event.stopPropagation();create();}}
+                              >
+                                Create one
+                              </button>{" "}
+                              to use this model.
+                            </span>
                           </span>
                         </p>
                       ) : null}
                     </div>
-                    <div className="unified-model-actions">
+                    <div className="unified-model-actions catalog-entry-action">
                       <CatalogItemMenu label={`Options for ${model.name}`} items={[
                         ...(canHaveProfile ? [{id:"profile",label:"Create API profile",icon:"plus" as const,disabled:!!createReason,reason:createReason,onSelect:create}] : []),
                         {id:"delete",label:"Delete model",icon:"trash",danger:true,disabled:!!removalReason,reason:removalReason,onSelect:remove},
@@ -385,11 +388,10 @@ export function Models({
           onClose={() => setImageDownloadRepo(null)} onRefresh={onRefresh} onNotify={onNotify} />}
         {effectiveFilter === "all" && (
           <>
-            <div className="catalog-section-heading">
-              <div className="models-discover-heading"><h2>Discover models</h2><p className="models-discover-status" role="status" aria-live="polite">
+            <CatalogSectionHeading title="Discover models" description={<>
                 {(loading || hubStatus.startsWith("Searching")) && <Spinner/>}
                 {[loading ? "Searching marketplaces…" : entries.length ? `${entries.length} marketplace ${entries.length === 1 ? "model" : "models"}` : "", sourcesReady && hfEnabled && (!effectiveSource || effectiveSource === "huggingface") ? hubStatus : ""].filter(Boolean).join(" · ")}
-              </p></div>
+              </>}>
               {!searching && sources.length > 0 && (
                 <Select
                   fitContent
@@ -409,7 +411,7 @@ export function Models({
                   ))}
                 </Select>
               )}
-            </div>
+            </CatalogSectionHeading>
             {error && (
               <p className="form-help model-error" role="status">
                 {error}
@@ -451,7 +453,7 @@ export function Models({
                   const isLocal = entry.imageRepository ? installedImageRepos.has(entry.imageRepository) : availability.blocked;
                   return (
                     <article
-                      className="unified-model"
+                      className="surface-card catalog-entry unified-model"
                       key={`${entry.sourceId}:${entry.id}`} role="button" tabIndex={0} aria-label={`View files for ${entry.name}`}
                       onClick={open} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==="Enter"||event.key===" ")){event.preventDefault();open();}}}
                     >

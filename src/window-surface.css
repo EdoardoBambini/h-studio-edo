@@ -1,6 +1,6 @@
 :root {
   --window-gutter: 0px;
-  --window-radius: 16px;
+  --window-radius: 0px;
 }
 
 /* NSWindow and DWM own the exterior border, rounding and shadow. A second CSS
@@ -52,7 +52,7 @@ html[data-desktop-surface="linux"] .desktop-surface-border {
   border-radius: var(--window-radius);
   pointer-events: none;
   box-shadow: inset 0 1px 0 var(--highlight-tint-08);
-  transition: border-color 160ms ease;
+  transition: none;
 }
 html[data-window-focused="false"] .desktop-surface-border {
   border-color: var(--neutral-tint-12);
@@ -161,16 +161,16 @@ html[data-window-expanded="true"] .desktop-surface-border {
   touch-action: none;
   cursor: default;
   user-select: none;
-  border-radius: 10px;
+  border-radius: 0;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 180ms ease, visibility 0s 180ms, background-color 140ms ease;
+  transition: opacity 180ms ease, visibility 0s 180ms;
   outline-offset: -1px;
 }
 .captured-scrollbar.is-visible {
   opacity: 1;
   visibility: visible;
-  transition: background-color 140ms ease;
+  transition: none;
 }
 .captured-scrollbar.vertical {
   width: 9px;
@@ -180,12 +180,9 @@ html[data-window-expanded="true"] .desktop-surface-border {
 }
 .captured-scrollbar-thumb {
   position: absolute;
-  background: var(--neutral-tint-38);
-  border-radius: 10px;
-  transition:
-    background-color 140ms ease,
-    box-shadow 140ms ease,
-    width 140ms ease, height 140ms ease, left 140ms ease, top 140ms ease;
+  background: var(--scrollbar-thumb);
+  border-radius: 0;
+  transition: width 140ms ease, height 140ms ease, left 140ms ease, top 140ms ease;
   pointer-events: auto;
   cursor: default;
 }
@@ -218,7 +215,7 @@ html[data-window-expanded="true"] .desktop-surface-border {
 }
 .captured-scrollbar.is-dragging .captured-scrollbar-thumb {
   background: var(--neutral-tint-7a);
-  box-shadow: 0 0 5px #0002;
+  box-shadow: none;
 }
 html.scrollbar-dragging,
 html.scrollbar-dragging * {

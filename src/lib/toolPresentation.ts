@@ -18,6 +18,7 @@ export function workflowToolLabel(call: AgentToolCall, phase: Phase): string {
   const complete = phase === "completed";
   let label: string;
   switch (call.name) {
+    case "search_project_chats": label = `${complete ? "Searched" : "Searching"} project chats${text(args.query) ? ` · ${text(args.query)}` : ""}`; break;
     case "load_skill": {
       const name = target || skillFallback(args.name);
       const resource = text(args.resource);
@@ -48,7 +49,7 @@ export function workflowToolLabel(call: AgentToolCall, phase: Phase): string {
   return phase === "failed" ? `${label.replace(/^(?:Loading|Finding|Using|Waiting for|Installing|Importing|Searching|Generating)/, "").trim()} · Failed`
     : phase === "unconfirmed" ? `${label} · No confirmed result` : label;
 }
-const icons: Record<string, IconName> = {read_file:"file",write_file:"file",edit_file:"file",list_files:"folder",search_files:"search",shell:"terminal",search_web:"search",fetch_url:"globe",load_skill:"file",search_skills:"file",search_skill_marketplace:"search",install_skill:"download",import_skill:"file",generate_image:"image",attach_file:"file",search_integrations:"plug",list_integration_tools:"plug",call_integration_tool:"plug",request_integration_setup:"plug"};
+const icons: Record<string, IconName> = {read_file:"file",write_file:"file",edit_file:"file",list_files:"folder",search_files:"search",search_project_chats:"search",shell:"terminal",search_web:"search",fetch_url:"globe",load_skill:"file",search_skills:"file",search_skill_marketplace:"search",install_skill:"download",import_skill:"file",generate_image:"image",attach_file:"file",search_integrations:"plug",list_integration_tools:"plug",call_integration_tool:"plug",request_integration_setup:"plug"};
 const presentationIcons = new Set<IconName>(["file","plug","compose","download","check","help","image"]);
 export function workflowToolIcon(call: AgentToolCall, snapshots?: Record<string, string>): {name: IconName; src?: string} {
   const proposed = call.presentation?.iconName as IconName | undefined;

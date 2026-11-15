@@ -1,0 +1,157 @@
+/* Shared surface and control recipes. Components compose these classes rather
+   than inventing another card, input, sidebar or floating layer per page. */
+.surface-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.surface-inset {
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.surface-popover {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  box-shadow: var(--shadow-popover);
+}
+.icon-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--control-height);
+  height: var(--control-height);
+  min-width: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  line-height: 1;
+}
+.icon-control > svg {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  flex: 0 0 auto;
+}
+.icon-control:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.icon-control:active:not(:disabled) { transform: translateY(1px); }
+.icon-control:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+/* A restrained halo belongs to state lights, not to ordinary surfaces/text. */
+.dot { --status-light-rgb: var(--success-rgb); box-shadow: 0 0 7px rgb(var(--status-light-rgb) / var(--status-glow-opacity)); }
+.dot.gray { box-shadow: none; }
+.dot.red { --status-light-rgb: var(--danger-rgb); }
+.dot.blue { --status-light-rgb: var(--info-rgb); }
+.activity-indicator.success { box-shadow: 0 0 7px rgb(var(--info-rgb) / var(--status-glow-opacity)); }
+.activity-indicator.error { box-shadow: 0 0 7px rgb(var(--danger-rgb) / var(--status-glow-opacity)); }
+.status-dot.online, .status-dot.ready { box-shadow: 0 0 7px rgb(var(--status-light-rgb) / var(--status-glow-opacity)); }
+.status-dot.online { --status-light-rgb: var(--info-rgb); }
+.status-dot.ready { --status-light-rgb: var(--success-rgb); }
+/* All page sidebars share geometry, hierarchy and contiguous list rows. */
+.section-sidebar {
+  flex: 0 0 var(--workspace-sidebar-width, 248px);
+  width: var(--workspace-sidebar-width, 248px);
+  min-width: 0;
+  background: var(--sidebar);
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  padding: var(--space-4) var(--space-2);
+  overflow-y: auto;
+  overflow-x: hidden;
+  visibility: visible;
+  --sidebar-hide-delay: 0s;
+  transition: width 180ms var(--ease-out), flex-basis 180ms var(--ease-out), padding 180ms var(--ease-out), opacity 120ms ease, visibility 0s var(--sidebar-hide-delay);
+}
+.section-sidebar.is-collapsed {
+  --sidebar-hide-delay: 180ms;
+  width: 0;
+  flex-basis: 0;
+  padding-left: 0;
+  padding-right: 0;
+  opacity: 0;
+  visibility: hidden;
+  overflow: hidden;
+  pointer-events: none;
+  border-right-width: 0;
+}
+.section-sidebar-inner {
+  width:calc(var(--workspace-sidebar-width, 248px) - var(--space-2) * 2 - 1px);
+  min-width:calc(var(--workspace-sidebar-width, 248px) - var(--space-2) * 2 - 1px);
+  transition:transform 180ms var(--ease-out);
+}
+.section-sidebar.is-collapsed > .section-sidebar-inner { transform:translateX(calc(-1 * var(--workspace-sidebar-width, 248px))); }
+.section-sidebar h2 {
+  display: flex;
+  align-items: center;
+  min-height: var(--sidebar-row-height);
+  margin: 0 0 var(--space-3);
+  padding: 0 var(--space-2);
+  font-size: var(--font-section-title);
+  font-weight: var(--weight-heading);
+  color: var(--text);
+}
+.section-sidebar h3 {
+  margin: 0;
+  padding: var(--space-4) var(--space-2) var(--space-2);
+  font-size: var(--font-caption);
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+}
+.section-sidebar :is(nav, .agent-project-chats) {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.section-sidebar :is(button, a) {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--sidebar-row-height);
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 6px var(--space-2);
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-control);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-compact);
+  text-align: left;
+  text-decoration: none;
+  transition: transform 150ms var(--ease-out), opacity 150ms var(--ease-out);
+}
+.section-sidebar :is(button, a):hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.section-sidebar :is(button, a):is([aria-current], .selected) {
+  background: var(--surface-selected);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.section-sidebar :is(button, a):is([aria-current], .selected):hover:not(:disabled) { background: var(--surface-selected-hover); }
+.section-sidebar :is(button, a) > svg {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+}
+.section-sidebar :is(button, a) > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) { .section-sidebar, .section-sidebar-inner { transition: none; } }

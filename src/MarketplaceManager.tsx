@@ -142,7 +142,7 @@ export function MarketplaceManager({kind, native = true, onNotify, onClose, onSo
       : loading ? <div className="marketplace-loading"><Spinner/>Loading marketplaces…</div>
       : error && !sources.length ? <Empty icon="alert" title="Could not load marketplaces">{error}</Empty>
       : !sources.length ? <Empty icon="globe" title="No marketplaces added"/>
-      : <><p className="marketplace-order-help">Drag sources to set their discovery order</p><span id={`marketplace-sort-help-${kind}`} className="marketplace-announcement">Press Space to pick up a marketplace, use arrow keys to move, then Enter to drop. Escape cancels.</span><div className="marketplace-source-list" role="list">{sources.map((source, index) => <article className={`marketplace-source${sort.dragging === source.id ? " is-dragging" : ""}`} key={source.id}
+      : <><p className="marketplace-order-help">Drag sources to set their discovery order</p><span id={`marketplace-sort-help-${kind}`} className="marketplace-announcement">Press Space to pick up a marketplace, use arrow keys to move, then Enter to drop. Escape cancels.</span><div className="marketplace-source-list" role="list">{sources.map((source, index) => <article className={`surface-inset marketplace-source${sort.dragging === source.id ? " is-dragging" : ""}`} key={source.id}
         data-sort-id={source.id} role="listitem" aria-roledescription="sortable marketplace" tabIndex={native && !busy ? 0 : undefined}
         aria-describedby={`marketplace-sort-help-${kind}`} aria-posinset={index + 1} aria-setsize={sources.length}
         style={sort.style(index)} {...sort.bind(source.id)}>

@@ -76,7 +76,7 @@ export function InstalledImageModelDialog({model, initiallyDeleting = false, pro
         <div><dt>License</dt><dd>{model.license || "Not available"}</dd></div>
         <div className="wide"><dt>API profiles</dt><dd>{profileNames.join(", ") || "None"}</dd></div>
       </dl>
-      <div className="model-download-auxiliaries"><Components components={model.components} /></div>
+      <div className="surface-inset model-download-auxiliaries"><Components components={model.components} /></div>
       {model.repairNeeded
         ? <Notice tone="warning" icon="alert">The model files changed after verification. Delete the package and download it again from Models.</Notice>
         : !runtimeReady && <Notice tone="warning" icon="info">The image generation runtime is unavailable in this build.</Notice>}
@@ -194,7 +194,7 @@ export function ImageDownloadDialog({repo, installed, runtimeReady, downloads, s
             </ModelDownloadFile>;
           })}
         </div>
-        {selected && (requiresChoice || showComponents) && <section className="model-download-auxiliaries" aria-label="Required files">
+        {selected && (requiresChoice || showComponents) && <section className="surface-inset model-download-auxiliaries" aria-label="Required files">
           {requiresChoice && <div className="model-download-auxiliary">
             <label htmlFor="image-package">Required files</label>
             <Select id="image-package" aria-label="Required files" disabled={busy} value={selectedPackage?.id || ""}

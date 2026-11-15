@@ -30,4 +30,19 @@ describe("captured scrollbar geometry", () => {
       expect(Number.isFinite(metrics.thumbOffset)).toBe(true);
     }
   });
+
+  it("reaches the live end when content grows while the thumb is held", () => {
+    const metrics = scrollbarMetrics(200, 200, 1000, 400);
+    expect(draggedScrollOffset(400, 80, metrics, 1600)).toBe(1600);
+    expect(draggedScrollOffset(400, 1000, metrics, 2400)).toBe(2400);
+    expect(draggedScrollOffset(400, 0, metrics, 1600)).toBe(800);
+    expect(draggedScrollOffset(400, -1000, metrics, 1600)).toBe(0);
+  });
+
+  it("adapts to shrinking content and retains the drag's proportional position", () => {
+    const metrics = scrollbarMetrics(200, 200, 1000, 400);
+    expect(draggedScrollOffset(400, 40, metrics, 400)).toBe(300);
+    expect(draggedScrollOffset(400, 80, metrics, 400)).toBe(400);
+    expect(draggedScrollOffset(400, 80, metrics, 0)).toBe(0);
+  });
 });

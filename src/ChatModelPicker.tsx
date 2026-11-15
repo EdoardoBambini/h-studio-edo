@@ -329,7 +329,7 @@ export function ChatModelPicker({
           <div
             ref={menu}
             id={id}
-            className="chat-model-menu"
+            className="chat-model-menu surface-popover"
             role={view === "quick" && !submenuModel?.imageModel && !submenuModel?.efforts.length ? "group" : "menu"}
             aria-label={
               submenuModel

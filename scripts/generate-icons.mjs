@@ -13,10 +13,36 @@ const mark = await readFile(path.join(root, 'assets', 'mark.svg'), 'utf8');
 const markMatch = mark.match(/<svg\b[^>]*viewBox="([^"]+)"[^>]*>([\s\S]*)<\/svg>\s*$/);
 const viewBox = markMatch?.[1].trim().split(/[\s,]+/).map(Number);
 if (!viewBox || viewBox.length !== 4 || !viewBox.every(Number.isFinite) || viewBox[2] <= 0 || viewBox[3] <= 0) throw Error('The logo must have a valid viewBox.');
+const theme = await readFile(path.join(root, 'src', 'theme.css'), 'utf8');
+const accent = theme.match(/--accent:\s*(#[\da-f]{6})\s*;/i)?.[1];
+if (!accent) throw Error('The interface accent must be an explicit hex colour.');
+// Keep the same orange foreground in the native icon and interface artwork.
+let foregrounds = 0;
+const iconMark = markMatch[2].replace(/<polygon\b[^>]*\bid="h"[^>]*\/?\s*>/g, polygon => {
+  foregrounds++;
+  return polygon
+    .replace(/\s+(?:fill|stroke(?:-[\w-]+)?)="[^"]*"/g, '')
+    .replace(/\s*\/?>$/, ` fill="${accent}"/>`);
+});
+if (foregrounds !== 1) throw Error('The shared vector must contain one foreground h polygon.');
+// Adapt only the gray back layer to light surfaces, preserving the orange h.
+// Generate this variant from the shared vector so its geometry cannot drift.
+let backLayers = 0;
+const lightMark = mark.replace(/(<linearGradient\b[^>]*\bid="glass-back"[^>]*>)([\s\S]*?)(<\/linearGradient>)/g, (_gradient, open, stops, close) => {
+  backLayers++;
+  const darkStops = stops.replace(/stop-color="(#[\da-f]{6})"/gi, (_stop, hex) => {
+    const channels = hex.slice(1).match(/../g)
+      .map(channel => Math.round(parseInt(channel, 16) * .22).toString(16).padStart(2, '0'));
+    return `stop-color="#${channels.join('')}"`;
+  });
+  return open + darkStops + close;
+});
+if (backLayers !== 1) throw Error('The shared vector must contain one gray back-layer gradient.');
+await writeFile(path.join(root, 'assets', 'mark-light.svg'), lightMark);
 const scale = 320 / Math.max(viewBox[2], viewBox[3]);
 const x = (512 - viewBox[2] * scale) / 2 - viewBox[0] * scale;
 const y = (512 - viewBox[3] * scale) / 2 - viewBox[1] * scale;
-const source = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="icon-surface" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38393b"/><stop offset="0.42" stop-color="#252628"/><stop offset="1" stop-color="#151617"/></linearGradient><radialGradient id="icon-light" cx="0.12" cy="0" r="1"><stop offset="0" stop-color="#fff" stop-opacity="0.1"/><stop offset="0.8" stop-color="#fff" stop-opacity="0"/></radialGradient><linearGradient id="icon-edge" x1="0" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.22"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0.07"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#icon-surface)"/><rect width="512" height="512" rx="112" fill="url(#icon-light)"/><rect x="0.75" y="0.75" width="510.5" height="510.5" rx="111.25" fill="none" stroke="url(#icon-edge)" stroke-width="1.5"/><g transform="translate(${x} ${y}) scale(${scale})">${markMatch[2]}</g></svg>\n`;
+const source = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="icon-surface" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38393b"/><stop offset="0.42" stop-color="#252628"/><stop offset="1" stop-color="#151617"/></linearGradient><radialGradient id="icon-light" cx="0.12" cy="0" r="1"><stop offset="0" stop-color="#fff" stop-opacity="0.1"/><stop offset="0.8" stop-color="#fff" stop-opacity="0"/></radialGradient><linearGradient id="icon-edge" x1="0" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.22"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0.07"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#icon-surface)"/><rect width="512" height="512" rx="112" fill="url(#icon-light)"/><rect x="0.75" y="0.75" width="510.5" height="510.5" rx="111.25" fill="none" stroke="url(#icon-edge)" stroke-width="1.5"/><g transform="translate(${x} ${y}) scale(${scale})">${iconMark}</g></svg>\n`;
 await writeFile(path.join(root, 'assets', 'icon.svg'), source);
 const match = source.match(/<svg\b[^>]*viewBox="0 0 512 512"[^>]*>([\s\S]*)<\/svg>\s*$/);
 if (!match) throw Error('The icon source must have a square 512-unit viewBox.');

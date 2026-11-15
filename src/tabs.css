@@ -1,0 +1,51 @@
+.tabs {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px;
+  margin: 0 0 var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--surface-inset);
+  overflow-x: auto;
+  overflow-y: hidden;
+  isolation: isolate;
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tabs-highlight {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-selected);
+  pointer-events: none;
+  visibility: hidden;
+  transition: transform 200ms var(--ease-out), width 200ms var(--ease-out);
+}
+.tabs > button {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  border: 1px solid transparent;
+  padding: 6px var(--space-3);
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--font-control);
+  line-height: var(--leading-compact);
+  color: var(--muted);
+  min-height: var(--control-height);
+  white-space: nowrap;
+  transition: none;
+}
+.tabs > button:not([aria-selected="true"]):not([aria-pressed="true"]):hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.tabs > button:is([aria-selected="true"], [aria-pressed="true"]) { background: transparent; color: var(--text); }
+.tabs:has(> button:is([aria-selected="true"], [aria-pressed="true"]):hover:not(:disabled)) > .tabs-highlight { background: var(--surface-selected-hover); }
+.tabs > button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+@media (prefers-reduced-motion: reduce) { .tabs-highlight { transition: none; } }

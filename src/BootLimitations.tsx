@@ -28,7 +28,7 @@ export function BootLimitations({native, revision, onNotify, onRepairStartup, re
   }, [native, revision]);
   if (!diagnostics?.issues.length) return null;
   return <div className="boot-limitations" aria-label="Before-login availability">
-    {diagnostics.issues.map(issue => <div key={issue.id} className={`boot-limitation${issue.blocksNow ? " is-blocking" : ""}`}>
+    {diagnostics.issues.map(issue => <div key={issue.id} className={`surface-inset boot-limitation${issue.blocksNow ? " is-blocking" : ""}`}>
       <Icon name={issue.blocksNow ? "alert" : "info"}/>
       <div><h4>{issue.title}</h4><p>{issue.message}</p>
         {issue.resourcePath && !issue.message.includes(issue.resourcePath) && <code>{issue.resourcePath}</code>}

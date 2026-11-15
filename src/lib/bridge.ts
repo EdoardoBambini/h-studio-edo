@@ -1,6 +1,6 @@
 import { AUTO_CONTEXT } from "./modelContext";
 import type {AccelerationStatus} from "./acceleration";
-import type { AgentSession, AgentConfig, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput, AgentEvent, ChatAttachmentUpload } from "./agent";
+import type { AgentSession, AgentConfig, AgentProject, AgentProjectInput, AgentApproval, AgentEstimate, AgentSkill, AgentExternalModel, AgentExternalModelInput, AgentEvent, ChatAttachmentUpload } from "./agent";
 import type { RuntimeDeviceReport } from "./runtimeDevices";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -25,6 +25,7 @@ import type {
 } from "./types";
 export const isNative = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+export interface NativeAttachmentFile { path: string; fileName: string; mimeType: string; dataBase64: string }
 async function call<T>(
   command: string,
   args: Record<string, unknown> = {},
@@ -60,6 +61,10 @@ export const api = {
   marketplacesChooseFile: () => call<string|null>("marketplaces_choose_file"),
   agentReadArtifact: (id:string) => call<{mimeType:string;dataBase64:string;fileName:string}>("agent_read_artifact",{id}),
   agentSaveArtifact: (id: string) => call<boolean>("agent_save_artifact", {id}),
+  agentRevealArtifact: (id: string) => call<void>("agent_reveal_artifact", {id}),
+  chatPickAttachments: () => call<NativeAttachmentFile[]>("chat_pick_attachments"),
+  chatReadAttachments: (paths: string[]) => call<NativeAttachmentFile[]>("chat_read_attachments", {paths}),
+  chatRevealAttachment: (path: string) => call<void>("chat_reveal_attachment", {path}),
   integrationSkills: () => call<(AgentSkill & {removable:boolean})[]>("integration_skills"),
   integrationImportSkill: (path:string) => call<(AgentSkill & {removable:boolean})[]>("integration_import_skill", {path}),
   integrationDeleteSkill: (id:string) => call<void>("integration_delete_skill", {id}),
@@ -89,6 +94,10 @@ export const api = {
   dismissRunnerError: (expected: string) => call<void>("dismiss_runner_error", {expected}),
   setPowerAccess: (enabled: boolean) => call<void>("set_power_access", {enabled}),
   agentSessions: () => call<AgentSession[]>("agent_sessions"),
+  agentProjects: () => call<AgentProject[]>("agent_projects"),
+  agentSaveProject: (project: AgentProjectInput) => call<AgentProject>("agent_save_project", {project}),
+  agentDeleteProject: (id: string) => call<void>("agent_delete_project", {id}),
+  agentSetProject: (sessionId: string, projectId: string | null) => call<AgentSession>("agent_set_project", {sessionId, projectId}),
   agentSession: (id: string, fromMessage?: string) => call<AgentSession>("agent_session", {id, fromMessage}),
   agentDraft: () => call<AgentSession>("agent_draft"),
   agentCreate: (projectDirectory: string, profileAlias: string, externalModelId: string | null = null) => call<AgentSession>("agent_create", {projectDirectory, profileAlias, externalModelId}),
@@ -160,6 +169,7 @@ export const api = {
     call<SystemServiceStatus>("install_system_service", { enabled }),
 };
 export const DEFAULT_SETTINGS: Settings = {
+  chat: {systemPrompt:"", projectFiles:true, editFiles:true, shell:true, internet:true, skills:true, integrations:true, searxngUrl:"", skillDirectories:[]},
   theme: "system",
   startPage: "overview",
   apiPort: 8082,

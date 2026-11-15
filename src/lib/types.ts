@@ -84,9 +84,10 @@ export interface RemoteChatBootstrap {
   externalModels: import("./agent").AgentExternalModel[];
   hostName: string;
 }
-export type StartPage = "overview" | "agent" | "library" | "discover" | "sessions" | "connections" | "integrations";
+export type StartPage = "overview" | "agent" | "library" | "discover" | "connections" | "integrations";
 export type MemoryProtectionMode = "off" | "relaxed" | "balanced" | "strict" | "custom";
 export interface Settings {
+  chat: import("./agent").ChatSettings;
   theme: import("./theme").ThemePreference;
   startPage: StartPage;
   apiPort: number;

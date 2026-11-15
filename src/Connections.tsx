@@ -1,4 +1,5 @@
 import { TailscaleSetup } from "./TailscaleSetup";
+import { Tabs } from "./Tabs";
 import { TailscaleBeforeLoginDialog } from "./TailscaleBeforeLoginDialog";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
@@ -376,7 +377,7 @@ export function Connections({
                   return (
                     <button
                       key={id}
-                      className={`connection-choice ${
+                      className={`surface-card connection-choice ${
                         selected ? "selected" : ""
                       }`}
                       aria-pressed={selected}
@@ -395,7 +396,7 @@ export function Connections({
               )}
               {lan && (
                 <>
-                  <div className="connection-access-control">
+                  <div className="surface-inset connection-access-control">
                     <div>
                       <strong>Allow LAN connections</strong>
                       <p>Share inference on this network over HTTP with an API key. Use a trusted network.</p>
@@ -420,7 +421,7 @@ export function Connections({
                   </div>}
                 </>
               )}
-              {mode === "ssh" && <div className="connection-access-control">
+              {mode === "ssh" && <div className="surface-inset connection-access-control">
                 <div><strong>Allow remote connections</strong><p>Connect a harness through SSH and Tailscale.</p></div>
                 <Switch label="Allow remote connections" checked={remoteEnabled}
                   onChange={() => void perform("remote", async () => { await onSaveConnection?.({sshAccess: {...settings.sshAccess, port: settings.sshAccess?.port ?? 8085, enabled: !remoteEnabled}}); })}
@@ -492,7 +493,7 @@ export function Connections({
                         />
                       </div>
                     </div>
-                    <section className="connection-address-card ssh-readiness">
+                    <section className="surface-inset connection-address-card ssh-readiness">
                       <div>
                         <strong>SSH server</strong>
                         <p className="form-help">
@@ -592,8 +593,8 @@ export function Connections({
                     n={4}
                     title="Copy the complete command to the client terminal"
                   >
-                    <div
-                      className="tabs connection-client-tabs"
+                    <Tabs
+                      className="connection-client-tabs"
                       role="group"
                       aria-label="SSH command shell"
                     >
@@ -611,7 +612,7 @@ export function Connections({
                       >
                         Windows PowerShell
                       </button>
-                    </div>
+                    </Tabs>
                     {sshCommand ? (
                       <Code text={sshCommand} onCopy={onCopy} />
                     ) : (
@@ -642,7 +643,7 @@ export function Connections({
                       <p className="form-help">Example JSON request. Use the API alias of any enabled image profile.</p>
                       <Code text={JSON.stringify({model:imageProfiles[0].apiAlias, prompt:"A watercolor of a coast at dawn", size:"512x512", response_format:"b64_json"}, null, 2)} onCopy={onCopy} />
                     </div>}
-                    {(profiles.length > 0 || !imageProfiles.length || !connectionReady) && <><div className="tabs" role="group" aria-label="Client">
+                    {(profiles.length > 0 || !imageProfiles.length || !connectionReady) && <><Tabs role="group" aria-label="Client">
                       {(
                         [
                           ["opencode", "OpenCode"],
@@ -660,7 +661,7 @@ export function Connections({
                           {label}
                         </button>
                       ))}
-                    </div>
+                    </Tabs>
                     {!connectionReady ? (
                       <p className="form-help">
                         Complete the connection setup above to get the client
@@ -914,8 +915,8 @@ export function Connections({
                                 </>
                               )}
                             </p>
-                            <div
-                              className="tabs connection-client-tabs"
+                            <Tabs
+                              className="connection-client-tabs"
                               role="group"
                               aria-label="Command shell"
                             >
@@ -933,7 +934,7 @@ export function Connections({
                               >
                                 Windows PowerShell
                               </button>
-                            </div>
+                            </Tabs>
                             <Code
                               text={config.curlFor(
                                 alias,
@@ -1013,7 +1014,7 @@ function CopyField({
   disabledReason?: string;
 }) {
   return (
-    <div className={`connection-copy-field ${prominent ? "prominent" : ""}`}>
+    <div className={`connection-copy-field ${prominent ? "surface-inset prominent" : ""}`}>
       <span>{label}</span>
       <div>
         <code>{value}</code>
@@ -1032,7 +1033,7 @@ function CopyField({
   );
 }
 function FieldList({ children }: { children: ReactNode }) {
-  return <div className="connection-field-list">{children}</div>;
+  return <div className="surface-inset connection-field-list">{children}</div>;
 }
 function Config({
   text,

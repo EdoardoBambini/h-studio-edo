@@ -37,7 +37,7 @@ export function Button({
   const button = (
     <button
       type={type}
-      className={`button ${(icon || busy) && children == null ? "icon-only" : ""} ${icon === "copy" ? "copy-control" : ""} ${variant} ${small ? "small" : ""}`}
+      className={`button ${(icon || busy) && children == null ? "icon-only icon-control" : ""} ${icon === "copy" ? "copy-control" : ""} ${variant} ${small ? "small" : ""}`}
       onClick={(event) => {
         if (validate) {
           const scope = event.currentTarget.closest('[role="dialog"]') || event.currentTarget.closest("main");
@@ -87,7 +87,7 @@ export function Panel({
   subtitle?: string;
 }) {
   return (
-    <section className={`panel ${className}`}>
+    <section className={`panel surface-card ${className}`}>
       {title && (
         <div className="panel-header">
           <div>
@@ -135,7 +135,7 @@ export function Notice({
   icon?: IconName;
 }) {
   return (
-    <div className={`notice ${tone}`}>
+    <div className={`notice surface-inset ${tone}`}>
       <Icon name={icon} />
       <div>{children}</div>
     </div>
@@ -145,18 +145,22 @@ export function PageHeading({
   title,
   description,
   children,
+  className = "",
+  actionsClassName = "",
 }: {
   title: string;
   description: string;
   children?: ReactNode;
+  className?: string;
+  actionsClassName?: string;
 }) {
   return (
-    <header className="page-heading">
-      <div>
+    <header className={`page-heading ${className}`}>
+      <div className="page-heading-copy">
         <h1>{title}</h1>
         <p>{description}</p>
       </div>
-      {children && <div className="heading-actions">{children}</div>}
+      {children && <div className={`heading-actions ${actionsClassName}`}>{children}</div>}
     </header>
   );
 }
@@ -166,19 +170,22 @@ export function Switch({
   label,
   disabled = false,
   disabledReason,
+  indeterminate,
 }: {
   checked: boolean;
   onChange: () => void;
   label: string;
   disabled?: boolean;
   disabledReason?: string;
+  /** Supplying this opts into aggregate checkbox semantics, including false. */
+  indeterminate?: boolean;
 }) {
   const control = (
     <button
       type="button"
-      className={`switch ${checked ? "on" : ""}`}
-      role="switch"
-      aria-checked={checked}
+      className={`switch ${indeterminate ? "mixed" : checked ? "on" : ""}`}
+      role={indeterminate === undefined ? "switch" : "checkbox"}
+      aria-checked={indeterminate ? "mixed" : checked}
       aria-label={label}
       onClick={onChange}
       disabled={disabled}
@@ -186,11 +193,11 @@ export function Switch({
       <i />
     </button>
   );
-  return disabled && disabledReason ? (
-    <ControlHint reason={disabledReason}>{control}</ControlHint>
-  ) : (
-    control
-  );
+  // Busy/disabled hints must not replace the button's DOM: the same thumb
+  // needs to survive the response that applies the new checked state.
+  return <Tooltip content={disabled ? disabledReason || "" : ""} keepMounted focusable className="control-hint switch-control">
+    {control}
+  </Tooltip>;
 }
 export function StatCard({
   label,
@@ -212,7 +219,7 @@ export function StatCard({
   appAttribution?: string;
 }) {
   return (
-    <section className="stat-card">
+    <section className="stat-card surface-card">
       <div className="stat-top">
         <span>{label}</span>
         <div className="stat-icon">
@@ -309,27 +316,29 @@ export function Modal({
       <section
         ref={panel}
         tabIndex={-1}
-        className={`modal ${className}`}
+        className={`modal surface-popover ${className}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}
       >
-        <div className="modal-header">
-          <div className={onBack ? "modal-heading-with-back" : undefined}>
-            {onBack && <Button small icon="arrowLeft" title={backLabel} ariaLabel={backLabel} disabled={backDisabled} disabledReason={backDisabled ? "Wait for the update to finish." : undefined} onClick={onBack}/>}
-            <div className="modal-heading-copy">
-            <h2>{title}</h2>
+        <div className={`modal-header${onBack ? " has-back" : ""}`}>
+          <div className="modal-titlebar">
+            <div className="modal-heading-with-back">
+              {onBack && <Button small icon="arrowLeft" title={backLabel} ariaLabel={backLabel} disabled={backDisabled} disabledReason={backDisabled ? "Wait for the update to finish." : undefined} onClick={onBack}/>}
+              <h2>{title}</h2>
+            </div>
+            <div className="modal-header-actions">{headerActions}<button
+              className="icon-button icon-control"
+              onClick={onClose}
+              aria-label="Close dialog"
+            >
+              <Icon name="close" />
+            </button></div>
+          </div>
+          {(description || headerDetails) && <div className="modal-heading-details">
             {description && <p>{description}</p>}
             {headerDetails}
-            </div>
-          </div>
-          <div className="modal-header-actions">{headerActions}<button
-            className="icon-button"
-            onClick={onClose}
-            aria-label="Close dialog"
-          >
-            <Icon name="close" />
-          </button></div>
+          </div>}
         </div>
         {children !== undefined && children !== null && <div className="modal-body">{children}</div>}
         {footer && <div className="modal-footer">{footer}</div>}
@@ -424,7 +433,7 @@ export function LockedSection({
       </div>
       {locked && (
         <div className="section-lock" role="note">
-          <div className="section-lock-copy">
+          <div className="section-lock-copy surface-popover">
             <Icon name="shield" />
             <h3>{title}</h3>
             <p>{reason}</p>

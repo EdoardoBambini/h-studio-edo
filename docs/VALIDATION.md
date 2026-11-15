@@ -4,6 +4,16 @@ Checks are run locally unless a GitHub Actions run is explicitly requested.
 CI and release workflows use manual dispatch; source checks gate native builds,
 and matrix jobs cancel their siblings after a failure.
 
+## Compact interface redesign — 14 November 2026
+
+The shared desktop and remote-chat frontend passed TypeScript, both production
+builds, all 435 frontend tests and 4 contrast tests across both themes. Chromium
+and WebKit component/browser checks covered page navigation, populated catalogs,
+profile dialogs, controls, manual navigation and 16 desktop/mobile chat scenarios.
+Native Windows/Linux execution was not part of this appearance-only pass. See
+[the interface validation report](reports/2026-11-14-interface-redesign.md) for
+scope, fixes and exact verification boundaries.
+
 ## Functional application follow-up — 8 November 2026
 
 The follow-up exercised the actual macOS Tauri app, Linux WebKitGTK app and a
@@ -751,3 +761,61 @@ source order. Model-folder rows keep one-line ellipsized paths with the remove
 control aligned to the right. Native multi-folder picking uses the callback API.
 Progressive catalog tests hold one source pending while another completes, verify
 immediate results, then reject the slow source without removing ready cards.
+
+## Streaming follow and notification alignment (2026-11-14)
+
+Actual Harness browser fixtures reproduce the small-upward-scroll snapback in
+both Chromium and WebKit, with short and virtualized conversations. The corrected
+shared follow mode was checked with 24px upward wheel input, continued streaming,
+manual return and measured direct end jumps, cancellation by user input, PageUp,
+reasoning/disclosure growth, sidebar and viewport resizing, history restoration,
+and dragging the custom scrollbar. Four virtualization-threshold transitions and
+eight desktop/mobile/theme resize cases also pass. Touch intent is exercised
+with Chromium touch input via CDP and DOM touch sequences in WebKit; these checks
+do not claim physical iPhone swipe coverage.
+
+Provider control buttons retain their shared icon size and outer padding while
+using a compact icon-label gap. The rendered control panel passes 64 combinations
+of browser, theme, width and provider state, plus busy and Stop-confirmation flows.
+Toast fixtures cover desktop and shared-chat markup: 192 rendered notices across
+both browsers, 320/390/1280px viewports, both themes and 100%/200% text sizes.
+First-line text and both icon centres align; long messages stay within four lines,
+and dismissal and reduced motion remain functional. These UI fixtures mock native
+commands; no provider process or saved chat is changed by them.
+
+The frontend suite passes 487 tests. Type checking and both desktop and shared-chat
+production builds pass. The selected loading indicator is the shared neutral 3×3
+block matrix, with its existing context-specific sizes retained.
+Its rendered geometry, animation and reduced-motion fallback pass in 15 contexts
+across Chromium/WebKit, both themes and pixel densities 1×/2×. Sizes from 8 to
+24px remain centred without layout shifts; busy primary buttons retain their
+contrasting foreground. Provider play/stop glyphs compensate only their own
+leading blank canvas, aligning their painted insets with the text's opposite edge.
+
+### Streaming return-to-end recovery
+
+Long-history stress reproduced blank viewports during native smooth end jumps.
+TanStack suspended some intermediate measurements while React could defer the
+visible range. End jumps now use one explicit reading/following/jumping owner,
+direct positioning and measured settling. Layout notifications cannot relinquish
+follow. Visible ranges commit synchronously, and resizing remeasures the mounted
+rows after clearing estimates. Historical-position restoration survives StrictMode
+replay and remains cancellable by user input.
+
+Wheel and touch intent are captured before native scrolling without preventing
+the browser's default action. An input that targets the current end retains that
+intent if another chunk arrives before the scroll notification. Nested code/tool
+scrollers, pinch gestures and interactive keyboard controls are kept separate.
+Custom-scrollbar drags use the current content range as it grows or shrinks;
+keyboard End and explicit no-op end input can also resume following.
+
+Independent checks include 20 StrictMode scenarios, actual wheel returns in both
+engines, 60/320-turn histories with soft-wrap estimate errors, large code/tables,
+reasoning/tool disclosures, image layout transitions, resize races and history
+restoration. The before/after virtual-jump probe sampled 1,203 frames after the
+fix without a blank viewport, while keeping at most 12 virtual rows mounted.
+A separate uninstrumented Harness run passed 40 live return checks over short and
+240-turn chats, including held/released scrollbar drags during 33ms updates.
+Four additional real-scrollbar cases cover growing/shrinking ranges in both axes
+and engines. No native provider, model or saved user conversation is changed by
+these fixtures. Evidence is grouped under `artifacts/chat-scroll-recovery/`.

@@ -413,7 +413,7 @@ pub(crate) async fn serve_client<S: AsyncRead + AsyncWrite + Unpin>(
             match tokio::time::timeout(REQUEST_TIMEOUT, dispatch(state.clone(), request)).await {
                 Ok(result) => result,
                 Err(_) => {
-                    Err("The service operation timed out; check Activity before retrying".into())
+                    Err("The service operation timed out; check the runtime log in Home before retrying".into())
                 }
             }
         }

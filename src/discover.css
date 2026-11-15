@@ -7,18 +7,18 @@
   flex: 0 0 14px;
 }
 .catalog-results {
-  margin-top: 22px;
+  margin-top: var(--space-4);
 }
 .catalog-result-status {
   color: var(--muted);
   font-size: var(--font-caption);
-  margin-bottom: 14px;
-  line-height: 1.6;
+  margin-bottom: var(--space-3);
+  line-height: var(--leading-body);
 }
 .catalog-pagination {
   display: flex;
   justify-content: center;
-  margin: 24px 0 8px;
+  margin: var(--space-5) 0 var(--space-2);
 }
 .catalog-results .notice {
   margin-bottom: 16px;
@@ -33,30 +33,30 @@
 .discovery-file > input[type="radio"] {
   appearance: none;
   -webkit-appearance: none;
-  width: 17px;
-  height: 17px;
-  flex: 0 0 17px;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
   margin: 2px 0 0;
-  border: 1px solid var(--neutral-tint-38);
-  border-radius: 50%;
-  background: var(--neutral-tint-05);
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  background: var(--surface-inset);
   display: grid;
   place-items: center;
   cursor: default;
-  transition: border-color 150ms var(--ease-out), background 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
+  transition: none;
 }
 .discovery-file > input[type="radio"]::before {
   content: "";
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  border-radius: 0;
   background: var(--control-fill);
   transform: scale(0);
   transition: transform 150ms var(--ease-out);
 }
 .discovery-file > input[type="radio"]:checked {
-  border-color: var(--neutral-tint-78);
-  background: var(--neutral-tint-0d);
+  border-color: var(--accent);
+  background: var(--panel-2);
 }
 .discovery-file > input[type="radio"]:checked::before {
   transform: scale(1);
@@ -87,22 +87,20 @@
 }
 .fit-explanation-trigger {
   display: inline-flex;
-  margin-top: 7px;
+  margin-top: var(--space-2);
 }
 .fit-explanation {
-  margin-top: 16px;
+  margin-top: var(--space-3);
 }
 .model-download-auxiliary-status {
-  margin: 14px 0 0;
+  margin: var(--space-3) 0 0;
   overflow-wrap: anywhere;
 }
 .model-download-auxiliaries {
   display: grid;
   gap: 12px;
-  margin-top: 18px;
-  padding: 14px 16px;
-  border-radius: 13px;
-  background: var(--surface-inset);
+  margin-top: var(--space-4);
+  padding: var(--space-3);
 }
 .model-download-auxiliary {
   min-width: 0;
@@ -124,7 +122,7 @@
 }
 .model-download-auxiliary-total {
   margin: 0;
-  padding-top: 9px;
+  padding-top: var(--space-2);
   border-top: 1px solid var(--line);
 }
 .model-download-auxiliary-total strong {
@@ -132,26 +130,24 @@
   color: var(--text);
 }
 .memory-estimate {
-  margin-top: 18px;
-  padding: 16px;
-  border: 0;
-  border-radius: 13px;
-  background: var(--surface-inset);
+  margin-top: var(--space-4);
+  padding: var(--space-3);
 }
 .memory-estimate-heading {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-3);
 }
+.memory-estimate-heading > div:first-child { min-width: 0; flex: 1; }
 .memory-estimate-heading h3 {
-  margin: 0 0 7px;
+  margin: 0 0 var(--space-1);
   font-size: var(--font-control);
 }
 .memory-estimate p {
   color: var(--muted);
   font-size: var(--font-caption);
-  line-height: 1.65;
+  line-height: var(--leading-body);
 }
 .estimate-context {
   flex: 0 0 150px;
@@ -166,8 +162,8 @@
   color: var(--text);
   background: var(--surface-inset);
   border: 1px solid var(--border-strong);
-  border-radius: var(--control-radius);
-  padding: 8px 10px;
+  border-radius: 0;
+  padding: 6px var(--space-2);
   color-scheme: inherit;
 }
 .memory-inspection {
@@ -175,7 +171,7 @@
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: 8px;
-  margin: 16px 0;
+  margin: var(--space-3) 0;
 }
 .memory-inspection > .button {
   justify-self: start;
@@ -194,7 +190,7 @@
   min-width: 0;
 }
 .memory-components {
-  margin: 16px 0;
+  margin: var(--space-3) 0;
   padding: 0;
   font-size: var(--font-caption);
 }
@@ -219,11 +215,11 @@
 .memory-components .memory-total {
   border-top: 1px solid var(--line);
   margin-top: 5px;
-  padding-top: 13px;
+  padding-top: var(--space-3);
   font-weight: 600;
 }
 .memory-capacity {
-  margin-top: 13px;
+  margin-top: var(--space-3);
 }
 .memory-capacity strong {
   font-weight: 500;
@@ -233,7 +229,7 @@
   margin-top: 8px;
 }
 .memory-estimate .fit-explanation {
-  margin-top: 14px;
+  margin-top: var(--space-3);
 }
 .memory-estimate .notice {
   margin-top: 12px;

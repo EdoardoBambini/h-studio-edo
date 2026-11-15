@@ -851,7 +851,7 @@ fn record_load_diagnostic(state: &Gateway, request: &RequestAdmission, reason: O
 fn enrich_load_error(bytes: &[u8], request: &RequestAdmission, reason: Option<crate::runner::failure::FailureReason>) -> Option<Vec<u8>> {
     if !is_generic_load_error(bytes, &request.alias) { return None; }
     let mut value: Value = serde_json::from_slice(bytes).ok()?;
-    let fallback = format!("The runtime did not report a specific cause. Open Activity on the provider device and find diagnostic {} for the loading details.", request.diagnostic_id);
+    let fallback = format!("The runtime did not report a specific cause. Open Home’s runtime log on the provider device and find diagnostic {} for the loading details.", request.diagnostic_id);
     let error = value.get_mut("error")?.as_object_mut()?;
     error.insert("message".into(), json!(format!("Model failed to load. {}", reason.map(|r| r.message).unwrap_or(&fallback))));
     error.entry("h_studio").or_insert_with(|| json!({

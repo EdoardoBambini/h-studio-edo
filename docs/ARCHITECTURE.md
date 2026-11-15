@@ -17,6 +17,9 @@ Model weights remain outside the application bundle. After installing a release,
 
 ## Runner ownership
 
+The desktop and remote chat share a compact monospace visual system, local fonts,
+semantic icons and reusable surface recipes. See the [interface design system](UI-DESIGN-SYSTEM.md).
+
 The interface calls the inference service **Provider**. API/settings keys,
 service identities and code identifiers retain their existing `runner` names.
 An online provider without loaded weights uses a blue accent; green denotes a
@@ -51,9 +54,39 @@ A Git blob ID or Xet hash is not necessarily the SHA-256 of the downloaded bytes
 
 ## Telemetry and sessions
 
+Home owns the runtime-log view; there is no separate Activity destination.
+Settings uses searchable General, hChat and Provider sections with one draft
+and a shared save/discard boundary. Chat instructions and tool availability
+are global settings; per-conversation model, reasoning, image size and approval
+mode remain local to the session.
+
+Projects are persisted independently from chats. Their named workspace can
+contain multiple canonical folder roots and opt into cross-conversation
+context. Removing a project clears assignments without deleting transcripts
+or filesystem contents. The backend applies workspace permissions to all roots
+and validates project operations at the owner/remote boundary. Remote clients
+may assign conversations to existing projects, but cannot configure or remove
+projects or choose folders on the host.
+
+Three-dot actions use the shared floating menu; desktop right-click actions
+use Tauri's native menu API with the same actions and disabled state. Native
+menus retain at most one active popup resource because GTK can return from
+popup creation before dismissal. macOS application menus dispatch navigation
+and About events to the existing main window and use the coordinated quit path.
+
 Machine telemetry describes the computer running hStudio. A remote HTTP endpoint does not automatically expose the remote host's RAM, GPU temperature or process list. Such fields remain unavailable without a separately implemented host adapter.
 
 The application can observe inference activity and timings returned by its runner and requests observed by the runner. It cannot reconstruct all conversations, tool executions or project names from a llama.cpp slot. External agents own their history. A model's decode rate, prompt-processing rate, time to first token and total request duration are different measurements; the interface must label them separately.
+
+Large hChat transcripts use a windowed renderer based on
+[TanStack Virtual](https://tanstack.com/virtual/latest/docs/chat). The selected
+conversation's raw messages remain available to the client; this is display
+virtualization, not incremental fetching of older history. A full-height scroll
+surface represents every turn while only nearby turns mount their Markdown,
+tools and attachments. Unknown heights are estimated until measured, then
+cached. Visible position, end-follow and disclosure expansion are retained as
+rows leave and re-enter the rendering window. The provider's history, context
+accounting and compaction remain independent of this display window.
 
 ## Startup and shutdown
 

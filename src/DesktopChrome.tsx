@@ -57,7 +57,7 @@ export function DesktopSurface({
       await window.setTheme(theme === "system" ? null : theme);
       if (!current || platform === "linux") return;
       const background = getComputedStyle(document.documentElement).getPropertyValue("--sidebar").trim();
-      await window.setBackgroundColor(background || (resolvedTheme === "light" ? "#ededf0" : "#141414"));
+      await window.setBackgroundColor(background || (resolvedTheme === "light" ? "#eeeeee" : "#151515"));
       if (current && platform === "mac") await alignMacWindowControls();
     }).catch(error => console.warn("Could not synchronize native appearance", error));
     return () => { current = false; };
@@ -178,7 +178,7 @@ export function WindowControls({
     <div className="window-controls" role="group" aria-label="Window controls">
       <Tooltip content="Minimize">
         <button
-          className="window-control"
+          className="icon-control window-control"
           aria-label="Minimize window"
           onClick={() => action("minimize")}
         >
@@ -187,7 +187,7 @@ export function WindowControls({
       </Tooltip>
       <Tooltip content={maximized ? "Restore" : "Maximize"}>
         <button
-          className="window-control"
+          className="icon-control window-control"
           aria-label={maximized ? "Restore window" : "Maximize window"}
           onClick={() => action("toggleMaximize")}
         >
@@ -196,7 +196,7 @@ export function WindowControls({
       </Tooltip>
       <Tooltip content="Close">
         <button
-          className="window-control window-close"
+          className="icon-control window-control window-close"
           aria-label="Close window"
           onClick={() => action("close")}
         >

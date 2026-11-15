@@ -2,13 +2,13 @@
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 7px;
+  gap: var(--space-2);
   vertical-align: middle;
 }
 .model-capabilities > span {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
 }
 .model-capabilities svg {
   width: 12px;
@@ -18,8 +18,8 @@
 .model-capabilities.with-labels {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
-  margin-top: 9px;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
   color: var(--muted);
   font-size: var(--font-support);
 }
@@ -42,5 +42,5 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.model-title-line > .model-capabilities { color: var(--muted); gap: 5px; }
+.model-title-line > .model-capabilities { color: var(--muted); gap: var(--space-1); }
 .model-capabilities.with-labels svg { width: 14px; height: 14px; }

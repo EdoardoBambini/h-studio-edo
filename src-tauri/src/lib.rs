@@ -16,6 +16,8 @@ mod chat_remote;
 mod connection_setup;
 mod downloads;
 mod desktop_chrome;
+mod desktop_menu;
+mod desktop_context_menu;
 mod integrations;
 mod integration_install;
 mod integration_schema;
@@ -2070,6 +2072,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            desktop_menu::install(app)?;
             #[cfg(not(target_os = "macos"))]
             if let Some(window) = app.get_webview_window("main") {
                 window.set_decorations(false)?;
@@ -2240,6 +2243,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             desktop_chrome::align_window_controls,
+            desktop_context_menu::show_system_context_menu,
             updates::app_update_status,
             updates::check_app_update,
             updates::download_app_update,
@@ -2315,6 +2319,10 @@ pub fn run() {
             marketplace_commands::integration_choose_icon,
             agent_commands::agent_read_artifact,
             agent_commands::agent_save_artifact,
+            agent_commands::agent_reveal_artifact,
+            agent_commands::chat_pick_attachments,
+            agent_commands::chat_read_attachments,
+            agent_commands::chat_reveal_attachment,
             agent_commands::integrations_authenticate,
             agent_commands::integrations_search_catalog,
             agent_commands::integrations_list,
@@ -2323,6 +2331,10 @@ pub fn run() {
             agent_commands::integrations_delete,
             agent_commands::integrations_check,
             agent_commands::agent_sessions,
+            agent_commands::agent_projects,
+            agent_commands::agent_save_project,
+            agent_commands::agent_delete_project,
+            agent_commands::agent_set_project,
             agent_commands::agent_session,
             agent_commands::agent_draft,
             agent_commands::agent_create,

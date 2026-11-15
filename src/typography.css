@@ -1,21 +1,28 @@
-/* One type scale for desktop, remote sessions and shared dialogs. Sizes are
-   semantic roles rather than breakpoint-specific reductions. */
+/* Roles stay stable across the desktop app, shared dialogs and web chat.
+   Fira Code is bundled locally; no system-font or network dependency. */
 :root {
   --font-micro: 11px;
-  --font-caption: 12px;
-  --font-code: 12px;
-  --font-control: 13px;
-  --font-support: 12px;
-  --font-body: 14px;
-  --font-section-title: 16px;
-  --font-dialog-title: 18px;
-  --font-title: 20px;
-  --font-page-title: 25px;
-  --font-metric-small: 25px;
-  --font-metric: 29px;
-  --font-metric-large: 34px;
+  --font-caption: 11.5px;
+  --font-code: 11.5px;
+  --font-control: 12px;
+  --font-support: 11.5px;
+  --font-body: 12px;
+  --font-chat: 13px;
+  --font-card-title: 13px;
+  --font-section-title: 14px;
+  --font-dialog-title: 16px;
+  --font-title: 18px;
+  --font-page-title: 21px;
+  --font-metric-small: 22px;
+  --font-metric: 26px;
+  --font-metric-large: 28px;
   --font-mobile-input: 16px;
-  --leading-compact: 1.4;
-  --leading-support: 1.5;
-  --leading-body: 1.6;
+  --weight-light: 350;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-heading: 550;
+  --weight-strong: 600;
+  --leading-compact: 1.3;
+  --leading-support: 1.45;
+  --leading-body: 1.5;
 }

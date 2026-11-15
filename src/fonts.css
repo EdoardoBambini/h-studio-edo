@@ -1,0 +1,8 @@
+/* Self-hosted assets emitted by Vite into desktop and remote-chat bundles.
+   No font request leaves the device serving the application. */
+@import "@fontsource-variable/fira-code";
+
+:root {
+  --font-ui: "Fira Code Variable", "Fira Code", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  --font-mono: var(--font-ui);
+}
