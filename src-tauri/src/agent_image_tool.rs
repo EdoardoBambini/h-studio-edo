@@ -3,6 +3,21 @@
 use super::*;
 
 impl AgentManager {
+    pub(super) fn image_skill_status(&self, session: &AgentSession) -> &'static str {
+        let Ok(config) = crate::image_skill::get(self.data_dir()) else {
+            return "Image generation configuration cannot be read. Ask the user to review Extensions > Skills > Image generation. Do not search for replacement plugins.";
+        };
+        if !config.is_configured() {
+            return "Image generation is not configured; generate_image is unavailable. Ask the user to open Extensions > Skills > Image generation, choose Local and an image model or Remote and an endpoint, then Save changes. Do not search for replacement plugins.";
+        }
+        if config.source == crate::image_skill::ImageGenerationSource::Remote
+            && !session.config.internet
+        {
+            return "Image generation is configured for a remote endpoint, but Internet is disabled; generate_image is unavailable. Ask the user to enable Internet in Settings > hChat > Tools. Do not search for replacement plugins.";
+        }
+        "Image generation is configured and generate_image is available. Use that tool rather than searching for another image integration."
+    }
+
     pub(crate) fn set_image_executor(
         &self,
         executor: crate::image_tasks::ImageExecutor,
@@ -542,5 +557,68 @@ mod tests {
             assert!(manager.image_progress.lock().unwrap().is_empty());
             assert!(manager.pending_approval(&session.id).unwrap().is_none());
         }
+    }
+    #[tokio::test]
+    async fn image_skill_reports_live_setup_state_in_index_search_and_loaded_instructions_without_secrets(
+    ) {
+        let root = Temp::new();
+        let manager = AgentManager::new(&root.0).unwrap();
+        let mut session = AgentSession::draft();
+        let index = manager.skill_index_for(&session);
+        assert!(index.contains("Image generation is not configured"));
+        assert!(index.contains("Save changes"));
+        let body = manager
+            .load_skill(&session, "builtin:image-generation", None)
+            .unwrap();
+        assert!(body.starts_with("Current availability: Image generation is not configured"));
+        assert!(body.contains("Do not search for replacement plugins"));
+        let (_tx, mut cancel) = watch::channel(false);
+        let search = manager
+            .execute(
+                None,
+                "draft",
+                "run",
+                &session,
+                ("search_skills", json!({"query":"image-generation"})),
+                &mut cancel,
+            )
+            .await
+            .unwrap();
+        assert!(search.contains("not configured"));
+        assert!(!schema(&manager, &session));
+        let mut remote = input(
+            crate::image_skill::ImageGenerationSource::Remote,
+            "",
+            "https://private-image-endpoint.example/custom",
+        );
+        remote.api_key = Some("never-send-this-secret".into());
+        crate::image_skill::save(&root.0, remote).unwrap();
+        let body = manager
+            .load_skill(&session, "image-generation", None)
+            .unwrap();
+        assert!(body.contains("configured and generate_image is available"));
+        assert!(schema(&manager, &session));
+        assert!(!body.contains("private-image-endpoint"));
+        assert!(!body.contains("never-send-this-secret"));
+        session.config.internet = false;
+        assert!(manager
+            .skill_index_for(&session)
+            .contains("Internet is disabled"));
+        assert!(manager
+            .load_skill(&session, "image-generation", None)
+            .unwrap()
+            .contains("Settings > hChat > Tools"));
+        assert!(!schema(&manager, &session));
+        std::fs::write(root.0.join("agent/image-generation.json"), "invalid").unwrap();
+        assert!(manager
+            .skill_index_for(&session)
+            .contains("configuration cannot be read"));
+        assert!(manager
+            .load_skill(&session, "image-generation", None)
+            .unwrap()
+            .contains("configuration cannot be read"));
+        assert!(!schema(&manager, &session));
+        session.config.skills = false;
+        assert!(manager.skill_index_for(&session).is_empty());
     }
 }

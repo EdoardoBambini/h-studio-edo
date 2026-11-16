@@ -13,4 +13,6 @@ Use `generate_image` when the user asks for a new image or a visual variation th
 4. Use the saved artifact returned by the tool. Show its exact URL with Markdown, for example `![Requested image](hstudio-artifact:RETURNED-UUID)`. Never invent an artifact ID, substitute a provider URL or embed base64 in the chat.
 5. If generation fails, explain the returned error. Do not silently retry a request that may have been charged. A revision is a new generation using a revised text prompt. This tool generates from text; it does not edit, inspect or accept an existing image.
 
+The host supplies current availability above these instructions and in the skill index. When it reports missing or unreadable configuration, or disabled Internet for a remote target, explain that exact setup requirement. Do not search for image plugins, install alternatives or attempt unrelated tools to bypass it unless the user explicitly asks for another solution.
+
 If the tool is unavailable or its configuration is missing, explain that Image generation must be configured in Skills and Skills must be enabled. Remote generation also requires Internet access. Never request API keys in chat: the user enters them in the private settings form. Do not expose connection credentials, run unrelated commands, install another generator or send private files to the provider.

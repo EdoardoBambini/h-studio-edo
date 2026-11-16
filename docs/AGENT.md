@@ -212,6 +212,12 @@ key are optional when the endpoint supplies its own defaults/authentication.
 Configuration uses stable local profile IDs and private host storage; secrets
 are never added to the skill instructions, model context or tool arguments.
 
+The brief skill index, skill search results and loaded instructions include the
+current setup status. Missing/unreadable configuration or disabled Internet for
+a remote target tells the model the exact setup action to explain; it should
+not search for replacement plugins. Status contains no endpoint URL or key and
+is refreshed on each request.
+
 The tool is advertised only while Skills and this system skill are enabled and
 a target is configured. Remote generation additionally requires Internet and
 asks permission in Ask for approval; local generation follows the local provider

@@ -3362,7 +3362,7 @@ impl AgentManager {
                         query.is_empty() || format!("{} {}", skill.name, skill.description).to_lowercase().contains(&query)
                     }).collect();
                 let total=matches.len();
-                let page: Vec<_> = matches.into_iter().skip(offset).take(8).map(|skill|json!({"id":skill.id,"name":skill.name,"description":skill.description,"estimatedLoadTokens":skill.estimated_load_tokens})).collect();
+                let page: Vec<_> = matches.into_iter().skip(offset).take(8).map(|skill|json!({"id":skill.id,"name":skill.name,"description":if skill.id == "builtin:image-generation" { format!("{} {}", skill.description, self.image_skill_status(session)) } else { skill.description.clone() },"estimatedLoadTokens":skill.estimated_load_tokens})).collect();
                 let next=(offset+page.len()<total).then_some(offset+page.len());
                 Ok(json!({"skills":page,"total":total,"nextOffset":next}).to_string())
             }
@@ -4857,7 +4857,10 @@ impl AgentManager {
         let files = self.skill_files(session);
         if files.is_empty() { return String::new(); }
         let lines = files.iter().take(12)
-            .map(|s| format!("{} — {}", s.info.id, s.info.description))
+            .map(|s| {
+                let status = if s.info.id == "builtin:image-generation" { format!(" {}", self.image_skill_status(session)) } else { String::new() };
+                format!("{} — {}{}", s.info.id, s.info.description, status)
+            })
             .collect::<Vec<_>>();
         format!(
             "\nAvailable skills (showing {} of {}; search_skills finds all installed skills, load_skill reads one by id only when relevant):\n{}",
@@ -4882,7 +4885,12 @@ impl AgentManager {
         let resource = resource.filter(|s| !s.is_empty()).unwrap_or("SKILL.md");
         if skill.body.is_some() {
             return crate::system_skills::resource(&skill.info.name, resource)
-                .map(|body| truncate(&body, MAX_TOOL_BYTES));
+                .map(|body| {
+                    let body = if skill.info.id == "builtin:image-generation" {
+                        format!("Current availability: {}\n\n{body}", self.image_skill_status(session))
+                    } else { body };
+                    truncate(&body, MAX_TOOL_BYTES)
+                });
         }
         let root = skill
             .path
