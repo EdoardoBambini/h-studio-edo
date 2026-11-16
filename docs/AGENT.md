@@ -255,6 +255,28 @@ making the file available in the chat. Each file can be up to 10 MiB.
 Attachments are stored privately and removed when their chat is deleted.
 Historical generated images remain available in their conversations.
 
+## Inline references
+
+Chat messages and reasoning can contain clickable web links, host file paths and
+references to hStudio pages, skills, plugins, models, conversations and projects.
+Each reference has an inline type icon, accent color and underline. Explicit
+Markdown links retain their label. The renderer also recognizes unambiguous
+app paths and formatted names from objects already known to the interface;
+ordinary words and fenced code remain text.
+
+References are resolved by the interface. The app does not add a destination
+catalog or formatting prompt to every model request. Unknown or ambiguous
+destinations are not guessed. Internal links navigate or open an existing detail
+dialog; displaying a link does not start setup, load a model or execute a tool.
+
+File references in desktop chat refer to the computer hosting the conversation.
+Files are read only when opened, under the provider account's OS access and the
+app's file safeguards. In Chat sharing, host paths, app pages and other host
+references remain plain text. Only web links and the conversation's existing
+attachment previews and downloads remain interactive there. Web links open
+externally and model-supplied remote images are not fetched merely because they
+appear in a response.
+
 ## Prompt weight and context
 
 New chats start with an empty, editable System prompt field.

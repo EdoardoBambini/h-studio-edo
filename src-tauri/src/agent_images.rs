@@ -36,6 +36,10 @@ struct ArtifactMetadata {
     extension: String,
     #[serde(default)]
     file_name: Option<String>,
+    // Present only for explicit file-reference previews. A hash keeps the
+    // original host path out of private attachment metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference_key: Option<String>,
 }
 
 #[cfg(unix)]
@@ -244,10 +248,22 @@ pub fn store_artifact(
     let _guard = STORE.lock().map_err(|_| "Attachment storage is busy")?;
     let directory = artifacts_directory(data, true)?;
     let id = Uuid::new_v4().to_string();
+    store_new_artifact(&directory, session_id, file_name, bytes, id, None)
+}
+
+fn store_new_artifact(
+    directory: &Path,
+    session_id: &str,
+    file_name: &str,
+    bytes: &[u8],
+    id: String,
+    reference_key: Option<String>,
+) -> Result<ArtifactRef, String> {
     let metadata = ArtifactMetadata {
         session_id: session_id.into(),
         extension: "bin".into(),
         file_name: Some(file_name.into()),
+        reference_key,
     };
     let metadata_bytes =
         serde_json::to_vec(&metadata).map_err(|_| "Cannot record attachment metadata")?;
@@ -263,6 +279,107 @@ pub fn store_artifact(
         mime_type: mime_type(bytes).into(),
         size_bytes: bytes.len() as u64,
     })
+}
+
+/// Reopening a host reference reuses its immutable snapshot. Replacing that
+/// file creates a new snapshot and retires only the old reference-only copy;
+/// ordinary uploaded/generated attachments retain their existing lifetime.
+pub(crate) fn store_reference_artifact(
+    data: &Path,
+    session_id: &str,
+    source: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<ArtifactRef, String> {
+    use sha2::{Digest, Sha256};
+    artifact_id(session_id)?;
+    check_file_name(file_name)?;
+    if bytes.len() > MAX_ARTIFACT_BYTES {
+        return Err("Attachments can be up to 10 MiB each".into());
+    }
+    let mut source_hash = Sha256::new();
+    for part in [
+        b"hstudio-reference-v1".as_slice(),
+        session_id.as_bytes(),
+        source.as_os_str().as_encoded_bytes(),
+    ] {
+        source_hash.update((part.len() as u64).to_le_bytes());
+        source_hash.update(part);
+    }
+    let key = format!("{:x}", source_hash.finalize());
+    let mut snapshot_hash = Sha256::new();
+    snapshot_hash.update(key.as_bytes());
+    snapshot_hash.update((file_name.len() as u64).to_le_bytes());
+    snapshot_hash.update(file_name.as_bytes());
+    snapshot_hash.update(bytes);
+    let hash = snapshot_hash.finalize();
+    let mut id_bytes = [0; 16];
+    id_bytes.copy_from_slice(&hash[..16]);
+    id_bytes[6] = (id_bytes[6] & 0x0f) | 0x80; // Application-defined UUIDv8.
+    id_bytes[8] = (id_bytes[8] & 0x3f) | 0x80;
+    let id = Uuid::from_bytes(id_bytes).to_string();
+    let _guard = STORE.lock().map_err(|_| "Attachment storage is busy")?;
+    let directory = artifacts_directory(data, true)?;
+    if fs::symlink_metadata(directory.join(format!("{id}.json"))).is_ok() {
+        let saved = metadata(&directory, &id)?;
+        if saved.session_id != session_id
+            || saved.reference_key.as_deref() != Some(&key)
+            || saved.file_name.as_deref() != Some(file_name)
+            || saved.extension != "bin"
+            || ordinary(
+                &directory.join(format!("{id}.bin")),
+                MAX_ARTIFACT_BYTES as u64,
+            )? != bytes
+        {
+            return Err("The saved file preview is inconsistent".into());
+        }
+        return Ok(ArtifactRef {
+            id,
+            file_name: file_name.into(),
+            mime_type: mime_type(bytes).into(),
+            size_bytes: bytes.len() as u64,
+        });
+    }
+    let result = store_new_artifact(
+        &directory,
+        session_id,
+        file_name,
+        bytes,
+        id.clone(),
+        Some(key.clone()),
+    )?;
+    // A reference normally stays out of model history. If its ID has since
+    // been explicitly included in a saved message, preserve that snapshot too.
+    // An unreadable session also keeps the old copy rather than guessing.
+    if let Ok(session) = ordinary(
+        &data
+            .join("agent/sessions")
+            .join(format!("{session_id}.json")),
+        8 * 1024 * 1024,
+    ) {
+        if let Ok(entries) = fs::read_dir(&directory) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(old_id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+                    continue;
+                };
+                if old_id == id
+                    || artifact_id(old_id).is_err()
+                    || session
+                        .windows(old_id.len())
+                        .any(|part| part == old_id.as_bytes())
+                {
+                    continue;
+                }
+                if let Ok(old) = metadata(&directory, old_id) {
+                    if old.session_id == session_id && old.reference_key.as_deref() == Some(&key) {
+                        let _ = remove_files(&directory, old_id, &old.extension);
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn artifacts_directory(data: &Path, create: bool) -> Result<PathBuf, String> {
@@ -315,9 +432,30 @@ pub fn read_artifact_bytes(
     id: &str,
     session_id: Option<&str>,
 ) -> Result<(ArtifactRef, Vec<u8>), String> {
+    read_artifact_bytes_for(data, id, session_id, false)
+}
+
+/// File-reference previews belong to the host UI, even when their UUID is
+/// known. Only conversation uploads and generated/attached files are shared.
+pub(crate) fn read_shared_artifact_bytes(
+    data: &Path,
+    id: &str,
+) -> Result<(ArtifactRef, Vec<u8>), String> {
+    read_artifact_bytes_for(data, id, None, true)
+}
+
+fn read_artifact_bytes_for(
+    data: &Path,
+    id: &str,
+    session_id: Option<&str>,
+    shared: bool,
+) -> Result<(ArtifactRef, Vec<u8>), String> {
     let _guard = STORE.lock().map_err(|_| "Attachment storage is busy")?;
     let directory = artifacts_directory(data, false)?;
     let meta = metadata(&directory, id)?;
+    if shared && meta.reference_key.is_some() {
+        return Err("Attachment unavailable in remote chat".into());
+    }
     if session_id.is_some_and(|expected| meta.session_id != expected) {
         return Err("This attachment does not belong to the requested chat".into());
     }
@@ -363,6 +501,15 @@ pub(crate) fn artifact_path(
 
 pub fn read_artifact(data: &Path, id: &str) -> Result<ArtifactData, String> {
     let (artifact, bytes) = read_artifact_bytes(data, id, None)?;
+    Ok(ArtifactData {
+        mime_type: artifact.mime_type,
+        file_name: artifact.file_name,
+        data_base64: STANDARD.encode(bytes),
+    })
+}
+
+pub(crate) fn read_shared_artifact(data: &Path, id: &str) -> Result<ArtifactData, String> {
+    let (artifact, bytes) = read_shared_artifact_bytes(data, id)?;
     Ok(ArtifactData {
         mime_type: artifact.mime_type,
         file_name: artifact.file_name,

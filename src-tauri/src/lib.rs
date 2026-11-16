@@ -2407,6 +2407,8 @@ pub fn run() {
             marketplace_commands::marketplaces_choose_file,
             marketplace_commands::integration_choose_icon,
             agent_commands::agent_read_artifact,
+            agent_commands::agent_open_reference,
+            agent_commands::agent_reveal_reference,
             agent_commands::agent_save_artifact,
             agent_commands::agent_reveal_artifact,
             agent_commands::chat_pick_attachments,

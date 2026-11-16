@@ -448,6 +448,14 @@ menu to rename, move or permanently delete it. On the desktop, right-click
 opens the equivalent native OS menu. Catalog cards with a three-dot menu also
 support native right-click actions. Delete chat has no undo.
 
+Links in replies have an icon, accent color and underline: a globe for a website,
+a folder or file for a location on the host computer, and the relevant icon for
+an hStudio page or object. In desktop hChat, click an app reference to open its
+page or details, or a file reference to open a local file. Chat sharing keeps
+host paths, app pages and other host references as plain text; web links and
+the conversation's attachment previews and downloads work as usual. Opening a
+conversation does not follow its links or read linked files.
+
 You can jump directly to either end of a long conversation. Messages are drawn
 near the visible area and may appear just after a fast jump; there is no need
 to reveal older sections one at a time. Expanded work keeps its state when you

@@ -30,6 +30,12 @@ Chat sharing setup does not enable SSH. API access can separately offer an expli
 
 A paired browser can read and manage conversations, select models, assign chats to existing projects, send messages and respond to approval requests. Global chat instructions and enabled tools are configured in the host’s Settings. It has the same chat permissions as the desktop: **Ask for approval** and **Full access** keep their existing rules. Pair only devices you trust with those actions and the host's files. Pairing does not turn on Full access.
 
+Web links keep their inline icon and styling. Host paths, app pages and other
+host references remain plain text in Chat sharing; they cannot open host files
+or settings from the shared browser. Attachments already in the conversation
+retain their existing preview and download controls. Rendering a response does
+not follow its links or read linked files.
+
 Codes last five minutes, work once and stop accepting guesses after ten failed attempts. A pairing link keeps the code in its URL fragment, which the browser immediately removes. The browser remembers its device session for up to 90 days using an HTTP-only, same-site cookie. The host stores a hash of the credential in private user storage. You can revoke individual devices in **Chat sharing**; re-opening the page then requires a fresh code.
 
 LAN chat uses HTTP. Pairing restricts access, but does not encrypt traffic on the network. Use a trusted private network. Do not forward this port on a router or place it behind an internet-facing reverse proxy. The listener rejects public peers, unrelated subnets, foreign origins and arbitrary DNS hostnames. It is separate from the inference API connections in **API access**. No public gateway is enabled.

@@ -1,3 +1,4 @@
+import type { ChatReferenceDestination } from "./ChatReferences";
 import { RailSidebarPreview, useRailSidebarPreview, type SidebarPreviewSelection } from "./RailSidebarPreview";
 import { HomeWorkspace } from "./HomeSidebar";
 import { InstalledImageModelDialog } from "./ImageModels";
@@ -781,6 +782,25 @@ export default function App() {
     const profile = imageDefault(settingsRef.current.imageProfiles ?? [], model.id);
     if (profile) setEditingImageProfile(profile);
   };
+  const openChatReference = (destination: ChatReferenceDestination): boolean => {
+    if (destination.kind === "page") { openManualAction(destination.id); return true; }
+    if (destination.kind === "skill" || destination.kind === "plugin") {
+      const section = destination.kind === "skill" ? "skills" : "plugins";
+      navigate({page: "integrations", section});
+      setRequestedExtensionSelection({section, selectedId: destination.id});
+      return true;
+    }
+    if (destination.kind === "model") {
+      if (profileEditorBlockedReason) {notify(profileEditorBlockedReason, true); return true;}
+      const profile = settingsRef.current.modelProfiles.find(item => item.id === destination.id);
+      if (profile) {setEditingProfile(profile); return true;}
+      const image = settingsRef.current.imageProfiles?.find(item => item.id === destination.id);
+      if (image) {setEditingImageProfile(image); return true;}
+      const model = library.find(item => item.id === destination.id);
+      if (model) {setDetail(model); setConfirmModelDelete(false); return true;}
+    }
+    return false;
+  };
   const chooseSidebarPreview = (selection: SidebarPreviewSelection) => {
     if (selection.newChat) { createChat(); return; }
     navigate(selection.location);
@@ -1302,7 +1322,7 @@ export default function App() {
             selectedId={modelSelection} onNavigate={itemId=>setModelSelection(itemId)} appVersion={appVersion}/>}
           {page === "agent" && (
             <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
-            <Harness internalProfileEditBlockedReason={profileEditorBlockedReason}
+            <Harness onOpenChatReference={openChatReference} internalProfileEditBlockedReason={profileEditorBlockedReason}
               newChatRequest={chatCreationRequest} onNewChatRequestHandled={id => setChatCreationRequest(current => current?.id === id ? null : current)}
               onEditInternalModel={alias => {
                 if (profileEditorBlockedReason) return;

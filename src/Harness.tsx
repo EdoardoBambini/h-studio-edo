@@ -1,3 +1,5 @@
+import { ChatReferenceProvider, type ChatReferenceDestination, type ChatReferenceTarget } from "./ChatReferences";
+import { chatReferenceHref } from "./lib/chatReferences";
 import { IMAGE_PROFILE_PREFIX, LEGACY_IMAGE_MODEL_PREFIX } from "./lib/imageProfiles";
 import { availableChatConfigurations, configurationSelection, initialChatSelection, resolveChatConfiguration } from "./lib/chatModelSelection";
 import { configurationModel } from "./lib/modelConfigurations";
@@ -121,7 +123,9 @@ export function Harness({
   onNavigateSession,
   newChatRequest,
   onNewChatRequestHandled,
+  onOpenChatReference,
 }: {
+  onOpenChatReference?: (destination: ChatReferenceDestination) => boolean | void;
   navigationSessionId?: string | null;
   onNavigateSession?: (id: string | null) => void;
   newChatRequest?: {id: number; text: string} | null;
@@ -1125,12 +1129,50 @@ export function Harness({
     </div>
   );
 
+  const referenceTargets = useMemo<ChatReferenceTarget[]>(() => [
+    ...profiles.map(profile => ({href: chatReferenceHref("model", profile.id), label: profile.name || profile.apiAlias, icon: "model" as const})),
+    ...imageProfiles.map(profile => ({href: chatReferenceHref("model", profile.id), label: profile.name || profile.apiAlias, icon: "imageGeneration" as const})),
+    ...library.filter(model => !profiles.some(profile => profile.modelPath === model.path)).map(model => ({href: chatReferenceHref("model", model.id), label: model.name, icon: "model" as const})),
+    ...externalModels.map(model => ({href: chatReferenceHref("model", `external:${model.id}`), label: model.displayName || model.modelId, icon: "model" as const})),
+    ...sessions.map(chat => ({href: chatReferenceHref("chat", chat.id), label: chat.title, icon: "message" as const})),
+    ...projects.map(project => ({href: chatReferenceHref("project", project.id), label: project.name, icon: "folder" as const})),
+  ], [profiles, imageProfiles, library, externalModels, sessions, projects]);
+  const openChatReference = useCallback((destination: ChatReferenceDestination) => {
+    if (remote) return false;
+    if (destination.kind === "chat") {
+      const chat = sessions.find(item => item.id === destination.id);
+      if (!chat) return false;
+      draftMode.current = preferDraft = false;
+      setSelected(chat.id); initialSessionPublished.current = true; onNavigateSession?.(chat.id);
+      return true;
+    }
+    if (destination.kind === "project") {
+      const project = projects.find(item => item.id === destination.id);
+      if (!project) return false;
+      if (busy || sessions.some(chat => chat.projectId === project.id && agentIsWorking(chat.status))) {
+        onNotify("Stop this project’s current turns before editing it.", true);
+        return true;
+      }
+      setProjectEditor(project);
+      return true;
+    }
+    if (destination.kind === "model" && destination.id.startsWith("external:")) {
+      const model = externalModels.find(item => item.id === destination.id.slice("external:".length));
+      if (!model) return false;
+      if (busy || isWorking) {onNotify("Wait for this conversation’s current turn to finish before editing its model.", true); return true;}
+      setEditingModel(model); setModelDialogOpen(true);
+      return true;
+    }
+    return onOpenChatReference ? onOpenChatReference(destination) : false;
+  }, [remote, sessions, projects, externalModels, onNavigateSession, onOpenChatReference, busy, isWorking, onNotify]);
+
   if (storageIssue) return <div className="agent-unavailable" role="status">
     <div><BrandMark/><h2>{storageIssue.title}</h2><p>{storageIssue.message}</p>
       {storageIssue.guideUrl && <a href={storageIssue.guideUrl} target="_blank" rel="noopener noreferrer">Read the access guide</a>}
     </div>
   </div>;
   return (
+    <ChatReferenceProvider targets={referenceTargets} sessionId={selected || undefined} remote={remote} enabled={native} onOpen={openChatReference} onNotify={onNotify}>
     <div className="agent-page">
       <ChatDragPreview preview={projectDrag.preview} previewRef={projectDrag.previewRef}/>
       {
@@ -1308,7 +1350,10 @@ export function Harness({
                         aria-label="Scroll to latest message" aria-hidden={!showScrollToBottom}
                         tabIndex={showScrollToBottom ? 0 : -1} disabled={!showScrollToBottom}
                         onClick={scrollToLatest}>
-                        {isWorking ? <Spinner label="Working" /> : <Icon name="arrowDown" />}
+                        {isWorking ? <>
+                          <span className="agent-scroll-working"><Spinner label="Working" /></span>
+                          <span className="agent-scroll-hover-arrow" aria-hidden="true"><Icon name="arrowDown" /></span>
+                        </> : <Icon name="arrowDown" />}
                       </button>
                       <div className="agent-composer surface-card">
                         {showStartProvider && <div className="agent-composer-model-row">
@@ -1738,6 +1783,7 @@ export function Harness({
         </Modal>
       )}
     </div>
+    </ChatReferenceProvider>
   );
 }
 

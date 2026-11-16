@@ -12,6 +12,11 @@ import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { safeExternalUrl } from "./lib/agent";
 import { ChatArtifact, artifactId } from "./ChatArtifact";
+import { ChatPathReference } from "./ChatPathReference";
+import { useChatReferences } from "./ChatReferences";
+import { parseChatReference } from "./lib/chatReferences";
+import { chatMentionPlugin, hostPathHref, markdownPath, pathFromHref } from "./lib/chatMentionLinks";
+import { Icon, type IconName } from "./icons";
 import { Button } from "./ui";
 import { StreamingContext, StreamingSpan, rehypeStreamingText } from "./StreamingText";
 import "./chat-markdown.css";
@@ -28,6 +33,24 @@ function nodeText(node: ReactNode): string {
     .join("");
 }
 
+/** A stable renderer keeps streamed labels and an open preview mounted on updates. */
+function ChatMarkdownLink({children, href}: {children?: ReactNode; href?: string}) {
+  const references = useChatReferences();
+  const owned = artifactId(href);
+  if (owned) return <ChatArtifact id={owned} fileName={typeof children === "string" ? children : "Attachment"} />;
+  const path = href && pathFromHref(href);
+  if (path) return references.remote ? <span>{children}</span> : <ChatPathReference path={path}>{children}</ChatPathReference>;
+  const destination = href && parseChatReference(href);
+  if (destination) {
+    if (references.remote || references.targets.length === 0) return <span>{children}</span>;
+    const target = references.targets.find(item => item.href === href);
+    const icon: IconName = target?.icon || ({page:"grid", skill:"layers", plugin:"plug", model:"model", chat:"message", project:"folder"} as const)[destination.kind];
+    return <button type="button" className="chat-inline-reference" onClick={() => references.open(href!)}><Icon name={icon}/><span>{children}</span></button>;
+  }
+  const safe = href && safeExternalUrl(href);
+  return safe ? <a className="chat-inline-reference" href={safe} target="_blank" rel="noopener noreferrer"><Icon name="globe"/><span>{children}</span></a> : <span>{children}</span>;
+}
+
 /** CommonMark/GFM rendered as React nodes; model HTML never becomes DOM. */
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
@@ -41,23 +64,16 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   animateInitial?: boolean;
 }) {
   const mounted = useRef(false);
+  const copy = useRef(onCopy);
+  copy.current = onCopy;
+  const references = useChatReferences();
+  const mentionPlugin = useMemo(() => chatMentionPlugin(references.targets), [references.targets]);
   const hasStreamed = useRef(streaming);
   if (streaming) hasStreamed.current = true;
   useEffect(() => { mounted.current = true; }, []);
   const components = useMemo<Components>(() => ({
     span: StreamingSpan,
-    a: ({ children, href }) => {
-      const owned = artifactId(href);
-      if (owned) return <ChatArtifact id={owned} fileName={typeof children === "string" ? children : "Attachment"} />;
-      const safe = href && safeExternalUrl(href);
-      return safe ? (
-        <a href={safe} target="_blank" rel="noopener noreferrer">
-          {children}
-        </a>
-      ) : (
-        <span>{children}</span>
-      );
-    },
+    a: ChatMarkdownLink,
     // Loading an image is a network request. Keep model-supplied images
     // as explicit links, rather than making requests during rendering.
     img: ({ alt, src }) => {
@@ -66,8 +82,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       const safe = typeof src === "string" && safeExternalUrl(src);
       const label = alt ? `Image: ${alt}` : "Image";
       return safe ? (
-        <a href={safe} target="_blank" rel="noopener noreferrer">
-          {label}
+        <a className="chat-inline-reference" href={safe} target="_blank" rel="noopener noreferrer">
+          <Icon name="image"/><span>{label}</span>
         </a>
       ) : (
         <span>{label}</span>
@@ -89,7 +105,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
               icon="copy"
               ariaLabel="Copy code"
               title="Copy code"
-              onClick={() => onCopy(code)}
+              onClick={() => copy.current(code)}
             />
           </div>
           <pre>{children}</pre>
@@ -105,16 +121,20 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         </div>
       );
     },
-  }), [onCopy]);
+  }), []);
   return (
     <StreamingContext.Provider value={{live: streaming, animateNewNodes: mounted.current || animateInitial}}>
       <div className="agent-markdown chat-markdown">
         <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
+          remarkPlugins={references.remote ? [remarkGfm] : [remarkGfm, mentionPlugin]}
           rehypePlugins={hasStreamed.current
             ? [[rehypeHighlight, { detect: false }], rehypeStreamingText]
             : [[rehypeHighlight, { detect: false }]]}
-          urlTransform={(value) => artifactId(value) ? value : safeExternalUrl(value) || ""}
+          urlTransform={(value) => {
+            if (artifactId(value) || parseChatReference(value) || pathFromHref(value)) return value;
+            const path = markdownPath(value);
+            return path ? hostPathHref(path) : safeExternalUrl(value) || "";
+          }}
           components={components}
         >
           {text}

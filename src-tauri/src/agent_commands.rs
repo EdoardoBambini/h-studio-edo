@@ -738,6 +738,21 @@ pub async fn agent_read_artifact(manager: State<'_, Arc<AgentManager>>,id:String
     read_task(&manager,move|manager|crate::agent_images::read_artifact(manager.data_dir(),&id)).await
 }
 
+#[tauri::command]
+pub async fn agent_open_reference(manager: State<'_, Arc<AgentManager>>, session_id: String, path: String) -> Result<crate::agent::references::OpenReference, String> {
+    if let Some(result) = forward_agent(&manager, "agent_open_reference", json!({"sessionId":session_id,"path":path})).await { return result; }
+    task(&manager, move |manager| manager.open_reference(&session_id, &path)).await
+}
+
+#[tauri::command]
+pub async fn agent_reveal_reference(manager: State<'_, Arc<AgentManager>>, session_id: String, path: String) -> Result<(), String> {
+    // The provider owner resolves the chat's real working folder. Only the
+    // desktop process may ask the signed-in user's file manager to reveal it.
+    let path = if let Some(result) = forward_agent::<std::path::PathBuf>(&manager, "agent_reference_path", json!({"sessionId":session_id,"path":path})).await { result? }
+        else { read_task(&manager, move |manager| manager.reference_path(&session_id, &path)).await? };
+    tauri::async_runtime::spawn_blocking(move || tauri_plugin_opener::reveal_item_in_dir(path).map_err(|error| error.to_string())).await.map_err(|error| error.to_string())?
+}
+
 
 #[tauri::command]
 pub async fn agent_save_artifact(

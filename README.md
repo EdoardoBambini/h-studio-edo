@@ -113,6 +113,7 @@ access, startup and troubleshooting.
 - RAM/VRAM monitoring, memory protection, inference activity and runtime logs.
 - Chat with internal or external OpenAI-compatible models, project tools,
   approval modes, skills and automatic conversation compaction.
+- Inline references to websites, local files and app destinations in desktop chat; shared chats retain web links and conversation attachments.
 - MCP integrations with progressive tool discovery, private local-server setup, OAuth and skill imports.
 - Paired browser chat over a trusted LAN or Tailscale, including mobile devices.
 - Harness setup for the same computer, trusted LAN HTTP or SSH over Tailscale.

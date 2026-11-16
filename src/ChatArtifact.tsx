@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api, isNative } from "./lib/bridge";
 import { artifactDataFile, attachmentPath, attachmentPreviewKind, attachmentType } from "./lib/chatAttachments";
@@ -19,9 +19,11 @@ function report(error: unknown) {
 }
 
 /** One attachment presentation for drafts, received files and generated files. */
-export function ChatArtifact({ id, alt, fileName, sizeBytes, mimeType, file, onRemove, disabled = false }: {
+export function ChatArtifact({ id, alt, fileName, sizeBytes, mimeType, file, onRemove, disabled = false, previewOnly = false, onPreviewClose, previewHeaderActions }: {
   id?: string; alt?: string; fileName?: string; sizeBytes?: number; mimeType?: string;
   file?: File; onRemove?: () => void; disabled?: boolean;
+  previewOnly?: boolean; onPreviewClose?: () => void;
+  previewHeaderActions?: ReactNode;
 }) {
   const host = useRef<HTMLSpanElement>(null);
   const [loaded, setLoaded] = useState<{id: string; file: File} | null>(null);
@@ -87,6 +89,7 @@ export function ChatArtifact({ id, alt, fileName, sizeBytes, mimeType, file, onR
     try { await read(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setReading(false); }
   }
+  useEffect(() => { if (previewOnly) void open(); }, [previewOnly, id]);
   async function save() {
     if (!id) return;
     setSaving(true);
@@ -109,8 +112,8 @@ export function ChatArtifact({ id, alt, fileName, sizeBytes, mimeType, file, onR
       reason: !native ? "Available in the desktop app" : draft && !original ? "Use the desktop file picker to reveal this file’s location" : undefined,
       action: () => draft ? api.chatRevealAttachment(original!) : api.agentRevealArtifact(id!)},
   ];
-  return <span ref={host} className="chat-attachment">
-    <span className="chat-attachment-card surface-inset" onContextMenu={event => {
+  return <span ref={host} className={previewOnly ? "chat-reference-preview-host" : "chat-attachment"}>
+    {!previewOnly && <span className="chat-attachment-card surface-inset" onContextMenu={event => {
       event.preventDefault(); event.stopPropagation();
       const bounds = event.currentTarget.getBoundingClientRect();
       const position = {x: event.clientX || bounds.left + 8, y: event.clientY || bounds.bottom};
@@ -123,10 +126,10 @@ export function ChatArtifact({ id, alt, fileName, sizeBytes, mimeType, file, onR
       <button type="button" className="chat-attachment-action icon-control" disabled={draft ? disabled : saving}
         aria-label={`${draft ? "Remove" : "Download"} ${label}`} onClick={draft ? onRemove : () => void save()}>
         {saving ? <Spinner/> : <Icon name={draft ? "close" : "download"}/>}</button>
-    </span>
+    </span>}
     {menu && <ActionMenu {...menu} items={actions} label="Attachment actions" onClose={() => setMenu(null)}/>}
-    {preview && createPortal(<Modal className="attachment-preview-modal" title={label} onClose={() => setPreview(false)}
-      headerActions={!draft && <Button small icon="download" ariaLabel={`Download ${label}`} disabled={saving} onClick={() => void save()}/>}>
+    {preview && createPortal(<Modal className="attachment-preview-modal" title={label} onClose={() => { setPreview(false); onPreviewClose?.(); }}
+      headerActions={<>{previewHeaderActions}{!draft && <Button small icon="download" ariaLabel={`Download ${label}`} disabled={saving} onClick={() => void save()}/>}</>}>
       <div className={`attachment-preview-content is-${kind}`}>
         {reading ? <Spinner label="Opening preview"/> : error ? <div className="attachment-preview-fallback"><Icon name="attachment"/><p>{error}</p></div>
           : kind === "image" && url && !imageFailed ? <img src={url} alt={alt || label} onError={() => setImageFailed(true)}/>

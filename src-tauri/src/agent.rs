@@ -18,6 +18,8 @@ pub(crate) use projects::{AgentProject, AgentProjectInput};
 mod presentation;
 #[path = "agent_image_tool.rs"]
 mod image_tool;
+#[path = "agent_references.rs"]
+pub(crate) mod references;
 #[path = "agent_sandbox.rs"]
 mod sandbox;
 #[path = "agent_stream.rs"]

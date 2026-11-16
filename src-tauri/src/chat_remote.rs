@@ -971,7 +971,7 @@ async fn chat_artifact(
     let manager = server.controller.manager.clone();
     let _operation = manager.begin_local_operation()?;
     let data = manager.data_dir().to_owned();
-    let (attachment, bytes) = blocking(move || crate::agent_images::read_artifact_bytes(&data, &id, None))
+    let (attachment, bytes) = blocking(move || crate::agent_images::read_shared_artifact_bytes(&data, &id))
         .await
         .map_err(|_| unavailable())?;
     authenticate(&server, &headers, transport)?;
@@ -1304,10 +1304,21 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
     let manager = owner.manager.clone();
     if command=="agent_read_artifact" {
         let id:String=field(&args,"id")?;
-        return blocking(move||json_value(crate::agent_images::read_artifact(manager.data_dir(),&id)?)).await;
+        return blocking(move||json_value(if desktop { crate::agent_images::read_artifact(manager.data_dir(),&id)? }
+            else { crate::agent_images::read_shared_artifact(manager.data_dir(),&id)? })).await;
     }
     if desktop { if let Some(result)=crate::marketplace_commands::dispatch(manager.clone(),command,args.clone()).await{return result;} }
     match command {
+        "agent_open_reference" if desktop => {
+            let session_id: String = field(&args, "sessionId")?;
+            let path: String = field(&args, "path")?;
+            blocking(move || json_value(manager.open_reference(&session_id, &path)?)).await
+        }
+        "agent_reference_path" if desktop => {
+            let session_id: String = field(&args, "sessionId")?;
+            let path: String = field(&args, "path")?;
+            blocking(move || json_value(manager.reference_path(&session_id, &path)?)).await
+        }
         "integration_catalog_entry" if desktop => {
             let id:String=field(&args,"id")?;manager.integrations.catalog_entry(&id)
         }
@@ -1635,6 +1646,9 @@ mod tests {
         let store=core.data_dir.join("integrations/connections.json");let before=std::fs::read(&store).unwrap();
         let kept_before=std::fs::read(kept.join("SKILL.md")).unwrap();
         for (command,args) in [
+            ("agent_open_reference",json!({"sessionId":chat.id,"path":source.to_string_lossy()})),
+            ("agent_reference_path",json!({"sessionId":chat.id,"path":source.to_string_lossy()})),
+            ("agent_reveal_reference",json!({"sessionId":chat.id,"path":source.to_string_lossy()})),
             ("integrations_save_credentials",json!({"credentials":{"id":connection["id"],"secret":"must-not-be-saved"}})),
             ("integrations_save",json!({"integration":input})),
             ("integrations_delete",json!({"id":connection["id"]})),
@@ -1670,6 +1684,12 @@ mod tests {
         assert!(!core.data_dir.join("agent/skill-settings.json").exists());
         assert!(dispatch_control(&owner,"agent_command",json!({"command":"integrations_list","args":{}})).await.is_ok());
         assert!(dispatch_control(&owner,"agent_command",json!({"command":"integration_skills","args":{}})).await.is_ok());
+        let opened=dispatch_control(&owner,"agent_command",json!({"command":"agent_open_reference","args":{"sessionId":chat.id,"path":source.join("SKILL.md").to_string_lossy()}})).await.unwrap();
+        assert_eq!(opened["kind"],"file");assert_eq!(opened["artifact"]["fileName"],"SKILL.md");
+        let preview_id=opened["artifact"]["id"].as_str().unwrap();
+        assert_eq!(dispatch_command(&owner,"agent_read_artifact",json!({"id":preview_id}),false).await.unwrap_err(),"Attachment unavailable in remote chat");
+        assert!(dispatch_control(&owner,"agent_command",json!({"command":"agent_read_artifact","args":{"id":preview_id}})).await.is_ok());
+        assert_eq!(dispatch_control(&owner,"agent_command",json!({"command":"agent_reference_path","args":{"sessionId":chat.id,"path":source.to_string_lossy()}})).await.unwrap(),json!(source.canonicalize().unwrap()));
         assert_eq!(manager.get(&chat.id).unwrap().config.permission_mode,agent::AgentPermissionMode::FullAccess);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -2335,6 +2355,21 @@ mod tests {
         assert_eq!(response.headers()["x-hstudio-file-type"], "application/pdf");
         assert!(response.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().contains("summary%20example.pdf"));
         assert_eq!(response.bytes().await.unwrap().as_ref(), b"%PDF-1.7");
+        let reference = crate::agent_images::store_reference_artifact(
+            &owner.core.data_dir, &uuid::Uuid::new_v4().to_string(), &owner.core.data_dir.join("host-preview.txt"), "host-preview.txt", b"Host-only preview",
+        ).unwrap();
+        assert!(crate::agent_images::read_artifact(&owner.core.data_dir,&reference.id).is_ok());
+        for suffix in ["", "?download=true"] {
+            assert_eq!(client.get(format!("{base}/artifacts/{}{suffix}",reference.id)).header(header::COOKIE,&cookie).send().await.unwrap().status(),404);
+        }
+        let blocked = client.post(format!("{base}/api/agent_read_artifact"))
+            .header(header::ORIGIN,&origin).header(header::COOKIE,&cookie).json(&json!({"id":reference.id})).send().await.unwrap();
+        assert_eq!(blocked.status(),400);
+        assert!(blocked.text().await.unwrap().contains("Attachment unavailable in remote chat"));
+        let shared = client.post(format!("{base}/api/agent_read_artifact"))
+            .header(header::ORIGIN,&origin).header(header::COOKIE,&cookie).json(&json!({"id":attachment.id})).send().await.unwrap();
+        assert_eq!(shared.status(),200);
+        assert_eq!(shared.json::<Value>().await.unwrap()["fileName"],"summary example.pdf");
         let response = client.get(format!("{image_url}?download=true")).header(header::COOKIE, &cookie).send().await.unwrap();
         assert!(response.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("attachment"));
 
@@ -2371,6 +2406,9 @@ mod tests {
             "chat_read_attachments",
             "chat_reveal_attachment",
             "agent_reveal_artifact",
+            "agent_open_reference",
+            "agent_reveal_reference",
+            "agent_reference_path",
             "show_system_context_menu",
             "agent_save_project",
             "agent_delete_project",

@@ -1023,6 +1023,12 @@
 .agent-scroll-bottom:hover { background: var(--surface-hover); }
 .agent-scroll-bottom.icon-control:active:not(:disabled) { transform: translateY(1px) scale(.94); }
 .agent-scroll-bottom svg { width: 17px; height: 17px; }
+.agent-scroll-working { display: grid; place-items: center; }
+.agent-scroll-hover-arrow { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .agent-scroll-bottom:hover .agent-scroll-working { display: none; }
+  .agent-scroll-bottom:hover .agent-scroll-hover-arrow { display: grid; place-items: center; }
+}
 @media (prefers-reduced-motion: reduce) { .agent-scroll-bottom { transition: opacity 100ms, visibility 100ms; } }
 
 @media (max-width: 820px) { .agent-scroll-bottom { top: -46px; } }
