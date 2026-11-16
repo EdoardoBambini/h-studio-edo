@@ -1,6 +1,6 @@
 .integration-loading { display: flex; justify-content: center; align-items: center; gap: var(--space-2); padding: 32px 16px; color: var(--muted); font-size: var(--font-body); }
 .integration-search { position: relative; width: 220px; max-width: 100%; }
-.integration-search > svg { position: absolute; width: 16px; height: 16px; top: 50%; left: 11px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.integration-search > svg { position: absolute; width: 15px; height: 15px; top: 50%; left: 11px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 .integration-search .text-input { padding: 8px 11px 8px 34px; }
 .integration-tool + .integration-tool { margin-top: var(--space-3); }
 .integration-tool > div { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
@@ -51,13 +51,13 @@
 .plugins-source-row .tabs { margin: 0; }
 .plugins-catalog-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin-bottom: var(--space-5); }
 .plugin-card-icon { width: 32px; height: 32px; flex: 0 0 32px; border-radius: 0; display: grid; place-items: center; background: var(--surface-inset); color: var(--text-secondary); overflow: hidden; }
-.plugin-card-icon > svg { width: 24px; height: 24px; }
+.plugin-card-icon > svg { width: 22px; height: 22px; }
 .plugin-card-icon > img { width: 100%; height: 100%; object-fit: contain; }
 .plugin-card-copy { min-width: 0; flex: 1; }
 .plugin-card-copy h3 { margin: 0; font-size: var(--font-body); font-weight: var(--weight-medium); line-height: var(--leading-compact); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .plugin-card-copy > p { margin: var(--space-1) 0 0; font-size: var(--font-support); color: var(--muted); line-height: var(--leading-support); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: var(--weight-light); }
 .plugin-card-marker, .plugin-card-action { width: var(--control-height-small); height: var(--control-height-small); flex: 0 0 var(--control-height-small); display: grid; place-items: center; color: var(--muted); }
-.plugin-card-marker > svg { width: 16px; height: 16px; }
+.plugin-card-marker > svg { width: 18px; height: 18px; }
 .plugin-card-marker > .spinner { width: 16px; height: 16px; }
 .plugin-card-action .button { width: var(--control-height-small); min-width: var(--control-height-small); height: var(--control-height-small); padding: 0; }
 .plugin-card-action .button:not(.accent) { border: 0; background: transparent; }
@@ -87,7 +87,7 @@
 .plugin-editor-icon > img { width: 100%; height: 100%; object-fit: contain; }
 .plugin-editor-icon > svg { width: 24px; height: 24px; }
 .plugin-editor-icon > span { position: absolute; inset: 0; display: grid; place-items: center; background: var(--surface-inset); opacity: 0; transition: opacity 150ms var(--ease-out); }
-.plugin-editor-icon > span svg { width: 20px; height: 20px; }
+.plugin-editor-icon > span svg { width: 18px; height: 18px; }
 .plugin-editor-icon:hover > span, .plugin-editor-icon:focus-visible > span { opacity: 1; }
 .plugin-icon-reset { padding: 0; border: 0; background: transparent; font-size: var(--font-caption); color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
 .plugin-icon-reset:is(:hover, :focus-visible):not(:disabled) { color: var(--text); text-decoration-color: currentColor; }

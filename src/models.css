@@ -1,7 +1,7 @@
 .models-workspace .discover-grid, .unified-model-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-2); }
 .unified-model-grid { margin-bottom: var(--space-5); }
 .unified-model-icon { width: 32px; height: 32px; flex: 0 0 32px; border: 0; border-radius: 0; background: var(--surface-inset); display: grid; place-items: center; color: var(--text-secondary); overflow: hidden; }
-.unified-model-icon svg { width: 24px; height: 24px; }
+.unified-model-icon svg { width: 22px; height: 22px; }
 .unified-model-icon img { width: 100%; height: 100%; object-fit: contain; }
 .unified-model-copy { flex: 1; min-width: 0; }
 .unified-model-title { display: block; margin: 0; padding: 0; border: 0; text-align: left; font-size: var(--font-body); font-weight: var(--weight-medium); line-height: var(--leading-compact); color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -11,7 +11,7 @@
 .unified-model-actions .badge { font-size: var(--font-micro); }
 .unified-model-actions .button { width: var(--control-height-small); min-width: var(--control-height-small); height: var(--control-height-small); padding: 0; }
 .unified-model-marker { width: var(--control-height-small); height: var(--control-height-small); flex: 0 0 var(--control-height-small); display: grid; place-items: center; color: var(--muted); }
-.unified-model-marker > svg { width: 16px; height: 16px; }
+.unified-model-marker > svg { width: 18px; height: 18px; }
 .unified-model-marker > .spinner { width: 16px; height: 16px; }
 .models-source { width: auto; max-width: 210px; padding: 6px var(--space-2); font-size: var(--font-control); }
 .models-workspace .catalog-results { margin-top: 0; }

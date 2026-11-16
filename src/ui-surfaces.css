@@ -147,9 +147,9 @@
 }
 .section-sidebar :is(button, a):is([aria-current], .selected):hover:not(:disabled) { background: var(--surface-selected-hover); }
 .section-sidebar :is(button, a) > svg {
-  flex: 0 0 20px;
-  width: 20px;
-  height: 20px;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
 }
 .section-sidebar :is(button, a) > span {
   min-width: 0;

@@ -1,5 +1,5 @@
 .settings-sidebar .settings-group-title { margin:0; }
-.settings-sidebar .settings-index-section { padding-left:calc(var(--space-2) + 20px + var(--space-2)); }
+.settings-sidebar .settings-index-section { padding-left:34px; }
 .settings-section { min-width:0; scroll-margin-top:20px; }
 .settings-section > .panel { margin:0; }
 .settings-section > .panel > .setting-row { flex-wrap:wrap; }

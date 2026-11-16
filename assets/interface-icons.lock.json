@@ -1,8 +1,10 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 1,
   "repository": "google/material-design-icons",
   "revision": "10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7",
   "style": "materialsymbolssharp",
+  "weight": 300,
+  "opticalSize": 24,
   "filled": [
     "play",
     "stop"
@@ -87,19 +89,5 @@
     "edit": "edit",
     "folderOpen": "folder_open",
     "attachment": "attach_file"
-  },
-  "profiles": {
-    "compact": {
-      "weight": 300,
-      "opticalSize": 24
-    },
-    "standard": {
-      "weight": 400,
-      "opticalSize": 20
-    },
-    "large": {
-      "weight": 400,
-      "opticalSize": 24
-    }
   }
 }
