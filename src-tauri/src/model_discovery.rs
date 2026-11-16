@@ -74,6 +74,9 @@ fn generic_identity() -> ModelDetails {
         ..Default::default()
     }
 }
+pub(super) fn is_generic_identity(details: &ModelDetails) -> bool {
+    serde_json::to_value(details).ok() == serde_json::to_value(generic_identity()).ok()
+}
 fn exact_generic_entry(catalog: &Value, id: &str) -> bool {
     let Some(entries) = catalog
         .get("data")

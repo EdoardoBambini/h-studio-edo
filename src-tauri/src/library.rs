@@ -61,6 +61,18 @@ pub struct ScanResult {
     pub warnings: Vec<String>,
 }
 
+/// Fields published by the provider catalogue, independent of discovery order
+/// and UI-only configuration annotations. Scans refresh this view from headers.
+pub(crate) fn catalog_metadata(models: &[LocalModel]) -> std::collections::BTreeMap<&str, serde_json::Value> {
+    models.iter().map(|model| (model.path.as_str(), serde_json::json!({
+        "architecture":model.architecture, "quantization":model.quantization,
+        "context":model.context_length, "parameters":model.parameter_count,
+        "embedding":model.memory_metadata.embedding_length,
+        "capabilities":model.capabilities, "defaults":model.model_defaults,
+        "role":model.role, "error":model.error,
+    }))).collect()
+}
+
 pub fn model_id(path: &Path) -> String {
     let mut h = Sha256::new();
     h.update(path.to_string_lossy().as_bytes());

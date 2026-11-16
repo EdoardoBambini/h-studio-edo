@@ -421,14 +421,24 @@ export function Harness({
   const refreshModels = useCallback(async () => {
     if (native) setExternalModels(await api.agentExternalModels());
   }, [native]);
-  const checkedModelMetadata = useRef(new Set<string>());
   const externalId = externalModel?.id;
-  const externalVision = externalModel?.metadata?.capabilities?.imageInput;
   useEffect(() => {
-    if (!native || !externalId || externalVision != null || checkedModelMetadata.current.has(externalId)) return;
-    checkedModelMetadata.current.add(externalId);
-    void api.agentRefreshExternalModel(externalId).then(refreshModels).catch(() => {});
-  }, [native, externalId, externalVision, refreshModels]);
+    if (!native || !externalId) return;
+    let disposed = false, inFlight = false;
+    const refresh = () => {
+      if (disposed || inFlight || document.visibilityState === "hidden") return;
+      inFlight = true;
+      void api.agentRefreshExternalModel(externalId)
+        .then(() => {if (!disposed) return refreshModels();})
+        .catch(() => {}) // A temporary metadata outage must not interrupt chat.
+        .finally(() => {inFlight = false;});
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {disposed = true;clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
+  }, [native, externalId, refreshModels]);
 
   const refreshList = useCallback(async () => {
     if (!native) return;

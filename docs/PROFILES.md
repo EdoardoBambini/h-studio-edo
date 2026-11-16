@@ -207,7 +207,22 @@ more randomness or a stronger filter is not universally better quality.
 Reasoning effort in a profile is an optional **fallback**, not a restriction on
 the client. “From request/model” omits it. For a supporting chat template, the
 client can send the effort for each request; that value supersedes the profile.
-Models and templates do not all recognize the same effort labels. The app extracts capabilities from the GGUF chat template without executing it. Effort levels are accepted only from explicit literal membership guards that immediately reject unsupported values; comments, examples, loose comparisons and dynamic lists do not establish a domain. A literal default is exported only when consistent with the extracted domain. Unknown capability stays unknown. Known effort lists also guide the profile fallback selector.
+Models and templates do not all recognize the same effort labels. The app reads
+capabilities from the GGUF chat template without executing it. Levels require an
+explicit literal membership guard that immediately rejects unsupported values.
+Request aliases and literal normalization are followed in statement order; an
+alias accepted as input does not become another displayed level. Comments,
+examples, loose comparisons, dynamic lists and ambiguous rewrites do not establish
+a domain. A literal default is exported only when unambiguous and compatible
+with any known domain.
+Unknown capabilities stay unknown. The same verified list guides the profile
+fallback and hChat selectors.
+
+Model scans reread header metadata and refresh the provider's public/private
+catalogues when derived values change, even if the saved configurations do not.
+This updates reasoning, defaults and declared model limits without loading or
+reloading weights, rewriting user settings or interrupting active responses.
+The actual context allocated to a loaded model remains a separate measurement.
 
 This precedence follows the pinned llama.cpp implementation: CLI effort populates
 default template arguments, request template arguments override those defaults,

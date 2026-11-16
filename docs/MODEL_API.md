@@ -40,6 +40,15 @@ reasoning levels or model defaults are guessed. These extra fields extend the
 model-list response; clients must opt into reading them. Generic OpenAI clients
 are not required to interpret context or reasoning extensions.
 
+Reasoning domains follow request aliases and verified literal normalization in
+template statement order. Exported levels are the canonical choices accepted by
+an explicit rejecting guard, not model-name conventions or every alias accepted
+as input. Unknown or ambiguous values remain unknown. A model scan republishes
+changed header metadata atomically to both public and private catalogues, even
+when saved configurations are unchanged. It preserves active responses, user
+overrides, load policy and engine presets; unchanged catalogues are not swapped
+merely because their `created` timestamp differs.
+
 ## Image generation
 
 Exposed image configurations appear in the same `/v1/models` list. They declare
@@ -66,6 +75,12 @@ may also try the sibling `/models` used by llama.cpp routers. Only an exact
 matching `id` in the returned `data` or `models` list is inspected. A missing ID
 never falls back to the first model and other entries are never imported.
 
+The selected remote model is also refreshed when selected, while its chat is
+visible every 60 seconds, when the window regains focus and before a request.
+The owner shares a 30-second refresh cache and coalesces concurrent lookups for
+that connection; no other model is imported. Chat sharing uses the same owner
+path, so remote browser sessions receive the same updates.
+
 The reader accepts the versioned hStudio extension and explicit compatible
 fields: `context_length`, `context_window`, `max_model_len`, `meta.n_ctx`,
 `meta.n_ctx_train`, reasoning-effort arrays/defaults, capability booleans and
@@ -84,6 +99,11 @@ the saved manual connection usable. Manual context values take precedence;
 automatic values and metadata are cleared when the endpoint or model ID changes,
 then populated from that new model if available. Metadata never enters a system
 prompt or becomes executable options.
+
+A temporary lookup failure or identity-only response retains previously known
+metadata. An authoritative response replaces old fields, including explicit
+unknown/null values, so removed capabilities do not remain selectable. A context
+entered manually is preserved; only provider-derived context follows refreshes.
 
 Sampling metadata is retained, while generation continues to use the provider's
 own defaults. Reasoning effort is sent only when explicitly selected and listed

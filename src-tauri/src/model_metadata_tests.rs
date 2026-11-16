@@ -657,3 +657,72 @@ async fn truncated_metadata_transport_never_accepts_a_valid_json_prefix() {
     task.await.unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+fn refreshed_fixture(version: usize) -> Value {
+    json!({"data":[{"id":"selected","context_length":if version == 0 {4096} else {8192},
+        "reasoning_effort_levels":if version == 0 {json!(["low","high"])} else {json!(["low","medium","xhigh"])},
+        "capabilities":{"reasoning":true,"tool_calls":version == 0,"image_input":version == 0}}]})
+}
+async fn expire_metadata(store: &ExternalModelStore, id: &str) {
+    let gate = store.metadata_refreshes.lock().unwrap().get(id).unwrap().clone();
+    gate.lock().await.as_mut().unwrap().completed = std::time::Instant::now() - METADATA_REFRESH_TTL;
+}
+#[tokio::test]
+async fn selected_metadata_refresh_deduplicates_updates_and_preserves_custom_context_and_transient_data() {
+    let calls = Arc::new(AtomicUsize::new(0));let mode = Arc::new(AtomicUsize::new(0));
+    let (count, version) = (calls.clone(),mode.clone());
+    let app = Router::new().fallback(any(move |request: Request| {
+        let (count,version) = (count.clone(),version.clone());
+        async move {
+            assert!(request.method() == "GET" || request.method() == "POST" && request.uri().path() == "/api/show");
+            count.fetch_add(1,Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let mode = version.load(Ordering::SeqCst);
+            let value = if mode == 2 {json!({"data":[{"id":"selected"}]})} else {refreshed_fixture(mode)};
+            if mode >= 3 || mode == 2 && request.uri().path() != "/v1/models" {
+                Response::builder().status(503).body(Body::empty()).unwrap()
+            } else {Response::builder().header("content-type","application/json").body(Body::from(value.to_string())).unwrap()}
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base = format!("http://{}/v1",listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
+    let root = std::env::temp_dir().join(format!("hstudio-refresh-{}",Uuid::new_v4()));let store = ExternalModelStore::new(&root).unwrap();
+    let mut custom = input(&base);custom.context_tokens = Some(32768);let saved = store.save(custom).unwrap();
+    let (one,two,three) = tokio::join!(store.refresh_metadata_if_stale(&saved.id),store.refresh_metadata_if_stale(&saved.id),store.refresh_metadata_if_stale(&saved.id));
+    for result in [one,two,three] {let result = result.unwrap();assert_eq!(result.context_tokens,Some(32768));assert_eq!(result.reasoning_effort_levels,vec!["low","high"]);}
+    assert_eq!(calls.load(Ordering::SeqCst),1);
+    mode.store(1,Ordering::SeqCst);expire_metadata(&store,&saved.id).await;
+    let fresh = store.refresh_metadata_if_stale(&saved.id).await.unwrap();assert_eq!(fresh.reasoning_effort_levels,vec!["low","medium","xhigh"]);
+    let metadata = fresh.metadata.unwrap();assert_eq!(metadata.context_tokens,Some(8192));assert_eq!(metadata.capabilities.tool_calls,Some(false));assert_eq!(metadata.capabilities.image_input,Some(false));
+    assert_eq!(fresh.context_tokens,Some(32768));assert_eq!(calls.load(Ordering::SeqCst),2);
+    mode.store(2,Ordering::SeqCst);expire_metadata(&store,&saved.id).await;
+    let fallback = store.refresh_metadata_if_stale(&saved.id).await.unwrap();assert_eq!(fallback.reasoning_effort_levels,vec!["low","medium","xhigh"]);assert_eq!(fallback.metadata.unwrap().capabilities.image_input,Some(false));
+    mode.store(3,Ordering::SeqCst);expire_metadata(&store,&saved.id).await;
+    let retained = store.refresh_metadata_if_stale(&saved.id).await.unwrap();let after_failure = calls.load(Ordering::SeqCst);
+    assert_eq!(retained.reasoning_effort_levels,vec!["low","medium","xhigh"]);store.refresh_metadata_if_stale(&saved.id).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst),after_failure,"failed reads must back off too");
+    server.abort();std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn authoritative_unknown_metadata_replaces_old_values_without_a_speculative_merge() {
+    let old = discovery::selected(&refreshed_fixture(0),"selected").unwrap();
+    let fresh = discovery::selected(&json!({"data":[{"id":"selected","h_studio":{"schema_version":1,"model":{}}}]}),"selected").unwrap();
+    let merged = retain_known_metadata(fresh,Some(&old));assert!(merged.capabilities.reasoning_effort_levels.is_none());assert!(merged.capabilities.tool_calls.is_none());
+    let off = discovery::selected(&json!({"data":[{"id":"selected","capabilities":{"reasoning":false}}]}),"selected").unwrap();
+    let merged = retain_known_metadata(off,Some(&old));assert_eq!(merged.capabilities.reasoning,Some(false));assert!(merged.capabilities.reasoning_effort_levels.is_none());
+}
+#[tokio::test]
+async fn refresh_cannot_publish_after_connection_edit_or_deletion() {
+    for delete in [false,true] {
+        let entered = Arc::new(tokio::sync::Notify::new());let release = Arc::new(tokio::sync::Notify::new());let (seen,done) = (entered.clone(),release.clone());
+        let app = Router::new().fallback(any(move || {let (seen,done)=(seen.clone(),done.clone());async move {seen.notify_one();done.notified().await;Json(refreshed_fixture(0))}}));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base = format!("http://{}/v1",listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});let root = std::env::temp_dir().join(format!("hstudio-refresh-race-{}",Uuid::new_v4()));
+        let store = Arc::new(ExternalModelStore::new(&root).unwrap());let saved = store.save(input(&base)).unwrap();let (reading,id) = (store.clone(),saved.id.clone());
+        let pending = tokio::spawn(async move {reading.refresh_metadata_if_stale(&id).await});entered.notified().await;
+        if delete {store.delete(&saved.id).unwrap();} else {let mut edit = input("http://127.0.0.1:1/v1");edit.id=Some(saved.id.clone());edit.api_key=Some("new-test-key".into());store.save(edit).unwrap();}
+        release.notify_one();let result=pending.await.unwrap();
+        if delete {assert!(result.is_err());assert!(store.list().unwrap().is_empty());} else {let kept=result.unwrap();assert_eq!(kept.base_url,"http://127.0.0.1:1/v1");assert!(kept.metadata.is_none());}
+        server.abort();std::fs::remove_dir_all(root).unwrap();
+    }
+}

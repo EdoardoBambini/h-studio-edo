@@ -92,6 +92,7 @@ pub struct CoreState {
     tray_available: Arc<std::sync::atomic::AtomicBool>,
     library_download_count: Arc<std::sync::atomic::AtomicUsize>,
     configuration_reconcile_pending: Arc<std::sync::atomic::AtomicBool>,
+    metadata_catalog_refresh_pending: Arc<std::sync::atomic::AtomicBool>,
     operation_gate: Arc<Mutex<()>>,
     image_active: Arc<std::sync::atomic::AtomicBool>,
     image_jobs: Arc<image_tasks::ImageJobs>,
@@ -184,6 +185,7 @@ impl CoreState {
             tray_available: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             library_download_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             configuration_reconcile_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            metadata_catalog_refresh_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             operation_gate: Arc::new(Mutex::new(())),
             image_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             image_jobs: Arc::new(image_tasks::ImageJobs::default()),
@@ -664,6 +666,17 @@ impl CoreState {
         }
         let mut models = result.models;
         model_configurations::annotate_library(&current, &mut models);
+        let metadata_changed = {
+            let previous = self.library.lock().map_err(|_| "Library state unavailable")?;
+            library::catalog_metadata(&previous) != library::catalog_metadata(&models)
+        };
+        if metadata_changed || self.metadata_catalog_refresh_pending.load(std::sync::atomic::Ordering::Acquire) {
+            // A scan may change derived capabilities without changing settings.
+            // Publish only metadata, preserving active requests and load policy.
+            let refresh = self.configure_runner(|runner| runner.refresh_model_metadata(&current));
+            self.metadata_catalog_refresh_pending.store(refresh.is_err(), std::sync::atomic::Ordering::Release);
+            if let Err(error) = refresh { self.log("warning", format!("Model metadata will be refreshed on the next scan: {error}")); }
+        }
         *self.library.lock().map_err(|_| "Library state unavailable")? = models.clone();
         Ok(models)
     }

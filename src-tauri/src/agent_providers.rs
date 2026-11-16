@@ -14,7 +14,8 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use url::Url;
 use uuid::Uuid;
@@ -131,6 +132,33 @@ impl SavedModel {
 pub struct ExternalModelStore {
     directory: PathBuf,
     models: Mutex<Vec<SavedModel>>,
+    metadata_refreshes: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<Option<MetadataRefresh>>>>>,
+}
+#[derive(PartialEq)]
+struct MetadataIdentity {
+    base_url: String,
+    model_id: String,
+    api_key: String,
+    headers: BTreeMap<String, String>,
+}
+struct MetadataRefresh { identity: MetadataIdentity, completed: Instant }
+const METADATA_REFRESH_TTL: Duration = Duration::from_secs(30);
+impl MetadataIdentity {
+    fn of(model: &SavedModel) -> Self {
+        Self {base_url:model.base_url.clone(),model_id:model.model_id.clone(),api_key:model.api_key.clone(),headers:model.headers.clone()}
+    }
+}
+fn retain_known_metadata(fresh: ModelDetails, previous: Option<&ModelDetails>) -> ModelDetails {
+    // Only the explicit identity-only fallback is inconclusive. An authoritative
+    // response, including unknown/null capabilities, replaces old metadata.
+    if discovery::is_generic_identity(&fresh) {
+        if let Some(old) = previous {
+            let mut retained = old.clone();
+            retained.provider = fresh.provider;
+            return retained;
+        }
+    }
+    fresh
 }
 impl ExternalModelStore {
     pub fn new(data: &Path) -> Result<Self, String> {
@@ -169,6 +197,7 @@ impl ExternalModelStore {
         Ok(Self {
             directory,
             models: Mutex::new(models),
+            metadata_refreshes: Mutex::new(BTreeMap::new()),
         })
     }
     pub(crate) fn reload(&self) -> Result<(), String> {
@@ -185,6 +214,10 @@ impl ExternalModelStore {
             .models
             .into_inner()
             .map_err(|_| "Provider storage unavailable")?;
+        let ids = self.models.lock().map_err(|_| "Provider storage unavailable")?
+            .iter().map(|model| model.id.clone()).collect::<Vec<_>>();
+        self.metadata_refreshes.lock().map_err(|_| "Provider metadata unavailable")?
+            .retain(|id,_| ids.contains(id));
         Ok(())
     }
     pub fn list(&self) -> Result<Vec<ExternalModel>, String> {
@@ -334,6 +367,19 @@ impl ExternalModelStore {
         Ok(model.public())
     }
     pub async fn refresh_metadata(&self, id: &str) -> Result<ExternalModel, String> {
+        self.refresh_metadata_with_policy(id, true).await
+    }
+    /// Automatic reads are limited to the selected model and share one in-flight
+    /// request with UI/send. Failed attempts also back off, retaining prior data.
+    pub async fn refresh_metadata_if_stale(&self, id: &str) -> Result<ExternalModel, String> {
+        self.refresh_metadata_with_policy(id, false).await
+    }
+    async fn refresh_metadata_with_policy(&self, id: &str, force: bool) -> Result<ExternalModel, String> {
+        self.get(id)?;
+        let started = Instant::now();
+        let gate = self.metadata_refreshes.lock().map_err(|_| "Provider metadata unavailable")?
+            .entry(id.to_owned()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None))).clone();
+        let mut checked = gate.lock().await;
         let snapshot = self
             .models
             .lock()
@@ -342,6 +388,17 @@ impl ExternalModelStore {
             .find(|model| model.id == id)
             .cloned()
             .ok_or("External model not found")?;
+        let identity = MetadataIdentity::of(&snapshot);
+        if checked.as_ref().is_some_and(|last| last.identity == identity
+            && (last.completed >= started || !force && last.completed.elapsed() < METADATA_REFRESH_TTL)) {
+            return self.get(id);
+        }
+        let result = self.refresh_metadata_from(&snapshot).await;
+        *checked = Some(MetadataRefresh {identity,completed:Instant::now()});
+        result
+    }
+    async fn refresh_metadata_from(&self, snapshot: &SavedModel) -> Result<ExternalModel, String> {
+        let id = snapshot.id.as_str();
         let Some(details) = discovery::discover(&snapshot).await else {
             return self.get(id);
         };
@@ -361,6 +418,7 @@ impl ExternalModelStore {
         {
             return Ok(current.public());
         }
+        let details = retain_known_metadata(details,current.metadata.as_ref());
         if current.context_tokens.is_none() || current.context_source.as_deref() == Some("provider")
         {
             current.context_tokens = details.context_tokens;
@@ -389,6 +447,7 @@ impl ExternalModelStore {
             .collect::<Vec<_>>();
         self.persist(&next)?;
         *models = next;
+        self.metadata_refreshes.lock().map_err(|_| "Provider metadata unavailable")?.remove(id);
         Ok(())
     }
     pub fn target(&self, id: &str) -> Result<AgentTarget, String> {

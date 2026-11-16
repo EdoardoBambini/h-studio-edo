@@ -943,3 +943,40 @@ results outside hover and do not duplicate requests while a read is pending.
 No provider start, model
 load or chat-send operation occurred from hover. Native Windows/Linux execution
 was not part of this frontend pass; backend behavior was not changed.
+
+## Template metadata and live propagation (2026-11-16)
+
+Reasoning domains are extracted at their actual statement position, retaining
+verified literal normalizations and equivalent branch provenance. Arbitrary
+rewrites, conflicting branches, escaped/invalid labels and dynamic domains remain
+unknown. Analysis has bounded depth/state/work, and raw/comment parsing cannot
+turn example text into capabilities. No model-name recognition was introduced.
+
+Compared the production extractor before/after on 74 bundled upstream llama.cpp
+templates plus the actual Linux GGUF template. Only the affected template changed:
+its explicit canonical domain now yields low/medium/xhigh, with xhigh as default;
+reasoning, thinking-toggle and tool-call flags are preserved. The final production
+parser module also passed all 18 tests in an isolated Rust harness on Linux. The
+running Linux app, model and conversation were not stopped or reconfigured.
+
+The integrated scan regression replaces a GGUF header at the same path while an
+SSE response is active. New effort levels, context and sampling defaults reach
+both public/private API views without changing saved profile overrides, settings,
+models.ini or the active response. Publication blocked by a transaction is retried
+on the next scan, including when the fresh library fingerprint is unchanged.
+
+External-model tests cover the refresh TTL/coalescing, context overrides, effort,
+vision/tools updates, transient failures, identity-only fallback, authoritative
+unknown/false fields, concurrent connection edits/deletion, exact model matching,
+credentials, redirects and TLS. Isolated Chromium/WebKit workflows confirm levels
+appear in local and external hChat selectors and the model fallback selector,
+context/modalities update, hidden tabs skip refresh, focus resumes refresh and a
+temporary outage preserves usable data. These UI tests load no models and send
+no inference requests. Test browser processes and the temporary server are closed.
+
+Final checks: **793 native Rust tests passed**, 35 environment-dependent tests
+ignored; production Rust checking, TypeScript, **512 frontend tests**, and both
+desktop/shared-chat frontend builds passed. Linux validation in this pass covers
+the extracted header/template and an isolated production-parser harness. Windows native execution
+was not available; the changed metadata/parser paths contain no platform-specific
+branches. The temporary Linux harness was removed after the checks.

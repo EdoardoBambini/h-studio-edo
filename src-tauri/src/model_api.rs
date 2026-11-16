@@ -357,6 +357,23 @@ impl ApiServer {
     pub(crate) fn prepare_metadata_update(&self, settings: &Settings) -> Result<MetadataCatalogUpdate, String> {
         self.prepare_metadata_update_with(|| settings_catalogs(settings))
     }
+    pub(crate) fn refresh_metadata(&self, settings: &Settings) -> Result<bool, String> {
+        let update = self.prepare_metadata_update(settings)?;
+        let stable = |catalog: &Value| {
+            let mut value = catalog.clone();
+            for row in value["data"].as_array_mut().into_iter().flatten() {
+                if let Some(row) = row.as_object_mut() { row.remove("created"); }
+            }
+            value
+        };
+        if stable(&update.expected.catalog) == stable(&update.replacement.catalog)
+            && update.expected.private_catalog.as_ref().map(|value| stable(value))
+                == update.replacement.private_catalog.as_ref().map(|value| stable(value)) {
+            return Ok(false);
+        }
+        self.publish_metadata_update(update)?;
+        Ok(true)
+    }
     fn prepare_metadata_update_with(&self, build: impl FnOnce() -> Result<(Arc<Value>, Arc<Value>), String>) -> Result<MetadataCatalogUpdate, String> {
         let expected = self.route.read().map_err(|_| "Provider API routing unavailable")?.clone();
         let (catalog, private_catalog) = build()?;

@@ -1422,7 +1422,7 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             blocking(move || json_value(manager.rename(&id, title)?)).await
         }
         "agent_external_models" => blocking(move || json_value(manager.providers.list()?)).await,
-        "agent_refresh_external_model" => json_value(manager.providers.refresh_metadata(&field::<String>(&args, "id")?).await?),
+        "agent_refresh_external_model" => json_value(manager.providers.refresh_metadata_if_stale(&field::<String>(&args, "id")?).await?),
         "agent_save_external_model" => {
             let model: ExternalModelInput = field(&args, "model")?;
             let for_save = manager.clone();

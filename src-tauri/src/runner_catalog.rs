@@ -236,6 +236,9 @@ fn model_is_busy(backend: &str, alias: &str) -> Result<bool, String> {
 }
 
 impl Runner {
+    pub(crate) fn refresh_model_metadata(&self, settings: &Settings) -> Result<(), String> {
+        self.api_server.as_ref().map_or(Ok(()), |api| api.refresh_metadata(settings).map(|_| ()))
+    }
     pub fn mutation_state(&self) -> Value {
         self.api_server.as_ref().map(|server|server.activity_snapshot()).unwrap_or_else(||json!({"busyAliases":[],"transitioningAliases":[],"activeRequests":0,"catalogUpdating":false,"unknownActivity":false}))
     }
@@ -624,6 +627,83 @@ pub(super) fn restore_preset(path: &Path, previous: Option<&[u8]>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scanning_changed_headers_refreshes_public_and_private_metadata_without_interrupting_streams() {
+        use axum::{body::Body, routing::post, response::Response, Json, Router};
+        use std::convert::Infallible;
+        fn header(context: u32, temperature: f64, levels: &[&str]) -> Vec<u8> {
+            fn text(value: &str) -> Vec<u8> { let mut out=(value.len() as u64).to_le_bytes().to_vec();out.extend(value.as_bytes());out }
+            let domain = levels.iter().map(|value| format!("'{value}'")).collect::<Vec<_>>().join(",");
+            let template = format!("{{% if reasoning_effort not in [{domain}] %}}{{{{ raise_exception('unsupported') }}}}{{% endif %}}");
+            let fields = [("general.architecture",8u32,text("llama")),("llama.context_length",4,context.to_le_bytes().to_vec()),
+                ("general.sampling.temp",12,temperature.to_le_bytes().to_vec()),("tokenizer.chat_template",8,text(&template))];
+            let mut out=b"GGUF".to_vec();out.extend(3u32.to_le_bytes());out.extend(1u64.to_le_bytes());out.extend((fields.len() as u64).to_le_bytes());
+            for (key,kind,value) in fields {out.extend(text(key));out.extend(kind.to_le_bytes());out.extend(value);}
+            out.extend(text("blk.0.ffn_down.weight"));out.extend(1u32.to_le_bytes());out.extend(32u64.to_le_bytes());out.extend(2u32.to_le_bytes());out.extend(0u64.to_le_bytes());
+            out.resize(out.len().div_ceil(32)*32+32,0);out
+        }
+        let root=std::env::temp_dir().join(format!("hstudio-scan-metadata-{}",uuid::Uuid::new_v4()));
+        let folder=root.join("models");fs::create_dir_all(&folder).unwrap();let model=folder.join("model.gguf");
+        fs::write(&model,header(8192,0.2,&["low","high"])).unwrap();
+        let state=crate::CoreState::new(root.join("data"),root.join("runtime")).unwrap();
+        let mut settings=state.settings_snapshot().unwrap();settings.model_directories=vec![folder.to_string_lossy().into()];settings.download_directory=folder.to_string_lossy().into();
+        let primary=crate::settings::ModelProfile {id:"public-id".into(),api_alias:"public".into(),name:"Keep my name".into(),is_default:true,
+            discovery_directory:Some(folder.to_string_lossy().into()),model_path:model.to_string_lossy().into(),context_size:Some(4096),..Default::default()};
+        let mut private=primary.clone();private.id="private-id".into();private.api_alias="private".into();private.is_default=false;private.enabled=false;private.temperature=Some(0.42);
+        settings.model_profiles=vec![primary,private];state.persist_settings(settings).unwrap();state.scan().unwrap();
+        let saved=state.settings_snapshot().unwrap();
+        let released=Arc::new(tokio::sync::Notify::new());let served_release=released.clone();
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let backend=format!("http://{}",listener.local_addr().unwrap());
+        let native=tokio::spawn(async move {
+            let app=Router::new().route("/models",axum::routing::get(||async{Json(json!({"data":[]}))})).route("/v1/chat/completions",post(move||{
+                let release=served_release.clone();async move {
+                    let stream=futures_util::stream::unfold((0,release),|(step,release)|async move{
+                        match step {0=>Some((Ok::<_,Infallible>("data: {\"choices\":[{\"delta\":{\"content\":\"before\"}}]}\n\n"),(1,release))),
+                            1=>{release.notified().await;Some((Ok("data: [DONE]\n\n"),(2,release)))},_=>None}
+                    });Response::builder().header("content-type","text/event-stream").body(Body::from_stream(stream)).unwrap()
+                }
+            }));axum::serve(listener,app).await.unwrap();
+        });
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let endpoint=format!("http://{}",listener.local_addr().unwrap());
+        let api=crate::model_api::ApiServer::start(listener,backend.clone(),crate::model_api::catalog(&saved)).unwrap();api.configure_settings(backend.clone(),&saved).unwrap();
+        {let mut runner=state.runner.lock().unwrap();runner.api_server=Some(api.clone());runner.endpoint=Some(endpoint.clone());runner.backend_endpoint=Some(backend);}
+        let ini=state.data_dir.join("models.ini");fs::write(&ini,"unchanged engine preset").unwrap();
+        let client=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build().unwrap();
+        let mut response=client.post(format!("{endpoint}/v1/chat/completions")).json(&json!({"model":"public","messages":[],"stream":true})).send().await.unwrap();
+        assert!(String::from_utf8_lossy(&response.chunk().await.unwrap().unwrap()).contains("before"));
+        assert_eq!(api.activity_snapshot()["activeRequests"],1);
+        fs::write(&model,header(32768,0.7,&["minimal","medium","max"])).unwrap();
+        let models=state.scan().unwrap();assert_eq!(models[0].context_length,Some(32768));
+        assert_eq!(state.settings_snapshot().unwrap(),saved,"metadata refresh must not rewrite user profiles");
+        assert_eq!(fs::read_to_string(&ini).unwrap(),"unchanged engine preset");
+        assert_eq!(api.activity_snapshot()["activeRequests"],1,"the existing response remains admitted");
+        for (headers,count) in [(reqwest::header::HeaderMap::new(),1),(api.internal_headers(),2)] {
+            let catalog:Value=client.get(format!("{endpoint}/v1/models")).headers(headers).send().await.unwrap().json().await.unwrap();
+            let rows=catalog["data"].as_array().unwrap();assert_eq!(rows.len(),count,"public visibility is unchanged");
+            for row in rows {
+                assert_eq!(row["reasoning_effort_levels"],json!(["minimal","medium","max"]));
+                assert_eq!(row["h_studio"]["model"]["modelContextTokens"],32768);
+                assert_eq!(row["context_length"],4096);
+                assert_eq!(row["h_studio"]["model"]["defaults"]["temperature"],if row["id"]=="private" {0.42}else{0.7});
+            }
+        }
+        assert!(!api.refresh_metadata(&saved).unwrap(),"unchanged metadata must not publish a replacement route");
+        state.scan().unwrap();assert_eq!(api.activity_snapshot()["activeRequests"],1);
+        let native_update=api.begin_update(&BTreeSet::new()).unwrap();
+        fs::write(&model,header(65536,0.9,&["low","xhigh"])).unwrap();
+        assert_eq!(state.scan().unwrap()[0].context_length,Some(65536),"a delayed API publication must not discard fresh library metadata");
+        assert!(state.metadata_catalog_refresh_pending.load(std::sync::atomic::Ordering::Acquire));
+        drop(native_update);
+        state.scan().unwrap();
+        assert!(!state.metadata_catalog_refresh_pending.load(std::sync::atomic::Ordering::Acquire));
+        let retried:Value=client.get(format!("{endpoint}/v1/models")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(retried["data"][0]["h_studio"]["model"]["modelContextTokens"],65536,"retry must publish even though the next scan's library metadata is unchanged");
+        assert_eq!(retried["data"][0]["reasoning_effort_levels"],json!(["low","xhigh"]));
+        assert_eq!(state.settings_snapshot().unwrap(),saved);
+        assert_eq!(fs::read_to_string(&ini).unwrap(),"unchanged engine preset");
+        released.notify_one();assert!(String::from_utf8_lossy(&response.bytes().await.unwrap()).contains("[DONE]"));
+        state.stop_runner().unwrap();drop(api);native.abort();fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn effective_diff_ignores_order_and_preserves_explicit_overrides() {
         let before =
