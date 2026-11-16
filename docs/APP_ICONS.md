@@ -1,35 +1,44 @@
 # Application icons
 
-`assets/mark.svg` is the shared vector artwork: an orange `h` and a silver `S`
-with sharp, square relief, including the letter intersections. A shared contact
-shadow, vertical material gradients and procedural grain provide the depth.
-The generator derives `assets/icon.svg` with its dark textured tile. Generate
-desktop resources with:
+`assets/mark.svg` is the shared vector source. The orange `h` and silver `S`
+form one continuous silhouette: their colour boundary has no groove or height
+change. Sharp bevels, higher-contrast vertical material gradients, fine grain and
+one contact shadow give the native icon its metallic relief. The generator adds
+a dark matte tile and produces `assets/icon.svg` and `assets/icon.png`.
 
 ```sh
 npm run icons:generate
 ```
 
 The script uses the installed Tauri SVG renderer, runs on all three supported
-platforms and does not need additional image tools. It writes the tracked PNG,
-ICO and ICNS assets; generated application packages remain outside Git. The
-desktop and remote-chat logos share this artwork and keep their existing
-placement, dimensions and opacity. `assets/mark-light.svg` adapts the neutral
-silver finish for light surfaces while retaining the orange `h`. Everything is
-vector-based; PNGs are rendered from the SVG, without generated imagery or
-manual raster edits.
+platforms and needs no additional image tools. It writes the tracked PNG, ICO
+and ICNS assets. Application packages remain outside Git. All raster resources
+are rendered from vectors; no image-generation service or manual raster edits
+are involved.
 
-The shared mark has a 360-unit canvas around its 280-unit monogram to retain
-the full shadow. `data-monogram-view-box` records the symbol bounds used for
-native optical sizing. `BrandMark` paints this bleed outside its unchanged
-symbol box, so neither the letters nor their existing layout need to shrink.
+## In-app marks
+
+`BrandMark` uses generated `assets/mark-flat.svg` and
+`assets/mark-flat-light.svg` in the desktop interface and shared remote chat.
+They retain the native icon’s face gradients and fine grain, with no bevels,
+outer shadows or additional material opacity. The neutral finish becomes dark
+on light surfaces; the orange material is retained.
+
+Each material is clipped after filtering so the orange/silver intersections
+stay sharp instead of blending through the grain filter. Orthogonal outlines
+use crisp-edge rendering. The empty-chat symbol is drawn at 112px inside its
+existing 180px box, avoiding a fractional rendered size. Placement opacity still
+belongs to the surrounding interface, including the subdued empty-chat watermark.
+
+The native source’s 360-unit canvas includes shadow bleed around the 280-unit
+monogram. `data-monogram-view-box` records the symbol bounds used for native
+optical sizing; the flat in-app marks use the tight symbol bounds directly.
 
 ## Optical sizing
 
-The resources leave transparent margins around the complete artwork, including
-its rounded background, so the Dock icon aligns with neighbouring applications.
-The tile is normalized to a full canvas before applying these margins. The
-monogram occupies 280/412 of the tile, matching the approved artwork; preview
+The resources leave transparent margins around the complete native artwork,
+including its rounded tile. The tile is normalized to a full canvas before
+applying those margins. The monogram occupies 280/412 of the tile; preview
 padding is not applied a second time.
 
 | Platform/resource | Visible body |
@@ -43,48 +52,36 @@ padding is not applied a second time.
 | macOS 512 px | 412 px |
 | macOS 1024 px | 824 px |
 
-The small macOS sizes have a larger proportional live area to retain legibility.
-The ICNS combines these optical variants, including its retina representations
-and legacy small-size masks. Entries are sorted for reproducible generation.
+The small macOS sizes use a larger proportional live area for legibility. ICNS
+combines these optical variants, retina representations and legacy small-size
+masks. Its entries are sorted for reproducible generation.
 
 The macOS sizing follows the Apple production-template geometry documented in
-[Chromium's macOS icon implementation](https://chromium.googlesource.com/chromium/src/+/efebdb649977730f38af9c17a2a4e53e22f02ee9/chrome/browser/web_applications/os_integration/mac/icon_utils.mm).
-Windows/Linux use this project's consistent optical target; the percentage is
+[Chromium’s macOS icon implementation](https://chromium.googlesource.com/chromium/src/+/efebdb649977730f38af9c17a2a4e53e22f02ee9/chrome/browser/web_applications/os_integration/mac/icon_utils.mm).
+Windows/Linux use this project’s consistent optical target; the percentage is
 not a universal OS requirement. Windows guidance uses a
-[48 px design grid](https://learn.microsoft.com/en-us/windows/apps/design/iconography/app-icon-design).
+[48px design grid](https://learn.microsoft.com/en-us/windows/apps/design/iconography/app-icon-design).
 
-## Platform selection
+## Platform selection and system styling
 
-The shared Tauri configuration uses the Windows ICO and Linux PNG sizes. The
-macOS configuration overrides the icon list with `icons/macos/` PNGs and the
-macOS ICNS. This applies to the source app as well as packaged builds: Tauri's
-macOS development context reads the configured ICNS, while its default window
-and tray icon use the configured PNG. Updating only one format is insufficient.
+The shared Tauri configuration uses Windows ICO and Linux PNG resources. The
+macOS configuration selects `icons/macos/` PNGs and the macOS ICNS. This applies
+to source and packaged builds: the macOS development context reads the ICNS,
+while the default window and tray icon use the configured PNG. Updating only
+one format is insufficient.
 
-Restart the native source app after changing icons. This does not update the icon
-of a separately installed older application bundle.
+All platforms use the matte tile without a painted outer rim. macOS can add its
+own highlight to the installed bundle icon; that effect is not baked into any
+resource. Source launches can therefore look different from installed apps.
 
-### In-app mark
+## About
 
-`BrandMark` uses `assets/mark-flat.svg` and `assets/mark-flat-light.svg` for
-desktop watermarks and shared chat. These retain the same letter geometry and
-orange foreground, with a translucent neutral S and no relief, grain or shadow.
-Native icons and About artwork retain the embossed finish.
+On native macOS, `application_icon` retrieves the installed bundle’s icon
+through NSWorkspace on the main thread, including its system styling. Source
+runs use NSApplication’s current icon. Other platforms and failed native lookups
+use `assets/icon.png`, rendered at 512px from the same SVG without platform
+optical margins. The PNG fallback avoids WebKit-specific scaled SVG filter
+artifacts in the small About image.
 
-### System highlight
-
-All generated assets use the same matte tile without a painted rim, including
-Windows/Linux, macOS and the About artwork. Platform optical margins remain
-unchanged. macOS can add its own highlight when displaying an installed bundle;
-that system effect is not baked into any resource.
-
-About uses `assets/icon.png`, rendered from the same SVG at 512px by the icon
-generator. This avoids WebKit-specific scaled SVG filter artifacts without
-changing the artwork or adding platform optical margins to the About image.
-
-The relief follows the boolean union of h and S: their colour boundary has
-no groove or height change. Higher-contrast bevel gradients give the unified
-shape a metallic finish. In native macOS About, `application_icon`
-retrieves the current bundle icon through NSWorkspace on the main thread,
-including the system appearance. Source runs use NSApplication’s current icon.
-Other platforms and failed native lookups retain the bundled PNG fallback.
+Restart the native source app after changing icons. This does not update a
+separately installed older application bundle.

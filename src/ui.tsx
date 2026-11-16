@@ -1,6 +1,7 @@
 import { Spinner } from "./Spinner";
 import { ResourceBar } from "./ResourceBar";
 import { isValidElement, useEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./icons";
 import { Tooltip } from "./Tooltip";
 export { Tooltip } from "./Tooltip";
@@ -269,6 +270,12 @@ export function Modal({
   close.current = onClose;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
+    // An originating popover may disappear while its dialog is open. Such
+    // surfaces can name a stable control to receive focus when that happens.
+    const origin = previous?.closest<HTMLElement>("[data-focus-return-to]")
+      || (previous === document.body ? document.querySelector<HTMLElement>('.rail-sidebar-preview[data-focus-return-to]:not([aria-hidden="true"])') : null);
+    const returnId = origin?.dataset.focusReturnTo;
+    const fallback = returnId ? document.getElementById(returnId) : null;
     const oldOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const focusables = () =>
@@ -303,10 +310,15 @@ export function Modal({
     return () => {
       document.removeEventListener("keydown", key);
       document.body.style.overflow = oldOverflow;
-      previous?.focus();
+      const target = previous?.isConnected && previous !== document.body && !previous.closest("[inert]") ? previous : fallback;
+      if (target?.isConnected) {
+        target.setAttribute("data-restoring-focus", "");
+        try {target.focus({preventScroll:true});}
+        finally {target.removeAttribute("data-restoring-focus");}
+      }
     };
   }, []);
-  return (
+  const dialog = (
     <div
       className="modal-backdrop"
       onMouseDown={(e) => {
@@ -345,6 +357,10 @@ export function Modal({
       </section>
     </div>
   );
+  // Desktop dialogs and floating navigation share the app's stacking context.
+  // A page's entry animation must not trap its backdrop beneath a popover.
+  const host = typeof document === "undefined" ? null : document.querySelector(".app");
+  return host ? createPortal(dialog,host) : dialog;
 }
 export function transferRate(value: number) {
   if (!Number.isFinite(value) || value <= 0) return "0 B/s";

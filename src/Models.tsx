@@ -220,11 +220,18 @@ export function Models({
       && matches.toLowerCase().includes(term);
   });
   const openModel = (entry: LocalModel) => {
-    if (entry.kind === "image") setImageReview({id: entry.model.id});
-    else {
-      onNavigate(entry.model.id);
-      onDetails(entry.model);
+    const primary = entry.kind === "image"
+      ? imageDefault(settings.imageProfiles ?? [], entry.model.id)
+      : modelDefault(settings.modelProfiles, entry.model.path, entry.model.defaultConfigurationId);
+    // Auxiliary/unidentified files have information but no inference settings.
+    if (!primary) {
+      if (entry.kind === "text") onDetails(entry.model);
+      else setImageReview({id: entry.model.id});
+      return;
     }
+    if (!native || blockedReason) return;
+    if (entry.kind === "image") onImageSettings(entry.model);
+    else onModelSettings(entry.model);
   };
   const textConfigurations = useMemo(() => {
     const grouped = new Map<string, ModelProfile[]>();
@@ -335,7 +342,8 @@ export function Models({
                 const removalReason = image ? imageDeletionReason(image) : text ? deleteReason(text) : undefined;
                 const primary = image ? imageDefault(settings.imageProfiles ?? [], image.id) : text ? modelDefault(settings.modelProfiles, text.path, text.defaultConfigurationId) : undefined;
                 const variants = profiles.filter(profile => !profile.isDefault);
-                const settingsReason = createReason || (!primary ? "Preparing model settings…" : undefined);
+                const settingsReason = !canHaveProfile ? "This file is not available for inference settings."
+                  : createReason || (!primary ? "Preparing model settings…" : undefined);
                 const openReason = !native ? "Open the desktop app to edit model settings." : blockedReason || (!primary ? "Preparing model settings…" : undefined);
                 const openSettings = () => {
                   if (openReason) return;
@@ -357,7 +365,7 @@ export function Models({
                   text?.isAuxiliary ? "Auxiliary" : null,
                 ].filter(Boolean).join(" · ");
                 return (
-                  <article className="surface-card catalog-entry unified-model" key={`${entry.kind}:${model.id}`} role="button" tabIndex={0} aria-label={`Details for ${model.name}`}
+                  <article className="surface-card catalog-entry unified-model" key={`${entry.kind}:${model.id}`} role="button" tabIndex={0} aria-label={`Settings for ${primary?.name || model.name}`}
                     onClick={() => openModel(entry)}
                     onKeyDown={event => {
                       if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
@@ -387,17 +395,18 @@ export function Models({
                     <div className="unified-model-actions catalog-entry-action">
                       <CatalogItemMenu label={`Options for ${model.name}`} items={[
                         ...(primary ? [{id:"settings",label:"Model settings",icon:"settings" as const,disabled:!!openReason,reason:openReason,onSelect:openSettings}] : []),
-                        ...(canHaveProfile ? [{id:"profile",label:"Create variant",icon:"plus" as const,disabled:!!settingsReason,reason:settingsReason,onSelect:create}] : []),
+                        ...(canHaveProfile || variants.length > 0 ? [{id:"variants",label:"Variants",icon:"apiProfile" as const,items:[
+                          ...variants.map(variant => ({id:`variant:${variant.id}`,label:variant.name,icon:"settings" as const,
+                            disabled:!native || !!blockedReason,reason:!native ? "Open the desktop app to edit model settings." : blockedReason,onSelect:() => {
+                              if (image) onEditImageVariant(variant as ImageProfile);
+                              else onEditVariant(variant as ModelProfile);
+                            }})),
+                          {id:"create-variant",label:"Create variant",icon:"plus" as const,separatorBefore:variants.length > 0,
+                            disabled:!!settingsReason,reason:settingsReason,onSelect:create},
+                        ]}] : []),
                         {id:"delete",label:"Delete model",icon:"trash",danger:true,disabled:!!removalReason,reason:removalReason,onSelect:remove},
                       ]}/>
                     </div>
-                      {variants.length > 0 && <div className="model-variants" aria-label={`Variants of ${model.name}`}>
-                        {variants.map(variant => <button key={variant.id} className="model-variant" onClick={event => {
-                          event.stopPropagation();
-                          if (image) onEditImageVariant(variant as ImageProfile);
-                          else onEditVariant(variant as ModelProfile);
-                        }}><Icon name="apiProfile"/><span>{variant.name}</span><small>Variant</small></button>)}
-                      </div>}
                   </article>
                 );
               })}
@@ -407,7 +416,7 @@ export function Models({
         )}
         {reviewedImage && <InstalledImageModelDialog
           key={`${reviewedImage.id}:${imageReview?.deleting || false}`} model={reviewedImage} initiallyDeleting={imageReview?.deleting}
-          profileNames={imageProfilesFor(reviewedImage).map(profile => profile.apiAlias)} deleteReason={imageDeletionReason(reviewedImage)}
+          profiles={settings.imageProfiles ?? []} deleteReason={imageDeletionReason(reviewedImage)}
           onClose={() => setImageReview(null)} runtimeReady={imageRuntimeReady} onRefresh={onRefresh} onNotify={onNotify} />}
         {imageDownloadRepo && <ImageDownloadDialog key={imageDownloadRepo} repo={imageDownloadRepo}
           installed={imageModels} runtimeReady={imageRuntimeReady} downloads={downloads}

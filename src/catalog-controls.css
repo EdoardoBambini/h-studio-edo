@@ -1,6 +1,6 @@
 /* Models, skills and plugins use one row composition and interaction state. */
-.catalog-entry { display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-3); transition: opacity 140ms var(--ease-out); }
-.catalog-entry:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+.surface-card.catalog-entry { display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-3); border: 0; box-shadow: none; transition: opacity 140ms var(--ease-out); }
+.catalog-entry:hover { background: var(--surface-hover); }
 .catalog-entry:active { background: var(--surface-selected-hover); }
 .catalog-entry:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 /* Keep secondary actions in the layout so revealing them never shifts the row.
@@ -27,9 +27,10 @@
 .catalog-add-chevron > svg { width: 100%; height: 100%; }
 .catalog-add-chevron[data-open="true"] { transform: rotate(180deg); }
 .catalog-item-menu { display: inline-flex; flex: none; align-self: center; }
-.catalog-item-menu > .button { width: var(--control-height-small); min-width: var(--control-height-small); height: var(--control-height-small); padding: 0; border: 1px solid transparent; background: transparent; }
-.catalog-item-menu > .button:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-strong); }
-.catalog-entry .catalog-entry-action .button:not(.accent):is(:hover, :focus-visible):not(:disabled) { background: var(--surface-nested-hover); border-color: var(--border-strong); }
+.catalog-item-menu > .button { width: var(--control-height-small); min-width: var(--control-height-small); height: var(--control-height-small); padding: 0; border: 0; box-shadow: none; background: transparent; transition: none; }
+.catalog-item-menu > .button:hover:not(:disabled) { background: var(--surface-hover); }
+.catalog-entry .catalog-entry-action .button { border: 0; box-shadow: none; transition: none; }
+.catalog-entry .catalog-entry-action .button:not(.accent):is(:hover, :focus-visible):not(:disabled) { background: var(--surface-nested-hover); }
 .catalog-action-menu { position: fixed; z-index: 110; min-width: 185px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; padding: var(--space-1); animation: content-item-in 130ms var(--ease-out); }
 .catalog-action-menu button { display: flex; align-items: center; width: 100%; min-height: var(--control-height); padding: 6px var(--space-2); gap: var(--space-2); text-align: left; font-size: var(--font-control); line-height: var(--leading-compact); border-radius: 0; color: var(--text); font-weight: var(--weight-regular); }
 .catalog-action-menu button:not(:disabled):is(:hover,:focus-visible) { background: var(--surface-hover); outline: none; }

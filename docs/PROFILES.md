@@ -5,16 +5,31 @@ The provider creates and persists these settings during discovery, including in
 headless and before-login startup. Downloading or importing a model is enough to
 make it selectable in hChat. Selecting it still does not load its weights.
 
-Use the model's **Model settings** action for context, sampling, devices, vision,
-acceleration and LoRA. **Advanced → API alias** is the name requested by harnesses.
-Existing API names and inference overrides are retained. A saved chat follows the
-configuration's stable ID, so changing its display name or API name does not
-silently select another model.
+Click a downloaded model card in **Models**, choose **Model settings** from its
+menu, or use the settings icon in hChat’s model selector to open the same editor.
+The title names the model; the header shows its reported input/output capabilities
+instead of its file path. Only supported or known capabilities are shown.
 
-**Create variant** makes an independent copy of the model's current settings,
-without copying weights. Use variants for separately callable configurations, such
-as different context allocations or LoRA adapters. Variants appear under their
-model and can be edited or deleted independently. The main configuration is removed
+**General** starts with the **API access** switch card, followed by **Model ID**
+and **Display name**. Model ID is the exact name requested by external harnesses;
+it is distinct from the app’s stable internal configuration ID. **Memory estimate**
+is at the bottom of General. **Auxiliaries** groups Vision, Acceleration and LoRA
+in separate cards. The final **Info** tab contains the model metadata and file
+information. Image-model settings use the same entry points with image-specific
+controls and information.
+
+Existing Model IDs and inference overrides are retained. A saved chat follows the
+configuration’s stable internal ID, so changing its display name or Model ID does
+not silently select another model. Update external clients if their requested
+Model ID changes.
+
+The model card’s three-dot menu and desktop right-click menu both contain a
+**Variants** submenu. It lists existing variants; choose one to open its settings.
+Its final action, **Create variant**, makes an independent copy of the model’s
+current settings without copying weights. Variants are managed through this
+submenu rather than expanded inside the card. Use them for separately callable
+configurations, such as different context allocations or LoRA adapters. They can
+be edited or deleted independently. The main configuration is removed
 only when the model itself is removed. Loading two variants creates separate
 runtime instances and counts against **Maximum loaded models**; sharing files
 does not promise shared GPU allocations.
@@ -27,14 +42,15 @@ omitted from the runtime and public catalog.
 harnesses, including a harness on this computer. Turning it off keeps the model
 usable in hChat. The public `/v1/models` catalog and inference gateway only expose
 allowed API names; hChat uses the provider's authenticated private route. LAN and
-Tailscale sharing retain their separate connection controls and keys.
+Tailscale sharing retain separate connection controls. LAN uses named API keys;
+the remote harness tunnel authenticates through SSH.
 
 ## Vision input
 
 In **Models**, **Include vision** is selected when the catalog identifies a matching
 `mmproj` GGUF. Downloads reuse a verified local copy when available. The model settings
-use the installed recommendation when vision was included. In the model settings, **Vision**
-offers **Auto**, **Manual**, and **Off**. Choose **Manual** to use a projector from
+use the installed recommendation when vision was included. In **Auxiliaries → Vision**,
+choose **Auto**, **Manual**, or **Off**. Choose **Manual** to use a projector from
 any scanned model folder. Downloading a projector separately leaves it available
 for manual selection.
 
@@ -64,7 +80,8 @@ as `contextSize: 0` and resolves separately for every model. It remains fixed
 when fitting is enabled for automatic GPU-layer placement. Saved explicit
 allocations, including Model limit, remain unchanged.
 
-The profile editor estimates memory using the profile's resolved context.
+The **General** tab’s final **Memory estimate** section uses the model’s resolved
+context and effective inference settings without loading it.
 Harness exports advertise that profile allocation, not a fabricated number.
 When the header has no usable context limit, the engine resolves its allocation
 at load time and exports omit an unknown numeric context until it is known.
@@ -319,7 +336,8 @@ and [llama.cpp fitting](https://github.com/ggml-org/llama.cpp/blob/master/common
 
 ## Home telemetry
 
-The upper cards contain GPU/CPU utilization, generation rate and active slots.
+In **Home → Overview**, the upper cards contain GPU/CPU utilization, generation
+rate and active slots.
 System resources contains GPU VRAM and RAM, or a single unified-memory bar.
 Unknown GPU utilization and temperature stay unavailable. Power draw remains visible
 as a dash when the driver cannot provide a reading; known zero readings remain valid.
@@ -418,3 +436,7 @@ Sources: [macmon sensor implementation](https://github.com/vladkens/macmon),
 [NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html).
 
 Numeric context, idle timeout and memory selectors include **Custom…**. The custom input stays inside the selector, with units and prefixes outside the input. Custom values obey the same numeric limits as presets; Auto, Provider default and Model limit retain their respective meanings. Categorical selections such as permissions, model identities and supported reasoning modes remain restricted to valid choices.
+
+The main model settings footer offers **Delete model** at the lower left, using
+the same deletion guards and confirmation as the model card menu. Variant
+settings offer **Delete variant** instead and retain the shared model files.

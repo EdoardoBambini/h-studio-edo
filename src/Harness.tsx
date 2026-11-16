@@ -157,8 +157,9 @@ export function Harness({
       .sort((a, b) => Number(!!b.isDefault) - Number(!!a.isDefault))
       .map(profile => ({profile, model})),
   );
-  const profileLabel = (item: Pick<Settings["modelProfiles"][number], "id" | "apiAlias" | "name">) => {
+  const profileLabel = (item: Pick<Settings["modelProfiles"][number], "id" | "apiAlias" | "name" | "isDefault">) => {
     const label = item.name || item.apiAlias;
+    if (!item.isDefault) return label;
     const duplicate = [...profiles, ...imageProfiles].some(
       (other) =>
         other.id !== item.id && (other.name || other.apiAlias) === label
@@ -172,7 +173,7 @@ export function Harness({
   const [recentsExpanded, setRecentsExpanded] = useState(() => SIDEBAR_GROUP_EXPANSION.get("recents") ?? true);
   const [projectEditor, setProjectEditor] = useState<AgentProject | "new" | null>(null);
   const [deleteProject, setDeleteProject] = useState<AgentProject | null>(null);
-  const [projectMenu, setProjectMenu] = useState<{id: string; x: number; y: number} | null>(null);
+  const [projectMenu, setProjectMenu] = useState<{id: string; x: number; y: number; trigger?: HTMLButtonElement} | null>(null);
   const [draggedChat, setDraggedChat] = useState<string | null>(null);
   const [dropProject, setDropProject] = useState<string | null>(null);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>(() => Object.fromEntries(PROJECT_EXPANSION));
@@ -193,6 +194,7 @@ export function Harness({
     id: string;
     x: number;
     y: number;
+    trigger?: HTMLButtonElement;
   } | null>(null);
   const [renameChat, setRenameChat] = useState<AgentSession | null>(null);
   const [renameTitle, setRenameTitle] = useState("");
@@ -1116,7 +1118,7 @@ export function Harness({
         <span className="agent-session-title"><SidebarTitle title={item.title}/><ActivityIndicator state={agentIsWorking(item.status) ? "working" : chatIndicators[item.id]} /></span>
       </button>
       <button type="button" className="agent-sidebar-more icon-control" aria-label={`Actions for ${item.title}`} aria-haspopup="menu" aria-expanded={chatMenu?.id === item.id}
-        onClick={event => { event.stopPropagation(); event.currentTarget.focus({preventScroll: true}); const bounds = event.currentTarget.getBoundingClientRect(); setChatMenu({id: item.id, x: bounds.right, y: bounds.bottom}); }}><Icon name="dots"/></button>
+        onClick={event => { event.stopPropagation(); event.currentTarget.focus({preventScroll: true}); const trigger = event.currentTarget; const bounds = trigger.getBoundingClientRect(); setChatMenu(current => current?.id === item.id && current.trigger === trigger ? null : {id: item.id, x: bounds.right, y: bounds.bottom, trigger}); }}><Icon name="dots"/></button>
     </div>
   );
 
@@ -1156,7 +1158,7 @@ export function Harness({
                       open={searchQuery ? true : expandedProjects[project.id] ?? true}
                       onOpenChange={expanded => { PROJECT_EXPANSION.set(project.id, expanded); setExpandedProjects(current => ({...current, [project.id]: expanded})); }}
                       headerActions={<button type="button" className="agent-sidebar-more icon-control" aria-label={`Actions for project ${project.name}`} aria-haspopup="menu" aria-expanded={projectMenu?.id === project.id}
-                        onClick={event => { event.stopPropagation(); event.currentTarget.focus({preventScroll: true}); const bounds = event.currentTarget.getBoundingClientRect(); setProjectMenu({id: project.id, x: bounds.right, y: bounds.bottom}); }}><Icon name="dots"/></button>}>
+                        onClick={event => { event.stopPropagation(); event.currentTarget.focus({preventScroll: true}); const trigger = event.currentTarget; const bounds = trigger.getBoundingClientRect(); setProjectMenu(current => current?.id === project.id && current.trigger === trigger ? null : {id: project.id, x: bounds.right, y: bounds.bottom, trigger}); }}><Icon name="dots"/></button>}>
                       <div className="agent-project-chats">{matchingChats.filter(chat => chat.projectId === project.id).map(chat => chatButton(chat, project.id))}</div>
                     </Disclosure>
                   </div>)}
@@ -1580,9 +1582,9 @@ export function Harness({
           }}
         />
       )}
-      {chatMenu && sessions.some(item => item.id === chatMenu.id) && <ChatSessionMenu x={chatMenu.x} y={chatMenu.y}
+      {chatMenu && sessions.some(item => item.id === chatMenu.id) && <ChatSessionMenu x={chatMenu.x} y={chatMenu.y} trigger={chatMenu.trigger}
         items={chatActions(sessions.find(item => item.id === chatMenu.id)!)} onClose={() => setChatMenu(null)}/>}
-      {projectMenu && projects.some(item => item.id === projectMenu.id) && <ActionMenu x={projectMenu.x} y={projectMenu.y}
+      {projectMenu && projects.some(item => item.id === projectMenu.id) && <ActionMenu x={projectMenu.x} y={projectMenu.y} trigger={projectMenu.trigger}
         items={projectActions(projects.find(item => item.id === projectMenu.id)!)} label="Project actions" onClose={() => setProjectMenu(null)}/>}
       {!remote && projectEditor && <ProjectEditor project={projectEditor === "new" ? null : projectEditor} onClose={() => setProjectEditor(null)}
         onSave={saved => { setProjects(current => current.some(project => project.id === saved.id) ? current.map(project => project.id === saved.id ? saved : project) : [...current, saved]); setProjectEditor(null); void refreshList().catch(report); }}/>}

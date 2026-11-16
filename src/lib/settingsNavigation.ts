@@ -19,6 +19,12 @@ export const SETTINGS_GROUPS = [
   { id: "provider", title: "Provider", icon: "cpu", description: "Inference defaults and memory protection" },
 ] as const;
 
+export function searchSettingsSections(query: string) {
+  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  return SETTINGS_SECTIONS.filter(item => terms.every(term =>
+    `${item.title} ${SETTINGS_GROUPS.find(group => group.id === item.group)!.title} ${item.terms}`.toLocaleLowerCase().includes(term)));
+}
+
 export function settingsSection(value?: string) {
   return SETTINGS_SECTIONS.find(section => section.id === value)
     || SETTINGS_SECTIONS.find(section => section.group === value)

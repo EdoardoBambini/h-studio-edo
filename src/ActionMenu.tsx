@@ -15,9 +15,11 @@ interface MenuPanelProps {
   anchor?: HTMLButtonElement;
   returnToParent?: () => void;
   focusOnOpen?: boolean;
+  initialFocus?: "first" | "last";
+  rootAnchor?: HTMLElement | null;
 }
 
-function MenuPanel({items, x, y, onClose, label, submenu, anchor, returnToParent, focusOnOpen = true}: MenuPanelProps) {
+function MenuPanel({items, x, y, onClose, label, submenu, anchor, returnToParent, focusOnOpen = true, initialFocus = "first", rootAnchor}: MenuPanelProps) {
   const node = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<string | null>(null);
   const [keyboardSubmenu, setKeyboardSubmenu] = useState(false);
@@ -27,21 +29,24 @@ function MenuPanel({items, x, y, onClose, label, submenu, anchor, returnToParent
     const menu = node.current;
     if (!menu) return;
     const measure = () => {
-      const bounds = menu.getBoundingClientRect(), parent = anchor?.getBoundingClientRect();
-      let left = parent ? parent.right + 3 : x;
+      const bounds = menu.getBoundingClientRect(), parent = anchor?.getBoundingClientRect(), root = rootAnchor?.getBoundingClientRect();
+      let left = parent ? parent.right + 3 : root?.left ?? x;
       if (parent && left + bounds.width > innerWidth - 8) left = parent.left - bounds.width - 3;
+      let top = parent?.top ?? (root ? root.bottom + 6 : y);
+      if (root && top + bounds.height > innerHeight - 8) top = root.top - bounds.height - 6;
       setPosition({left: Math.max(8, Math.min(left, innerWidth - bounds.width - 8)),
-        top: Math.max(8, Math.min(parent?.top ?? y, innerHeight - bounds.height - 8)), visible: true});
+        top: Math.max(8, Math.min(top, innerHeight - bounds.height - 8)), visible: true});
     };
     measure();
     const observer = new ResizeObserver(measure); observer.observe(menu);
     window.addEventListener("resize", measure);
     return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
-  }, [x, y, anchor, focusOnOpen]);
+  }, [x, y, anchor, rootAnchor, focusOnOpen]);
   useLayoutEffect(() => {
     if (!position.visible || !focusOnOpen || !node.current) return;
-    (node.current.querySelector<HTMLButtonElement>("button:not(:disabled)") || node.current).focus({preventScroll: true});
-  }, [position.visible, focusOnOpen]);
+    const buttons = node.current.querySelectorAll<HTMLButtonElement>(":scope > .control-hint button:not(:disabled), :scope > button:not(:disabled), :scope > .tooltip-trigger button:not(:disabled)");
+    (buttons[initialFocus === "last" ? buttons.length - 1 : 0] || node.current).focus({preventScroll: true});
+  }, [position.visible, focusOnOpen, initialFocus]);
   const active = items.find(item => item.id === opened && item.items?.length && !item.disabled);
   return createPortal(<>
     <div ref={node} role="menu" tabIndex={-1} aria-label={label} className="action-menu surface-popover"
@@ -80,8 +85,8 @@ function MenuPanel({items, x, y, onClose, label, submenu, anchor, returnToParent
   </>, document.body);
 }
 
-export function ActionMenu({items, x, y, onClose, label = "Actions"}: {
-  items: ActionMenuItem[]; x: number; y: number; onClose: () => void; label?: string;
+export function ActionMenu({items, x, y, onClose, label = "Actions", initialFocus, trigger}: {
+  items: ActionMenuItem[]; x: number; y: number; onClose: () => void; label?: string; initialFocus?: "first" | "last"; trigger?: HTMLElement | null;
 }) {
   const callback = useRef(onClose); callback.current = onClose;
   // Child layout effects focus the first menu item before this effect runs.
@@ -89,15 +94,21 @@ export function ActionMenu({items, x, y, onClose, label = "Actions"}: {
   useLayoutEffect(() => {
     const previous = returnFocus.current;
     const outside = (event: PointerEvent) => {
+      if (trigger?.contains(event.target as Node)) return;
       if (!(event.target instanceof Element) || !event.target.closest("[data-action-menu]")) callback.current();
     };
     const dismiss = () => callback.current();
+    const scroll = (event: Event) => {
+      if (trigger && (!(event.target instanceof Element) || !event.target.closest("[data-action-menu]"))) dismiss();
+    };
     document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("scroll", scroll, true);
     window.addEventListener("blur", dismiss);
     return () => {
       document.removeEventListener("pointerdown", outside, true); window.removeEventListener("blur", dismiss);
+      document.removeEventListener("scroll", scroll, true);
       if (previous instanceof HTMLElement && previous.isConnected && document.activeElement?.closest("[data-action-menu]")) previous.focus({preventScroll: true});
     };
-  }, []);
-  return <MenuPanel items={items} x={x} y={y} label={label} onClose={onClose}/>;
+  }, [trigger]);
+  return <MenuPanel items={items} x={x} y={y} label={label} onClose={onClose} initialFocus={initialFocus} rootAnchor={trigger}/>;
 }

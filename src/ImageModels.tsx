@@ -1,3 +1,6 @@
+import { ImageModelInfo } from "./ModelInfo";
+import { Tabs } from "./Tabs";
+import type { ImageProfile } from "./lib/imageProfiles";
 import { useEffect, useState } from "react";
 import { api } from "./lib/bridge";
 import { estimateImageMemory } from "./lib/imageMemory";
@@ -30,10 +33,10 @@ export function imageModelDetails(model: Pick<ImageCatalogEntry, "file" | "sizeB
   return [quantization(model.file) || imageModelFormat(model.file), bytes(model.sizeBytes), model.family].filter(Boolean).join(" · ");
 }
 
-export function InstalledImageModelDialog({model, initiallyDeleting = false, profileNames, deleteReason, onClose, runtimeReady, onRefresh, onNotify}: {
+export function InstalledImageModelDialog({model, initiallyDeleting = false, profiles, deleteReason, onClose, runtimeReady, onRefresh, onNotify}: {
   model: ImageCatalogEntry;
   initiallyDeleting?: boolean;
-  profileNames: string[];
+  profiles: readonly ImageProfile[];
   deleteReason?: string;
   onClose: () => void;
   runtimeReady: boolean;
@@ -61,26 +64,15 @@ export function InstalledImageModelDialog({model, initiallyDeleting = false, pro
       <Button disabled={busy} onClick={closeDelete}>Cancel</Button>
       <Button variant="danger" icon="trash" busy={busy} disabled={!!deleteReason} disabledReason={deleteReason} onClick={() => void remove()}>Delete permanently</Button>
     </>}><p>Delete the downloaded model files and their saved configurations from this computer. You can download the model again from Models.</p></Modal>
-    : <Modal title={model.name} description="Model metadata" onClose={onClose}
+    : <Modal title={`${model.name}'s settings`} onClose={onClose}
       headerDetails={<ModelCapabilityList capabilities={imageModelCapabilities(model.supportsEdit)} labels />} footer={<>
-      <Button icon="trash" variant="danger" disabled={!!deleteReason} disabledReason={deleteReason} onClick={() => setConfirmRemove(true)}>Delete model</Button>
+      <div style={{marginRight:"auto"}}><Button icon="trash" variant="danger" disabled={!!deleteReason} disabledReason={deleteReason} onClick={() => setConfirmRemove(true)}>Delete model</Button></div>
       <Button onClick={onClose}>Done</Button>
     </>}>
-      <dl className="model-detail-grid">
-        <div><dt>Architecture</dt><dd>{model.family}</dd></div>
-        <div><dt>Size</dt><dd>{bytes(model.sizeBytes)}</dd></div>
-        <div><dt>Format</dt><dd>{imageModelFormat(model.file)}</dd></div>
-        <div><dt>Quantization</dt><dd>{quantization(model.file) || "Not available"}</dd></div>
-        {!!model.width && !!model.height && <div><dt>Default resolution</dt><dd>{model.width} × {model.height}</dd></div>}
-        <div><dt>Repository</dt><dd>{model.repo}</dd></div>
-        <div><dt>License</dt><dd>{model.license || "Not available"}</dd></div>
-        <div className="wide"><dt>API names</dt><dd>{profileNames.join(", ") || "None"}</dd></div>
-      </dl>
-      <div className="surface-inset model-download-auxiliaries"><Components components={model.components} /></div>
-      {model.repairNeeded
-        ? <Notice tone="warning" icon="alert">The model files changed after verification. Delete the package and download it again from Models.</Notice>
-        : !runtimeReady && <Notice tone="warning" icon="info">The image generation runtime is unavailable in this build.</Notice>}
+      <Tabs role="group" aria-label="Model settings sections"><button type="button" aria-pressed="true">Info</button></Tabs>
+      <ImageModelInfo model={model} profiles={profiles} runtimeReady={runtimeReady}/>
     </Modal>;
+
 }
 
 function packageLabel(pack: ImageDownloadPackage, choices: ImageDownloadPackage[]) {

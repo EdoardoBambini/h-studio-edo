@@ -2,6 +2,10 @@ import type { StartPage } from "./types";
 import { settingsSection } from "./settingsNavigation";
 
 export type AppPage = Exclude<StartPage, "discover"> | "help" | "settings";
+/** API access is a Home subpage while retaining its stable internal route. */
+export function mainPage(page: AppPage): AppPage {
+  return page === "connections" ? "overview" : page;
+}
 export interface AppLocation {
   page: AppPage;
   section?: string;
@@ -10,6 +14,7 @@ export interface AppLocation {
 }
 /** Item details in these workspaces are dialogs, not destinations. */
 export function pageLocation(location: AppLocation): AppLocation {
+  if (location.page === "overview") return {page: "overview"};
   if (location.page === "settings") return {page:"settings",section:settingsSection(location.section).id};
   if (location.page === "library") return {page: "library"};
   if (location.page === "connections") return {page: "connections"};

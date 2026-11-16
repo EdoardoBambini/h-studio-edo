@@ -1,8 +1,9 @@
 # hStudio
 
-hStudio runs GGUF models on Linux, Windows and Apple Silicon macOS. It bundles
-llama.cpp, exposes an OpenAI-compatible API for external harnesses, and includes
-a chat agent with file, terminal and web tools.
+hStudio runs local text and image models on Linux, Windows and Apple Silicon
+macOS. It bundles llama.cpp and stable-diffusion.cpp behind one provider, exposes
+OpenAI-compatible APIs for external harnesses, and includes hChat with file,
+terminal and web tools.
 
 ## Run locally
 
@@ -83,13 +84,16 @@ retained. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
 
 1. Open **Models** to find and download a GGUF model, or use **Add → Model folder**
    to scan files you already have.
-2. The model is configured automatically. Open its **Model settings** in **Models**
-   to customize inference or create an optional variant without duplicating its files.
+2. The model is configured automatically. Click its card in **Models** to open
+   its settings. Use the **Variants** submenu in its three-dot or right-click
+   menu to open a variant or create one without duplicating model files.
+   The settings dialog’s **Info** tab contains the model metadata.
 3. Click the provider status in the top bar and choose **Start provider** in its
    control panel. Model weights load when a message or inference request uses a
    model, or when you explicitly choose **Load** in the panel. Selecting a
    model or opening a chat does not load it.
-4. Open **hChat** to chat, or **API access** to connect an external harness.
+4. Open **hChat** to chat, or **Home → API access** to connect an external harness.
+   **Home → Overview** shows provider status, resources and runtime logs.
 
 The [user manual](docs/USER_MANUAL.md) is also available from the **?** button in
 the desktop app. Its offline task guides include a searchable index, illustrated

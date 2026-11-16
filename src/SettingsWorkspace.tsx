@@ -5,7 +5,7 @@ import { SidebarSearchHeader } from "./SidebarSearchHeader";
 import { hasRememberedLocationScroll } from "./lib/navigation";
 import "./settings-workspace.css";
 
-import { SETTINGS_SECTIONS, SETTINGS_GROUPS as GROUPS, settingsSection, type SettingsSectionId } from "./lib/settingsNavigation";
+import { SETTINGS_SECTIONS, SETTINGS_GROUPS as GROUPS, settingsSection, searchSettingsSections, type SettingsSectionId } from "./lib/settingsNavigation";
 
 export function SettingsSection({ id, children }: { id: SettingsSectionId; children: ReactNode }) {
   return <section id={`settings-${id}`} className="settings-section" aria-label={SETTINGS_SECTIONS.find(section => section.id === id)!.title}>{children}</section>;
@@ -28,8 +28,7 @@ export function SettingsWorkspace({ sidebarOpen, section, onNavigate, children, 
   const requestedAnchor = useRef<SettingsSectionId | null>(null);
   const anchorSelection = useRef<{id: SettingsSectionId; top: number; height: number; viewport: number} | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  const matches = SETTINGS_SECTIONS.filter(item => terms.every(term => `${item.title} ${GROUPS.find(group => group.id === item.group)!.title} ${item.terms}`.toLocaleLowerCase().includes(term)));
+  const matches = searchSettingsSections(query);
   const active = SETTINGS_SECTIONS.some(item => item.group === group.id && item.id === activeSection) ? activeSection : current.id;
   const select = (id: SettingsSectionId) => { requestedAnchor.current = id; setActiveSection(id); setAnchorRequest(value => value + 1); setQuery(""); onNavigate(id); };
   useEffect(() => {

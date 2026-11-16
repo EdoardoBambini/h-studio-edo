@@ -58,6 +58,7 @@
 .status-dot.online { --status-light-rgb: var(--info-rgb); }
 .status-dot.ready { --status-light-rgb: var(--success-rgb); }
 /* All page sidebars share geometry, hierarchy and contiguous list rows. */
+:root { --sidebar-motion-duration:180ms; --sidebar-opacity-duration:120ms; }
 .section-sidebar {
   flex: 0 0 var(--workspace-sidebar-width, 248px);
   width: var(--workspace-sidebar-width, 248px);
@@ -70,10 +71,10 @@
   overflow-x: hidden;
   visibility: visible;
   --sidebar-hide-delay: 0s;
-  transition: width 180ms var(--ease-out), flex-basis 180ms var(--ease-out), padding 180ms var(--ease-out), opacity 120ms ease, visibility 0s var(--sidebar-hide-delay);
+  transition: width var(--sidebar-motion-duration) var(--ease-out), flex-basis var(--sidebar-motion-duration) var(--ease-out), padding var(--sidebar-motion-duration) var(--ease-out), opacity var(--sidebar-opacity-duration) ease, visibility 0s var(--sidebar-hide-delay);
 }
 .section-sidebar.is-collapsed {
-  --sidebar-hide-delay: 180ms;
+  --sidebar-hide-delay: var(--sidebar-motion-duration);
   width: 0;
   flex-basis: 0;
   padding-left: 0;
@@ -87,9 +88,11 @@
 .section-sidebar-inner {
   width:calc(var(--workspace-sidebar-width, 248px) - var(--space-2) * 2 - 1px);
   min-width:calc(var(--workspace-sidebar-width, 248px) - var(--space-2) * 2 - 1px);
-  transition:transform 180ms var(--ease-out);
+  transition:transform var(--sidebar-motion-duration) var(--ease-out);
 }
 .section-sidebar.is-collapsed > .section-sidebar-inner { transform:translateX(calc(-1 * var(--workspace-sidebar-width, 248px))); }
+/* A visible floating preview is already open; docking it is a replacement. */
+.app[data-sidebar-handoff] :is(.section-sidebar, .section-sidebar-inner) { transition:none; }
 .section-sidebar h2 {
   display: flex;
   align-items: center;

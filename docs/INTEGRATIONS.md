@@ -1,7 +1,7 @@
 # Chat integrations
 
-The **Plugins** page manages tools and skill packages for hStudio's chat.
-It is separate from **API access**, which exposes model profiles to an external
+**Extensions → Plugins** manages tools and skill packages for hStudio’s chat.
+It is separate from **Home → API access**, which exposes model profiles to an external
 harness. An external harness manages its own MCP connections and permissions.
 
 ## Connect a tool server
@@ -58,8 +58,10 @@ accessible to that OS account.
 
 ## Agent discovery and permissions
 
-New chats enable integration discovery. **Tools** can disable it per chat and
-shows the estimated request overhead. The model first sees a few fixed tools
+Integration discovery is enabled by default. **Settings → hChat → Tools**
+controls Plugins and Skills for all conversations and shows their estimated
+request overhead. Changes apply to subsequent turns; approval mode remains
+per-conversation. The model first sees a few fixed tools
 for searching configured/catalog integrations, discovering tools, requesting
 setup and calling a selected tool. Complete server catalogs are not added to
 every model request. Tool definitions are retrieved in bounded pages when needed.
@@ -86,8 +88,8 @@ The agent sees a compact metadata index and loads instructions only when needed.
 Large libraries can be searched without placing every skill body in the prompt.
 A skill does not connect an account or create tools on its own; its instructions
 use capabilities already available to the chat. Tool results and loaded skill
-instructions count toward context use. Existing chats retain their saved Tools
-choices, including an explicit disabled Skills or Integrations switch.
+instructions count toward context use. The global Tools settings determine
+whether Skills and Plugins are available on the next turn in every chat.
 
 ## Protocol and validation
 

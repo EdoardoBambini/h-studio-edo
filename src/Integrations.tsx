@@ -245,9 +245,10 @@ function IntegrationEditor({draft, setDraft, busy, onSave, onClose, onDelete, on
   </Modal>;
 }
 
-export function Integrations({native = true, onNotify, requestedCatalogId, onSetupRequestHandled, sidebarOpen = true, section, onNavigate, onCreate, appVersion}: {
+export function Integrations({native = true, onNotify, requestedCatalogId, onSetupRequestHandled, requestedSelection, onSelectionHandled, sidebarOpen = true, section, onNavigate, onCreate, appVersion}: {
   native?: boolean; onNotify: (text: string, error?: boolean) => void;
   requestedCatalogId?: string | null; onSetupRequestHandled?: () => void;
+  requestedSelection?: PluginNavigation; onSelectionHandled?: () => void;
   sidebarOpen?: boolean; section?: PluginSection; onNavigate?: (next: {section: PluginSection}) => void; onCreate?: (kind: "skill" | "plugin") => void; appVersion?: string;
 }) {
   const transfers = useAppTransfers();
@@ -260,6 +261,12 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
     setLocalSelectedId(next.selectedId);
     if (!next.selectedId) { setLocalSection(next.section); onNavigate?.({section: next.section}); }
   };
+  useEffect(() => {
+    if (!requestedSelection) return;
+    setLocalSection(requestedSelection.section);
+    setLocalSelectedId(requestedSelection.selectedId);
+    onSelectionHandled?.();
+  }, [requestedSelection, onSelectionHandled]);
   const [filters, setFilters] = useState<Record<PluginSection, ExtensionFilter>>({plugins: "all", skills: "all"});
   const activeFilter = filters[activeSection];
   const setFilter = (value: ExtensionFilter) => setFilters(current => ({...current, [activeSection]: value}));

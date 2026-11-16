@@ -1,3 +1,8 @@
+import { RailSidebarPreview, useRailSidebarPreview, type SidebarPreviewSelection } from "./RailSidebarPreview";
+import { HomeWorkspace } from "./HomeSidebar";
+import { InstalledImageModelDialog } from "./ImageModels";
+import { TextModelInfo } from "./ModelInfo";
+import { Tabs } from "./Tabs";
 import { ImageProfileEditor } from "./ImageProfileEditor";
 import { IMAGE_PROFILE_PREFIX, type ImageProfile } from "./lib/imageProfiles";
 import { getVersion } from "@tauri-apps/api/app";
@@ -49,7 +54,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Models } from "./Models";
 import { hasConfiguredVision, localModelCapabilities, ModelCapabilityList } from "./ModelCapabilities";
 import { DownloadPanel } from "./DownloadPanel";
-import { pageLocation, locationKey, sameLocation, visitLocation, forgetChatLocation, rememberLocationScroll, restoreLocationScroll, type AppLocation, type AppPage } from "./lib/navigation";
+import { mainPage, pageLocation, locationKey, sameLocation, visitLocation, forgetChatLocation, rememberLocationScroll, restoreLocationScroll, type AppLocation, type AppPage } from "./lib/navigation";
 import "./workspaces.css";
 import { ProfileEditor, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerControls } from "./RunnerControls";
@@ -93,18 +98,18 @@ const NAV: { id: Page; label: string; icon: IconName }[] = [
   { id: "overview", label: "Home", icon: "home" },
   { id: "agent", label: "hChat", icon: "message" },
   { id: "library", label: "Models", icon: "model" },
-  { id: "connections", label: "API access", icon: "network" },
   { id: "integrations", label: "Extensions", icon: "blocks" },
 ];
-const SIDEBAR_PAGES: Page[] = ["agent", "help", "library", "integrations", "settings"];
-const PAGE_ORDER: Page[] = [...NAV.map(item => item.id), "help", "settings"];
+const SIDEBAR_PAGES: Page[] = ["overview", "connections", "agent", "help", "library", "integrations", "settings"];
+const PAGE_ORDER: Page[] = ["overview", "connections", ...NAV.filter(item => item.id !== "overview").map(item => item.id), "help", "settings"];
+const START_PAGES = [...NAV.slice(0, 1), {id: "connections" as const, label: "Home · API access", icon: "network" as const}, ...NAV.slice(1)];
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function normalizedSettings(value: Settings): Settings {
   return {
     ...DEFAULT_SETTINGS,
     ...value,
     theme: ["system", "light", "dark"].includes(value.theme) ? value.theme : "system",
-    startPage: value.startPage==="discover" ? "library" : NAV.some(item => item.id === value.startPage) ? value.startPage : "overview",
+    startPage: value.startPage==="discover" ? "library" : START_PAGES.some(item => item.id === value.startPage) ? value.startPage : "overview",
     modelProfiles: value.modelProfiles || [],
     imageProfiles: value.imageProfiles || [],
     lanAccess: { ...DEFAULT_SETTINGS.lanAccess, ...value.lanAccess },
@@ -129,6 +134,16 @@ export default function App() {
   const [powerError, setPowerError] = useState<string | null>(null);
   const [powerEnabled, setPowerEnabled] = useState<boolean | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarHandoff, setSidebarHandoff] = useState(false);
+  const railPreview = useRailSidebarPreview(!sidebarOpen);
+  useLayoutEffect(() => {
+    if (!sidebarHandoff) return;
+    let next = 0;
+    const frame = requestAnimationFrame(() => {next = requestAnimationFrame(() => setSidebarHandoff(false));});
+    return () => {cancelAnimationFrame(frame);cancelAnimationFrame(next);};
+  }, [sidebarHandoff]);
+  const [previewSelection, setPreviewSelection] = useState<SidebarPreviewSelection | null>(null);
+  const [requestedExtensionSelection, setRequestedExtensionSelection] = useState<SidebarPreviewSelection["extension"]>(undefined);
   const [aboutOpen, setAboutOpen] = useState(false);
   const menuAction = useRef<(action: string) => void>(() => {});
   const [chatRemoteOpen, setChatRemoteOpen] = useState(false);
@@ -175,6 +190,7 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [library, setLibrary] = useState<ScannedModel[]>([]);
   const [detail, setDetail] = useState<ScannedModel | null>(null);
+  const [deletingImageModel, setDeletingImageModel] = useState<ImageCatalogEntry | null>(null);
   const [modelSelection, setModelSelection] = useState<string | undefined>();
   const [connectionMode, setConnectionMode] = useState<"local" | "lan" | "ssh">("local");
   const [confirmModelDelete, setConfirmModelDelete] = useState(false);
@@ -201,7 +217,7 @@ export default function App() {
   const acceleration = useAccelerationSetup({
     enabled: native && settingsReady,
     canPrompt: settings.device !== "none" && !settings.runnerPath && !settingsDirty &&
-      !powerModal && !editingProfile && !editingImageProfile && !detail && !chatRemoteOpen &&
+      !powerModal && !editingProfile && !editingImageProfile && !deletingImageModel && !detail && !chatRemoteOpen &&
       !confirmMacTailscaleBoot && !pendingNavigation && !confirmAccelerationRestart,
     onError: text => notify(text, true),
   });
@@ -533,7 +549,9 @@ export default function App() {
     rememberLocationScroll(current,contentRef.current);
     lastVisited.current.set(current.page,current);
     lastVisited.current.set(next.page,next);
-    if (next.page !== page) setPageMotion(PAGE_ORDER.indexOf(next.page)>PAGE_ORDER.indexOf(page)?"up":"down");
+    if (mainPage(current.page) === "overview") lastVisited.current.set("overview", current);
+    if (mainPage(next.page) === "overview") lastVisited.current.set("overview", next);
+    if (mainPage(next.page) !== mainPage(page)) setPageMotion(PAGE_ORDER.indexOf(next.page)>PAGE_ORDER.indexOf(page)?"up":"down");
     else setPageMotion("none");
     if(historyTarget.current!==null) { navigationHistory.current.index=historyTarget.current;setHistoryIndex(historyTarget.current); historyTarget.current=null; }
     else { const update=visitLocation(navigationHistory.current.history,navigationHistory.current.index,next);navigationHistory.current=update;setPageHistory(update.history);setHistoryIndex(update.index); }
@@ -548,6 +566,7 @@ export default function App() {
   const navigate = (next: Page | AppLocation, target: number | null = null) => {
     userNavigated.current=true;
     const destination=typeof next==="string" ? lastVisited.current.get(next)||{page:next} : next;
+    if (previewSelection && !sameLocation(previewSelection.location, destination)) setPreviewSelection(null);
     if (pendingChatCreation.current && !sameLocation(pendingChatCreation.current.destination, destination)) pendingChatCreation.current = null;
     historyTarget.current=target;
     if(sameLocation(destination,locationRef.current)) { historyTarget.current=null; return; }
@@ -565,13 +584,17 @@ export default function App() {
     setChatCreationRequest({id: ++chatCreationSequence.current, text});
     navigate(destination);
   };
+  const toggleSidebar = () => {
+    if (!sidebarOpen && railPreview.replaceWithSidebar(page)) setSidebarHandoff(true);
+    setSidebarOpen(!sidebarOpen);
+  };
   const openRailPage = (next: Page) => {
-    if (next === page && SIDEBAR_PAGES.includes(next)) { setSidebarOpen(value => !value); return; }
+    if (mainPage(next) === mainPage(page) && SIDEBAR_PAGES.includes(next)) { toggleSidebar(); return; }
     navigate(next);
   };
   menuAction.current = action => {
     if (action === "about") setAboutOpen(true);
-    else if (action === "toggleSidebar") { if (SIDEBAR_PAGES.includes(page)) setSidebarOpen(value => !value); }
+    else if (action === "toggleSidebar") { if (SIDEBAR_PAGES.includes(page)) toggleSidebar(); }
     else if (action === "newChat") createChat();
     else {
       const destinations: Record<string, Page> = {settings:"settings",manual:"help",home:"overview",chat:"agent",models:"library",apiAccess:"connections",extensions:"integrations"};
@@ -677,6 +700,7 @@ export default function App() {
   const saveSettings = async (destination?: AppLocation) => {
     if (settingsApplyReason) return;
     const invalidDraftField = (section: string, field: string, explanation: string) => {
+      setPreviewSelection(null);
       historyTarget.current = null;
       showPage({page:"settings",section});
       requestAnimationFrame(() => reportFieldError(field, explanation));
@@ -693,7 +717,11 @@ export default function App() {
       catch { invalidDraftField("chat-search", "global-search-address", "Enter a complete search server URL."); return; }
     }
     const invalid = document.querySelector<HTMLInputElement>(".settings-layout input:invalid");
-    if (invalid) { setPendingNavigation(null); invalid.reportValidity(); return; }
+    if (invalid) {
+      setPreviewSelection(null);pendingChatCreation.current = null;historyTarget.current = null;
+      pendingNavigationRef.current = null;setPendingNavigation(null);
+      invalid.reportValidity();return;
+    }
     if (pending.current.has("settings")) return;
     if (pending.current.has("chat-sharing")) { setSettingsSaveError("Wait for chat sharing to finish updating before saving settings."); return; }
     if (pending.current.has("service")) {
@@ -753,6 +781,27 @@ export default function App() {
     const profile = imageDefault(settingsRef.current.imageProfiles ?? [], model.id);
     if (profile) setEditingImageProfile(profile);
   };
+  const chooseSidebarPreview = (selection: SidebarPreviewSelection) => {
+    if (selection.newChat) { createChat(); return; }
+    navigate(selection.location);
+    setPreviewSelection(selection.model || selection.extension ? selection : null);
+  };
+  useEffect(() => {
+    if (!previewSelection || !sameLocation(previewSelection.location, location)) return;
+    setPreviewSelection(null);
+    if (previewSelection.extension) setRequestedExtensionSelection(previewSelection.extension);
+    if (previewSelection.model?.kind === "text") {
+      const model = library.find(item => item.id === previewSelection.model!.id);
+      if (!model) return;
+      const config = modelDefault(settings.modelProfiles, model.path, model.defaultConfigurationId);
+      if (config) setEditingProfile(config);
+      else { setDetail(model); setConfirmModelDelete(false); }
+    }
+    if (previewSelection.model?.kind === "image") {
+      const config = imageDefault(settings.imageProfiles ?? [], previewSelection.model.id);
+      if (config) setEditingImageProfile(config);
+    }
+  }, [previewSelection, location, library, settings.modelProfiles, settings.imageProfiles]);
   const createProfile = (model: ScannedModel) => {
     const current = settingsRef.current;
     const base = modelDefault(current.modelProfiles, model.path, model.defaultConfigurationId);
@@ -914,7 +963,7 @@ export default function App() {
   const imageJob = snapshot?.runner.imageJob;
   const providerHasModel = runnerReady && (!!imageJob || !!snapshot?.models.some(model => ["loaded", "running"].includes(model.state)));
   return (
-    <div className="app" data-platform={platform}>
+    <div className="app" data-platform={platform} data-sidebar-handoff={sidebarHandoff || undefined}>
       <FieldErrors />
       <DesktopSurface native={native} platform={platform} theme={appearanceTheme} resolvedTheme={resolvedTheme} />
       <header className="topbar" data-tauri-drag-region>
@@ -923,7 +972,7 @@ export default function App() {
           <Tooltip content="Forward"><button className="icon-button icon-control" aria-label="Forward" disabled={historyIndex >= pageHistory.length - 1} onClick={() => navigate(pageHistory[historyIndex + 1], historyIndex + 1)}><Icon name="arrowRight" /></button></Tooltip>
           {SIDEBAR_PAGES.includes(page) && <Tooltip content={sidebarOpen?"Hide sidebar":"Show sidebar"}>
             <button className="icon-control icon-button section-sidebar-toggle" aria-label={sidebarOpen?"Hide sidebar":"Show sidebar"} aria-expanded={sidebarOpen}
-              onClick={()=>setSidebarOpen(value=>!value)}><Icon name={sidebarOpen?"panelLeftClose":"panelLeftOpen"}/></button>
+              onClick={toggleSidebar}><Icon name={sidebarOpen?"panelLeftClose":"panelLeftOpen"}/></button>
           </Tooltip>}
           <DownloadPanel downloads={snapshot?.downloads||[]} ready={snapshot?snapshot.downloadQueueReady??true:!native} error={snapshot?.downloadQueueError} native={native} onNotify={notify} onRefresh={refresh}/>
 
@@ -943,14 +992,16 @@ export default function App() {
       <aside className="app-rail" aria-label="Application navigation">
         <nav className="rail-nav" aria-label="Main navigation">
           {NAV.map((item) => (
-            <Tooltip content={item.label} side="right" key={item.id}>
+            <Tooltip content={sidebarOpen ? item.label : ""} side="right" key={item.id} keepMounted>
               <button
-                className={`icon-control rail-button ${page === item.id ? "active" : ""}`}
+                id={`app-nav-${item.id}`}
+                className={`icon-control rail-button ${mainPage(page) === item.id ? "active" : ""}`}
                 onClick={() => openRailPage(item.id)}
+                {...railPreview.triggerProps(item.id)}
                 aria-label={item.label}
-                aria-current={page === item.id ? "page" : undefined}
+                aria-current={mainPage(page) === item.id ? "page" : undefined}
               >
-                <Icon name={item.icon} selected={page === item.id} />
+                <Icon name={item.icon} selected={mainPage(page) === item.id} />
                 {item.id === "agent" && <ActivityIndicator state={aggregateChatIndicator(chatIndicators)} badge />}
               </button>
             </Tooltip>
@@ -958,22 +1009,25 @@ export default function App() {
         </nav>
         <div className="rail-bottom">
           <UpdaterButton />
-          <Tooltip content="User manual" side="right">
-            <button className={`icon-control rail-button ${page === "help" ? "active" : ""}`}
-              onClick={() => openRailPage("help")} aria-label="User manual"
+          <Tooltip content={sidebarOpen ? "User manual" : ""} side="right" keepMounted>
+            <button id="app-nav-help" className={`icon-control rail-button ${page === "help" ? "active" : ""}`}
+              onClick={() => openRailPage("help")} {...railPreview.triggerProps("help")} aria-label="User manual"
               aria-current={page === "help" ? "page" : undefined}>
               <Icon name="help" selected={page === "help"} />
             </button>
           </Tooltip>
-          <Tooltip content="Settings" side="right">
-            <button className={`icon-control rail-button ${page === "settings" ? "active" : ""}`}
-              onClick={() => openRailPage("settings")} aria-label="Settings"
+          <Tooltip content={sidebarOpen ? "Settings" : ""} side="right" keepMounted>
+            <button id="app-nav-settings" className={`icon-control rail-button ${page === "settings" ? "active" : ""}`}
+              onClick={() => openRailPage("settings")} {...railPreview.triggerProps("settings")} aria-label="Settings"
               aria-current={page === "settings" ? "page" : undefined}>
               <Icon name="settings" selected={page === "settings"} />
             </button>
           </Tooltip>
         </div>
       </aside>
+      <RailSidebarPreview target={railPreview.target} open={railPreview.open} native={native} location={location} settings={settings}
+        models={library} imageModels={imageModels} onSelect={chooseSidebarPreview}
+        onClose={railPreview.close} onDismiss={railPreview.dismiss} onKeep={railPreview.keep} onLeave={railPreview.leave}/>
       <main className="main">
         <div ref={criticalNoticesRef} className="critical-notices" aria-label="Important notices">
           <Presence show={desktopNeedsRestart} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart hStudio.</div></div></Presence>
@@ -991,7 +1045,7 @@ export default function App() {
               })}><Icon name="close" /></button>
           </div></Presence>
         </div>
-        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["library","integrations","settings"].includes(page)?"content-workspace":"content-with-version"}`}>
+        <div key={mainPage(page)} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["overview","connections","library","integrations","settings"].includes(page)?"content-workspace":"content-with-version"}`}>
           {!settingsReady ? <div className="app-loading" role="status"><Spinner /><span>Opening hStudio…</span></div> : <>
           {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual sidebarOpen={sidebarOpen} selectedSection={location.section} onNavigateSection={section=>navigate({page:"help",section})} onOpenAction={openManualAction} unavailableActions={native?[]:["provider","sharing"]} appVersion={appVersion} /></Suspense>}
           {!native && (
@@ -1001,9 +1055,9 @@ export default function App() {
             </Notice>
           )}
           {page === "overview" && (
-            <>
+            <HomeWorkspace page="overview" sidebarOpen={sidebarOpen} onNavigate={target => navigate({page:target})} appVersion={appVersion}>
               <PageHeading
-                title="Home"
+                title="Overview"
                 description="Provider status, model activity and system utilization"
               />
               <div className="grid stats">
@@ -1236,11 +1290,12 @@ export default function App() {
                   </Panel>
                 </div>
               </div>
-            </>
+            </HomeWorkspace>
           )}
           {page === "integrations" && <Suspense fallback={<div className="app-loading" role="status"><Spinner /><span>Opening extensions…</span></div>}><Integrations appVersion={appVersion} native={native} onNotify={notify} sidebarOpen={sidebarOpen}
             section={location.section==="skills"?"skills":"plugins"} onNavigate={({section})=>navigate({page:"integrations",section})}
             onCreate={kind => createChat(`Help me create a ${kind}`)}
+            requestedSelection={requestedExtensionSelection} onSelectionHandled={() => setRequestedExtensionSelection(undefined)}
             requestedCatalogId={requestedIntegration} onSetupRequestHandled={() => setRequestedIntegration(null)} /></Suspense>}
           {page === "library" && <Models native={native} sidebarOpen={sidebarOpen} models={library} imageModels={snapshot?.imageModels} imageRuntimeReady={snapshot?.imageRuntimeReady} imageBackends={snapshot?.imageBackends} imageGpuCount={snapshot?.imageGpuCount} settings={settings} system={snapshot?.system||null} runtimeReport={runtimeDevices.report}
             downloads={snapshot?.downloads||[]} downloadsReady={snapshot?snapshot.downloadQueueReady??true:!native} downloadError={snapshot?.downloadQueueError}
@@ -1273,7 +1328,7 @@ export default function App() {
               runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("library")} navigationSessionId={location.chatId} onNavigateSession={visitChat} />
             </Suspense>
           )}
-          {page === "connections" && <div className="connections-page">
+          {page === "connections" && <HomeWorkspace page="connections" sidebarOpen={sidebarOpen} onNavigate={target => navigate({page:target})} appVersion={appVersion}><div className="connections-page">
             <Connections
               connectionMode={connectionMode}
               onConnectionModeChange={setConnectionMode}
@@ -1293,7 +1348,7 @@ export default function App() {
               onCopy={(text) => void copy(text)}
               onOpenLibrary={() => navigate("library")}
             />
-          </div>}
+          </div></HomeWorkspace>}
           {page === "settings" && (
             <SettingsWorkspace sidebarOpen={sidebarOpen} section={location.section} onNavigate={section => navigate({page:"settings",section})} appVersion={appVersion}
               floating={settingsDirty && (
@@ -1338,10 +1393,10 @@ export default function App() {
                 <SettingsSection id="preferences"><Panel title="App preferences" icon="settings">
                   <Setting title="Start page" description="Choose the page shown when you open hStudio.">
                     <Select aria-label="Start page" value={settingsDraft.startPage} fitContent
-                      optionIcons={Object.fromEntries(NAV.map(item => [item.id, item.icon]))}
+                      optionIcons={Object.fromEntries(START_PAGES.map(item => [item.id, item.icon]))}
                       disabled={!settingsReady || !!busy.settings}
                       onChange={event => setSettingsDraft(value => ({...value, startPage: event.target.value as StartPage}))}>
-                      {NAV.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                      {START_PAGES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
                     </Select>
                   </Setting>
                   <Setting title="Theme" description="Auto follows your device’s appearance.">
@@ -1773,6 +1828,7 @@ export default function App() {
           description="You have unsaved changes. Save or discard them before leaving Settings."
           onClose={() => {
             pendingChatCreation.current = null;
+            setPreviewSelection(null);
             pendingNavigationRef.current = null;
             historyTarget.current = null;
             setPendingNavigation(null);
@@ -1823,6 +1879,11 @@ export default function App() {
           busy={!!busy.settings}
           saveBlockedReason={draft => !native ? nativeReason : configReason || profileUpdateReason(profiles.find(p => p.id === editingProfile.id), draft, runner, ownerUnavailableReason)}
           deleteBlockedReason={profileReason(profiles.find(p => p.id === editingProfile.id))}
+          deleteModelReason={!native ? nativeReason : configReason || downloadHistoryReason ||
+            modelDeletionReason(configurationModel(editingProfile, library) ?? null, settings.modelProfiles, runner, ownerUnavailableReason)}
+          onDeleteModel={editingProfile.isDefault && configurationModel(editingProfile, library) ? () => {
+            setDetail(configurationModel(editingProfile, library)!); setConfirmModelDelete(true); setEditingProfile(null);
+          } : undefined}
           onSave={saveProfile}
           onDelete={
             (!editingProfile.isDefault && profiles.some((p) => p.id === editingProfile.id))
@@ -1834,133 +1895,57 @@ export default function App() {
       )}{" "}
       {editingImageProfile && <ImageProfileEditor key={editingImageProfile.id} profile={editingImageProfile}
         model={imageModels.find(model => model.id === editingImageProfile.imageModelId)}
+        profiles={imageProfiles} runtimeReady={snapshot?.imageRuntimeReady ?? false}
         busy={!!busy.settings} blockedReason={profileReason()}
         saveBlockedReason={draft => imageConfigurationChangeReason(imageProfiles.find(item => item.id === editingImageProfile.id), draft, runner)}
         deleteBlockedReason={imageConfigurationChangeReason(editingImageProfile, undefined, runner)}
         aliasTaken={alias => [...profiles, ...imageProfiles].some(item => item.id !== editingImageProfile.id && item.apiAlias === alias)}
         creating={!imageProfiles.some(item => item.id === editingImageProfile.id)}
+        deleteModelReason={!native ? nativeReason : configReason || downloadHistoryReason}
+        onDeleteModel={editingImageProfile.isDefault && imageModels.some(model => model.id === editingImageProfile.imageModelId) ? () => {
+          setDeletingImageModel(imageModels.find(model => model.id === editingImageProfile.imageModelId)!); setEditingImageProfile(null);
+        } : undefined}
         onSave={saveImageProfile} onDelete={!editingImageProfile.isDefault && imageProfiles.some(item => item.id === editingImageProfile.id)
           ? () => deleteImageProfile(editingImageProfile.id) : undefined}
         onClose={() => setEditingImageProfile(null)}/>}
+      {deletingImageModel && <InstalledImageModelDialog model={deletingImageModel} initiallyDeleting profiles={imageProfiles}
+        deleteReason={!native ? nativeReason : configReason || downloadHistoryReason}
+        runtimeReady={snapshot?.imageRuntimeReady ?? false} onClose={() => setDeletingImageModel(null)}
+        onRefresh={refresh} onNotify={notify}/>}
       {chatRemoteOpen && <RemoteChatDialog deviceName={snapshot?.system.hostname} initialSection={chatRemoteSection} onSectionChange={setChatRemoteSection} onClose={() => setChatRemoteOpen(false)} onEnabledChange={setChatSharing} onNotify={notify}/>}
-      {detail && (
-        <Modal
-          title={detail.name}
-          description="Model metadata"
-          headerDetails={<ModelCapabilityList capabilities={localModelCapabilities(detail,
-            hasConfiguredVision(detail.path, profiles, library))} labels />}
-          onClose={() => {
-            if (!busy["delete-model"]) {
-              setDetail(null);
-              setModelSelection(undefined);
-              setConfirmModelDelete(false);
-            }
-          }}
-          footer={
-            <>
-              {confirmModelDelete ? (
-                <>
-                  <Button
-                    disabled={!!busy["delete-model"]}
-                    onClick={() => setConfirmModelDelete(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    variant="danger"
-                    icon="trash"
-                    busy={!!busy["delete-model"]}
-                    disabled={!!modelDeletionBlocked}
-                    disabledReason={modelDeletionBlocked}
-                    onClick={deleteModel}
-                  >
-                    Delete permanently
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button
-                    variant="danger"
-                    icon="trash"
-                    disabled={!!modelDeletionBlocked}
-                    disabledReason={modelDeletionBlocked}
-                    onClick={() => setConfirmModelDelete(true)}
-                  >
-                    Delete model
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      setDetail(null);
-                      setModelSelection(undefined);
-                      setConfirmModelDelete(false);
-                    }}
-                  >
-                    Done
-                  </Button>
-                </>
-              )}
-            </>
-          }
-        >
-          {confirmModelDelete && (
-            <Notice tone="warning" icon="alert">
-              Delete this model file
-              {detail.split ? " and all of its GGUF shards" : ""} permanently?
-              Its saved configurations will also be removed. If it is a vision
-              projector, draft or LoRA adapter, its association will be cleared
-              from other models’ settings. This cannot be undone.
-            </Notice>
-          )}
-          <dl className="model-detail-grid">
-            <div>
-              <dt>Quantization</dt>
-              <dd>{detail.quantization || "Not available"}</dd>
-            </div>
-            <div>
-              <dt>Size</dt>
-              <dd>{bytes(detail.sizeBytes)}</dd>
-            </div>
-            <div>
-              <dt>Architecture</dt>
-              <dd>{detail.architecture || "Not available"}</dd>
-            </div>
-            <div>
-              <dt>Model maximum context</dt>
-              <dd>
-                {detail.contextLength
-                  ? number(detail.contextLength)
-                  : "Not available"}
-              </dd>
-            </div>
-            <div className="wide">
-              <dt>Path</dt>
-              <dd>{detail.path}</dd>
-            </div>
-            <div className="wide">
-              <dt>Model configurations</dt>
-              <dd>
-                {profiles
-                  .filter(
-                    (p) =>
-                      p.modelPath === detail.path ||
-                      p.draft?.modelPath === detail.path ||
-                      p.projectorPath === detail.path ||
-                      p.lora?.modelPath === detail.path,
-                  )
-                  .map(
-                    (p) =>
-                      p.apiAlias +
-                      (p.draft?.modelPath === detail.path ? " (draft)" : "") +
-                      (p.projectorPath === detail.path ? " (vision projector)" : "") +
-                      (p.lora?.modelPath === detail.path ? " (LoRA adapter)" : ""),
-                  )
-                  .join(", ") || "None"}
-              </dd>
-            </div>
-          </dl>
-          {detail.error && <Notice tone="warning">{detail.error}</Notice>}
-        </Modal>
-      )}
+      {detail && <Modal
+        title={confirmModelDelete ? `Delete ${detail.name}?` : `${detail.name}'s settings`}
+        headerDetails={!confirmModelDelete && localModelCapabilities(detail, hasConfiguredVision(detail.path, profiles, library)).length > 0 ? <ModelCapabilityList capabilities={localModelCapabilities(detail,
+          hasConfiguredVision(detail.path, profiles, library))} labels/> : undefined}
+        onClose={() => {
+          if (busy["delete-model"]) return;
+          setDetail(null); setModelSelection(undefined); setConfirmModelDelete(false);
+        }}
+        footer={confirmModelDelete ? <>
+          <Button disabled={!!busy["delete-model"]} onClick={() => {
+            setDetail(null); setModelSelection(undefined); setConfirmModelDelete(false);
+          }}>Cancel</Button>
+          <Button variant="danger" icon="trash" busy={!!busy["delete-model"]}
+            disabled={!!modelDeletionBlocked} disabledReason={modelDeletionBlocked} onClick={deleteModel}>Delete permanently</Button>
+        </> : <>
+          <div style={{marginRight:"auto"}}><Button variant="danger" icon="trash"
+            disabled={!!modelDeletionBlocked} disabledReason={modelDeletionBlocked}
+            onClick={() => setConfirmModelDelete(true)}>Delete model</Button></div>
+          <Button onClick={() => {
+          setDetail(null); setModelSelection(undefined); setConfirmModelDelete(false);
+        }}>Done</Button></>}
+      >
+        {confirmModelDelete ? <Notice tone="warning" icon="alert">
+          Delete this model file{detail.split ? " and all of its GGUF shards" : ""} permanently?
+          Its saved configurations will also be removed. If it is a vision
+          projector, draft or LoRA adapter, its association will be cleared
+          from other models’ settings. This cannot be undone.
+        </Notice> : <>
+          <Tabs role="group" aria-label="Model settings sections"><button type="button" aria-pressed="true">Info</button></Tabs>
+          <TextModelInfo model={detail} profiles={profiles} library={library}/>
+        </>}
+      </Modal>}
+
     </div>
   );
 }

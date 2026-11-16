@@ -113,26 +113,36 @@ describe("model and variant settings", () => {
       busy: false,
       onSave: () => {},
       onDelete: () => {},
+      onDeleteModel: () => {},
       onClose: () => {},
     }));
   }
 
   it("keeps the automatic model configuration editable without offering to delete it", () => {
     const html = render(true, true);
-    expect(html).toContain('aria-label="Model settings"');
+    expect(html).toContain('aria-label="Example&#x27;s settings"');
     expect(html).toContain("Save changes");
     expect(html).not.toContain("Delete variant");
+    expect(html).toContain("Delete model");
     expect(html).not.toContain("Delete profile");
     expect(html).toContain("General");
+    expect(html).toContain("Text generation");
+    expect(html).toContain(">Info</button>");
+    expect(html.indexOf(">Info</button>")).toBeGreaterThan(html.indexOf(">Auxiliaries</button>"));
+    expect(html).not.toContain('/models/example.gguf');
     expect(html).toContain("Available to harnesses");
-    expect(html).toMatch(/data-expanded="false"[\s\S]*?Advanced[\s\S]*?id="api-alias"/);
+    expect(html).not.toContain('>Advanced<');
+    expect(html.indexOf('Available to harnesses')).toBeLessThan(html.indexOf('Model ID'));
+    expect(html.indexOf('Model ID')).toBeLessThan(html.indexOf('Display name'));
+    expect(html.indexOf('Memory estimate')).toBeGreaterThan(html.indexOf('Context window'));
   });
 
   it("distinguishes creating an independent variant from editing a saved one", () => {
-    expect(render(false, false)).toContain('aria-label="Create variant"');
+    expect(render(false, false)).toContain('aria-label="Example&#x27;s settings"');
     const html = render(false, true);
-    expect(html).toContain('aria-label="Variant settings"');
+    expect(html).toContain('aria-label="Example&#x27;s settings"');
     expect(html).toContain("Delete variant");
+    expect(html).not.toContain("Delete model");
     expect(html).toContain("Save changes");
   });
 });

@@ -23,7 +23,7 @@ included in the installed app; you supply the model files.
 
 ## First conversation
 
-1. Install and open hStudio. No separate llama.cpp installation is needed.
+1. Install and open hStudio. No separate text or image inference-engine installation is needed.
 2. Open **Models**, search for a model and download a complete GGUF file suited
    to your computer. If you already have GGUF files, add their folder in **Models**.
 3. The model is configured automatically. Its **Model settings** action in
@@ -83,13 +83,14 @@ scripts or open embedded links.
    Use **Stop response** to cancel, or save the finished PNG from its attachment.
 
 The provider runs text and image inference on this computer, including requests
-from Chat sharing. Each request starts the engine for its selected model.
+from Chat sharing. A submitted request loads its selected text model or starts its image job;
+an already loaded text model can be reused.
 Stopping the provider cancels active local generations and releases their models.
 Image models are released after generation. Text models follow the idle timeout. If the local provider has a request in progress,
 wait for it to finish before sending the image prompt. When more memory is
 needed, hStudio can release an idle chat model before starting the image job.
 Clients can use an image model API name with API access enabled with `POST /v1/images/generations`.
-Open **API access → How to connect** for the endpoint and a sample request.
+Open **Home → API access** for the endpoint, connection instructions and a sample request.
 
 The download dialog lists the files and their total size. An incomplete
 package shows which file or compatibility check is missing.
@@ -101,17 +102,31 @@ loaded-model capacity and idle timeout configure text inference.
 
 ## Navigating the app
 
-The left navigation opens **Home**, **hChat**, **Models**, **API access** and
-**Extensions**. **Settings**, updates when available, and this manual are at
-the bottom. Home shows provider status, resources and the **Runtime log**.
+The left navigation opens **Home**, **hChat**, **Models** and **Extensions**.
+**Settings**, updates when available, and this manual are at the bottom.
+Home has a sidebar with **Overview** and **API access**. Overview shows provider
+status, resources and the **Runtime log**; API access contains harness connection
+setup and instructions. API access is no longer a separate button in the main
+navigation. Home remembers which of its two sections you last visited.
 
 The top-bar sidebar button opens or closes the current page's sidebar. Clicking
 the current page's navigation button does the same. Desktop
 sidebars share a fixed width. Back and Forward follow pages, visited chats and
-sidebar sections. Dialogs and inline connection choices do not create history
-entries. Returning to a chat restores
+sidebar sections, including Home’s Overview and API access. Dialogs and inline
+connection choices do not create history entries. Returning to a chat restores
 its position without loading its model. Search text and filters remain when
 returning to the Models page.
+
+When the section sidebar is closed, hovering a main navigation button previews
+that page’s sidebar beside the rail. It is slightly translucent and leaves a
+small gap from the rail, with the same opening and closing motion as the full
+sidebar. Moving between navigation buttons changes its contents without reopening
+it. Hovering alone does not navigate, start setup or load a model. Click a preview
+entry to open its page, section or conversation; the preview stays while hovered
+without forcing the full sidebar open. A dialog opens over the preview; its
+background covers the preview and ends its hover. Opening that page’s full sidebar replaces
+the preview without replaying the opening animation. The preview uses a simpler
+set of controls while retaining the sidebar’s row styles and spacing.
 
 Use the search button beside **hChat**, **User manual** or **Settings** in its
 sidebar to find chats, topics or settings. The button stays highlighted while
@@ -134,8 +149,9 @@ contains inference defaults and memory protection. Subsection navigation keeps
 unsaved changes together until you save, cancel or leave Settings.
 
 In **Settings → General**, choose the **Start page** shown when you open hStudio
-(Home by default) and the **Theme**: Auto follows the device's appearance,
-or choose Light or Dark. Appearance changes are previewed immediately; save to
+(Home’s Overview by default) and the **Theme**: Auto follows the device's appearance,
+or choose Light or Dark. **Home · API access** starts directly in Home’s API
+access section. Appearance changes are previewed immediately; save to
 keep them, or cancel to return to the saved settings. Shared chats follow an
 explicit Light/Dark preference; Auto follows the remote device's appearance.
 
@@ -199,8 +215,12 @@ already have all their files, add the folder containing them.
 
 ### Inspect or remove a model
 
-Click a model card for its GGUF metadata. Its three-dot menu offers **Model settings**, **Create variant** and **Delete model**. Click a card under **Discover models** to choose
-downloadable files.
+Click a downloaded model card to open its settings. Its final **Info** tab
+contains the model metadata and file information. The three-dot menu and desktop
+right-click menu offer **Model settings**, **Variants** and **Delete model**.
+**Variants** lists the model’s saved variants and ends with **Create variant**.
+Selecting a variant opens its settings; variants are not expanded inside model
+cards. Click a card under **Discover models** to choose downloadable files.
 Deletion permanently removes the model files and their saved configurations.
 Removing an auxiliary file clears its association in other models’ settings while
 preserving those models and their settings. Review the confirmation. An idle model is unloaded
@@ -227,22 +247,37 @@ by the provider, so it also works without the desktop open or before login.
 
 | Task | Where to go |
 | --- | --- |
-| Customize context, sampling, devices or auxiliaries | **Models** → model menu → **Model settings** |
-| Keep a second named configuration of the same weights | Model menu → **Create variant** |
+| Customize context, sampling, devices or auxiliaries | **Models** → click the downloaded model card |
+| Keep a second named configuration of the same weights | Model menu → **Variants → Create variant** |
+| Edit an existing variant | Model menu → **Variants** → its display name |
+| Inspect metadata and file information | Model settings → **Info** |
 | Control whether a harness can use a model | **Model settings** → **API access** |
-| Find connection instructions and manage network access | **API access** |
+| Find connection instructions and manage network access | **Home → API access** |
 
 ### Edit a model or create a variant
 
-Use **Model settings** from the model's menu or the settings icon in hChat's
-model selector. Variants are optional copies of the current settings, displayed
-under the model. They share the model files but have their own API names and
-inference choices. Deleting a variant keeps the model and its other variants.
+Click a downloaded model card, choose **Model settings** from its menu, or use
+the settings icon in hChat’s model selector. These open the same settings editor.
+The dialog title includes the model name, and the header lists its known
+capabilities, such as text generation, image input or image generation.
+
+Use the model menu’s **Variants** submenu to open or create optional configurations.
+Variants share the model files but have their own Model IDs and inference choices.
+They are listed in that submenu rather than inside the model card. Deleting a
+variant keeps the model and its other variants.
+
+**Delete model** is at the lower left of the model settings dialog and opens a
+permanent-deletion confirmation. It removes the model files and their saved
+configurations; the corresponding button in variant settings deletes only that
+variant, keeping the shared files.
 
 Changing a name does not break existing chats: their model selection uses a
 stable identifier. **API access** controls availability to harnesses; turning
-it off leaves the model available in hChat. API aliases are editable under
-**Advanced**. Update a harness's configuration if you change the name it requests.
+it off leaves the model available in hChat. The switch is in the card at the top
+of **General**. **Model ID** is directly above **Display name** in the same tab.
+It is the exact identifier used in harness requests; changing it does not change
+the app’s stable internal selection. Update a harness’s configuration if you
+change the Model ID it requests.
 
 Editing inference settings for an idle loaded model unloads it; it loads again
 when a message uses it. Changes affecting an active generation or a model
@@ -250,6 +285,10 @@ loading/unloading remain disabled until it finishes. You can still edit display
 names and manage unrelated models.
 
 ### Choose inference settings
+
+Use **General** for context, **Reasoning**, **Sampling** and **GPU** for their
+respective controls, and **Auxiliaries** for the separate Vision, Acceleration
+and LoRA cards. The last tab, **Info**, is for metadata and file details.
 
 - **Context:** the provider starts with **Auto**. The engine chooses an allocation
   based on available memory when loading; the actual value appears once the model
@@ -285,7 +324,7 @@ names and manage unrelated models.
 - **LoRA:** choose an adapter published for the base model and set its strength.
   The adapter changes the model’s responses.
 
-**Memory estimate** previews the model's effective context, device, offload,
+**Memory estimate**, at the bottom of General, previews the model’s effective context, device, offload,
 Flash Attention and auxiliary choices without loading its model. Expand it for
 the known components and remaining limitations. Incomplete layouts or unknown
 device allocations are not presented as a confirmed fit. Metal's recommended
@@ -355,7 +394,8 @@ history. A project with several folders treats all of them as its workspace
 for the selected approval mode.
 
 The selector groups local models and their variants under the device’s name and saved connections
-under **remote**. **Download model** opens Models. **Add model** connects an
+under **remote**. Variants display their display name without an appended Model ID.
+**Download model** opens Models. **Add model** connects an
 OpenAI-compatible server using its base URL, exact model ID and credentials if
 required. When the server exposes metadata for that ID, hStudio imports supported
 context and reasoning information. Only that model is added. Click a model's
@@ -576,8 +616,8 @@ assuming a context size. Unfinished tool calls are never executed.
 
 ## Connecting a harness
 
-**API access** manages harness connections to your models. It does not share the
-chat interface. Choose where the harness runs and follow the numbered setup
+Open **Home → API access** to manage harness connections to your models.
+This section does not share the chat interface. Choose where the harness runs and follow the numbered setup
 and **Use these settings on the client** instructions.
 
 | Connection | Use |
@@ -625,7 +665,8 @@ Use **hChat → Chat sharing** for a browser on a phone, tablet or another
 computer. This shares the host's conversations and tools. It is independent
 of API access and needs no SSH tunnel.
 
-1. Enable **Chat sharing**. Its single setting enables LAN and Tailscale routes.
+1. Open **Settings → hChat → Chat sharing**, enable sharing, then choose
+   **Connection details**. Its single setting enables LAN and Tailscale routes.
 2. Choose **LAN** for the same trusted network, or **Remote · Tailscale** for
    another network.
 3. For Tailscale, use its explicit setup action if necessary. Install and sign
@@ -686,7 +727,7 @@ Leaving Settings with unsaved changes asks whether to save or discard.
 
 ## Performance and memory
 
-Home shows CPU/GPU activity, generation speed and memory. Dedicated-GPU systems
+**Home → Overview** shows CPU/GPU activity, generation speed and memory. Dedicated-GPU systems
 have separate GPU VRAM and RAM bars. Unified-memory systems show one shared
 pool. Sensor availability depends on the OS and graphics driver; a dash means
 there is no usable reading. Where supported, the power-reading eye button
@@ -756,7 +797,7 @@ just because the app or Settings is opened. Existing inference continues while
 a component is prepared; use it after the next provider start. A failed or
 cancelled setup leaves the previous working runtime available.
 
-If generation is slow, check the runtime log in Home for CPU fallback and loading errors.
+If generation is slow, check the runtime log in Home → Overview for CPU fallback and loading errors.
 macOS uses Metal. Windows/Linux select from prepared, available backends: compatible
 CUDA on NVIDIA, Vulkan as the conservative AMD default, and usable SYCL on Windows
 Intel devices or Vulkan on Linux Intel devices. HIP/ROCm is a fallback only when
@@ -793,10 +834,10 @@ does not erase copies held by an external backup system.
 | --- | --- |
 | No internal models in the chat or harness | Check the model folder and its saved model settings; enable API access for harnesses. Refresh or import the harness's generated model configuration. |
 | Model loads only when sending | Expected: selection and chat opening do not load models. |
-| Model unloads while provider stays online | Check the idle timeout, new model loads and allocation errors in the runtime log in Home. Active reasoning and generation count as work. |
-| Model fails to load or runs out of memory | Read the affected model’s error in the runtime log in Home or in the chat. Use a lighter model, reduce context or close other applications using memory before retrying. |
+| Model unloads while provider stays online | Check the idle timeout, new model loads and allocation errors in the runtime log in Home → Overview. Active reasoning and generation count as work. |
+| Model fails to load or runs out of memory | Read the affected model’s error in the runtime log in Home → Overview or in the chat. Use a lighter model, reduce context or close other applications using memory before retrying. |
 | Provider before login cannot start; controls wait for its connection | Open Settings → Desktop startup and use **Repair setup** in the startup warning. Confirm OS authorization if requested. A healthy stopped provider does not require repair. |
-| Port already in use | Close the previous app/provider or choose an unused port in API access. Do not start two providers against the same port. |
+| Port already in use | Close the previous app/provider or choose an unused port in Home → API access. Do not start two providers against the same port. |
 | Tool-call tags appear as text | The model/template may not support structured tool calls. Read the saved compatibility error and use a compatible model. |
 | Context or reasoning choices are missing | The model/server may not publish enough metadata. Set an external context manually; unsupported reasoning choices are not guessed. |
 | Remote URL is unreachable | Check both devices are online, on the selected network/tailnet, and use the current displayed address. Check firewall/tailnet policy. A local status check cannot prove reachability from the client. |

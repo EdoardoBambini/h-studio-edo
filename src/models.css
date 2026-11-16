@@ -9,12 +9,6 @@
 .unified-model-copy > .model-error { white-space: normal; font-weight: var(--weight-regular); }
 .unified-model-actions { display: flex; flex-wrap: nowrap; justify-content: flex-end; align-items: center; gap: var(--space-1); }
 .unified-model-actions .badge { font-size: var(--font-micro); }
-.model-variants { grid-column: 2 / -1; grid-row: 2; margin-top: var(--space-2); border-top: 1px solid var(--border); }
-.model-variant { display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-2); background: transparent; border: 0; color: var(--text-secondary); text-align: left; }
-.model-variant:hover, .model-variant:focus-visible { background: var(--surface-nested-hover); color: var(--text); }
-.model-variant > svg { width: 16px; height: 16px; flex: 0 0 16px; }
-.model-variant > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-variant > small { color: var(--muted); font-size: var(--font-caption); }
 .unified-model-actions .button { width: var(--control-height-small); min-width: var(--control-height-small); height: var(--control-height-small); padding: 0; }
 .unified-model-marker { width: var(--control-height-small); height: var(--control-height-small); flex: 0 0 var(--control-height-small); display: grid; place-items: center; color: var(--muted); }
 .unified-model-marker > svg { width: 18px; height: 18px; }
@@ -22,9 +16,3 @@
 .models-source { width: auto; max-width: 210px; padding: 6px var(--space-2); font-size: var(--font-control); }
 .models-workspace .catalog-results { margin-top: 0; }
 @media (max-width: 1150px) { .unified-model-grid, .models-workspace .discover-grid { grid-template-columns: 1fr; } }
-
-/* Child configurations share their model's right edge, including its action column. */
-.unified-model { display: grid; grid-template-columns: 32px minmax(0,1fr) auto; align-items: center; row-gap: 0; }
-.unified-model > .unified-model-icon { grid-area: 1 / 1; }
-.unified-model > .unified-model-copy { grid-area: 1 / 2; }
-.unified-model > .unified-model-actions { grid-area: 1 / 3; }

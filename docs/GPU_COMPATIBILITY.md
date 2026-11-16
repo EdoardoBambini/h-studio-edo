@@ -260,7 +260,7 @@ Primary references for the assessment:
 
 ## Resource attribution
 
-Home separates hStudio's GPU usage from the adapter total only when the driver
+Home’s Overview separates hStudio's GPU usage from the adapter total only when the driver
 provides usable process accounting. Its scope is the provider/desktop owner and
 their model/helper children; overlapping process roots are counted once.
 

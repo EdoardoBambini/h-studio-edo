@@ -873,3 +873,73 @@ public model metadata remains filtered. Real tests verify Home's loaded state,
 effective context, token/processing metrics, active slots and busy aliases for
 private inference, including the before-login snapshot RPC. The snapshot continues
 to publish only the public endpoint.
+
+## Model cards, variants and Info (2026-11-16)
+
+Installed text/image cards now open their shared settings editor. Variants live
+in a recursive action submenu, with creation last, rather than inside cards.
+Information for auxiliary/unidentified files remains available without creating
+an inference configuration. Model metadata is shared with the final Info tab.
+
+Final checks: **506 frontend tests passed**; TypeScript and both desktop/shared-
+chat production builds passed. Two native Rust context-menu tests passed on
+macOS, including the item budget needed by 512 variants plus menu actions.
+
+Isolated Chromium and WebKit workflows exercised default/variant/image editor
+routing, opening the same editor from hChat, Info metadata and capabilities,
+variant creation restrictions, saved variants for incomplete/unknown files,
+keyboard and right-click fallback menus, closing via repeated trigger clicks
+and external scrolling, and the App's cancellation/permanent-deletion handlers.
+The macOS bridge payload retained recursive submenus and selected stable IDs;
+this was a payload check, not a visual native-menu test on every OS.
+
+Dark/light layouts at 760px and Info at desktop width were inspected without
+overflow or page errors. Test data and API stubs were isolated from personal
+models and services. Browser processes and the temporary Vite server were closed.
+Windows/Linux menu adapters are covered by existing adapter tests; those native
+systems were not available for execution in this pass.
+
+## Home workspace, sidebar previews and card menus (2026-11-16)
+
+Home now groups Overview and API access. API access retains its internal route
+and navigation history, while the main rail highlights Home and remembers its
+last visited child. Start page, guide links and in-app shortcuts retain access
+to both destinations. The workspace owns one scroll area and version footer.
+
+With sidebars closed, rail buttons show slightly translucent sidebar previews.
+A 4 px inset clips the top/left/bottom surface without moving text or the right
+edge from the docked sidebar's coordinates. Entry/exit reuse the sidebar's 180 ms
+motion and 120 ms fade; changing the hovered root preserves the open host rather
+than restarting entry. Page navigation keeps the preview open while hovered;
+dialog backdrops cover the preview and end its hover even with a stationary
+pointer. Desktop dialogs share the app overlay context outside page animations;
+remote-chat dialogs retain their mobile layout context.
+Docking the same root replaces the preview without replaying an opening motion.
+
+Hover reads sidebar indexes only; it does not mount the destination workspace,
+start the provider, load a model or send a message. Settings and manual searches
+share the workspace search logic. Preview selections honor the unsaved-settings
+guard. Escape restores rail focus without reopening the preview, and repeated
+dismissal events do not cancel exit cleanup. Mouse departure still closes a
+clicked row or search input; keyboard navigation retains a focused preview.
+Dialogs opened from a preview return focus to its stable rail control if the
+originating row has disappeared, without reopening the preview. Invalid settings
+discard a deferred preview intent so a subsequent model/extension selection is
+not overwritten by an older destination.
+
+Models, skills and plugins share borderless card/secondary-action hover states.
+hChat's repeated dots clicks toggle the same menu, including chats present both
+inside a project and in Recents. Trigger anchoring, focus return, external scroll
+and right-click fallback paths were exercised with isolated fixtures.
+
+Final checks: **512 frontend tests passed**, TypeScript and desktop/shared-chat
+production builds passed. Chromium and WebKit exercised both Home subpages,
+history, startup to API access, wide/narrow layouts, dark/light presentation,
+all rail previews, rapid hover with pending reads, model/extension/chat routing,
+keyboard dismissal and the settings save/discard guard. The present rows match
+their docked counterparts in typography, padding, borders, heights and text
+coordinates, before and after lazy workspace CSS loads. Slow read checks retain
+results outside hover and do not duplicate requests while a read is pending.
+No provider start, model
+load or chat-send operation occurred from hover. Native Windows/Linux execution
+was not part of this frontend pass; backend behavior was not changed.

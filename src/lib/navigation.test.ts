@@ -4,10 +4,23 @@ import {
   visitLocation,
   forgetChatLocation,
   pageLocation,
+  mainPage,
   type AppLocation,
 } from "./navigation";
 
 describe("workspace navigation", () => {
+  it("groups Overview and API access under Home without merging their history", () => {
+    expect(mainPage("overview")).toBe("overview");
+    expect(mainPage("connections")).toBe("overview");
+    expect(mainPage("library")).toBe("library");
+    expect(pageLocation({page:"overview", section:"obsolete", itemId:"modal"})).toEqual({page:"overview"});
+    const routes: AppLocation[] = [{page:"overview"}];
+    const visited = visitLocation(routes, 0, {page:"connections"});
+    expect(visited).toEqual({history:[{page:"overview"},{page:"connections"}],index:1});
+    expect(visitLocation(visited.history, visited.index, {page:"overview"})).toEqual({
+      history:[{page:"overview"},{page:"connections"},{page:"overview"}],index:2,
+    });
+  });
   it("keeps modal visits out of history while retaining actual subpages", () => {
     const routes: AppLocation[] = [{page: "overview"}, {page: "library"}];
     for (const itemId of ["qwen", "repo:owner/model", undefined]) {

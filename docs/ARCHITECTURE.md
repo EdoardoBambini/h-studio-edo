@@ -1,6 +1,6 @@
 # Architecture
 
-hStudio is a local model runner with a desktop control room. Each release includes its pinned llama.cpp inference runtime. The application code uses the MIT license; model files, llama.cpp and operating system components retain their own licenses.
+hStudio runs local text and image models behind one provider lifecycle and a desktop control room. Releases bundle pinned llama.cpp and stable-diffusion.cpp runtimes. The application uses the MIT license; models, runtimes and operating-system components retain their own licenses.
 
 ## Shared implementation
 
@@ -9,11 +9,12 @@ hStudio is a local model runner with a desktop control room. Each release includ
 | Desktop shell | Tauri 2 | Native window, file selection, tray and login startup integration. |
 | Interface | React, TypeScript, Vite | Status, model library, discovery, and connection instructions. |
 | Core | Rust | Settings, filesystem scanning, GGUF headers, HTTP, downloads, process ownership and telemetry. |
-| Inference | Bundled, pinned `llama-server` executable | Model execution behind the Rust-owned API on loopback port 8082. |
+| Text inference | Bundled, pinned `llama-server` executable | Lazy model execution behind the Rust-owned API on loopback port 8082. |
+| Image inference | Bundled, pinned stable-diffusion.cpp runtime | On-demand image jobs controlled by the same provider owner and API. |
 
 The same Rust core and interface sources are built for Linux x64, Windows x64 and macOS on Apple Silicon (arm64). These are the three release targets; Intel Macs are outside the release matrix. Platform-specific adapters handle the small parts that differ, rather than maintaining separate applications. Tauri uses the operating system WebView; it does not bundle Chromium. See the [Tauri architecture](https://v2.tauri.app/concept/architecture/).
 
-Model weights remain outside the application bundle. After installing a release, the user downloads or scans a model and starts the provider; no separate inference executable needs to be installed or selected. The build script compiles the pinned llama.cpp revision and packages the resulting runtime, its libraries and license notices. Changes to that revision are application release changes.
+Model weights remain outside the application bundle. After installing a release, the user downloads or scans a model and starts the provider; no separate inference executable needs to be installed or selected. Runtime preparation builds or acquires the pinned text and image engines and packages their libraries and license notices. Runtime revision changes are application release changes.
 
 ## Runner ownership
 
@@ -25,7 +26,7 @@ service identities and code identifiers retain their existing `runner` names.
 An online provider without loaded weights uses a blue accent; green denotes a
 loaded model. The tray applies the same distinction using passive model status.
 
-hStudio owns one provider lifecycle and starts its bundled inference process with structured arguments. Start and Stop control inference; Stop preserves the chat/control owner so external-model conversations can continue. Explicit Quit shuts down the ordinary owner, while Provider before login retains its registered owner. The local inference API binds to `127.0.0.1:8082` by default. hStudio does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
+hStudio owns one provider lifecycle and starts its bundled text and image engines on demand with structured arguments. Start and Stop control inference; Stop preserves the chat/control owner so external-model conversations can continue. Explicit Quit shuts down the ordinary owner, while Provider before login retains its registered owner. The local inference API binds to `127.0.0.1:8082` by default. hStudio does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
 
 The router starts without preloading weights. All valid model configurations form its lazy runtime catalog; the public API only lists and accepts configurations whose API access is enabled. Rust-owned hChat requests authenticate to a process-private inference route. Submitted inference requests load models, with up to two resident by default and configurable capacity. The provider control panel also exposes explicit Load/Unload through the existing authenticated owner/paired-chat controls, never through public inference management routes. Native LRU handles idle eviction; CPU/Metal shared-memory admission uses verified footprints before allowing co-residence. An HTTP health result alone cannot prove that weights are loaded or inference is using the GPU.
 
@@ -54,7 +55,27 @@ A Git blob ID or Xet hash is not necessarily the SHA-256 of the downloaded bytes
 
 ## Telemetry and sessions
 
-Home owns the runtime-log view; there is no separate Activity destination.
+Home groups Overview and API access in one workspace sidebar. Overview owns the
+provider/resource dashboard and runtime-log view; API access owns harness
+connection setup. API access retains its internal `connections` location identity
+for direct links and history, while Home is selected in the main rail for both
+sections. There is no separate Activity or API access rail button.
+
+With section navigation collapsed, hovering a main rail button renders a
+slightly translucent sidebar preview. Its surface clips 4px at the top, left and
+bottom without shifting the contents or right edge from the full sidebar’s
+coordinates. The preview uses the same 180ms motion and 120ms opacity transition
+as ordinary section navigation. Switching hovered root pages replaces its
+contents without restarting that transition. Page navigation keeps the preview
+while hovered. Desktop dialogs and previews render in the same app overlay
+context, outside animated page containers; the higher dialog backdrop covers
+the preview and ends its hover. A dialog retains the stable rail control as a
+return-focus target. Opening the full sidebar for the same root replaces it without
+another opening animation. Preview controls are simplified, but retained rows
+reuse the full sidebar’s hierarchy, styling and spacing. Hovering alone has no
+navigation, setup or model-loading side effects, and selecting an entry does not
+force the full sidebar open.
+
 Settings uses searchable General, hChat and Provider sections with one draft
 and a shared save/discard boundary. Chat instructions and tool availability
 are global settings; per-conversation model, reasoning, image size and approval
@@ -180,6 +201,14 @@ persisted per-model defaults before desktop or headless provider startup. Existi
 configuration IDs, API names and overrides remain intact. Optional variants are
 independent saved configurations sharing the same model files. The frontend does
 not generate serving defaults.
+
+Downloaded cards open the common model-settings editor. Its capability header
+uses known metadata, and the final Info tab contains the existing model metadata
+and file details. The card’s shared action menu lists variants in a submenu;
+variants are not rendered as nested card rows. The same editor is used from the
+hChat model selector. Model ID is the public serving name (`apiAlias` internally),
+not the persisted configuration UUID. Auxiliaries groups Vision, Acceleration
+and LoRA in reusable cards; memory estimates stay in General.
 
 Text defaults record their discovery root. Removing that root suspends the group,
 including file-symlink imports whose actual weights live outside the root. Saved

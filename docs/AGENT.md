@@ -3,14 +3,15 @@
 hChat can use local models and variants, including those hidden from harnesses, or a saved external
 OpenAI-compatible model connection. It does not require Node or a separate
 agent installation. Open a chat, select a model and optionally add a project.
-For an internal model, start the runner; the first request loads the selected
-profile through the same router used by external clients. External models work
-while the app's runner is stopped.
+For an internal model, start the provider; the first request loads the selected
+configuration through the owned runtime. Text and image jobs share the provider
+lifecycle. External models work while the local provider is stopped.
 
 ## Model connections
 
-The model selector groups enabled app profiles under the device’s name and saved
-connections under **remote**. **Add model** connects another hStudio
+The model selector groups available local model configurations under the device’s
+name and saved connections under **remote**. API visibility does not hide a local
+model from hChat. Variants show their display name without appending their Model ID. **Add model** connects another hStudio
 instance, a local OpenAI-compatible server, or a hosted compatible API. Enter its
 API base URL and exact model ID; an API key is optional for endpoints that do
 not require authentication or use a custom authentication header. Display name,
@@ -26,7 +27,7 @@ endpoint. The client loads public roots and the OS's trusted certificate
 authorities. The endpoint's certificate must cover the hostname or IP used in
 the URL. There is no skip-verification option. A new chat turn creates a client
 with current trust settings; an in-progress turn is not reconnected. Another
-hStudio provider can be reached using its API access instructions and a loopback
+hStudio provider can be reached using its **Home → API access** instructions and a loopback
 HTTP URL through SSH over Tailscale.
 
 These connections use the OpenAI-compatible Chat Completions protocol. Native
@@ -66,8 +67,8 @@ is actively using it.
 
 ## Sessions and tools
 
-Sessions contain the selected project, internal profile or external connection,
-tool choices, full transcript, reasoning returned by the model, tool results and
+Sessions contain the selected project, internal configuration or external connection,
+full transcript, reasoning returned by the model, tool results and
 reported token usage. They are
 saved under the app's data folder in `agent/sessions`. Closing the window to the
 tray keeps a turn running. Quitting cancels active work; opening after a crash
@@ -80,12 +81,13 @@ model files and provider connections are preserved. Active turns must be stopped
 before deletion. This removes the app's copies; it does not promise forensic
 erasure from filesystem snapshots, external backups or the storage device.
 
-The composer contains model, project, permissions, tools and attachments. User
-messages appear on the right; assistant responses use the conversation column.
-The topbar toggles the conversation sidebar. A model can be changed or a project
-added, replaced or removed in the same idle chat without clearing its transcript
-or unsent text. Changing a project updates the working folder and the scope for edits without
-approval. Earlier messages do not grant permission to change a previous project.
+The composer contains model, permissions and attachment controls. User messages
+appear on the right; assistant responses use the conversation column. The topbar
+toggles the conversation sidebar. In the sidebar, a chat’s **Project** submenu
+assigns it to a project or removes its current assignment. A model or project can
+be changed in the same idle chat without clearing its transcript or unsent text.
+Changing a project updates the workspace folders and the scope for edits without
+approval. Global tools and instructions live in **Settings → hChat**. Earlier messages do not grant permission to change a previous project.
 The model selection belongs to that chat, including changes between internal
 and external models. Sending a conversation to an external model sends its
 current instructions, retained conversation and required tool results to that
@@ -93,7 +95,8 @@ endpoint. File and terminal tools still execute on the computer hosting hStudio,
 
 File reading, file editing, terminal and internet tools are enabled by default,
 including chats without a selected project, and can be disabled independently
-in Tools. Disabled tools are absent from requests and rejected by execution,
+in **Settings → hChat → Tools** for all conversations. Changes apply to subsequent
+turns. Disabled tools are absent from requests and rejected by execution,
 including Full access mode. Skills remain optional. File tools
 accept absolute paths; relative paths use the selected project or the account's
 home folder. Reads and edits are bounded, existing-file writes require exact
@@ -201,8 +204,8 @@ frontmatter and optional supporting resources. Full bodies load only when needed
 Review agent is a review pass by the current model; it does not spawn another agent.
 hStudio Docs reads offline documentation bundled with the same app version.
 
-Manage packages from **Skills**. Chat **Tools** contains a Skills switch and
-**Manage skills** link. The app discovers project `.agents/skills` folders,
+Manage packages from **Extensions → Skills**. **Settings → hChat → Tools**
+contains the global Skills switch and a **Manage skills** link. The app discovers project `.agents/skills` folders,
 its private `agent/skills` folder and previously configured session folders.
 Creating or downloading a folder is separate from installing it: local imports
 and exact reviewed marketplace installations always ask for confirmation, including
@@ -483,10 +486,11 @@ set only when navigation commits, including history and settings save/discard.
 Relative positioning keeps fixed controls viewport-anchored; captured scrollbar
 geometry follows the moving page. Reduced motion disables the page transition.
 
-The Agent composer also renders without a saved chat. Native `agent_draft`
+The hChat composer also renders without a saved chat. Native `agent_draft`
 provides canonical defaults without persisting a session or loading a model.
-Model, project, permissions and instructions can be configured on that draft;
-the first send creates/selects the saved chat and applies its configuration.
+Model and permissions can be configured on that draft; a project can be chosen
+through the sidebar. Instructions follow the global hChat settings. The first
+send creates/selects the saved chat and applies its configuration.
 New chat opens a draft, rather than adding an empty sidebar entry. Draft text
 and configuration survive page changes within the app, and send retries reuse
 the created chat while retaining unsent text on failure.

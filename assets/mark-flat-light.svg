@@ -1,1 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="116 116 280 280"><path d="M395.8974,370.9237 L243.1440,370.9237 L243.1440,319.4215 L344.8468,319.4215 L344.8468,268.5191 L243.1440,268.5191 L243.1440,116.0373 L395.8974,116.0373 L395.8974,166.4058 L294.6455,166.4058 L294.6455,217.2610 L395.8974,217.2610 Z" fill="#383838" opacity=".5"/><path d="M268.9320,242.2803 L268.9320,395.9627 L217.4305,395.9627 L217.4305,293.7627 L167.5015,293.7627 L167.5015,395.9627 L116.0000,395.9627 L116.0000,141.0755 L167.5015,141.0755 L167.5015,242.2803 Z" fill="#f39a52"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="116 116 280 280"><defs><linearGradient id="silver-face" gradientUnits="userSpaceOnUse" x1="0" y1="116" x2="0" y2="396">
+      <stop offset="0" stop-color="#373737" />
+      <stop offset=".25" stop-color="#353535" />
+      <stop offset="1" stop-color="#282828" />
+    </linearGradient><linearGradient id="orange-face" gradientUnits="userSpaceOnUse" x1="0" y1="116" x2="0" y2="396">
+      <stop offset="0" stop-color="#ffb675" />
+      <stop offset=".25" stop-color="#f9a35e" />
+      <stop offset="1" stop-color="#cc8144" />
+    </linearGradient><filter id="metal-grain" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="1.7" numOctaves="3" seed="17" stitchTiles="stitch" result="noise" />
+      <feColorMatrix in="noise" type="saturate" values="0" result="mono" />
+      <feComponentTransfer in="mono" result="faint">
+        <feFuncA type="linear" slope="0" intercept="0.26" />
+      </feComponentTransfer>
+      <feComposite in="faint" in2="SourceAlpha" operator="in" result="grain" />
+      <feBlend in="grain" in2="SourceGraphic" mode="soft-light" result="textured" />
+      <feComposite in="textured" in2="SourceAlpha" operator="in" />
+    </filter><clipPath id="flat-outline"><path d="M395.8974,116.0373 L395.8974,166.4058 L294.6455,166.4058 L294.6455,217.2610 L395.8974,217.2610 L395.8974,370.9237 L268.9320,370.9237 L268.9320,395.9627 L217.4305,395.9627 L217.4305,293.7627 L167.5015,293.7627 L167.5015,395.9627 L116.0000,395.9627 L116.0000,141.0755 L167.5015,141.0755 L167.5015,242.2803 L243.1440,242.2803 L243.1440,116.0373 Z M344.8468,268.5191 L268.9320,268.5191 L268.9320,319.4215 L344.8468,319.4215 Z" fill-rule="evenodd" clip-rule="evenodd" shape-rendering="crispEdges"/></clipPath><clipPath id="flat-h"><path d="M167.5015,242.2803 L167.5015,141.0755 L116.0000,141.0755 L116.0000,395.9627 L167.5015,395.9627 L167.5015,293.7627 L217.4305,293.7627 L217.4305,395.9627 L268.9320,395.9627 L268.9320,242.2803 Z" shape-rendering="crispEdges"/></clipPath></defs><g clip-path="url(#flat-outline)"><g filter="url(#metal-grain)"><path d="M395.8974,116.0373 L395.8974,166.4058 L294.6455,166.4058 L294.6455,217.2610 L395.8974,217.2610 L395.8974,370.9237 L268.9320,370.9237 L268.9320,395.9627 L217.4305,395.9627 L217.4305,293.7627 L167.5015,293.7627 L167.5015,395.9627 L116.0000,395.9627 L116.0000,141.0755 L167.5015,141.0755 L167.5015,242.2803 L243.1440,242.2803 L243.1440,116.0373 Z M344.8468,268.5191 L268.9320,268.5191 L268.9320,319.4215 L344.8468,319.4215 Z" fill-rule="evenodd" fill="url(#silver-face)" shape-rendering="crispEdges"/></g><g clip-path="url(#flat-h)"><g filter="url(#metal-grain)"><path d="M167.5015,242.2803 L167.5015,141.0755 L116.0000,141.0755 L116.0000,395.9627 L167.5015,395.9627 L167.5015,293.7627 L217.4305,293.7627 L217.4305,395.9627 L268.9320,395.9627 L268.9320,242.2803 Z" fill="url(#orange-face)" shape-rendering="crispEdges"/></g></g></g></svg>

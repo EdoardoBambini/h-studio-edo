@@ -11,7 +11,7 @@ export interface ManualChapter {
 /** UI names are deliberately allowlisted: guide links can navigate, never run setup. */
 export function manualActionForLabel(label: string): ManualAction | undefined {
   const names: Record<string, ManualAction> = {
-    Home: "home", hChat: "chat", Models: "models", Settings: "settings",
+    Home: "home", "Home → Overview": "home", "Home → API access": "connections", hChat: "chat", Models: "models", Settings: "settings",
     "API access": "connections", "Model settings": "models", "Models → Model settings": "models",
     "How to connect": "connections", "API access → How to connect": "connections",
     "Extensions": "plugins", "Extensions → Plugins": "plugins", "Extensions → Skills": "skills",

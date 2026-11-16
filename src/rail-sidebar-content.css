@@ -1,0 +1,33 @@
+/* Keep the static preview's rows identical before and after a lazy workspace
+   first loads its own stylesheet. Geometry belongs to rail-sidebar-preview. */
+.rail-sidebar-content .settings-index-section,
+.rail-sidebar-content .manual-subsection { padding-left:34px; }
+.rail-sidebar-content .settings-group-title { margin:0; }
+.rail-sidebar-content .manual-search-empty { padding:10px 12px; color:var(--text-secondary); font-size:var(--font-support); font-weight:var(--weight-light); }
+.rail-sidebar-content .plugins-installed-navigation p { padding:var(--space-2); color:var(--muted); font-size:var(--font-caption); line-height:var(--leading-body); font-weight:var(--weight-light); }
+.rail-sidebar-content .workspace-item-icon { width:18px; height:18px; flex:0 0 18px; object-fit:contain; }
+.rail-sidebar-content .sidebar-title-hint { display:flex; flex:1; min-width:0; width:100%; }
+.rail-sidebar-content .sidebar-title { display:block; min-width:0; width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.rail-sidebar-content.agent-sessions { --agent-sidebar-inset:var(--space-2); display:flex; overflow:hidden; }
+.rail-sidebar-content.agent-sessions > .section-sidebar-inner { display:flex; flex-direction:column; min-height:0; height:100%; }
+.rail-sidebar-content .agent-sidebar-header { position:relative; flex:0 0 auto; padding-bottom:var(--space-2); border-bottom:1px solid transparent; }
+.rail-sidebar-content .agent-sidebar-header::after { content:""; position:absolute; inset-inline:calc(-1 * var(--agent-sidebar-inset)); bottom:-1px; height:1px; background:transparent; pointer-events:none; }
+.rail-sidebar-content:has(.agent-sidebar-scroll[data-scroll-edges~="top"]) .agent-sidebar-header::after { background:var(--line); }
+.rail-sidebar-content .agent-sidebar-scroll { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; scrollbar-color:var(--scrollbar-thumb) transparent; }
+.rail-sidebar-content h3.preview-chat-section { padding:var(--space-4) var(--space-2) var(--space-2); min-height:34px; border:1px solid transparent; font-size:var(--font-caption); font-weight:var(--weight-regular); line-height:var(--leading-compact); color:var(--text-subtle); }
+.rail-sidebar-content .agent-session-row { display:flex; align-items:stretch; min-width:0; width:100%; position:relative; border:1px solid transparent; }
+.rail-sidebar-content.agent-sessions .agent-session-row > .agent-session-item { flex:1; width:auto; min-width:0; min-height:calc(var(--sidebar-row-height) - 2px); padding:5px var(--space-2); padding-right:2px; border:0; }
+.rail-sidebar-content.agent-sessions .agent-project-chats .agent-session-item { padding-left:calc(var(--space-2) + 18px + var(--space-2)); }
+.rail-sidebar-content .agent-session-item > .agent-session-title { display:flex; align-items:center; flex:1; min-width:0; gap:var(--space-2); }
+.rail-sidebar-content .agent-session-title > span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.rail-sidebar-content .agent-project-group.disclosure { border:0; background:transparent; box-shadow:none; }
+.rail-sidebar-content .agent-project-group .disclosure-heading { display:flex; align-items:center; min-width:0; border:1px solid transparent; }
+.rail-sidebar-content .agent-project-group .disclosure-heading:hover { background:var(--surface-hover); }
+.rail-sidebar-content .agent-project-group .disclosure-heading > .disclosure-trigger { flex:1; width:auto; min-width:0; min-height:calc(var(--sidebar-row-height) - 2px); padding:5px var(--space-2); padding-right:2px; border:0; }
+.rail-sidebar-content .agent-project-group .disclosure-heading > .disclosure-trigger:is(:hover,:active) { background:transparent; }
+.rail-sidebar-content .agent-project-group .disclosure-label { display:flex; align-items:center; min-width:0; flex:1; gap:var(--space-2); }
+.rail-sidebar-content .agent-project-group .disclosure-label > svg { width:18px; height:18px; flex:0 0 18px; }
+.rail-sidebar-content.agent-sessions .agent-session-row.selected { background:var(--surface-selected); border-color:var(--border-strong); color:var(--text); }
+.rail-sidebar-content.agent-sessions .agent-session-row:hover { background:var(--surface-hover); }
+.rail-sidebar-content.agent-sessions .agent-session-row.selected:hover { background:var(--surface-selected-hover); }
+.rail-sidebar-content.agent-sessions .agent-session-row > .agent-session-item:is(:hover,:active,[aria-current]) { background:transparent; border-color:transparent; }

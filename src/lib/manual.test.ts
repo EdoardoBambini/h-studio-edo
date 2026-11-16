@@ -40,6 +40,8 @@ describe("bundled manual navigation", () => {
   it("allowlists navigation and dialog destinations without making setup commands executable", () => {
     expect(manualActionForLabel("Model settings")).toBe("models");
     expect(manualActionForLabel("API access")).toBe("connections");
+    expect(manualActionForLabel("Home → Overview")).toBe("home");
+    expect(manualActionForLabel("Home → API access")).toBe("connections");
     expect(manualActionForLabel("Provider control panel")).toBe("provider");
     expect(manualActionForLabel("Chat sharing")).toBe("sharing");
     expect(manualActionForLabel("Settings → Desktop startup")).toBe("startup");

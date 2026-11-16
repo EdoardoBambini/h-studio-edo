@@ -32,6 +32,18 @@ const lightMark = mark.replace(/(<linearGradient\b[^>]*\bid="silver-(?:face|beve
   (_use, before, hex, after) => before + darken(hex) + after);
 if (backLayers !== 2) throw Error('The shared vector must contain the silver face and bevel gradients.');
 await writeFile(path.join(root, 'assets', 'mark-light.svg'), lightMark);
+// Keep the native face materials and grain, but draw them over the full
+// silhouette without inset bevel geometry, drop shadows or extra opacity.
+const silhouette = mark.match(/<path\b[^>]*id="solid"[^>]*d="([^"]+)"/)?.[1];
+const foreground = mark.match(/<clipPath\b[^>]*id="h-finish"[^>]*>\s*<path\b[^>]*d="([^"]+)"/)?.[1];
+if (!silhouette || !foreground) throw Error('Missing shared monogram geometry.');
+for (const [name, vector] of [['mark-flat.svg', mark], ['mark-flat-light.svg', lightMark]]) {
+  const materials = ['silver-face', 'orange-face'].map(id => vector.match(new RegExp(`<linearGradient\\b[^>]*id="${id}"[^>]*>[\\s\\S]*?<\\/linearGradient>`))?.[0]).join('');
+  const grain = vector.match(/<filter\b[^>]*id="metal-grain"[^>]*>[\s\S]*?<\/filter>/)?.[0];
+  if (!materials || !grain) throw Error('Missing shared face materials.');
+  await writeFile(path.join(root, 'assets', name), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="116 116 280 280"><defs>${materials}${grain}<clipPath id="flat-outline"><path d="${silhouette}" fill-rule="evenodd" clip-rule="evenodd" shape-rendering="crispEdges"/></clipPath><clipPath id="flat-h"><path d="${foreground}" shape-rendering="crispEdges"/></clipPath></defs><g clip-path="url(#flat-outline)"><g filter="url(#metal-grain)"><path d="${silhouette}" fill-rule="evenodd" fill="url(#silver-face)" shape-rendering="crispEdges"/></g><g clip-path="url(#flat-h)"><g filter="url(#metal-grain)"><path d="${foreground}" fill="url(#orange-face)" shape-rendering="crispEdges"/></g></g></g></svg>\n`);
+}
+
 // Preserve the approved monogram/tile proportion (280/412), but normalize the
 // tile to the full canvas before adding each platform's optical margins.
 const scale = (512 * 280 / 412) / Math.max(viewBox[2], viewBox[3]);

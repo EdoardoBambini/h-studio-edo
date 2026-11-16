@@ -23,7 +23,8 @@ fn validate(items: &[ContextItem], x: f64, y: f64) -> Result<(), String> {
         }
         for item in items {
             *count += 1;
-            if *count > 512
+            // A supported 512-variant model also needs parent/action entries.
+            if *count > 1024
                 || item.id.is_empty()
                 || item.id.len() > 512
                 || item.label.len() > 2048
@@ -313,7 +314,9 @@ mod tests {
         assert!(validate(&[], f64::NAN, 1.0).is_err());
         assert!(validate(&[], 1.0, f64::INFINITY).is_err());
         assert!(validate(&[], 1e9, 1.0).is_err());
-        let entries: Vec<_> = (0..513).map(|_| item()).collect();
+        let supported_variants: Vec<_> = (0..516).map(|_| item()).collect();
+        assert!(validate(&supported_variants, 0.0, 0.0).is_ok());
+        let entries: Vec<_> = (0..1025).map(|_| item()).collect();
         assert!(validate(&entries, 0.0, 0.0).is_err());
         let mut nested = item();
         for _ in 0..10 {

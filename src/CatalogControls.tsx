@@ -2,8 +2,9 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./icons";
 import { Button, ControlHint, PageHeading } from "./ui";
+import { ActionMenu } from "./ActionMenu";
 import "./catalog-controls.css";
-import { menuSeparatorBefore, runMenuAction, showNativeActionMenu } from "./lib/actionMenu";
+import { menuSeparatorBefore, runMenuAction, showNativeActionMenu, type ActionMenuItem } from "./lib/actionMenu";
 
 export function CatalogHeader({title, subtitle, query, onQueryChange, searchLabel, onSettings, settingsLabel = "Catalog settings", children}: {
   title: string; subtitle: string; query: string; onQueryChange: (value: string) => void;
@@ -24,7 +25,13 @@ export function CatalogSectionHeading({title, children, description}: {title: st
 
 export interface CatalogMenuItem {
   id: string; label: string; icon?: IconName; disabled?: boolean; reason?: string;
-  danger?: boolean; separatorBefore?: boolean; keepOpen?: boolean; pending?: boolean; onSelect: () => void | Promise<void>;
+  danger?: boolean; separatorBefore?: boolean; keepOpen?: boolean; pending?: boolean; onSelect?: () => void | Promise<void>;
+  items?: CatalogMenuItem[];
+}
+export function catalogMenuActions(items: readonly CatalogMenuItem[]): ActionMenuItem[] {
+  return items.map(item => ({id:item.id, label:item.label, icon:item.icon, disabled:item.disabled,
+    danger:item.danger, separatorBefore:item.separatorBefore, reason:item.reason, action:item.onSelect,
+    ...(item.items ? {items:catalogMenuActions(item.items)} : {})}));
 }
 function CatalogMenu({label, items, add = false}: {label: string; items: CatalogMenuItem[]; add?: boolean}) {
   const [open, setOpen] = useState(false);
@@ -42,7 +49,7 @@ function CatalogMenu({label, items, add = false}: {label: string; items: Catalog
       pointer.preventDefault(); pointer.stopPropagation(); setOpen(false);
       const bounds = card.getBoundingClientRect();
       const point = pointer.clientX || pointer.clientY ? {x:pointer.clientX,y:pointer.clientY} : {x:bounds.left+12,y:bounds.bottom};
-      void showNativeActionMenu(latestItems.current.map(item => ({id:item.id,label:item.label,icon:item.icon,disabled:item.disabled,danger:item.danger,separatorBefore:item.separatorBefore,action:item.onSelect})), point)
+      void showNativeActionMenu(catalogMenuActions(latestItems.current), point)
         .then(native => {if (!native) {setContextPosition(point);initialFocus.current="first";setOpen(true);}})
         .catch(error => window.dispatchEvent(new CustomEvent("hstudio-action-error", {detail:error instanceof Error ? error.message : String(error)})));
     };
@@ -50,7 +57,7 @@ function CatalogMenu({label, items, add = false}: {label: string; items: Catalog
     return () => card.removeEventListener("contextmenu", contextMenu);
   }, [add]);
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || !add) return;
     const node = menu.current, anchor = trigger.current;
     if (!node || !anchor) return;
     const update = () => {
@@ -83,7 +90,11 @@ function CatalogMenu({label, items, add = false}: {label: string; items: Catalog
   return <span className={add ? "catalog-add-control" : "catalog-item-menu"} onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
     <button ref={trigger} type="button" className={add ? "button primary catalog-add-trigger" : "button small icon-only"} aria-label={label} aria-haspopup="menu" aria-expanded={open}
       onClick={() => {setContextPosition(null);initialFocus.current = "first";setOpen(value => !value);}} onKeyDown={event => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault();setContextPosition(null);initialFocus.current = event.key === "ArrowUp" ? "last" : "first";setOpen(true); } }}>{add ? <><Icon name="plus"/><span>Add</span><span className="catalog-add-chevron" data-open={open}><Icon name="chevronDown"/></span></> : <Icon name="dots"/>}</button>
-    {open && createPortal(<div ref={menu} className="surface-popover catalog-action-menu" role="menu" tabIndex={-1} aria-label={label} style={position}
+    {open && !add && <ActionMenu items={catalogMenuActions(items)} label={label}
+      x={contextPosition?.x ?? trigger.current?.getBoundingClientRect().left ?? 8}
+      y={contextPosition?.y ?? (trigger.current?.getBoundingClientRect().bottom ?? 2) + 6}
+      trigger={contextPosition ? undefined : trigger.current} initialFocus={initialFocus.current} onClose={() => setOpen(false)}/>}
+    {open && add && createPortal(<div ref={menu} className="surface-popover catalog-action-menu" role="menu" tabIndex={-1} aria-label={label} style={position}
       onClick={event => event.stopPropagation()} onKeyDown={event => {
         event.stopPropagation();
         if (event.key === "Escape") { event.preventDefault(); trigger.current?.focus({preventScroll: true}); setOpen(false); }

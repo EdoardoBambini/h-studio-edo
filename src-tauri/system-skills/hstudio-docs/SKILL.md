@@ -13,8 +13,8 @@ Load only the resource needed with `load_skill`, this skill ID and the relative 
 - `references/agent.md`: chat tools, approvals, skills, token estimates and compaction.
 - `references/integrations.md`: plugins, MCP transports and account setup.
 - `references/marketplaces.md`: custom catalogs, package formats and installation requirements.
-- `references/profiles.md`: model files, API profiles and inference settings.
-- `references/connections.md`: local and network harness connections.
+- `references/profiles.md`: model settings, variants, auxiliaries, metadata and inference settings.
+- `references/connections.md`: local and network harness connections in Home → API access.
 - `references/chat-remote.md`: chat sharing, pairing and remote access.
 - `references/services.md`: normal provider and Provider before login.
 - `references/startup-access.md`: OS startup, encryption and filesystem limitations.

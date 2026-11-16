@@ -28,8 +28,8 @@ outlines are part of the path geometry, not a CSS stroke. Play and stop use the
 family's filled variants.
 
 The main navigation rail explicitly requests selected variants for Home, hChat,
-Models, Extensions, API access, User manual and Settings. These are the same
-family's official filled/inverted glyphs. The filled cube uses solid faces with
+Models, Extensions, User manual and Settings. API access is a section within
+Home. These are the same family's official filled/inverted glyphs. The filled cube uses solid faces with
 negative-space separations instead of an outline. Line-only metric icons keep
 their original geometry. Other uses of each semantic icon retain their ordinary variant.
 
@@ -84,22 +84,24 @@ keeps workers restricted to the app's own origin.
 
 - License: [Apache License 2.0](../src-tauri/resources/licenses/PDF.js-Apache-2.0.txt)
 
-## App icon
+## App icon and in-app marks
 
-`assets/mark.svg` is the shared vector artwork. `npm run icons:generate` derives
-`assets/icon.svg` and the native PNG/ICO/ICNS assets using the existing platform
-optical margins. Both letters use sharp, square relief, including their
-intersections, with vertical orange/silver material gradients, fine procedural
-grain and a shared contact shadow. The native icon adds a dark textured tile.
-The generator also produces `assets/mark-light.svg`, darkening only the silver
-finish for light surfaces; the orange `h`, bevels and vector geometry stay
-unchanged. `BrandMark` switches between these shared vectors in the desktop
-interface and remote chat, retaining each placement's dimensions and opacity.
-Rebuilding icons requires no image generation service or manual raster edits.
+`assets/mark.svg` is the shared vector source. `npm run icons:generate` derives
+`assets/icon.svg`, the PNG fallback and native PNG/ICO/ICNS resources with the
+established platform optical margins. The native icon has unified orange/silver
+geometry, sharp metallic bevels, fine grain and a shared contact shadow over a
+dark matte tile. No outer rim is painted; macOS may add its own installed-icon
+highlight.
 
-### In-app mark
+`BrandMark` uses `assets/mark-flat.svg` and `assets/mark-flat-light.svg` in the
+desktop interface and remote chat. They retain the same face gradients and grain
+without relief or shadows. The light variant adapts only the neutral finish.
+Post-filter clipping keeps material intersections sharp. Existing placement,
+opacity and layout remain controlled by the interface.
 
-`BrandMark` uses `assets/mark-flat.svg` and `assets/mark-flat-light.svg` for
-desktop watermarks and shared chat. These retain the same letter geometry and
-orange foreground, with a translucent neutral S and no relief, grain or shadow.
-Native icons and About artwork retain the embossed finish.
+Native macOS About uses the icon returned by the system; source runs use the
+application’s current icon. Other platforms and failed native lookups fall back
+to `assets/icon.png`, avoiding live SVG-filter artifacts at small sizes.
+Everything is generated from vector artwork without a generation service or
+manual raster edits. See [application icons](APP_ICONS.md) for optical sizes,
+source selection and rebuild details.

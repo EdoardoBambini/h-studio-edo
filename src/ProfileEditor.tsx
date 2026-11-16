@@ -1,12 +1,13 @@
 import { reportFieldError } from "./FieldErrors";
 import { Tabs } from "./Tabs";
-import { Disclosure } from "./Disclosure";
 import { useEffect, useState } from "react";
 import { api } from "./lib/bridge";
 import { DeviceSelect, GpuLayersSelect } from "./InferenceControls";
 import { draftCandidates, draftMethodLabel } from "./lib/draftModels";
 import { configurationModel } from "./lib/modelConfigurations";
 import { ProfileMemoryPreview } from "./ProfileMemoryPreview";
+import { localModelCapabilities, ModelCapabilityList } from "./ModelCapabilities";
+import { TextModelInfo } from "./ModelInfo";
 import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
 import { AUTO_CONTEXT, AUTO_CONTEXT_LABEL, contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
 import type {
@@ -23,10 +24,12 @@ import {
   Button,
   Field,
   Modal,
+  Panel,
   Switch,
   Setting,
   Select,
   ControlHint,
+  Notice,
 } from "./ui";
 export const CONTEXT_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072];
 const SAMPLING_FIELDS = [
@@ -130,6 +133,8 @@ export function ProfileEditor({
   deleteBlockedReason,
   onSave,
   onDelete,
+  onDeleteModel,
+  deleteModelReason,
   onClose,
 }: {
   profile: ModelProfile;
@@ -143,6 +148,8 @@ export function ProfileEditor({
   deleteBlockedReason?: string;
   onSave: (profile: ModelProfile) => void;
   onDelete?: () => void;
+  onDeleteModel?: () => void;
+  deleteModelReason?: string;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState<ModelProfile>(structuredClone(profile));
@@ -285,25 +292,25 @@ export function ProfileEditor({
       return;
     }
     if ([...settings.modelProfiles, ...(settings.imageProfiles ?? [])].some(profile => profile.id !== draft.id && profile.apiAlias === draft.apiAlias.trim())) {
-      setTab("profile"); reportFieldError("api-alias", "This API alias is already in use."); return;
+      setTab("profile"); reportFieldError("api-alias", "This Model ID is already in use."); return;
     }
     for (const [field, layers] of [["gpu-layers", draft.gpuLayers], ["draft-gpu-layers", effectiveProfile.draft?.gpuLayers]] as const) {
       if (layers != null && !/^(all|auto|[0-9]+)$/.test(layers)) {
-        setTab(field.startsWith("draft") ? "draft" : "gpu"); reportFieldError(field, "Use all, auto or a non-negative number of layers."); return;
+        setTab(field.startsWith("draft") ? "auxiliaries" : "gpu"); reportFieldError(field, "Use all, auto or a non-negative number of layers."); return;
       }
     }
     if (visionMode === "manual" && !effectiveProfile.projectorPath?.trim()) {
-      setTab("profile");
+      setTab("auxiliaries");
       reportFieldError("vision-gguf", "Choose a vision projector GGUF file.");
       return;
     }
     if (accelerationMode === "manual" && (!effectiveProfile.draft || (!effectiveProfile.draft.embedded && !effectiveProfile.draft.modelPath.trim()))) {
       reportFieldError("draft-gguf", "Choose a draft GGUF file.");
-      setTab("draft");
+      setTab("auxiliaries");
       return;
     }
     if (draft.lora && (!draft.lora.modelPath.trim() || !Number.isFinite(draft.lora.scale) || !draft.lora.scale || Math.abs(draft.lora.scale) > 10)) {
-      setTab("lora");
+      setTab("auxiliaries");
       if (!draft.lora.modelPath.trim()) reportFieldError("lora-gguf", "Choose a LoRA adapter GGUF file.");
       else reportFieldError("lora-scale", "Enter a nonzero strength from −10 to 10.");
       return;
@@ -360,12 +367,16 @@ export function ProfileEditor({
   );
   return (
     <Modal
-      title={isDefault ? "Model settings" : creating ? "Create variant" : "Variant settings"}
-      description={profile.modelPath}
+      title={`${profile.name.trim() || model?.name || profile.apiAlias}'s settings`}
+      headerDetails={<ModelCapabilityList capabilities={localModelCapabilities(model || {isAuxiliary: false},
+        visionMode !== "off" && !!effectiveProfile.projectorPath)} labels />}
       onClose={onClose}
       footer={
         <>
           <div style={{ marginRight: "auto" }}>
+            {isDefault && onDeleteModel && <Button variant="danger" icon="trash"
+              disabled={busy || !!deleteModelReason} disabledReason={deleteModelReason || (busy ? "Settings are being saved." : undefined)}
+              onClick={onDeleteModel}>Delete model</Button>}
             {onDelete && !isDefault && (
               <Button
                 variant="danger"
@@ -391,8 +402,8 @@ export function ProfileEditor({
           ["reasoning", "Reasoning"],
           ["sampling", "Sampling"],
           ["gpu", "GPU"],
-          ["draft", "Acceleration"],
-          ["lora", "LoRA"],
+          ["auxiliaries", "Auxiliaries"],
+          ["info", "Info"],
         ].map(([key, label]) => (
           <button
             key={key}
@@ -406,7 +417,22 @@ export function ProfileEditor({
       </Tabs>
       {tab === "profile" && (
         <>
-          <ProfileMemoryPreview profile={effectiveProfile} settings={settings} library={library} hardware={hardware} runtimeReport={runtimeReport} />
+          <div className="sampling-mode">
+          <Setting
+            title="API access"
+            description="Make this model available to other harnesses."
+          >
+            <Switch
+              label="Available to harnesses"
+              checked={draft.enabled}
+              onChange={() => set("enabled", !draft.enabled)}
+            />
+          </Setting>
+          </div>
+            <Field label="Model ID" help="Clients use this exact identifier in the model field.">
+              <input id="api-alias" className="text-input" value={draft.apiAlias}
+                autoCapitalize="none" spellCheck={false} onChange={(event) => set("apiAlias", event.target.value)}/>
+            </Field>
           <Field label="Display name">
             <input
               id="display-name"
@@ -457,36 +483,7 @@ export function ProfileEditor({
             context. A larger fixed context reserves more memory; it does not
             improve short answers.
           </p>
-          <div className="profile-auxiliary-fields">
-            <Field label="Vision" help={visionMode === "auto" ? visionRecommendation : undefined}>
-              <AuxiliaryModeSelect id="vision-mode" label="Vision" mode={visionMode} canAuto={!!automaticProjector}
-                autoDescription={visionRecommendation} onChange={changeVisionMode} />
-            </Field>
-            {visionMode === "manual" && <Field label="Vision projector" help="Choose the mmproj published for this model. Add its folder in Models to make the file available here.">
-              <Select id="vision-gguf" value={draft.projectorPath || ""} onChange={(event) => set("projectorPath", event.target.value || null)}>
-                <option value="" disabled hidden>Choose a projector…</option>
-                {draft.projectorPath && !visionProjectors.some((file) => file.path === draft.projectorPath) &&
-                  <option value={draft.projectorPath}>Unavailable · {fileName(draft.projectorPath)}</option>}
-                {visionProjectors.map((file) => <option key={file.path} value={file.path}>{fileName(file.path)} · {file.path}</option>)}
-              </Select>
-            </Field>}
-          </div>
-          <Setting
-            title="API access"
-            description="Make this model available to other harnesses."
-          >
-            <Switch
-              label="Available to harnesses"
-              checked={draft.enabled}
-              onChange={() => set("enabled", !draft.enabled)}
-            />
-          </Setting>
-          <Disclosure summary="Advanced">
-            <Field label="API alias" help="Clients use this exact identifier in the model field.">
-              <input id="api-alias" className="text-input" value={draft.apiAlias}
-                autoCapitalize="none" spellCheck={false} onChange={(event) => set("apiAlias", event.target.value)}/>
-            </Field>
-          </Disclosure>
+          <ProfileMemoryPreview profile={effectiveProfile} settings={settings} library={library} hardware={hardware} runtimeReport={runtimeReport} />
         </>
       )}
       {tab === "reasoning" && (
@@ -748,8 +745,25 @@ export function ProfileEditor({
           </Field>
         </>
       )}
-      {tab === "draft" && (
-        <div className="profile-auxiliary-fields">
+      {tab === "auxiliaries" && <div className="profile-auxiliaries">
+        <Panel title="Vision" className="profile-auxiliary-panel">
+          <div className="panel-body profile-auxiliary-fields">
+            <Field label="Mode" help={visionMode === "auto" ? visionRecommendation : undefined}>
+              <AuxiliaryModeSelect id="vision-mode" label="Vision" mode={visionMode} canAuto={!!automaticProjector}
+                autoDescription={visionRecommendation} onChange={changeVisionMode} />
+            </Field>
+            {visionMode === "manual" && <Field label="Vision projector" help="Choose the mmproj published for this model. Add its folder in Models to make the file available here.">
+              <Select id="vision-gguf" value={draft.projectorPath || ""} onChange={(event) => set("projectorPath", event.target.value || null)}>
+                <option value="" disabled hidden>Choose a projector…</option>
+                {draft.projectorPath && !visionProjectors.some((file) => file.path === draft.projectorPath) &&
+                  <option value={draft.projectorPath}>Unavailable · {fileName(draft.projectorPath)}</option>}
+                {visionProjectors.map((file) => <option key={file.path} value={file.path}>{fileName(file.path)} · {file.path}</option>)}
+              </Select>
+            </Field>}
+          </div>
+        </Panel>
+        <Panel title="Acceleration" className="profile-auxiliary-panel">
+        <div className="panel-body profile-auxiliary-fields">
           {embeddedMtp && !showExternalDraft ? <>
             <Setting title="Built-in MTP" description="Accelerate generation using the model’s own MTP weights.">
               <Switch label="Built-in MTP" checked={!!effectiveProfile.draft?.embedded}
@@ -757,7 +771,7 @@ export function ProfileEditor({
             </Setting>
             <Button variant="ghost" small onClick={chooseExternalDraft}>Use an external draft</Button>
           </> : <>
-            <Field label="Acceleration" help={accelerationMode === "auto" ? accelerationRecommendation : undefined}>
+            <Field label="Mode" help={accelerationMode === "auto" ? accelerationRecommendation : undefined}>
               <AuxiliaryModeSelect id="acceleration-mode" label="Acceleration" mode={accelerationMode} canAuto={!!automaticDraft}
                 autoDescription={accelerationRecommendation} onChange={changeAccelerationMode} />
             </Field>
@@ -828,13 +842,13 @@ export function ProfileEditor({
             </>
           )}
         </div>
-      )}
-      {tab === "lora" && <div className="profile-auxiliary-fields">
-        <Setting title="LoRA adapter" description="Apply an adapter trained for this model to change its responses.">
-          <Switch label="LoRA adapter" checked={!!draft.lora}
-            onChange={() => set("lora", draft.lora ? null : { modelPath: "", scale: 1 })} />
-        </Setting>
-        {draft.lora && <>
+        </Panel>
+        <Panel title="LoRA" className="profile-auxiliary-panel"
+          subtitle="Apply an adapter trained for this model to change its responses."
+          action={<Switch label="LoRA adapter" checked={!!draft.lora}
+            onChange={() => set("lora", draft.lora ? null : { modelPath: "", scale: 1 })}/>}
+        >
+        {draft.lora && <div className="panel-body profile-auxiliary-fields">
           <AuxiliaryFilePicker id="lora-gguf" label="Adapter GGUF" path={draft.lora.modelPath} files={adapters} choosing={choosing === "lora"}
             onChange={(modelPath) => setDraft((current) => ({ ...current, lora: current.lora ? { ...current.lora, modelPath } : null }))}
             onBrowse={() => void chooseFile("lora")} />
@@ -842,8 +856,12 @@ export function ProfileEditor({
             <input id="lora-scale" className="text-input" type="number" min={-10} max={10} step="any" value={draft.lora.scale}
               onChange={(event) => setDraft((current) => ({ ...current, lora: current.lora ? { ...current.lora, scale: Number(event.target.value) } : null }))} />
           </Field>
-        </>}
+        </div>}
+        </Panel>
       </div>}
+      {tab === "info" && (model
+        ? <TextModelInfo model={model} profiles={settings.modelProfiles} library={library}/>
+        : <Notice tone="warning">The model file is unavailable: {profile.modelPath}</Notice>)}
     </Modal>
   );
 }

@@ -35,7 +35,7 @@ without redefining the same background, border, radius and shadow on each page.
 | `surface-inset` | Recessed content or detail | Folder/source rows, plugin connections, code/readers |
 | `surface-popover` | Opaque floating surface with a small hard offset shadow | Dialogs, menus, tooltips |
 | `icon-control` | Square, fixed-size icon action | Navigation, copy, menu, close and download actions |
-| `section-sidebar` | Fixed-width section navigation | Chats, models, extensions, API access and manual |
+| `section-sidebar` | Fixed-width section navigation | Home, chats, models, extensions, settings and manual |
 | `catalog-entry` | Shared horizontal title/description/action layout | Models, plugins and skills |
 
 Use `Panel`, `Button`, `Modal`, `Field`, `Select`, `Switch`, `Notice`, `Setting`
@@ -65,6 +65,19 @@ avoid automatic focus zoom.
 - Sidebar contents have a fixed-width inner layer. Opening and closing clip
   and slide that layer instead of shrinking its text layout. The mobile shared
   chat retains its full-width sidebar and moves that complete surface.
+- Home groups Overview and API access in its section sidebar. Both destinations
+  select Home in the main rail; API access has no separate rail button.
+- A collapsed section sidebar has a floating hover preview beside the main rail,
+  with slightly lower opacity. Clip its surface 4px at the top, left and bottom;
+  do not move its contents or right edge from the full sidebar’s coordinates.
+  Opening/closing uses the ordinary 180ms motion and 120ms opacity transition.
+  Switching root pages within an open preview replaces content without restarting
+  motion. Keep page navigation open while hovered. Dialogs and their backdrop
+  render above the preview, so covering it ends its hover normally. Replace it
+  with the same root’s full sidebar without replaying an opening animation.
+  Use a simplified control set but retain the shared styles, spacing, group
+  hierarchy and empty states. Hovering never navigates, starts setup or loads a
+  model; selecting a preview entry does not force the full sidebar open.
 - In hChat, the title, search and New chat action stay outside the scrolling
   projects/conversations list. Its fades, scrollbar and drag autoscroll use only
   the list's bounds. Leave 8px below the fixed action and show a full-width
