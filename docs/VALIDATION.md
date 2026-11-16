@@ -980,3 +980,20 @@ desktop/shared-chat frontend builds passed. Linux validation in this pass covers
 the extracted header/template and an isolated production-parser harness. Windows native execution
 was not available; the changed metadata/parser paths contain no platform-specific
 branches. The temporary Linux harness was removed after the checks.
+
+
+## Floating sidebar navigation retention — 2026-11-16
+
+The active rail trigger and preview track pointer presence independently of
+keyboard focus. A blur caused by navigation, lazy manual loading or chat-composer
+focus must not dismiss an otherwise hovered preview. Genuine pointer departure,
+outside clicks, Escape, window blur and dialog overlays retain their dismissal
+behavior. An explicit sidebar toggle still performs the docking handoff.
+
+Chromium and WebKit exercised the actual App: Extensions → hovered Home → main
+Home button, repeated Overview/API access selections in the preview, delayed
+programmatic focus, and selection of a lazily loaded manual chapter. The open
+preview host remained mounted throughout navigation. Additional checks covered
+real pointer exit, outside clicks, Escape, keyboard opening, explicit docking,
+and a dialog opened from the preview: the dialog covered/dismissed it and did not
+allow it to reopen beneath the backdrop. TypeScript and 513 frontend tests passed.

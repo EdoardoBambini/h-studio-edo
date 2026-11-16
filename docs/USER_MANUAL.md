@@ -122,8 +122,10 @@ that page’s sidebar beside the rail. It is slightly translucent and leaves a
 small gap from the rail, with the same opening and closing motion as the full
 sidebar. Moving between navigation buttons changes its contents without reopening
 it. Hovering alone does not navigate, start setup or load a model. Click a preview
-entry to open its page, section or conversation; the preview stays while hovered
-without forcing the full sidebar open. A dialog opens over the preview; its
+entry to open its page, section or conversation; the preview stays while the
+pointer is on it or its navigation button, without forcing the full sidebar
+open. Clicking a main navigation button to change pages also keeps its preview
+open while hovered. A dialog opens over the preview; its
 background covers the preview and ends its hover. Opening that page’s full sidebar replaces
 the preview without replaying the opening animation. The preview uses a simpler
 set of controls while retaining the sidebar’s row styles and spacing.

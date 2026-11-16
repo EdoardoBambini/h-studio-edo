@@ -1027,7 +1027,7 @@ export default function App() {
       </aside>
       <RailSidebarPreview target={railPreview.target} open={railPreview.open} native={native} location={location} settings={settings}
         models={library} imageModels={imageModels} onSelect={chooseSidebarPreview}
-        onClose={railPreview.close} onDismiss={railPreview.dismiss} onKeep={railPreview.keep} onLeave={railPreview.leave}/>
+        onClose={railPreview.close} onDismiss={railPreview.dismiss} onKeep={railPreview.keep} onLeave={railPreview.leave} onPointerLeave={railPreview.leavePreview}/>
       <main className="main">
         <div ref={criticalNoticesRef} className="critical-notices" aria-label="Important notices">
           <Presence show={desktopNeedsRestart} gap={10}><div className="notice warning critical-notice" role="alert"><Icon name="alert" /><div>The desktop process is out of date. Rebuild and restart hStudio.</div></div></Presence>

@@ -68,13 +68,16 @@ avoid automatic focus zoom.
 - Home groups Overview and API access in its section sidebar. Both destinations
   select Home in the main rail; API access has no separate rail button.
 - A collapsed section sidebar has a floating hover preview beside the main rail,
-  with slightly lower opacity. Clip its surface 4px at the top, left and bottom;
-  do not move its contents or right edge from the full sidebar’s coordinates.
+  with slightly lower opacity. Clip its surface 4px on all four sides;
+  keep its contents in the full sidebar’s coordinates.
   Opening/closing uses the ordinary 180ms motion and 120ms opacity transition.
   Switching root pages within an open preview replaces content without restarting
-  motion. Keep page navigation open while hovered. Dialogs and their backdrop
+  motion. Keep page navigation open while either its active rail button or the
+  preview is hovered, including when a destination focuses its heading or chat
+  composer. Track pointer presence separately from keyboard focus. Dialogs and their backdrop
   render above the preview, so covering it ends its hover normally. Replace it
-  with the same root’s full sidebar without replaying an opening animation.
+  with the same root’s full sidebar by animating the cutouts, border and opacity
+  in place, without replaying an opening slide.
   Use a simplified control set but retain the shared styles, spacing, group
   hierarchy and empty states. Hovering never navigates, starts setup or loads a
   model; selecting a preview entry does not force the full sidebar open.

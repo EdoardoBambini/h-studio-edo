@@ -19,33 +19,47 @@ export function useRailSidebarPreview(enabled: boolean) {
   const exitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const restoringFocus = useRef(false);
   const keyboard = useRef(false);
+  const pointer = useRef<{anchor: HTMLButtonElement | null; preview: boolean}>({anchor:null, preview:false});
   const clearLeave = useCallback(() => clearTimeout(leaveTimer.current), []);
   const remove = useCallback(() => {
     clearLeave(); clearTimeout(exitTimer.current);
+    pointer.current = {anchor:null,preview:false};
     current.current = {target:null,open:false}; setState(current.current);
   }, [clearLeave]);
   const close = useCallback(() => {
     clearLeave();
     if (!current.current.target || !current.current.open) return;
     clearTimeout(exitTimer.current);
+    pointer.current = {anchor:null,preview:false};
     current.current = {...current.current,open:false}; setState(current.current);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     exitTimer.current = setTimeout(remove, reduced ? 0 : SIDEBAR_EXIT_MS);
   }, [clearLeave, remove]);
   const keep = useCallback((fromKeyboard?: boolean) => {
+    if (document.querySelector('[role="dialog"]')) { close(); return; }
     clearLeave();
+    if (fromKeyboard === false) pointer.current.preview = true;
     if (fromKeyboard !== undefined) keyboard.current = fromKeyboard;
     if (available.current && current.current.target && !current.current.open) {
       clearTimeout(exitTimer.current);
       current.current = {...current.current,open:true}; setState(current.current);
     }
-  }, [clearLeave]);
+  }, [clearLeave, close]);
   const leave = useCallback(() => {
     clearLeave();
     leaveTimer.current = setTimeout(() => {
-      if (!keyboard.current || !document.activeElement?.closest(".rail-sidebar-preview")) close();
+      if (document.querySelector('[role="dialog"]')) { close(); return; }
+      // Navigation may focus a heading/composer while the pointer has not moved.
+      // Blur alone must not dismiss the surface that the pointer still owns.
+      const hovered = pointer.current.preview || (pointer.current.anchor !== null
+        && pointer.current.anchor === current.current.target?.anchor);
+      if (!hovered && (!keyboard.current || !document.activeElement?.closest(".rail-sidebar-preview"))) close();
     }, 140);
   }, [clearLeave, close]);
+  const leavePreview = useCallback(() => {
+    pointer.current.preview = false;
+    leave();
+  }, [leave]);
   const dismiss = useCallback((anchor: HTMLButtonElement) => {
     close();
     restoringFocus.current = true;
@@ -62,14 +76,19 @@ export function useRailSidebarPreview(enabled: boolean) {
   const show = (page: AppPage, anchor: HTMLButtonElement, focus = false) => {
     if (!enabled || document.querySelector('[role="dialog"]')) return;
     clearLeave(); clearTimeout(exitTimer.current); keyboard.current = focus;
+    if (current.current.target?.anchor !== anchor) pointer.current.preview = false;
+    if (!focus) pointer.current.anchor = anchor;
     current.current = {target:{page,anchor,focus},open:true}; setState(current.current);
   };
-  return {target:state.target, open:state.open, close, dismiss, keep, leave, replaceWithSidebar,
+  return {target:state.target, open:state.open, close, dismiss, keep, leave, leavePreview, replaceWithSidebar,
     triggerProps: (page: AppPage) => ({
       onPointerEnter: (event: ReactPointerEvent<HTMLButtonElement>) => {
         if (event.pointerType !== "touch") show(page,event.currentTarget);
       },
-      onPointerLeave: leave,
+      onPointerLeave: (event: ReactPointerEvent<HTMLButtonElement>) => {
+        if (pointer.current.anchor === event.currentTarget) pointer.current.anchor = null;
+        leave();
+      },
       onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => {
         if (!restoringFocus.current && !event.currentTarget.hasAttribute("data-restoring-focus") && event.currentTarget.matches(":focus-visible")) show(page,event.currentTarget,true);
       },
@@ -82,7 +101,7 @@ export function useRailSidebarPreview(enabled: boolean) {
   };
 }
 
-export function RailSidebarPreview({target, open, native, location, settings, models, imageModels, onSelect, onClose, onDismiss, onKeep, onLeave}: {
+export function RailSidebarPreview({target, open, native, location, settings, models, imageModels, onSelect, onClose, onDismiss, onKeep, onLeave, onPointerLeave}: {
   target: PreviewTarget | null;
   open: boolean;
   native: boolean;
@@ -95,6 +114,7 @@ export function RailSidebarPreview({target, open, native, location, settings, mo
   onDismiss: (anchor: HTMLButtonElement) => void;
   onKeep: (fromKeyboard?: boolean) => void;
   onLeave: () => void;
+  onPointerLeave: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const data = useRailSidebarData(target?.page,native);
@@ -149,7 +169,7 @@ export function RailSidebarPreview({target, open, native, location, settings, mo
   return createPortal(<div ref={host} className="rail-sidebar-preview" aria-label={`${title} sidebar preview`}
     data-focus-return-to={target.anchor.id}
     data-expanded={expanded} aria-hidden={!open || undefined} inert={!open}
-    style={position} onPointerEnter={() => onKeep(false)} onPointerLeave={onLeave}
+    style={position} onPointerEnter={() => onKeep(false)} onPointerLeave={onPointerLeave}
     onPointerDownCapture={() => onKeep(false)}
     onFocusCapture={() => onKeep()}
     onKeyDownCapture={event => {if (event.key !== "Escape") onKeep(true);}}
