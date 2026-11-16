@@ -14,7 +14,7 @@
 .provider-control-model+.provider-control-model::before {content:"";position:absolute;top:-2px;left:10px;right:10px;height:1px;background:var(--border);}
 .provider-control-panel [data-icon="play"],.provider-control-panel [data-icon="stop"] {fill:currentColor;}
 .provider-control-icon {display:grid;place-items:center;width:32px;height:32px;flex-shrink:0;color:var(--muted);}
-.provider-control-icon svg {width:22px;height:22px;}
+.provider-control-icon svg {width:24px;height:24px;}
 .provider-control-model-info {min-width:0;flex:1;display:flex;flex-direction:column;gap:var(--space-1);}
 .provider-control-model-info strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--font-body);font-weight:var(--weight-medium);}
 .provider-control-model-info span {color:var(--muted);font-size:var(--font-caption);font-weight: var(--weight-light);}

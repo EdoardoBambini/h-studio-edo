@@ -130,8 +130,8 @@ html.remote-chat-document { height: auto; min-height: 100%; overflow: visible; -
   .remote-chat-app .chat-model-trigger > svg[data-icon="chevronDown"],
   .remote-chat-app .chat-permission-trigger > span,
   .remote-chat-app .chat-permission-trigger > svg[data-icon="chevronDown"] { display:none; }
-  .remote-chat-app .chat-model-trigger > svg[data-icon="robot"] { display:block; width:18px; height:18px; }
-  .remote-chat-app .chat-permission-trigger > svg:not([data-icon="chevronDown"]) { width:18px; height:18px; flex:none; }
+  .remote-chat-app .chat-model-trigger > svg[data-icon="robot"] { display:block; width:16px; height:16px; }
+  .remote-chat-app .chat-permission-trigger > svg:not([data-icon="chevronDown"]) { width:16px; height:16px; flex:none; }
 }
 
 @media (max-width: 760px) { .remote-chat-main .agent-scroll-bottom { top:-56px; width:44px; height:44px; }

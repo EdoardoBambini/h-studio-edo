@@ -19,7 +19,15 @@ visual system is defined in source, rather than individual page overrides.
   images and the context ring retain their meaningful geometry.
 - **Rhythm** — shared `--space-1` through `--space-6` are 4, 8, 12, 16, 20
   and 24 pixels. Prefer these tokens for internal spacing and layout gaps.
-- **Icons** — use the semantic `Icon` registry, backed by light-weight Material Symbols Sharp.
+- **Icons** — use the semantic `Icon` registry, backed by size-specific Material Symbols Sharp.
+  Operational icons use 16px for compact actions, 20px for sidebar rows and card
+  headings, and 24px for the main navigation and model/plugin artwork. Use the
+  shared `--icon-size` (16px) for ordinary icon controls. Keep the control's hit
+  area unchanged when changing its icon size. Micro indicators/chevrons may use
+  11–14px, and empty-state/drop/preview illustrations may use larger sizes.
+  Avoid arbitrary 15/17/18/22px SVG sizes. The registry selects the correct weight
+  and optical geometry from the rendered size; call sites should not add strokes
+  or sharp-edge overrides.
   App and third-party logos retain their identities. See [UI-ASSETS.md](UI-ASSETS.md).
   Main-navigation selection uses the family's filled/inverted variant where
   appropriate; line-only metric glyphs retain their outlines.

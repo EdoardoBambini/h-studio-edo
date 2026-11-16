@@ -42,7 +42,7 @@
 .user-manual th { text-align: left; }
 
 /* A shared offline source, read one task at a time. UI labels navigate only. */
-.manual-sidebar a.manual-subsection { padding-left:34px; }
+.manual-sidebar a.manual-subsection { padding-left:calc(var(--space-2) + 20px + var(--space-2)); }
 .manual-search-empty { padding: 10px 12px; color: var(--text-secondary); font-size: var(--font-support); font-weight: var(--weight-light); }
 .user-manual { width: min(100%, 900px); font-weight: var(--weight-regular); }
 .manual-topic { max-width: 780px; }
@@ -60,21 +60,21 @@
 .manual-quick-topics > button > span > span, .manual-topic-grid > button > span > span { font-size: var(--font-support); color: var(--text-secondary); line-height: var(--leading-body); font-weight: var(--weight-light); }
 .manual-concept { padding: var(--space-4); margin: 0 0 var(--space-6); }
 .manual-concept > h2, .manual-browse > h2 { margin: 0 0 var(--space-3); padding: 0; border: 0; font-size: var(--font-section-title); }
-.manual-model-flow { display: grid; grid-template-columns: minmax(0,1fr) 18px minmax(0,1fr) 18px minmax(0,1fr); align-items: center; gap: var(--space-3); }
+.manual-model-flow { display: grid; grid-template-columns: minmax(0,1fr) 16px minmax(0,1fr) 16px minmax(0,1fr); align-items: center; gap: var(--space-3); }
 .manual-model-flow > :is(button,div) { display: grid; justify-items: start; align-content: start; gap: 6px; min-width: 0; width: 100%; min-height: 104px; padding: var(--space-3); color: var(--text); text-align: left; transition: none; }
 .manual-model-flow > button:hover { background: var(--surface-hover); }
-.manual-model-flow > svg { color: var(--text-secondary); width: 18px; height: 18px; }
+.manual-model-flow > svg { color: var(--text-secondary); width: 16px; height: 16px; }
 .manual-model-flow strong { font-size: var(--font-control); margin-top: 3px; font-weight: var(--weight-medium); }
 .manual-model-flow span { font-size: var(--font-support); line-height: 1.5; color: var(--text-secondary); font-weight: var(--weight-light); }
 .manual-concept > p { color: var(--text-secondary); font-size: var(--font-support); margin: 14px 0 0; font-weight: var(--weight-light); }
 .manual-topic-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
 .manual-topic-grid > button { padding: var(--space-3); }
-.manual-topic-grid > button > svg:first-child { flex: 0 0 18px; }
+.manual-topic-grid > button > svg:first-child { width: 20px; height: 20px; flex: 0 0 20px; }
 .manual-breadcrumb { display: inline-flex; align-items: center; gap: 7px; margin: 0 0 20px; padding: 4px 0; border: 0; background: transparent; color: var(--text-secondary); font-size: var(--font-support); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: none; font-weight: var(--weight-light); }
 .manual-breadcrumb:hover { color: var(--text); text-decoration-color: currentColor; }
-.manual-breadcrumb > svg { width: 15px; height: 15px; }
+.manual-breadcrumb > svg { width: 16px; height: 16px; }
 .manual-topic-icon { width: 36px; height: 36px; display: grid; place-items: center; background: var(--panel); border-radius: 0; margin-bottom: 12px; }
-.manual-topic-icon > svg { width: 22px; height: 22px; }
+.manual-topic-icon > svg { width: 24px; height: 24px; }
 .manual-topic > h1 { margin: 0 0 20px; }
 .manual-topic > h2 { margin: var(--space-6) 0 var(--space-3); padding: 0; border: 0; font-size: var(--font-section-title); }
 .user-manual .manual-inline-control { display: inline; margin: 0; padding: 0; background: transparent; border: 0; border-radius: 0; color: inherit; font: inherit; font-weight: var(--weight-medium); line-height: inherit; text-align: inherit; text-decoration: underline; text-decoration-color: var(--neutral-tint-30); text-underline-offset: 3px; transition: none; }
