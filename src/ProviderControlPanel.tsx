@@ -7,9 +7,9 @@ import { Button, Modal } from "./ui";
 import { Icon } from "./icons";
 import "./provider-control.css";
 
-export function ProviderControlPanel({snapshot,settings,busy=false,onStart,onStop,onRefresh,onNotify,onClose,onManageProfiles,deviceName}:{
+export function ProviderControlPanel({snapshot,settings,busy=false,onStart,onStop,onRefresh,onNotify,onClose,onManageModels,deviceName}:{
   snapshot:(Pick<AppSnapshot,"runner"> & Partial<Pick<AppSnapshot,"library">>)|null;settings?:Settings;busy?:boolean;onStart:()=>void|Promise<void>;onStop:()=>void|Promise<void>;
-  onRefresh?:()=>void|Promise<void>;onNotify:(message:string,error?:boolean)=>void;onClose:()=>void;onManageProfiles?:(model?:ScannedModel)=>void;deviceName?:string;
+  onRefresh?:()=>void|Promise<void>;onNotify:(message:string,error?:boolean)=>void;onClose:()=>void;onManageModels?:(model?:ScannedModel)=>void;deviceName?:string;
 }) {
   const [confirmStop,setConfirmStop]=useState(false);
   const [models,setModels]=useState<ProviderModels|null>(null);
@@ -92,13 +92,13 @@ export function ProviderControlPanel({snapshot,settings,busy=false,onStart,onSto
           <span className="provider-control-icon"><Icon name="imageGeneration"/></span>
           <div className="provider-control-model-info">
             <strong title={profile.name || profile.apiAlias}>{profile.name || profile.apiAlias}</strong>
-            <span>{!profile.enabled ? "Not exposed" : active ? `Generating · ${imageJob.width} × ${imageJob.height}` : "Loads on request"}</span>
+            <span>{active ? `Generating · ${imageJob.width} × ${imageJob.height}` : "Loads on request"}</span>
             {active && <small>Released after generation</small>}
           </div>
         </div>;
       })}
-      {withoutProfile.map(model=><div className="provider-control-model" key={model.id}><span className="provider-control-icon"><Icon name="model"/></span><div className="provider-control-model-info"><strong title={model.name}>{model.name}</strong><span className="danger-text">No API profile</span></div>{onManageProfiles&&<div className="provider-control-action"><Button small icon="plus" title="Create an API profile" onClick={()=>onManageProfiles(model)}/></div>}</div>)}
-      {models&&!models.models.length&&!imageProfiles.length&&!withoutProfile.length&&<div className="provider-control-empty"><Icon name="model"/><p>No API profiles</p>{onManageProfiles&&<Button onClick={()=>onManageProfiles()}>Manage API profiles</Button>}</div>}
+      {withoutProfile.map(model=><div className="provider-control-model" key={model.id}><span className="provider-control-icon"><Icon name="model"/></span><div className="provider-control-model-info"><strong title={model.name}>{model.name}</strong><span className="form-help">Preparing model settings…</span></div>{onManageModels&&<div className="provider-control-action"><Button small icon="settings" title="Model settings" onClick={()=>onManageModels(model)}/></div>}</div>)}
+      {models&&!models.models.length&&!imageProfiles.length&&!withoutProfile.length&&<div className="provider-control-empty"><Icon name="model"/><p>No models on this computer</p>{onManageModels&&<Button onClick={()=>onManageModels()}>Find models</Button>}</div>}
     </div>
   </Modal>;
 }

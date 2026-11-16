@@ -9,7 +9,7 @@ included in the installed app; you supply the model files.
 - [First conversation](#first-conversation)
 - [Navigating the app](#navigating-the-app)
 - [Finding and managing models](#finding-and-managing-models)
-- [API profiles and inference settings](#api-profiles-and-inference-settings)
+- [Model settings and variants](#model-settings-and-variants)
 - [Using the chat](#using-the-chat)
 - [Tools, permissions and skills](#tools-permissions-and-skills)
 - [Extensions: plugins and skills](#extensions-plugins-and-skills)
@@ -26,11 +26,11 @@ included in the installed app; you supply the model files.
 1. Install and open hStudio. No separate llama.cpp installation is needed.
 2. Open **Models**, search for a model and download a complete GGUF file suited
    to your computer. If you already have GGUF files, add their folder in **Models**.
-3. In **API access → API profiles**, create a profile, choose the downloaded model
-   and enable the profile. Give it an alias you can recognize.
+3. The model is configured automatically. Its **Model settings** action in
+   **Models** lets you customize inference and the name used by harnesses.
 4. Click the provider status in the top bar to open **Provider control panel**,
    then choose **Start provider**.
-5. Open **hChat**, select the profile and send a message.
+5. Open **hChat**, select the model and send a message.
 
 > **Installing on macOS:** Open the downloaded disk image and drag **hStudio**
 to **Applications** in its window. Open the copy in Applications. On that first
@@ -38,10 +38,10 @@ launch, you can eject the installer disk and move the downloaded DMG to the
 Trash. You can also keep it. In-app updates replace the installed app directly
 and do not repeat this installation step.
 
-> **When does a model load?** The first message loads the model. Starting the provider, selecting a profile
+> **When does a model load?** The first message loads the model. Starting the provider, selecting a model
 or opening an existing chat does not load model weights. You can also use
-**Load** in the control panel. The provider can keep several profiles ready;
-when it needs room, it releases an idle profile before loading another.
+**Load** in the control panel. The provider can keep several models ready;
+when it needs room, it releases an idle model before loading another.
 When a sent message wakes a model, the chat
 shows **Loading model name**, then **model name ready**. The same status is
 available for external hStudio providers that advertise model-loading support.
@@ -74,8 +74,7 @@ scripts or open embedded links.
    model file and review the required components and memory estimate. If
    several verified component combinations are available, choose the required
    files. The whole package appears as one item in **Downloads**.
-2. Create and enable an **API profile** for the downloaded image model in **Models**
-   or **API access**. Start the provider, then open **hChat**, choose that profile
+2. Start the provider, then open **hChat**, choose the downloaded image model
    and select an aspect ratio and resolution or use the model default.
 3. Enter a prompt describing the image. For a model marked **Image editing**,
    attach a PNG or JPEG and describe the change. Send the prompt. The chat
@@ -89,7 +88,7 @@ Stopping the provider cancels active local generations and releases their models
 Image models are released after generation. Text models follow the idle timeout. If the local provider has a request in progress,
 wait for it to finish before sending the image prompt. When more memory is
 needed, hStudio can release an idle chat model before starting the image job.
-Clients can use an enabled image profile alias with `POST /v1/images/generations`.
+Clients can use an image model API name with API access enabled with `POST /v1/images/generations`.
 Open **API access → How to connect** for the endpoint and a sample request.
 
 The download dialog lists the files and their total size. An incomplete
@@ -164,7 +163,7 @@ Old repacked formats such as `Q4_0_8_8` are no longer supported: download `Q4_0`
 or another supported quantization instead. Renaming a GGUF does not convert its
 weights. A complete inspected tensor directory takes precedence over file-name
 hints. Embedding and encoder models are valid files, but cannot be used for
-generative chat profiles or speculative drafts.
+generative chat models or speculative drafts.
 
 ### Manage downloads
 
@@ -200,11 +199,11 @@ already have all their files, add the folder containing them.
 
 ### Inspect or remove a model
 
-Click a model card for its GGUF metadata. Its three-dot menu offers **Create API
-profile** and **Delete model**. Click a card under **Discover models** to choose
+Click a model card for its GGUF metadata. Its three-dot menu offers **Model settings**, **Create variant** and **Delete model**. Click a card under **Discover models** to choose
 downloadable files.
-Deletion permanently removes the model files and profiles that reference them,
-including draft, vision projector, and LoRA references. Review the confirmation. An idle model is unloaded
+Deletion permanently removes the model files and their saved configurations.
+Removing an auxiliary file clears its association in other models’ settings while
+preserving those models and their settings. Review the confirmation. An idle model is unloaded
 before deletion; wait for any affected generation, loading or unloading to finish.
 Unrelated models can keep working.
 Removing a folder from scanning is the way to hide its models without deleting
@@ -221,37 +220,41 @@ is checked automatically. Temporary failures retry in the background; a failed
 check retains the previous results. These checks do not install or update items.
 
 
-## API profiles and inference settings
+## Model settings and variants
 
-In **API access**, use the sidebar to switch between **API profiles** and
-**How to connect**. The top-bar sidebar button hides or shows this navigation.
+Models become available after download or import. Their configuration is saved
+by the provider, so it also works without the desktop open or before login.
 
-| Item | What it does | Where to manage it |
-| --- | --- | --- |
-| Model | Holds the GGUF weights on disk. | **Models** |
-| API profile | Gives a model an alias and inference settings. One file can have several profiles. | **API access → API profiles** |
-| Conversation | Sends messages to an enabled API profile or a saved remote model. | **hChat** |
+| Task | Where to go |
+| --- | --- |
+| Customize context, sampling, devices or auxiliaries | **Models** → model menu → **Model settings** |
+| Keep a second named configuration of the same weights | Model menu → **Create variant** |
+| Control whether a harness can use a model | **Model settings** → **API access** |
+| Find connection instructions and manage network access | **API access** |
 
-Enabled profiles are the entries shown to harnesses and the local chat. Creating
-another profile does not duplicate its model files.
+### Edit a model or create a variant
 
-### Create or edit a profile
+Use **Model settings** from the model's menu or the settings icon in hChat's
+model selector. Variants are optional copies of the current settings, displayed
+under the model. They share the model files but have their own API names and
+inference choices. Deleting a variant keeps the model and its other variants.
 
-Create a profile from **API access → API profiles** or a model's **Create API profile** menu action.
-Choose its model, alias and settings, then enable it. Edit the profile when you
-want to change its context, sampling, vision projector, or draft settings.
+Changing a name does not break existing chats: their model selection uses a
+stable identifier. **API access** controls availability to harnesses; turning
+it off leaves the model available in hChat. API aliases are editable under
+**Advanced**. Update a harness's configuration if you change the name it requests.
 
-You can add profiles while the provider is online. Editing an idle loaded
-profile unloads it; it loads again when a message uses it. Changes affecting an
-active generation or a model loading/unloading remain disabled until it finishes.
-Profile names, disabled profiles and unrelated files remain manageable.
+Editing inference settings for an idle loaded model unloads it; it loads again
+when a message uses it. Changes affecting an active generation or a model
+loading/unloading remain disabled until it finishes. You can still edit display
+names and manage unrelated models.
 
 ### Choose inference settings
 
 - **Context:** the provider starts with **Auto**. The engine chooses an allocation
   based on available memory when loading; the actual value appears once the model
   is ready and can differ after a later load.
-  New profiles use **Provider default**. Explicit token sizes remain available,
+  New model settings use **Provider default**. Explicit token sizes remain available,
   capped at a known smaller model limit. **Model limit** uses
   that model's declared maximum. A larger context requires more memory; it does
   not automatically improve short answers.
@@ -267,22 +270,22 @@ Profile names, disabled profiles and unrelated files remain manageable.
   can check a tiny generated fixture in a separate process.
   See [GPU compatibility and backends](GPU_COMPATIBILITY.md).
 - **Reasoning:** supported effort choices come from recognized model metadata
-  and templates. An effort in the profile is a fallback; a supporting harness
+  and templates. An effort saved for the model is a fallback; a supporting harness
   can choose it for each request. Missing choices are not invented.
 - **Vision:** **Auto** uses the installed projector recommended for the model.
   **Manual** lets you select a matching `mmproj` from any scanned model folder.
-  **Off** disables image input for the profile. hChat can still pass photos to
+  **Off** disables image input for the model. hChat can still pass photos to
   tools as file attachments.
 - **Acceleration:** choose **Auto** to use the installed recommendation, **Manual**
   to choose a draft file and method, or **Off**. Compatible methods include a
   smaller complete language model, MTP, DFlash, EAGLE3, and DSpark. Models with
   **Built-in MTP** can enable it with a switch and use their existing weights.
   Select **Use an external draft** to configure a separate file instead. Clients
-  use the primary profile's alias.
+  use the primary model's API name.
 - **LoRA:** choose an adapter published for the base model and set its strength.
-  The adapter changes the profile’s responses.
+  The adapter changes the model’s responses.
 
-**Memory estimate** previews the profile's effective context, device, offload,
+**Memory estimate** previews the model's effective context, device, offload,
 Flash Attention and auxiliary choices without loading its model. Expand it for
 the known components and remaining limitations. Incomplete layouts or unknown
 device allocations are not presented as a confirmed fit. Metal's recommended
@@ -290,10 +293,10 @@ working-set budget is guidance; it does not change your protection settings.
 
 ### Manage loaded models
 
-The provider keeps up to two text profiles resident by default. **Settings → Provider
+The provider keeps up to two text models resident by default. **Settings → Provider
 defaults → Maximum loaded models** changes this capacity. Memory availability
 can require an idle model to be released sooner. When it needs room, the provider
-releases an idle profile; active work is allowed to finish. The configured capacity
+releases an idle model; active work is allowed to finish. The configured capacity
 does not guarantee that every combination fits. After inactivity, it unloads
 model weights while leaving the provider online. **Settings → Provider defaults
 → Unload idle models** changes that timeout; **Never** disables it. Prompt
@@ -301,9 +304,9 @@ processing, reasoning and generation count as active work, even without visible
 output.
 
 Open **Provider control panel** from the provider status in the top bar. It shows
-local profiles, their state, allocated context, active requests and an approximate
+local models and variants, their state, allocated context, active requests and an approximate
 idle-release countdown when available. Start or stop the provider there, or
-load/unload an individual profile. Unload is available only when that model is
+load/unload an individual model. Unload is available only when that model is
 idle. Stopping a provider with models loaded asks for confirmation and interrupts
 current text or image generations. Simply opening or polling the panel does not load a model
 or postpone its idle release.
@@ -312,13 +315,13 @@ or postpone its idle release.
 
 Native memory fitting is enabled when context, GPU layers, or both are **Auto**.
 It can adjust only the automatic choices; fixed context sizes and layer counts
-are preserved. If both are fixed, fitting is disabled. A profile's **Fit Off**
+are preserved. If both are fixed, fitting is disabled. The model’s **Fit Off**
 also disables it. A manual **Load** can retry once after confirmed memory
 exhaustion, only when both settings are Auto and idle peers can be released.
 This retry never repeats an inference request or a tool action. An allocation
 that still cannot fit is reported as a load failure.
 
-Provider defaults follow the same rules for profiles that inherit them. Memory
+Provider defaults follow the same rules for models that inherit them. Memory
 limits update without restarting the provider; settings that would immediately
 stop it are rejected. Changing the local API port, provider executable or
 process-wide GPU tweaks requires stopping an engine, but is allowed while the
@@ -351,14 +354,14 @@ cross-chat references and searches, while preserving the chat's own visible
 history. A project with several folders treats all of them as its workspace
 for the selected approval mode.
 
-The selector groups the app's profiles under the device’s name and saved connections
+The selector groups local models and their variants under the device’s name and saved connections
 under **remote**. **Download model** opens Models. **Add model** connects an
 OpenAI-compatible server using its base URL, exact model ID and credentials if
 required. When the server exposes metadata for that ID, hStudio imports supported
 context and reasoning information. Only that model is added. Click a model's
 name to select it, or choose a reasoning level when available. Hover over the
 current selection to see provider, context and declared capabilities and to
-change its reasoning level. Use the settings icon in a model row to edit its API profile
+change its reasoning level. Use the settings icon in a model row to edit its model settings
 or its saved connection.
 
 For minimal OpenAI-compatible catalogs, the app can also query LM Studio's or
@@ -573,7 +576,7 @@ assuming a context size. Unfinished tool calls are never executed.
 
 ## Connecting a harness
 
-**API access** manages API profiles and their harness connections. It does not share the
+**API access** manages harness connections to your models. It does not share the
 chat interface. Choose where the harness runs and follow the numbered setup
 and **Use these settings on the client** instructions.
 
@@ -612,7 +615,7 @@ SSH, that policy must permit the selected account and forwarding. An existing
 OpenSSH server must permit forwarding in its own configuration.
 
 Client instructions include fields to copy for compatible harnesses and JSON
-exports where supported. Use an enabled profile's alias as the model ID, not
+exports where supported. Use a model’s API name as the model ID, not
 the GGUF filename. A credential-only provider connection may still need the
 model configuration imported in the harness.
 
@@ -788,7 +791,7 @@ does not erase copies held by an external backup system.
 
 | Problem | Check |
 | --- | --- |
-| No internal models in the chat or harness | Check the model folder and create/enable an API profile. Refresh or import the harness's generated model configuration. |
+| No internal models in the chat or harness | Check the model folder and its saved model settings; enable API access for harnesses. Refresh or import the harness's generated model configuration. |
 | Model loads only when sending | Expected: selection and chat opening do not load models. |
 | Model unloads while provider stays online | Check the idle timeout, new model loads and allocation errors in the runtime log in Home. Active reasoning and generation count as work. |
 | Model fails to load or runs out of memory | Read the affected model’s error in the runtime log in Home or in the chat. Use a lighter model, reduce context or close other applications using memory before retrying. |

@@ -871,22 +871,19 @@ async fn persist(
     let saved = match forward(
         &state.data_dir,
         "save_settings",
-        json!({"settings":configuration}),
+        json!({"settings":configuration,"preserveModelConfigurations":true}),
     )
     .await
     {
         Some(result) => result?,
         None => {
             let worker = state.clone();
-            tokio::task::spawn_blocking(move || worker.persist_settings(configuration))
+            tokio::task::spawn_blocking(move || worker.persist_settings_with_intent(configuration, true, None))
                 .await
                 .map_err(|error| error.to_string())??
         }
     };
-    let worker = state.clone();
-    tokio::task::spawn_blocking(move || worker.persist_settings(saved))
-        .await
-        .map_err(|error| error.to_string())??;
+    state.adopt_settings(saved)?;
     Ok(())
 }
 

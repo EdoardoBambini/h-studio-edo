@@ -1,8 +1,8 @@
 import type { CSSProperties } from "react";
-import mark from "../assets/mark.svg";
-import lightMark from "../assets/mark-light.svg";
+import mark from "../assets/mark-flat.svg";
+import lightMark from "../assets/mark-flat-light.svg";
 
-/** The same artwork is used by the desktop icons and the in-app watermark. */
+/** Flat artwork for desktop and shared-chat surfaces. */
 export function BrandMark() {
   return <span className="brand-mark" aria-hidden="true" style={{"--brand-mark-dark":`url("${mark}")`, "--brand-mark-light":`url("${lightMark}")`} as CSSProperties}/>;
 }

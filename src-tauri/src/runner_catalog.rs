@@ -8,6 +8,8 @@ fn empty_catalog() -> Value {
     json!({"object":"list","data":[]})
 }
 fn preset(settings: &Settings) -> Result<String, String> {
+    let runtime = library::runtime_settings(settings)?;
+    let settings = &runtime;
     if settings
         .model_profiles
         .iter()
@@ -164,13 +166,8 @@ fn verify_catalog(
     must_be_unloaded: &BTreeSet<String>,
 ) -> Result<(), String> {
     let rows = model_rows(value)?;
-    let expected: BTreeSet<_> = expected
-        .model_profiles
-        .iter()
-        .filter(|profile| profile.enabled)
-        .map(|profile| profile.api_alias.as_str())
-        .collect();
-    let actual: BTreeSet<_> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+    let expected: BTreeSet<_> = library::runtime_profiles(expected)?.into_iter().map(|profile| profile.api_alias).collect();
+    let actual: BTreeSet<_> = rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
     if expected != actual {
         return Err("Provider did not apply the complete updated model catalog".into());
     }
@@ -287,12 +284,7 @@ impl Runner {
             .backend_endpoint
             .clone()
             .ok_or("Provider backend is unavailable")?;
-        let expected = settings
-            .model_profiles
-            .iter()
-            .filter(|profile| profile.enabled)
-            .map(|profile| profile.api_alias.clone())
-            .collect();
+        let expected = library::runtime_profiles(settings)?.into_iter().map(|profile| profile.api_alias).collect();
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut last_error = "Provider startup timed out".to_owned();
         loop {
@@ -325,8 +317,8 @@ impl Runner {
     ) -> Result<(), String> {
         self.reconfigure_settings(previous, next, data_dir, resources, true)
     }
-    /// Publish the catalog and loading policy under one admission gate, so
-    /// new requests cannot enter before a staged file operation commits.
+    /// Native options and file operations share admission. Label/visibility
+    /// edits publish both route views atomically without blocking inference.
     pub fn reconfigure_settings(
         &mut self,
         previous: &Settings,
@@ -335,13 +327,8 @@ impl Runner {
         resources: &Path,
         catalog_changed: bool,
     ) -> Result<(), String> {
-        self.reconfigure_settings_then(
-            previous,
-            next,
-            data_dir,
-            resources,
-            catalog_changed,
-            || Ok(()),
+        self.reconfigure_settings_transaction(
+            previous, next, data_dir, resources, catalog_changed, true, || Ok(()),
         )
     }
     pub(crate) fn reconfigure_settings_then(
@@ -351,6 +338,13 @@ impl Runner {
         data_dir: &Path,
         resources: &Path,
         catalog_changed: bool,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.reconfigure_settings_transaction(previous, next, data_dir, resources, catalog_changed, false, commit)
+    }
+    fn reconfigure_settings_transaction(
+        &mut self, previous: &Settings, next: &Settings, data_dir: &Path,
+        resources: &Path, catalog_changed: bool, allow_metadata_publication: bool,
         commit: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let api = self
@@ -366,6 +360,15 @@ impl Runner {
             .as_ref()
             .map(|plan| plan.affected.clone())
             .unwrap_or_default();
+        if allow_metadata_publication && affected.is_empty()
+            && crate::provider_mutation::model_metadata_only_changed(previous, next) {
+            // This path is reachable only from a normal settings write, never
+            // from staged deletion. Build without closing admission; publish
+            // both route views in one swap and retain the existing load policy.
+            let publication = api.prepare_metadata_update(next)?;
+            if self.child.is_some() { self.ensure_engine_running()?; }
+            return api.publish_metadata_update(publication);
+        }
         let baseline_preset = if let Some(plan) = plan.as_ref() {
             plan.saved_preset.clone()
         } else {
@@ -484,14 +487,11 @@ impl Runner {
         }
         // Display names and database ids never alter the engine's preset.
         if affected.is_empty() {
-            return api.configure(
-                self.backend_endpoint.clone().unwrap_or_default(),
-                crate::model_api::catalog(next),
-            );
+            return api.configure_settings(self.backend_endpoint.clone().unwrap_or_default(), next);
         }
         if self.catalog_only() {
-            if !next.model_profiles.iter().any(|profile| profile.enabled) {
-                return api.configure(String::new(), crate::model_api::catalog(next));
+            if library::runtime_profiles(next)?.is_empty() {
+                return api.configure_settings(String::new(), next);
             }
             let mut replacement = Runner::default();
             replacement.logs = self.logs.clone();
@@ -510,12 +510,12 @@ impl Runner {
                     }
                 });
             }
-            api.configure(
+            api.configure_settings(
                 replacement
                     .backend_endpoint
                     .clone()
                     .ok_or("Provider backend is unavailable")?,
-                crate::model_api::catalog(next),
+                next,
             )?;
             std::mem::swap(self, &mut replacement);
             return Ok(());
@@ -571,7 +571,7 @@ impl Runner {
             .and_then(|value| verify_catalog(&value, next, &affected))
             .and_then(|()| {
                 self.ensure_engine_running()?;
-                api.configure(backend.clone(), crate::model_api::catalog(next))
+                api.configure_settings(backend.clone(), next)
             });
         if let Err(error) = apply {
             let restored = restore_preset(&path, saved_preset.as_deref());
@@ -583,7 +583,7 @@ impl Runner {
                 .and_then(|()| router_models(&backend))
                 .and_then(|value| verify_catalog(&value, previous, &BTreeSet::new()));
             if rollback.is_ok() {
-                api.configure(backend, crate::model_api::catalog(previous))?;
+                api.configure_settings(backend, previous)?;
                 return Err(error);
             }
             // A failed rollback must not advertise a dead or partially
@@ -597,7 +597,7 @@ impl Runner {
                 ),
             )
         } else {
-            if !next.model_profiles.iter().any(|profile| profile.enabled) {
+            if library::runtime_profiles(next)?.is_empty() {
                 let started = self.started;
                 self.stop()?;
                 api.configure(String::new(), empty_catalog())?;
@@ -676,10 +676,7 @@ mod tests {
             ));
             fs::create_dir_all(&directory).unwrap();
             let model = directory.join("model.gguf");
-            let mut header = b"GGUF".to_vec();
-            header.extend(3u32.to_le_bytes());
-            header.extend(0u64.to_le_bytes());
-            header.extend(0u64.to_le_bytes());
+            let header = crate::library::test_gguf_descriptor();
             fs::write(&model, header).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -874,10 +871,7 @@ mod tests {
                 .join(format!("hstudio-catalog-state-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&directory).unwrap();
             let model = directory.join("model.gguf");
-            let mut header = b"GGUF".to_vec();
-            header.extend(3u32.to_le_bytes());
-            header.extend(0u64.to_le_bytes());
-            header.extend(0u64.to_le_bytes());
+            let header = crate::library::test_gguf_descriptor();
             fs::write(&model, header).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -1030,10 +1024,7 @@ mod tests {
                 .join(format!("hstudio-preset-rollback-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&directory).unwrap();
             let model = directory.join("model.gguf");
-            let mut header = b"GGUF".to_vec();
-            header.extend(3u32.to_le_bytes());
-            header.extend(0u64.to_le_bytes());
-            header.extend(0u64.to_le_bytes());
+            let header = crate::library::test_gguf_descriptor();
             fs::write(&model, header).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();

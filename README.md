@@ -83,11 +83,11 @@ retained. See [GPU compatibility](docs/GPU_COMPATIBILITY.md).
 
 1. Open **Models** to find and download a GGUF model, or use **Add → Model folder**
    to scan files you already have.
-2. In **API access**, create and enable an **API profile** for that model. A profile holds its API
-   alias and inference options; several profiles can share the same file.
+2. The model is configured automatically. Open its **Model settings** in **Models**
+   to customize inference or create an optional variant without duplicating its files.
 3. Click the provider status in the top bar and choose **Start provider** in its
    control panel. Model weights load when a message or inference request uses a
-   profile, or when you explicitly choose **Load** in the panel. Selecting a
+   model, or when you explicitly choose **Load** in the panel. Selecting a
    model or opening a chat does not load it.
 4. Open **hChat** to chat, or **API access** to connect an external harness.
 
@@ -101,7 +101,7 @@ access, startup and troubleshooting.
 - Bundled, pinned llama.cpp with CPU/Vulkan on Windows/Linux and Metal on macOS.
 - Hardware-aware optional GPU acceleration, prepared from the app without a global SDK installation.
 - Folder scanning, including existing LM Studio model folders, without copying weights.
-- API profiles with context, sampling, supported reasoning defaults and optional draft models.
+- Automatic per-model settings with context, sampling, vision and draft models; optional named variants.
 - Hugging Face search for chat and image models, per-file memory guidance for
   GGUF chat models and resumable, verified downloads.
 - On-demand loading, configurable model residency, manual Load/Unload and an adjustable inactivity timeout.
@@ -173,7 +173,7 @@ separates real application workflows from automated suites and simulated UI fixt
 
 - [User manual](docs/USER_MANUAL.md)
 - [Custom marketplaces and package formats](docs/MARKETPLACES.md)
-- [Models and API profiles](docs/PROFILES.md)
+- [Model settings and variants](docs/PROFILES.md)
 - [Chat, tools, skills and token usage](docs/AGENT.md)
 - [Harness connections](docs/CONNECTIONS.md)
 - [Chat from another device](docs/CHAT_REMOTE.md)

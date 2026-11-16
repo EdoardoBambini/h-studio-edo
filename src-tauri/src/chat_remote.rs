@@ -710,12 +710,12 @@ impl ChatRemote {
         self.status().await
     }
     async fn persist(&self, next: settings::Settings) -> Result<(), String> {
-        let forwarded = if self.app.is_some() { crate::service::forward::<settings::Settings>(&self.core.data_dir, "save_settings", json!({"settings":next})).await } else { None };
+        let forwarded = if self.app.is_some() { crate::service::forward::<settings::Settings>(&self.core.data_dir, "save_settings", json!({"settings":next,"preserveModelConfigurations":true})).await } else { None };
         let saved = if let Some(result) = forwarded {
             result?
         } else {
             let core = self.core.clone();
-            tokio::task::spawn_blocking(move || core.persist_settings(next))
+            tokio::task::spawn_blocking(move || core.persist_settings_with_intent(next, true, None))
                 .await
                 .map_err(|e| e.to_string())??
         };
@@ -1388,7 +1388,8 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             }
             let alias = field(&args, "profileAlias")?;
             let external = optional(&args, "externalModelId")?;
-            blocking(move || json_value(manager.create_selection(project, alias, external)?)).await
+            let profile_id = optional(&args, "profileId")?;
+            blocking(move || json_value(manager.create_selection_with_profile(project, alias, external, profile_id)?)).await
         }
         "agent_configure" => {
             let id = field::<String>(&args, "id")?;
@@ -1397,6 +1398,7 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
             owner.core.settings_snapshot()?.chat.apply(&mut config);
             let project = optional::<String>(&args, "projectDirectory")?;
             let external = optional(&args, "externalModelId")?;
+            let profile_id = optional(&args, "profileId")?;
             blocking(move || {
                 let current = manager.get(&id)?;
                 if !desktop && project
@@ -1405,7 +1407,7 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
                 {
                     return Err("Projects can only be added or changed in the desktop app".into());
                 }
-                json_value(manager.configure_selection(&id, alias, config, if desktop { project } else { None }, external)?)
+                json_value(manager.configure_selection_with_profile(&id, alias, config, if desktop { project } else { None }, external, profile_id)?)
             })
             .await
         }

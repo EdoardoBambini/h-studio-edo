@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 
 /// Reserved policy value; explicit contexts start at 512 tokens. Zero remains Model limit.
 pub const AUTO_CONTEXT: u32 = 1;
+pub(crate) const SETTINGS_FILE_LIMIT: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_DEFAULT_CONFIGURATIONS: usize = 10_000;
+pub(crate) const MAX_MODEL_VARIANTS: usize = 512;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -52,6 +55,7 @@ impl<'de> Deserialize<'de> for VulkanMemoryWorkaround {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub model_configuration_schema: u32,
     pub chat: ChatSettings,
     pub theme: AppTheme,
     pub start_page: StartPage,
@@ -178,6 +182,8 @@ impl DesktopStartup {
 #[serde(rename_all = "camelCase")]
 pub struct ImageProfile {
     pub id: String,
+    #[serde(default)]
+    pub is_default: bool,
     pub api_alias: String,
     pub name: String,
     pub image_model_id: String,
@@ -188,6 +194,9 @@ pub struct ImageProfile {
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelProfile {
     pub id: String,
+    pub is_default: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discovery_directory: Option<String>,
     pub api_alias: String,
     pub name: String,
     pub model_path: String,
@@ -220,6 +229,8 @@ impl Default for ModelProfile {
     fn default() -> Self {
         Self {
             id: String::new(),
+            is_default: false,
+            discovery_directory: None,
             api_alias: String::new(),
             name: String::new(),
             model_path: String::new(),
@@ -370,6 +381,7 @@ impl Default for Settings {
             }
         }
         Self {
+            model_configuration_schema: 1,
             chat: ChatSettings::default(),
             theme: AppTheme::System,
             start_page: StartPage::Overview,
@@ -450,10 +462,14 @@ pub fn load(path: &Path) -> Result<Settings, String> {
     if !path.exists() {
         return Ok(Settings::default());
     }
-    if path.metadata().map_err(|e| e.to_string())?.len() > 2 * 1024 * 1024 {
-        return Err("Settings file exceeds the 2 MiB limit".into());
+    if path.metadata().map_err(|e| e.to_string())?.len() > SETTINGS_FILE_LIMIT as u64 {
+        return Err("Settings file exceeds the 16 MiB limit".into());
     }
-    let content = std::fs::read(path).map_err(|e| e.to_string())?;
+    use std::io::Read;
+    let mut content = Vec::new();
+    std::fs::File::open(path).map_err(|error| error.to_string())?
+        .take(SETTINGS_FILE_LIMIT as u64 + 1).read_to_end(&mut content).map_err(|error| error.to_string())?;
+    if content.len() > SETTINGS_FILE_LIMIT { return Err("Settings file exceeds the 16 MiB limit".into()); }
     let mut value: serde_json::Value = serde_json::from_slice(&content)
         .map_err(|e| format!("Settings file is invalid: {e}"))?;
     if let Some(fields) = value.as_object_mut() {
@@ -478,12 +494,16 @@ pub fn load(path: &Path) -> Result<Settings, String> {
 }
 pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     settings.validate()?;
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+    if bytes.len() > SETTINGS_FILE_LIMIT {
+        return Err("Settings file exceeds the 16 MiB limit".into());
+    }
     let parent = path.parent().ok_or("Settings folder is invalid")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(
         &tmp,
-        serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?,
+        bytes,
     )
     .map_err(|e| e.to_string())?;
     let result = std::fs::rename(&tmp, path).map_err(|e| e.to_string());
@@ -493,6 +513,9 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     result
 }
 fn validate(settings: &Settings) -> Result<(), String> {
+    if settings.model_configuration_schema != 1 {
+        return Err("Unsupported model configuration format. Restart the app and provider from matching builds.".into());
+    }
     let mut chat_config = crate::agent::AgentConfig::default();
     settings.chat.apply(&mut chat_config);
     crate::agent::validate_config(&chat_config)?;
@@ -553,12 +576,19 @@ fn validate(settings: &Settings) -> Result<(), String> {
     if settings.model_directories.len() > 64 {
         return Err("Choose at most 64 model folders".into());
     }
-    if settings.model_profiles.len().saturating_add(settings.image_profiles.len()) > 512 {
-        return Err("Configure at most 512 model profiles".into());
+    let defaults = settings.model_profiles.iter().filter(|p| p.is_default).count()
+        + settings.image_profiles.iter().filter(|p| p.is_default).count();
+    let variants = settings.model_profiles.len().saturating_add(settings.image_profiles.len()).saturating_sub(defaults);
+    if defaults > MAX_DEFAULT_CONFIGURATIONS || variants > MAX_MODEL_VARIANTS {
+        return Err("Configure at most 10,000 models and 512 variants".into());
     }
     let mut aliases = std::collections::HashSet::new();
     let mut ids = std::collections::HashSet::new();
+    let mut default_models = std::collections::HashSet::new();
     for p in settings.effective_profiles() {
+        if p.is_default && !default_models.insert(crate::model_configurations::path_identity(&p.model_path)) {
+            return Err("Each model can have only one default configuration".into());
+        }
         if p.id.is_empty() || p.id.len() > 160 || !ids.insert(p.id.clone()) {
             return Err("Model profile IDs must be present and unique".into());
         }
@@ -676,7 +706,11 @@ fn validate(settings: &Settings) -> Result<(), String> {
             validate_device_identities(&d.device_identities)?;
         }
     }
+    let mut default_images = std::collections::HashSet::new();
     for profile in &settings.image_profiles {
+        if profile.is_default && !default_images.insert(profile.image_model_id.as_str()) {
+            return Err("Each image model can have only one default configuration".into());
+        }
         if profile.id.is_empty() || profile.id.len() > 160 || !ids.insert(profile.id.clone()) {
             return Err("Model profile IDs must be present and unique".into());
         }
@@ -758,6 +792,30 @@ fn validate_model_path(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_configurations_have_separate_count_and_consistent_storage_limits() {
+        let root = std::env::temp_dir().join(format!("hstudio-config-limits-{}", uuid::Uuid::new_v4()));
+        let mut settings = Settings::default();
+        settings.model_profiles = (0..5000).map(|index| ModelProfile {
+            id: format!("default-{index}"), api_alias: format!("default-{index}"),
+            model_path: root.join(format!("model-{index}.gguf")).to_string_lossy().into_owned(),
+            is_default: true, ..Default::default()
+        }).collect();
+        settings.validate().unwrap();
+        let path = root.join("settings.json");
+        save(&path, &settings).unwrap();
+        assert!(path.metadata().unwrap().len() > 2 * 1024 * 1024);
+        assert_eq!(load(&path).unwrap(), settings);
+        let mut duplicate = settings.clone();
+        duplicate.model_profiles[1].model_path = duplicate.model_profiles[0].model_path.clone();
+        assert!(duplicate.validate().unwrap_err().contains("one default"));
+        settings.model_profiles = (0..=MAX_MODEL_VARIANTS).map(|index| ModelProfile {
+            id: format!("variant-{index}"), api_alias: format!("variant-{index}"),
+            model_path: root.join("model.gguf").to_string_lossy().into_owned(), ..Default::default()
+        }).collect();
+        assert!(settings.validate().unwrap_err().contains("512 variants"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn appearance_and_start_page_default_and_round_trip_without_runtime_changes() {
         let previous: Settings = serde_json::from_str("{}").unwrap();

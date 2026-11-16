@@ -53,7 +53,7 @@ Test with the generated request from the actual harness machine:
 | SSH authentication failed | For OpenSSH, check the host username, account password or authorized key. For Tailscale SSH, check the tailnet’s SSH access rules and permitted host account. |
 | Tunnel port already in use | Close the previous tunnel or choose another client tunnel port in Connect. |
 | HTTP 401 on LAN | Current LAN API key in the correct harness credential store or environment. Rotation invalidates the old key. |
-| Missing models | Enabled API profiles, full provider configuration registered, harness catalog refreshed, profile selected in the conversation. |
+| Missing models | Model available in Models, full provider configuration registered, API access enabled for the harness, harness catalog refreshed, model selected in the conversation. |
 
 OpenCode's `/connect` stores credentials; it does not itself register a custom provider's model catalog. The app exports a configuration using saved LAN credentials as the primary route and an environment-variable alternative. See [client setup](CONNECTIONS.md).
 

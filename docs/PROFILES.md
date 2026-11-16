@@ -1,22 +1,39 @@
-# Models, API profiles and defaults
+# Model settings and variants
 
-**Models** are local GGUF files discovered in chosen folders. **API profiles**
-refer to those files and hold the alias and runtime options served to clients.
-Enabling a profile publishes its alias in `/v1/models`; adding a model file alone
-does not expose it. A single model can have several profiles without copying its
-weights, for example a long-context profile and a DFlash profile.
+Every complete, supported model in **Models** gets its saved settings automatically.
+The provider creates and persists these settings during discovery, including in
+headless and before-login startup. Downloading or importing a model is enough to
+make it selectable in hChat. Selecting it still does not load its weights.
 
-Create a profile from a model's **Create API profile** menu action or from **API profiles →
-Create profile**, then choose a model. The raw model row has no exposure switch
-or singular “Edit profile” action. Edit or enable the specific profile instead.
-A draft model belongs to the profile that uses it; it is not selected as a separate
-chat model in a coding client.
+Use the model's **Model settings** action for context, sampling, devices, vision,
+acceleration and LoRA. **Advanced → API alias** is the name requested by harnesses.
+Existing API names and inference overrides are retained. A saved chat follows the
+configuration's stable ID, so changing its display name or API name does not
+silently select another model.
+
+**Create variant** makes an independent copy of the model's current settings,
+without copying weights. Use variants for separately callable configurations, such
+as different context allocations or LoRA adapters. Variants appear under their
+model and can be edited or deleted independently. The main configuration is removed
+only when the model itself is removed. Loading two variants creates separate
+runtime instances and counts against **Maximum loaded models**; sharing files
+does not promise shared GPU allocations.
+
+Removing a model folder suspends its models and variants. Their settings remain
+saved for re-adding the folder or reconnecting its disk; unavailable files are
+omitted from the runtime and public catalog.
+
+**API access** in the model settings controls its availability to external
+harnesses, including a harness on this computer. Turning it off keeps the model
+usable in hChat. The public `/v1/models` catalog and inference gateway only expose
+allowed API names; hChat uses the provider's authenticated private route. LAN and
+Tailscale sharing retain their separate connection controls and keys.
 
 ## Vision input
 
 In **Models**, **Include vision** is selected when the catalog identifies a matching
-`mmproj` GGUF. Downloads reuse a verified local copy when available. New API profiles
-use the installed recommendation when vision was included. In the profile, **Vision**
+`mmproj` GGUF. Downloads reuse a verified local copy when available. The model settings
+use the installed recommendation when vision was included. In the model settings, **Vision**
 offers **Auto**, **Manual**, and **Off**. Choose **Manual** to use a projector from
 any scanned model folder. Downloading a projector separately leaves it available
 for manual selection.
@@ -28,11 +45,11 @@ provider advertises image input on configured profiles through
 Vision lets a chat model read attached images. To generate an image in hChat,
 download an image model from **Models** and choose it in the chat model selector.
 Image models use the bundled image runtime and are managed separately from
-text-inference API profiles.
+text-inference settings.
 
 ## Context allocation
 
-The provider default is **Auto**. New profiles use **Provider default**. Auto
+The provider default is **Auto**. New model settings use **Provider default**. Auto
 lets the native engine fit the context to available memory at model loading;
 it is not a fixed token allocation or a request for the model maximum. The
 fitted allocation is reported after loading and must be used by clients.
@@ -64,7 +81,7 @@ The provider status opens **Provider control panel**. Start/Stop controls infere
 stopping it does not cancel hChat work using a remote provider. Explicit Quit
 still closes its ordinary background owner; closing to the tray leaves the app
 running. Provider before login retains its registered owner.
-The panel lists API profiles, model states, active requests, actual allocated
+The panel lists local models and variants, model states, active requests, actual allocated
 context and an approximate idle countdown when the last request completion is
 known. Polling these details never wakes a model or resets its idle timer.
 
@@ -99,7 +116,7 @@ or silently reduced.
 
 ## Device placement and persistent selections
 
-Provider defaults, primary profiles and draft profiles share the device selector.
+Provider defaults, primary models and draft models share the device selector.
 Auto keeps the existing backend recommendation; a profile can inherit its provider
 default, and a draft can inherit the primary model's device. GPU layers and device
 selection remain separate controls. See [GPU compatibility](GPU_COMPATIBILITY.md)
@@ -133,7 +150,7 @@ device and Auto behavior.
 The packaged engine's GPU checks run in an isolated process using a generated
 roughly 40 KiB synthetic GGUF. They exercise initialization, offload, prompt evaluation
 and decoding, then check the output against expected numerical results. No user
-model is opened, and no API profile or chat is created for the check. The synthetic
+model is opened, and no model configuration or chat is created for the check. The synthetic
 workload is a basic compatibility check, not certification of every quantization,
 Flash Attention configuration or real model allocation.
 

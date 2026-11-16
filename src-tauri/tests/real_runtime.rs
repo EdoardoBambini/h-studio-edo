@@ -23,6 +23,9 @@ async fn idle_sleep_waits_for_nonstreaming_work_and_dashboard_does_not_keep_it_a
         api_port: port,
         context_size: 4096,
         model_idle_timeout_seconds: 1,
+        // This tiny fixture isolates idle/nonstreaming semantics. Dedicated
+        // native policy tests cover RAM admission under real host pressure.
+        memory_protection_mode: h_studio_lib::settings::MemoryProtectionMode::Off,
         gpu_layers: "0".into(),
         download_directory: data.join("downloads").to_string_lossy().into(),
         model_directories: vec![model.parent().unwrap().to_string_lossy().into()],
@@ -184,6 +187,7 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
         settings.gpu_layers = std::env::var("H_STUDIO_TEST_GPU_LAYERS").unwrap_or_else(|_| "0".into());
         settings.device = std::env::var("H_STUDIO_TEST_DEVICE").unwrap_or_default();
         settings.model_directories = vec![model.parent().unwrap().to_string_lossy().to_string()];
+        settings.download_directory = data.join("downloads").to_string_lossy().into_owned();
         settings.model_profiles = vec![h_studio_lib::settings::ModelProfile {
             id: "fixture".into(), api_alias: "fixture".into(),
             model_path: model.to_string_lossy().into_owned(), ..Default::default()
@@ -230,7 +234,7 @@ async fn bundled_runner_serves_and_stops_without_external_setup() {
     assert_eq!(advertised["h_studio"]["schema_version"], 1);
     assert!(!catalog.to_string().contains(model.to_str().unwrap()));
     let sleeping: Value = state.client.get(format!("{base}/models")).send().await.unwrap().json().await.unwrap();
-    assert!(sleeping["data"].as_array().unwrap().iter().all(|entry| entry["status"]["value"] != "loaded"), "Reading metadata loaded a model");
+    assert!(sleeping["data"].as_array().unwrap().iter().all(|entry| entry["h_studio"]["runtime"]["state"] == "unloaded"), "Reading metadata loaded a model or omitted its declared runtime state: {sleeping}");
     let started = Instant::now();
     let response = state.client.post(format!("{base}/v1/chat/completions"))
         .json(&json!({"model":id,"messages":[{"role":"user","content":"Say hello in a short sentence."}],"max_tokens":32,"temperature":0,"stream":false}))

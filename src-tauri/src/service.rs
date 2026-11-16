@@ -256,6 +256,9 @@ pub(crate) fn settings_for_write(value: Value) -> Result<crate::settings::Settin
     }) {
         return Err("Update and restart the desktop app and background provider from matching builds before saving settings (missing or unsupported memory protection mode).".into());
     }
+    if value.get("modelConfigurationSchema").and_then(Value::as_u64) != Some(1) {
+        return Err("Update and restart the desktop app and background provider from matching builds before saving model configurations.".into());
+    }
     serde_json::from_value(value).map_err(|error| format!("Invalid settings: {error}"))
 }
 
@@ -263,6 +266,17 @@ pub(crate) fn settings_for_write(value: Value) -> Result<crate::settings::Settin
 mod settings_write_tests {
     use super::*;
 
+    #[test]
+    fn settings_write_requires_model_configuration_schema() {
+        let current = serde_json::to_value(crate::settings::Settings::default()).unwrap();
+        for version in [Value::Null, serde_json::json!(0), serde_json::json!(2)] {
+            let mut old = current.clone(); old["modelConfigurationSchema"] = version;
+            assert!(settings_for_write(old).unwrap_err().contains("matching builds"));
+        }
+        let mut old = current.clone(); old.as_object_mut().unwrap().remove("modelConfigurationSchema");
+        assert!(settings_for_write(old).unwrap_err().contains("matching builds"));
+        settings_for_write(current).unwrap();
+    }
     #[test]
     fn settings_write_requires_an_explicit_memory_mode() {
         let settings = crate::settings::Settings::default();
@@ -1598,7 +1612,7 @@ mod linux {
             .arg(executable)
             .arg(resources)
             .arg(&state.data_dir)
-            .args(state.settings_snapshot()?.effective_profiles().iter().filter(|profile| profile.enabled).flat_map(|profile| profile.required_files()))
+            .args({ let settings = state.settings_snapshot()?; settings.effective_profiles().iter().filter(|profile| crate::model_configurations::discovery_available(&settings, profile)).flat_map(|profile| profile.required_files().map(String::from)).collect::<Vec<_>>() })
             .args(crate::downloads::images::profile_resource_paths(&state.settings_snapshot()?, None))
             .args(state.settings_snapshot()?.model_directories)
             .args(crate::boot_diagnostics::configured_project_directories(&state.data_dir))
@@ -1858,25 +1872,22 @@ mod linux {
         let saved = match forward(
             &state.data_dir,
             "save_settings",
-            json!({"settings":configuration}),
+            json!({"settings":configuration,"preserveModelConfigurations":true}),
         )
         .await
         {
             Some(result) => result?,
             None => {
                 let worker = state.clone();
-                tokio::task::spawn_blocking(move || worker.persist_settings(configuration))
+                tokio::task::spawn_blocking(move || worker.persist_settings_with_intent(configuration, true, None))
                     .await
                     .map_err(|e| e.to_string())??
             }
         };
-        let worker = state.clone();
-        let local = saved.clone();
-        tokio::task::spawn_blocking(move || worker.persist_settings(local))
-            .await
-            .map_err(|e| e.to_string())??;
+        state.adopt_settings(saved.clone())?;
         Ok(saved)
     }
+
     async fn installation_failed(
         state: &CoreState,
         mut previous: crate::settings::Settings,

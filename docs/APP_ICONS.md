@@ -1,8 +1,10 @@
 # Application icons
 
-`assets/mark.svg` is the shared vector artwork. The generator derives
-`assets/icon.svg` with a solid orange foreground `h`, no outline, and the
-existing background and depth. Generate desktop resources with:
+`assets/mark.svg` is the shared vector artwork: an orange `h` and a silver `S`
+with sharp, square relief, including the letter intersections. A shared contact
+shadow, vertical material gradients and procedural grain provide the depth.
+The generator derives `assets/icon.svg` with its dark textured tile. Generate
+desktop resources with:
 
 ```sh
 npm run icons:generate
@@ -11,14 +13,24 @@ npm run icons:generate
 The script uses the installed Tauri SVG renderer, runs on all three supported
 platforms and does not need additional image tools. It writes the tracked PNG,
 ICO and ICNS assets; generated application packages remain outside Git. The
-desktop and remote-chat logos share the same orange foreground artwork, with
-only the gray back layer adapted for light surfaces.
+desktop and remote-chat logos share this artwork and keep their existing
+placement, dimensions and opacity. `assets/mark-light.svg` adapts the neutral
+silver finish for light surfaces while retaining the orange `h`. Everything is
+vector-based; PNGs are rendered from the SVG, without generated imagery or
+manual raster edits.
+
+The shared mark has a 360-unit canvas around its 280-unit monogram to retain
+the full shadow. `data-monogram-view-box` records the symbol bounds used for
+native optical sizing. `BrandMark` paints this bleed outside its unchanged
+symbol box, so neither the letters nor their existing layout need to shrink.
 
 ## Optical sizing
 
-The previous icon filled the entire canvas, which made the macOS Dock icon look
-larger than neighbouring applications. The resources now leave transparent
-margins around the complete existing artwork, including its rounded background.
+The resources leave transparent margins around the complete artwork, including
+its rounded background, so the Dock icon aligns with neighbouring applications.
+The tile is normalized to a full canvas before applying these margins. The
+monogram occupies 280/412 of the tile, matching the approved artwork; preview
+padding is not applied a second time.
 
 | Platform/resource | Visible body |
 | --- | --- |
@@ -51,3 +63,28 @@ and tray icon use the configured PNG. Updating only one format is insufficient.
 
 Restart the native source app after changing icons. This does not update the icon
 of a separately installed older application bundle.
+
+### In-app mark
+
+`BrandMark` uses `assets/mark-flat.svg` and `assets/mark-flat-light.svg` for
+desktop watermarks and shared chat. These retain the same letter geometry and
+orange foreground, with a translucent neutral S and no relief, grain or shadow.
+Native icons and About artwork retain the embossed finish.
+
+### System highlight
+
+All generated assets use the same matte tile without a painted rim, including
+Windows/Linux, macOS and the About artwork. Platform optical margins remain
+unchanged. macOS can add its own highlight when displaying an installed bundle;
+that system effect is not baked into any resource.
+
+About uses `assets/icon.png`, rendered from the same SVG at 512px by the icon
+generator. This avoids WebKit-specific scaled SVG filter artifacts without
+changing the artwork or adding platform optical margins to the About image.
+
+The relief follows the boolean union of h and S: their colour boundary has
+no groove or height change. Higher-contrast bevel gradients give the unified
+shape a metallic finish. In native macOS About, `application_icon`
+retrieves the current bundle icon through NSWorkspace on the main thread,
+including the system appearance. Source runs use NSApplication’s current icon.
+Other platforms and failed native lookups retain the bundled PNG fallback.

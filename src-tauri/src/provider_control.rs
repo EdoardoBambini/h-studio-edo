@@ -183,10 +183,11 @@ pub(crate) async fn models(core: &CoreState) -> Result<Value, String> {
             None
         };
         result.push(json!({"id":profile.api_alias,"name":if profile.name.is_empty(){&profile.api_alias}else{&profile.name},
-            "enabled":profile.enabled,"state":if transition {"transitioning"}else if queued {"queued"}else if sleeping {"sleeping"}else{state},
+            "enabled":profile.enabled,"available":live.is_none() || row.is_some(),"state":if transition {"transitioning"}else if queued {"queued"}else if sleeping {"sleeping"}else{state},
             "activeRequests":activity["activeByAlias"][&profile.api_alias].as_u64().unwrap_or(0),"contextSize":context,
             "idleRemainingSeconds":remaining,"idleCountdownEstimated":true,
-            "error":if row.is_some_and(|row|row.pointer("/status/failed")==Some(&Value::Bool(true))){Some("Model failed to load. Check the runtime log in Home.")}else{None}}));
+            "error":if live.is_some() && row.is_none() {Some("This model or one of its required files is unavailable. Check its model settings.")}
+                else if row.is_some_and(|row|row.pointer("/status/failed")==Some(&Value::Bool(true))){Some("Model failed to load. Check the runtime log in Home.")}else{None}}));
     }
     let image_profiles = settings.image_profiles.iter().map(|profile| json!({
         "id":profile.id, "apiAlias":profile.api_alias, "name":profile.name, "enabled":profile.enabled,
@@ -209,9 +210,9 @@ pub(crate) async fn change(core: CoreState, alias: String, load: bool) -> Result
         if !settings
             .model_profiles
             .iter()
-            .any(|profile| profile.enabled && profile.api_alias == alias)
+            .any(|profile| profile.api_alias == alias)
         {
-            return Err("Enable an API profile for this model before loading it".into());
+            return Err("This model configuration is unavailable".into());
         }
         let (api, backend) = control(&core)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -229,7 +230,7 @@ pub(crate) async fn change(core: CoreState, alias: String, load: bool) -> Result
             let row = rows(&catalog)?
                 .iter()
                 .find(|row| row["id"] == alias)
-                .ok_or("The API profile is unavailable in the running provider")?;
+                .ok_or("The model configuration is unavailable in the running provider")?;
             let state = row
                 .pointer("/status/value")
                 .and_then(Value::as_str)
@@ -262,7 +263,7 @@ pub(crate) async fn change(core: CoreState, alias: String, load: bool) -> Result
                 let profile = settings
                     .model_profiles
                     .iter()
-                    .find(|profile| profile.enabled && profile.api_alias == alias)
+                    .find(|profile| profile.api_alias == alias)
                     .unwrap();
                 load_profile(&api, &backend, profile, &settings, sleeping).await?;
             } else {

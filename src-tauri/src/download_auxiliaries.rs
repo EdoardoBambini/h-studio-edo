@@ -8,6 +8,48 @@ use std::{cmp::Reverse, collections::HashSet};
 const EMBEDDED_MTP: &str = "embedded-mtp";
 const MAX_CANDIDATES: usize = 12;
 
+/// Read only the durable pairing decisions. The headless provider must not
+/// restore, pause, rewrite or quarantine the desktop's download journal.
+pub(crate) fn saved_profile_source(data_dir: &Path) -> Result<Downloads, String> {
+    #[derive(Deserialize)]
+    struct Pairings {
+        version: u32,
+        #[serde(default)]
+        auxiliary_selections: Vec<Selection>,
+    }
+    let path = data_dir.join("downloads.json");
+    let source = Downloads::default();
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(source),
+        Err(error) => return Err(format!("Cannot read auxiliary pairings: {error}")),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > MAX_JOURNAL_BYTES {
+        return Err("Saved auxiliary pairings are unavailable; automatic pairing was skipped".into());
+    }
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(&path).map_err(|error| error.to_string())?;
+    if !file.metadata().map_err(|error| error.to_string())?.is_file() {
+        return Err("Saved auxiliary pairings are unavailable".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_JOURNAL_BYTES + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_JOURNAL_BYTES { return Err("Saved auxiliary pairings exceed their size limit".into()); }
+    let saved: Pairings = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if saved.version != 1 || saved.auxiliary_selections.len() > MAX_JOBS {
+        return Err("Saved auxiliary pairings have an unsupported format".into());
+    }
+    *source.auxiliary_selections.lock().map_err(lock_err)? = saved.auxiliary_selections.into_iter().filter(Selection::valid).collect();
+    Ok(source)
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Choice {
@@ -885,6 +927,11 @@ pub fn profile(
         .iter()
         .find(|model| Path::new(&model.path) == path && !model.auxiliary)
         .ok_or("The selected model is no longer in the library")?;
+    profile_for_model(downloads, model, models)
+}
+
+pub(crate) fn profile_for_model(downloads: &Downloads, model: &LocalModel, models: &[LocalModel]) -> Result<Value, String> {
+    let path = Path::new(&model.path);
     let embedded = model.capabilities.embedded_mtp == Some(true);
     let canonical = path.canonicalize().map_err(|e| e.to_string())?;
     let selection = downloads

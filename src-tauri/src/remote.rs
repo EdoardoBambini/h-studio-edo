@@ -475,6 +475,8 @@ mod tests {
         use serde_json::{json, Value};
 
         let root = std::env::temp_dir().join(format!("hstudio-image-route-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         let resources = root.join("resources");
         let (fixture, hash) = crate::image_generation::fake_engine(
             &resources,
@@ -511,6 +513,7 @@ mod tests {
         settings.runner_before_login = true;
         settings.image_profiles.push(crate::settings::ImageProfile {
             id: "image-id".into(),
+            is_default: false,
             api_alias: "test-image".into(),
             name: "Test image profile".into(),
             image_model_id: id,
@@ -604,6 +607,23 @@ mod tests {
         let info = state.image_jobs.snapshot().unwrap();
         assert_eq!((info.profile_alias.as_str(), info.width, info.height), ("test-image", 384, 256));
         assert_eq!(crate::provider_control::models(&state).await.unwrap()["imageJob"]["profileAlias"], "test-image");
+        let mut hidden_during_generation=state.settings_snapshot().unwrap();
+        hidden_during_generation.image_profiles[0].enabled=false;
+        hidden_during_generation.image_profiles[0].name="Image renamed while working".into();
+        state.persist_settings(hidden_during_generation).unwrap();
+        assert!(state.image_active.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(unsafe {libc::kill(pid,0)},0,"visibility/name changes must not stop the current private image job");
+        assert_eq!(state.image_jobs.snapshot().unwrap().profile_alias,"test-image");
+        let mut identity_change=state.settings_snapshot().unwrap();identity_change.image_profiles[0].api_alias="other-image-alias".into();
+        assert!(state.persist_settings(identity_change).is_err(),"generic image identity changes retain their generation guard");
+        assert_eq!(state.settings_snapshot().unwrap().image_profiles[0].api_alias,"test-image");
+        assert_eq!(unsafe {libc::kill(pid,0)},0);
+        assert_eq!(client.post(&url).bearer_auth(&key.secret).json(&request).send().await.unwrap().status(),StatusCode::NOT_FOUND,
+            "new public image requests are denied immediately while the existing private job continues");
+        let mut visible_again=state.settings_snapshot().unwrap();visible_again.image_profiles[0].enabled=true;
+        state.persist_settings(visible_again).unwrap();
+        assert!(state.image_active.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(unsafe {libc::kill(pid,0)},0);
         let control = crate::service::TestControlState::new(state.clone(), true);
         let command = |method: &str| crate::service::TestControlRequest {
             version: crate::service::TEST_IPC_VERSION, method: method.into(), params: json!({}),
@@ -666,7 +686,51 @@ mod tests {
         settings.image_profiles[0].enabled = false;
         state.persist_settings(settings).unwrap();
         assert_eq!(client.post(&url).bearer_auth(&key.secret).json(&request).send().await.unwrap().status(), StatusCode::NOT_FOUND);
-        assert!(crate::agent_commands::send_from_client(None, &state, &manager, chat.id, "Again".into(), None).await.is_err());
+        let owner_endpoint = state.endpoint().unwrap();
+        let mut private_headers = state.runner.lock().unwrap().model_control().unwrap().0.internal_headers();
+        private_headers.insert(crate::model_api::PRIVATE_PROFILE_HEADER, "image-id".parse().unwrap());
+        let public_models: Value = client.get(format!("{owner_endpoint}/v1/models")).send().await.unwrap().json().await.unwrap();
+        assert!(public_models["data"].as_array().unwrap().is_empty());
+        let private_models: Value = client.get(format!("{owner_endpoint}/v1/models")).headers(private_headers.clone())
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(private_models["data"][0]["id"], "test-image");
+        // Even a valid owner credential supplied to LAN is stripped by the
+        // public proxy, rather than granting access to a hidden image model.
+        assert_eq!(client.post(&url).bearer_auth(&key.secret).headers(private_headers.clone()).json(&request)
+            .send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        let remote_models: Value = client.get(format!("{endpoint}/v1/models")).bearer_auth(&key.secret).headers(private_headers.clone())
+            .send().await.unwrap().json().await.unwrap();
+        assert!(remote_models["data"].as_array().unwrap().is_empty());
+        let private_output: Value = client.post(format!("{owner_endpoint}{}", crate::image_api::GENERATIONS_PATH))
+            .headers(private_headers.clone()).json(&request).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert!(private_output["data"][0]["b64_json"].as_str().is_some());
+        let upload = serde_json::from_value(json!({"fileName":"reference.png","dataBase64":STANDARD.encode(&png)})).unwrap();
+        crate::agent_commands::send_from_client(None, &state, &manager, chat.id.clone(), "Edit this coast".into(), Some(vec![upload])).await.unwrap();
+        let edited = tokio::time::timeout(Duration::from_secs(5), async {
+            loop { let session = manager.get(&chat.id).unwrap(); if session.status != "running" { break session; }
+                tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.unwrap();
+        assert_eq!(edited.status, "idle", "hidden local image editing failed: {:?}", edited.last_error);
+        assert_eq!(edited.messages.last().unwrap().attachments[0].mime_type, "image/png");
+        assert_eq!(edited.profile_id.as_deref(), Some("image-id"));
+
+        let mut renamed = state.settings_snapshot().unwrap();
+        renamed.image_profiles[0].api_alias = "renamed-image".into();
+        let mut replacement = renamed.image_profiles[0].clone();
+        replacement.id = "replacement-image-id".into(); replacement.is_default = false; replacement.api_alias = "test-image".into();
+        renamed.image_profiles.push(replacement);
+        state.persist_settings(renamed).unwrap();
+        assert_eq!(client.post(format!("{owner_endpoint}{}", crate::image_api::GENERATIONS_PATH))
+            .headers(private_headers).json(&request).send().await.unwrap().status(), StatusCode::NOT_FOUND,
+            "a stale image alias must not select a replacement configuration");
+        crate::agent_commands::send_from_client(None, &state, &manager, chat.id.clone(), "After rename".into(), None).await.unwrap();
+        let renamed_chat = tokio::time::timeout(Duration::from_secs(5), async {
+            loop { let session = manager.get(&chat.id).unwrap(); if session.status != "running" { break session; }
+                tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.unwrap();
+        assert_eq!(renamed_chat.status, "idle", "{:?}", renamed_chat.last_error);
+        assert_eq!(renamed_chat.profile_id.as_deref(), Some("image-id"));
+        assert_eq!(renamed_chat.profile_alias, "image-profile:renamed-image");
         server.abort();
         state.stop_runner().unwrap();
         std::fs::remove_dir_all(root).unwrap();

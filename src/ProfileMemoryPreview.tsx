@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { Disclosure } from "./Disclosure";
 import { modelFit } from "./lib/discovery";
 import { profileMemoryConfiguration } from "./lib/memoryConfiguration";
+import { configurationModel } from "./lib/modelConfigurations";
 import { AUTO_CONTEXT_LABEL, isAutoContext } from "./lib/modelContext";
 import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
 import type { AppSnapshot, ModelProfile, ScannedModel, Settings } from "./lib/types";
@@ -13,7 +14,7 @@ export function ProfileMemoryPreview({profile, settings, library, hardware, runt
   hardware: AppSnapshot["system"] | null; runtimeReport: RuntimeDeviceReport | null;
 }) {
   const fit = useMemo(() => {
-    const model = library.find(file => file.path === profile.modelPath);
+    const model = configurationModel(profile, library);
     if (!model) return null;
     const config = profileMemoryConfiguration(settings, profile, runtimeReport, hardware, model, library);
     const estimate = modelFit(model, config.hardware, config.contextTokens,

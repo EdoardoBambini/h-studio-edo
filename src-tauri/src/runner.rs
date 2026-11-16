@@ -101,10 +101,15 @@ impl Default for Runner {
     }
 }
 impl Runner {
+    /// Owner-only passive telemetry. The public endpoint deliberately hides
+    /// private models and native process/path fields.
+    pub(crate) fn telemetry_endpoint(&self) -> Option<String> { self.backend_endpoint.clone() }
     pub(crate) fn cached_device_report(&self) -> Option<runtime_selection::RuntimeDevices> {
         self.child.as_ref().and(self.device_report.clone())
     }
     fn auto_preset(&self, settings: &Settings, ini: String) -> Result<String, String> {
+        let runtime_settings = library::runtime_settings(settings)?;
+        let settings = &runtime_settings;
         let resolved = if let Some(report) = &self.device_report {
             runtime_selection::resolve_settings_devices(settings, report)?
         } else { settings.clone() };
@@ -227,10 +232,7 @@ impl Runner {
         .flatten();
         let mut replacement = Self::default();
         replacement.logs = self.logs.clone();
-        let has_models = settings
-            .model_profiles
-            .iter()
-            .any(|profile| profile.enabled);
+        let has_models = !library::runtime_profiles(settings)?.is_empty();
         let result = replacement
             .start_with_api(settings, data_dir, resources, reused, !has_models)
             .and_then(|()| {
@@ -255,12 +257,12 @@ impl Runner {
                 .api_server
                 .as_ref()
                 .ok_or("Provider API is unavailable")?
-                .configure(
+                .configure_settings(
                     replacement
                         .backend_endpoint
                         .clone()
                         .ok_or("Provider backend is unavailable")?,
-                    crate::model_api::catalog(settings),
+                    settings,
                 )?;
         }
         std::mem::swap(self, &mut replacement);
@@ -274,6 +276,9 @@ impl Runner {
         reused: Option<crate::model_api::ApiServer>,
         publish: bool,
     ) -> Result<(), String> {
+        let public_settings = settings;
+        let runtime_settings = library::runtime_settings(settings)?;
+        let settings = &runtime_settings;
         // Keep an empty provider's listener alive while its first runtime starts.
         let listener = if reused.is_none() {
             Some(crate::model_api::bind_owned_listener(SocketAddrV4::new(Ipv4Addr::LOCALHOST,settings.api_port).into()).map_err(|_|format!("Port {} is occupied. Choose another API port; the existing process will not be stopped",settings.api_port))?)
@@ -289,10 +294,7 @@ impl Runner {
                 Some(api) => api,
                 None => crate::model_api::ApiServer::start_empty(listener.unwrap())?,
             };
-            api.configure(
-                String::new(),
-                serde_json::json!({"object":"list","data":[]}),
-            )?;
+            api.configure_settings(String::new(), public_settings)?;
             self.api_server = Some(api);
             self.process_guard.take();
             self.started = Some(Instant::now());
@@ -306,7 +308,7 @@ impl Runner {
             let message = if settings.image_profiles.iter().any(|profile| profile.enabled) {
                 "Provider online"
             } else {
-                "Provider online; no API profiles exposed"
+                "Provider online; no models available through the API"
             };
             self.push("info", message.into());
             return Ok(());
@@ -331,7 +333,6 @@ impl Runner {
             .local_addr()
             .map_err(|e| e.to_string())?
             .port();
-        let catalog = crate::model_api::catalog(settings);
         self.fit_memory_plan = Some(fit_plan::FitMemoryPlan::capture(self.device_report.as_ref()));
         let ini = self.auto_preset(settings, library::generate_preset(settings)?)?;
         fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
@@ -385,13 +386,12 @@ impl Runner {
         let backend = format!("http://127.0.0.1:{backend_port}");
         let api_server = match reused {
             Some(api) => api,
-            None if publish => crate::model_api::ApiServer::start(
-                listener.unwrap(),
-                backend.clone(),
-                catalog.clone(),
-            )?,
+            // A new public listener stays fail-closed while header inspection
+            // builds its public/private catalog. Publish routing only after
+            // both catalogs and their authorization policy are complete.
             None => crate::model_api::ApiServer::start_empty(listener.unwrap())?,
         };
+        if publish { api_server.configure_settings(backend.clone(), public_settings)?; }
         api_server.set_runtime_logs(self.logs.clone());
         api_server.set_load_policy(settings,runtime_devices.as_ref().map(|report|report.recommended.backend.as_str()).unwrap_or("cpu"));
         api_server.set_cold_fit(preset.clone(), self.device_report.clone(), self.auto_device.clone())?;
@@ -453,7 +453,7 @@ impl Runner {
             self.api_server
                 .as_ref()
                 .unwrap()
-                .configure(backend, catalog)?;
+                .configure_settings(backend, public_settings)?;
         }
         Ok(())
     }
@@ -640,10 +640,7 @@ mod tests {
         fs::write(&binary, "#!/bin/sh\nexec sleep 60\n").unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
         let model = root.join("test model.gguf");
-        let mut header = b"GGUF".to_vec();
-        header.extend(3u32.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
+        let header = crate::library::test_gguf_descriptor();
         fs::write(&model, header).unwrap();
         let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = reserved.local_addr().unwrap().port();

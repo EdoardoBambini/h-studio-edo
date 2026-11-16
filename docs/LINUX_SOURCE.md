@@ -77,8 +77,8 @@ it uses another API port.
 ## Profiles and existing model files
 
 Add each existing model directory in Settings. A folder is scanned without moving
-or duplicating weights. Enable API profiles for complete main GGUF models; select
-a helper in the profile's draft field. The helper need not share a folder with its
+or duplicating weights. Complete main GGUF models are configured automatically; select
+a helper in **Model settings → Acceleration**. The helper need not share a folder with its
 main model. It must remain readable at its configured path.
 
 An ordinary Qwen profile and a DFlash profile can refer to the same Qwen GGUF with

@@ -1,3 +1,4 @@
+import { configurationModel } from "./lib/modelConfigurations";
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
 import type { HubModel, ModelCapabilities, ModelProfile, ModelRole, ScannedModel } from "./lib/types";
@@ -32,7 +33,7 @@ export function localModelCapabilities(
 }
 
 export function hasConfiguredVision(modelPath: string, profiles: readonly ModelProfile[], library: readonly ScannedModel[]) {
-  return profiles.some(profile => profile.modelPath === modelPath && profile.visionMode !== "off"
+  return profiles.some(profile => (profile.modelPath === modelPath || configurationModel(profile, library)?.path === modelPath) && profile.visionMode !== "off"
     && !!profile.projectorPath && library.some(file =>
       file.path === profile.projectorPath && file.capabilities?.imageInput === true && !file.error,
     ));

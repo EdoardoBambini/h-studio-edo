@@ -164,12 +164,10 @@ pub async fn agent_create(
     project_directory: String,
     profile_alias: String,
     external_model_id: Option<String>,
+    profile_id: Option<String>,
 ) -> Result<AgentSession, String> {
-    if let Some(result) = forward_agent(&manager, "agent_create", json!({"projectDirectory":project_directory,"profileAlias":profile_alias,"externalModelId":external_model_id})).await { return result; }
-    task(&manager, move |manager| match external_model_id {
-        Some(id) => manager.create_selection(project_directory, profile_alias, Some(id)),
-        None => manager.create(project_directory, profile_alias),
-    })
+    if let Some(result) = forward_agent(&manager, "agent_create", json!({"projectDirectory":project_directory,"profileAlias":profile_alias,"externalModelId":external_model_id,"profileId":profile_id})).await { return result; }
+    task(&manager, move |manager| manager.create_selection_with_profile(project_directory, profile_alias, external_model_id, profile_id))
     .await
 }
 #[tauri::command]
@@ -180,22 +178,12 @@ pub async fn agent_configure(
     mut config: AgentConfig,
     project_directory: Option<String>,
     external_model_id: Option<String>,
+    profile_id: Option<String>,
 ) -> Result<AgentSession, String> {
-    if let Some(result) = forward_agent(&manager, "agent_configure", json!({"id":id,"profileAlias":profile_alias,"config":config,"projectDirectory":project_directory,"externalModelId":external_model_id})).await { return result; }
+    if let Some(result) = forward_agent(&manager, "agent_configure", json!({"id":id,"profileAlias":profile_alias,"config":config,"projectDirectory":project_directory,"externalModelId":external_model_id,"profileId":profile_id})).await { return result; }
     settings::load(&manager.data_dir().join("settings.json"))?.chat.apply(&mut config);
-    task(&manager, move |manager| match external_model_id {
-        Some(external_id) => manager.configure_selection(
-            &id,
-            profile_alias,
-            config,
-            project_directory,
-            Some(external_id),
-        ),
-        None => match project_directory {
-            Some(project) => manager.configure_project(&id, profile_alias, config, Some(project)),
-            None => manager.configure(&id, profile_alias, config),
-        },
-    })
+    task(&manager, move |manager| manager.configure_selection_with_profile(
+        &id, profile_alias, config, project_directory, external_model_id, profile_id))
     .await
 }
 #[tauri::command]
@@ -279,7 +267,7 @@ pub async fn estimate_for_client(
             settings
                 .effective_profiles()
                 .iter()
-                .find(|profile| profile.enabled && profile.api_alias == session.profile_alias)
+                .find(|profile| session.profile_id.as_ref().map_or_else(|| profile.api_alias == session.profile_alias, |id| profile.id == *id))
                 .and_then(|profile| {
                     library::read_profile_context_size(profile, settings.context_size)
                 })
@@ -402,6 +390,13 @@ async fn send_request(
     let settings_id = id.clone();
     let session = tauri::async_runtime::spawn_blocking(move || for_settings.apply_chat_settings(&settings_id, &chat_settings))
         .await.map_err(|error| error.to_string())??;
+    let session = if session.external_model_id.is_none() {
+        let settings = state.settings_snapshot()?;
+        let manager = manager.clone();
+        let selection_id = id.clone();
+        tauri::async_runtime::spawn_blocking(move || manager.bind_local_selection(&selection_id, &settings))
+            .await.map_err(|error| error.to_string())??
+    } else { session };
     if session.uses_image_profile() {
         if !state.is_runner_running() {
             return Err("Start the provider before generating an image.".into());
@@ -436,12 +431,19 @@ async fn send_request(
     }
     let owner = state.clone();
     let alias = session.profile_alias.clone();
+    let profile_id = session.profile_id.clone();
     let config = session.config.clone();
     // Header reads and validation stay outside the UI thread. Request targets
     // cannot be supplied by a model or arbitrary webview input.
     let (settings, profile, context, image_input, tool_calls) = tauri::async_runtime::spawn_blocking(move || {
         let settings = owner.settings_snapshot()?;
-        let profile = settings.effective_profiles().into_iter().find(|p| p.enabled && p.api_alias == alias).ok_or("Enable this API profile in Model library first")?;
+        let profile = settings.effective_profiles().into_iter().find(|p| profile_id.as_ref().map_or_else(|| p.api_alias == alias, |id| p.id == *id)).ok_or("The selected model configuration is unavailable")?;
+        if !crate::model_configurations::discovery_available(&settings, &profile) {
+            return Err("This model's folder was removed from the library. Add the folder again in Models settings to use it.".into());
+        }
+        if !library::profile_files_available(&profile) {
+            return Err("This model or one of its required files is unavailable or incomplete. Check its model settings.".into());
+        }
         if let Some(issue) = crate::boot_diagnostics::current_access(&owner.data_dir, &settings, Some(&alias), vec![])
             .issues.into_iter().find(|issue| issue.scope == crate::boot_diagnostics::BootScope::Models && issue.blocks_now) {
             return Err(issue.message);
@@ -464,7 +466,11 @@ async fn send_request(
     if !response.status().is_success() {
         return Err("The provider is not ready. Wait for startup to finish.".into());
     }
+    let headers = state.runner.lock().map_err(|_| "Provider state unavailable")?.model_control()?.0.internal_headers();
     let mut target = AgentTarget::internal(endpoint, profile.api_alias, context);
+    target.headers = headers;
+    target.headers.insert(crate::model_api::PRIVATE_PROFILE_HEADER, profile.id.parse().map_err(|_| "Invalid model configuration identity")?);
+    target.profile_id = Some(profile.id);
     target.image_input = image_input;
     target.tool_calls = tool_calls;
     send_with_files(manager, app, id, text, target, attachments).await

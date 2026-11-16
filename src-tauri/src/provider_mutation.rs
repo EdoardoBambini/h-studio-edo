@@ -23,6 +23,7 @@ pub(crate) fn memory_settings_changed(previous: &Settings, next: &Settings) -> b
 /// Options resolved into the router catalogue/presets and hot-reloaded together.
 pub(crate) fn catalog_settings_changed(previous: &Settings, next: &Settings) -> bool {
     enabled_profiles_changed(previous, next)
+        || previous.model_directories != next.model_directories
         || previous.context_size != next.context_size
         || previous.gpu_layers != next.gpu_layers
         || previous.device != next.device
@@ -40,14 +41,13 @@ fn fit_headroom(settings: &Settings) -> u32 {
     settings.memory_gpu_fit_margin_mib()
 }
 
-/// Disabled profiles and table ordering do not change the exposed catalogue.
+/// Local configurations and API visibility both update the catalogue; table ordering does not.
 /// This includes metadata changes; effective engine-option diffs are narrower.
 pub(crate) fn enabled_profiles_changed(previous: &Settings, next: &Settings) -> bool {
     fn enabled(settings: &Settings) -> Vec<crate::settings::ModelProfile> {
         let mut profiles: Vec<_> = settings
             .effective_profiles()
             .into_iter()
-            .filter(|profile| profile.enabled)
             .collect();
         profiles.sort_by(|left, right| left.api_alias.cmp(&right.api_alias));
         profiles
@@ -55,9 +55,25 @@ pub(crate) fn enabled_profiles_changed(previous: &Settings, next: &Settings) -> 
     enabled(previous) != enabled(next)
 }
 
+/// Only labels and API visibility can use atomic route publication. Model
+/// identity, files, execution options and provider policies remain native
+/// transactions even when their current preset happens to compare equal.
+pub(crate) fn model_metadata_only_changed(previous: &Settings, next: &Settings) -> bool {
+    fn execution(settings: &Settings) -> Settings {
+        let mut settings = settings.clone();
+        for profile in &mut settings.model_profiles { profile.name.clear(); profile.enabled = false; }
+        settings.model_profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        for profile in &mut settings.image_profiles { profile.name.clear(); profile.enabled = false; }
+        settings.image_profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        settings
+    }
+    execution(previous) == execution(next)
+}
+
 /// Every profile referencing the selected files, including auxiliaries and disabled
 /// profiles. Deletion must remove these references even when a different model
 /// is loaded. Expand complete shard sets just as StagedDeletion does.
+#[cfg(test)]
 pub(crate) fn aliases_using_files(settings: &Settings, files: &[PathBuf]) -> Vec<String> {
     let targets: BTreeSet<_> = files
         .iter()
@@ -76,6 +92,11 @@ pub(crate) fn aliases_using_files(settings: &Settings, files: &[PathBuf]) -> Vec
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+pub(crate) fn path_uses_files(path: &str, files: &[PathBuf]) -> bool {
+    let targets: BTreeSet<_> = files.iter().flat_map(|path| dependency_files(path)).collect();
+    dependency_files(Path::new(path)).iter().any(|path| targets.contains(path))
 }
 
 fn dependency_files(path: &Path) -> Vec<PathBuf> {
@@ -149,6 +170,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn atomic_metadata_publication_is_limited_to_names_visibility_and_row_order() {
+        let previous=Settings { model_profiles:vec![profile("one",&std::env::temp_dir().join("model.gguf")),profile("two",&std::env::temp_dir().join("other.gguf"))],
+            image_profiles:vec![crate::settings::ImageProfile {id:"image".into(),is_default:false,api_alias:"image".into(),name:"Image".into(),image_model_id:"a".repeat(64),enabled:true}], ..Default::default() };
+        let mut next=previous.clone();next.model_profiles[0].name="Renamed".into();next.model_profiles[0].enabled=false;next.model_profiles.reverse();
+        next.image_profiles[0].name="Renamed image".into();next.image_profiles[0].enabled=false;
+        assert!(model_metadata_only_changed(&previous,&next));
+        for change in [
+            |settings:&mut Settings|settings.model_profiles[0].context_size=Some(8192),
+            |settings:&mut Settings|settings.model_profiles[0].api_alias="different".into(),
+            |settings:&mut Settings|settings.model_profiles[0].model_path=std::env::temp_dir().join("changed.gguf").to_string_lossy().into(),
+            |settings:&mut Settings|settings.model_profiles[0].id="different-id".into(),
+            |settings:&mut Settings|settings.model_profiles[0].is_default=true,
+            |settings:&mut Settings|settings.model_idle_timeout_seconds+=1,
+            |settings:&mut Settings|settings.image_profiles[0].id="other-image-id".into(),
+            |settings:&mut Settings|settings.image_profiles[0].api_alias="other-image".into(),
+            |settings:&mut Settings|settings.image_profiles[0].image_model_id="b".repeat(64),
+        ] {
+            let mut changed=next.clone();change(&mut changed);
+            assert!(!model_metadata_only_changed(&previous,&changed));
+        }
+    }
     #[test]
     fn router_options_are_distinct_from_profiles_and_desktop_preferences() {
         let previous = Settings::default();
@@ -261,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_changes_ignore_disabled_edits_and_row_order_but_detect_exposure() {
+    fn catalogue_changes_include_private_edits_ignore_order_and_detect_exposure() {
         let model = std::env::temp_dir().join("model.gguf");
         let previous = Settings {model_profiles: vec![profile("a", &model), profile("b", &model)], ..Default::default()};
         let mut next = previous.clone();
@@ -270,9 +313,9 @@ mod tests {
         let mut disabled = profile("disabled", &model);
         disabled.enabled = false;
         next.model_profiles.push(disabled);
-        assert!(!enabled_profiles_changed(&previous, &next));
+        assert!(enabled_profiles_changed(&previous, &next));
         next.model_profiles.last_mut().unwrap().temperature = Some(0.4);
-        assert!(!enabled_profiles_changed(&previous, &next));
+        assert!(enabled_profiles_changed(&previous, &next));
         next.model_profiles.last_mut().unwrap().enabled = true;
         assert!(enabled_profiles_changed(&previous, &next));
         let mut changed = previous.clone();
@@ -370,10 +413,7 @@ mod tests {
     }
 
     fn write_header(path: &Path) {
-        let mut header = b"GGUF".to_vec();
-        header.extend(3u32.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
+        let header = crate::library::test_gguf_descriptor();
         std::fs::write(path, header).unwrap();
     }
 
@@ -488,8 +528,9 @@ mod tests {
                     .iter()
                     .map(|profile| profile.api_alias.as_str())
                     .collect::<Vec<_>>(),
-                vec!["keep"]
+                vec!["draft-user", "keep"]
             );
+            assert!(remaining.model_profiles[0].draft.is_none());
             assert_eq!(
                 crate::settings::load(&state.data_dir.join("settings.json")).unwrap(),
                 remaining

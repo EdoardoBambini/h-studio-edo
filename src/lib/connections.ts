@@ -1,3 +1,4 @@
+import { configurationModel } from "./modelConfigurations";
 import type { ConnectionSetupStatus, ModelProfile, ScannedModel } from "./types";
 import { resolveModelContext } from "./modelContext";
 export type ConnectionMode = "local" | "ssh" | "lan";
@@ -173,7 +174,7 @@ export function profileContext(
   return resolveModelContext(
     profile,
     defaultContext,
-    library.find((m) => m.path === profile.modelPath)
+    configurationModel(profile, library)
   );
 }
 function validPort(port: number): number {
@@ -226,7 +227,7 @@ function quoteShell(value: string) {
 }
 const PI_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 export function harnessMetadata(p: ModelProfile, library: ScannedModel[]) {
-  const model = library.find((m) => m.path === p.modelPath);
+  const model = configurationModel(p, library);
   const caps = model?.capabilities;
   const reasoning =
     p.reasoning === "auto" ? caps?.reasoning ?? null : p.reasoning === "on";
@@ -391,7 +392,7 @@ export function connectionConfig(
     shell: "posix" | "powershell" = "posix"
   ) => {
     const p = enabled.find((p) => p.apiAlias === alias);
-    if (!p) throw new Error("Select an enabled API profile.");
+    if (!p) throw new Error("Select a model with API access enabled.");
     const payload = JSON.stringify({
       model: p.apiAlias,
       messages: [{ role: "user", content: "Hello." }],

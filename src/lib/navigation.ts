@@ -12,7 +12,7 @@ export interface AppLocation {
 export function pageLocation(location: AppLocation): AppLocation {
   if (location.page === "settings") return {page:"settings",section:settingsSection(location.section).id};
   if (location.page === "library") return {page: "library"};
-  if (location.page === "connections") return {page: "connections", section: location.section === "guide" ? "guide" : "profiles"};
+  if (location.page === "connections") return {page: "connections"};
   if (location.page === "integrations") return {page: "integrations", section: location.section === "skills" ? "skills" : "plugins"};
   return location;
 }

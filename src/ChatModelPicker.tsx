@@ -19,6 +19,7 @@ export interface ChatModelOption {
   alias: string;
   source?: "internal" | "external";
   label: string;
+  variant?: boolean;
   efforts: string[];
   defaultEffort?: string | null;
   editDisabledReason?: string;
@@ -46,7 +47,7 @@ export function ChatModelMenuRow({
     aria-label={`Edit ${option.label}`} aria-haspopup="dialog" disabled={!!option.editDisabledReason}
     onClick={() => onEdit(option.alias)}><Icon name="settings" /></button> : null;
   return (
-    <div className="chat-model-row" role="presentation">
+    <div className={`chat-model-row${option.variant ? " is-variant" : ""}`} role="presentation">
       <button
         type="button"
         className="chat-model-select"
@@ -318,7 +319,7 @@ export function ChatModelPicker({
         }}
       >
         <Icon name={selected?.imageModel ? "image" : "robot"}/>
-        <span>{selected?.label || value || "Select model"}</span>
+        <span>{selected?.label || (value ? "Unavailable model" : "Select model")}</span>
         {selectedImageSize
           ? <small>{imageSizeLabel(selectedImageSize)}</small>
           : selectedEffort && <small>{selectedEffort}</small>}

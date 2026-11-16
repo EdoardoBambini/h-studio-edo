@@ -129,7 +129,7 @@ pub fn catalog(settings: &Settings) -> Value {
         if let Some(n) = details.parameter_count { meta["n_params"] = json!(n); }
         if let Some(architecture) = &details.architecture { meta["architecture"] = json!(architecture); }
         let mut entry = json!({"id":p.api_alias,"object":"model","created":chrono::Utc::now().timestamp(),"owned_by":"h-studio","name":if p.name.is_empty() { &p.api_alias } else { &p.name },
-            "meta":meta,"h_studio":{"schema_version":1,"provider":ProviderIdentity::hstudio(),"model":details}});
+            "meta":meta,"h_studio":{"configuration_id":p.id,"schema_version":1,"provider":ProviderIdentity::hstudio(),"model":details}});
         if let Some(n) = details.context_tokens { entry["context_length"] = json!(n); }
         if let Some(levels) = &details.capabilities.reasoning_effort_levels { entry["reasoning_effort_levels"] = json!(levels); }
         if let Some(default) = &details.capabilities.reasoning_effort_default { entry["reasoning_effort_default"] = json!(default); }
@@ -160,6 +160,7 @@ pub struct ApiServer {
     images: ImageGateway,
     load_gate: Arc<tokio::sync::Mutex<()>>,
     load_policy: Arc<std::sync::RwLock<load_admission::Policy>>,
+    private_auth: Arc<str>,
 }
 struct ApiLifetime {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -174,6 +175,7 @@ struct Gateway {
     images: ImageGateway,
     load_gate: Arc<tokio::sync::Mutex<()>>,
     load_policy: Arc<std::sync::RwLock<load_admission::Policy>>,
+    private_auth: Arc<str>,
 }
 #[derive(Default)]
 struct Admission {
@@ -281,7 +283,7 @@ fn admit(admission: &Arc<Mutex<Admission>>, alias: String, existing_stream_contr
         return Err("Image generation is using the local engine's memory. Retry when it finishes.".into());
     }
     if state.updating {
-        return Err("Model profiles are being updated. Retry the request shortly.".into());
+        return Err("Model settings are being updated. Retry the request shortly.".into());
     }
     if !existing_stream_control && state.recovering_model(&alias) {
         return Err(runtime_oom::RECOVERING.into());
@@ -311,8 +313,73 @@ struct GatewayRoute {
     backend: String,
     backend_epoch: u64,
     catalog: Arc<Value>,
+    private_catalog: Option<Arc<Value>>,
 }
+/// A fully built replacement, tied to the exact route it was prepared from.
+/// Preparing it holds no admission or route lock and never touches the engine.
+pub(crate) struct MetadataCatalogUpdate {
+    expected: Arc<GatewayRoute>,
+    replacement: Arc<GatewayRoute>,
+}
+fn settings_catalogs(settings: &Settings) -> Result<(Arc<Value>, Arc<Value>), String> {
+    let runtime = library::runtime_settings(settings)?;
+    let exposed: BTreeSet<_> = settings.model_profiles.iter().filter(|profile| profile.enabled).map(|profile| profile.id.as_str()).collect();
+    let mut public = runtime.clone();
+    public.model_profiles.retain(|profile| exposed.contains(profile.id.as_str()));
+    Ok((Arc::new(catalog(&public)), Arc::new(catalog(&runtime))))
+}
+fn catalog_bindings(catalog: &Value) -> BTreeMap<String, Option<String>> {
+    catalog["data"].as_array().into_iter().flatten().filter_map(|row| {
+        Some((row["id"].as_str()?.to_owned(), row["h_studio"]["configuration_id"].as_str().map(str::to_owned)))
+    }).collect()
+}
+const PRIVATE_AUTH_HEADER: &str = "x-hstudio-private-auth";
+pub(crate) const PRIVATE_PROFILE_HEADER: &str = "x-hstudio-private-profile";
 impl ApiServer {
+    /// Process-only credentials: never serialized into settings, IPC or JS.
+    pub(crate) fn internal_headers(&self) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let mut secret = reqwest::header::HeaderValue::from_str(&self.private_auth).expect("generated private credential");
+        secret.set_sensitive(true);
+        headers.insert(PRIVATE_AUTH_HEADER, secret);
+        headers
+    }
+    pub(crate) fn configure_settings(&self, backend: String, settings: &Settings) -> Result<(), String> {
+        let (public_catalog, private_catalog) = settings_catalogs(settings)?;
+        let mut route = self.route.write().map_err(|_| "Provider API routing unavailable")?;
+        let changed = route.backend != backend;
+        let backend_epoch = route.backend_epoch.wrapping_add(u64::from(changed));
+        *route = Arc::new(GatewayRoute { backend, backend_epoch,
+            catalog: public_catalog, private_catalog: Some(private_catalog) });
+        if changed { if let Ok(mut state) = self.admission.lock() { state.oom_recovery = None; } }
+        Ok(())
+    }
+    pub(crate) fn prepare_metadata_update(&self, settings: &Settings) -> Result<MetadataCatalogUpdate, String> {
+        self.prepare_metadata_update_with(|| settings_catalogs(settings))
+    }
+    fn prepare_metadata_update_with(&self, build: impl FnOnce() -> Result<(Arc<Value>, Arc<Value>), String>) -> Result<MetadataCatalogUpdate, String> {
+        let expected = self.route.read().map_err(|_| "Provider API routing unavailable")?.clone();
+        let (catalog, private_catalog) = build()?;
+        let before = expected.private_catalog.as_deref().unwrap_or(&expected.catalog);
+        if catalog_bindings(before) != catalog_bindings(&private_catalog) {
+            return Err("Available models changed while preparing their settings. Try again.".into());
+        }
+        let replacement = Arc::new(GatewayRoute { backend:expected.backend.clone(), backend_epoch:expected.backend_epoch,
+            catalog, private_catalog:Some(private_catalog) });
+        Ok(MetadataCatalogUpdate { expected, replacement })
+    }
+    pub(crate) fn publish_metadata_update(&self, update: MetadataCatalogUpdate) -> Result<(), String> {
+        // Preserve the route→admission lock order used by native publication.
+        // A file/native transaction owns admission and can never be bypassed.
+        let mut route = self.route.write().map_err(|_| "Provider API routing unavailable")?;
+        let admission = self.admission.lock().map_err(|_| "Provider request activity unavailable")?;
+        if admission.updating { return Err("Wait for the provider's current model operation to finish".into()); }
+        if !Arc::ptr_eq(&route, &update.expected) {
+            return Err("The provider changed while preparing model settings. Try again.".into());
+        }
+        *route = update.replacement;
+        Ok(())
+    }
     pub(crate) fn set_image_executor(&self, executor: ImageExecutor) {
         if let Ok(mut images) = self.images.write() {
             *images = Some(executor);
@@ -336,6 +403,8 @@ impl ApiServer {
         }
     }
     pub(crate) fn set_load_policy(&self,settings:&Settings,default_backend:&str){
+        let runtime = library::runtime_settings(settings).unwrap_or_else(|_| settings.clone());
+        let settings = &runtime;
         if let Ok(mut policy)=self.load_policy.write(){
             let lock = policy.preset_lock.clone(); let fit = policy.fit.clone();
             *policy=load_admission::Policy::from_settings(settings,default_backend);
@@ -384,7 +453,7 @@ impl ApiServer {
                 .keys()
                 .any(|alias| alias == "*" || affected.contains(alias))
         {
-            return Err("Wait for the affected model's current requests to finish before changing its profile".into());
+            return Err("Wait for the affected model's current requests to finish before changing its settings".into());
         }
         state.updating = true;
         Ok(CatalogUpdateGuard {
@@ -437,7 +506,7 @@ impl ApiServer {
         let mut route = self.route.write().map_err(|_| "Provider API routing unavailable")?;
         let changed = route.backend != backend;
         let backend_epoch = route.backend_epoch.wrapping_add(u64::from(changed));
-        *route = Arc::new(GatewayRoute { backend, backend_epoch, catalog: Arc::new(catalog) });
+        *route = Arc::new(GatewayRoute { backend, backend_epoch, catalog: Arc::new(catalog), private_catalog: None });
         if changed {
             if let Ok(mut state) = self.admission.lock() { state.oom_recovery = None; }
         }
@@ -448,7 +517,10 @@ impl ApiServer {
             backend,
             backend_epoch: 0,
             catalog: Arc::new(catalog),
+            private_catalog: None,
         })));
+        let private_auth: Arc<str> = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()).into();
+        let serving_auth = private_auth.clone();
         let serving_route = route.clone();
         let admission = Arc::new(Mutex::new(Admission::default()));
         let serving_admission = admission.clone();
@@ -487,6 +559,7 @@ impl ApiServer {
                         images: serving_images,
                         load_gate:serving_load_gate,
                         load_policy:serving_load_policy,
+                        private_auth:serving_auth,
                     });
                     tokio::select! { _ = axum::serve(listener, app) => {}, _ = stopped => {} }
                 });
@@ -503,6 +576,7 @@ impl ApiServer {
             images,
             load_gate,
             load_policy,
+            private_auth,
         })
     }
 }
@@ -550,15 +624,20 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             )
         }
     };
+    use subtle::ConstantTimeEq;
+    let private = request.headers().get(PRIVATE_AUTH_HEADER)
+        .is_some_and(|value| bool::from(value.as_bytes().ct_eq(state.private_auth.as_bytes())));
+    let request_private_profile = private.then(|| request.headers().get(PRIVATE_PROFILE_HEADER)
+        .and_then(|value| value.to_str().ok()).map(str::to_owned)).flatten();
     if request.method() == Method::POST && request.uri().path() == image_api::GENERATIONS_PATH {
         let executor = state.images.read().ok().and_then(|images| images.clone());
-        return image_api::generate(executor, request).await;
+        return image_api::generate(executor, request, private, request_private_profile).await;
     }
-    if request.method() == Method::GET && request.uri().path() == "/v1/models" {
+    if request.method() == Method::GET && matches!(request.uri().path(), "/v1/models" | "/models") {
         let executor = state.images.read().ok().and_then(|images| images.clone());
-        let mut catalog = live_catalog(&state, &route).await;
+        let mut catalog = live_catalog(&state, &route, private).await;
         if let Some(executor) = executor {
-            image_api::append_catalog(executor, &mut catalog).await;
+            image_api::append_catalog(executor, &mut catalog, private).await;
         }
         let mut response =
             axum::response::IntoResponse::into_response(Json(catalog));
@@ -582,7 +661,7 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             }
         }
         return Response::builder().status(StatusCode::NOT_FOUND).header(header::CONTENT_TYPE,"application/json")
-            .body(Body::from(json!({"error":{"message":"No text API profiles are exposed. Enable a text profile in API access before requesting text inference.","type":"invalid_request_error","code":"model_not_found"}}).to_string())).unwrap();
+            .body(Body::from(json!({"error":{"message":"No text models are available through this API. Enable API access for a model in Models.","type":"invalid_request_error","code":"model_not_found"}}).to_string())).unwrap();
     }
     let path_and_query = request
         .uri()
@@ -603,7 +682,10 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
     ] {
         headers.remove(name);
     }
-    let body = match tokio::time::timeout(
+    // A public proxy can never turn a harness request into an owner request.
+    headers.remove(PRIVATE_AUTH_HEADER);
+    headers.remove(PRIVATE_PROFILE_HEADER);
+    let mut body = match tokio::time::timeout(
         Duration::from_secs(30),
         to_bytes(request.into_body(), 16 * 1024 * 1024),
     )
@@ -617,6 +699,14 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             )
         }
     };
+    if !private && route.private_catalog.is_some() && !body.is_empty() {
+        // Forward the exact JSON model identity we authorized. Different JSON
+        // parsers must not disagree about duplicated model keys.
+        let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+            return error(StatusCode::BAD_REQUEST, "Invalid JSON request");
+        };
+        body = axum::body::Bytes::from(serde_json::to_vec(&value).expect("parsed JSON"));
+    }
     let mut request_admission = if model_affecting(&method, &path, &query) {
         let alias = request_alias(&body, &query);
         // Existing stream control must remain available while its requests drain.
@@ -646,8 +736,22 @@ async fn proxy(State(state): State<Gateway>, request: Request) -> Response<Body>
             )
         }
     };
+    if !private && route.private_catalog.is_some()
+        && !matches!(path.as_str(), "/health" | "/v1/health")
+        && !public_model_selected(&route.catalog, &body, &query) {
+        return error(StatusCode::NOT_FOUND, "Model not available through this API");
+    }
+    if private {
+        if let Some(expected) = request_private_profile.as_deref() {
+            let alias = request_alias(&body, &query);
+            if !route.private_catalog.as_deref().is_some_and(|catalog| catalog["data"].as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["id"] == alias && row["h_studio"]["configuration_id"] == expected))) {
+                return error(StatusCode::NOT_FOUND, "The selected model configuration changed. Send the message again.");
+            }
+        }
+    }
     if route.backend.is_empty() {
-        return error(StatusCode::NOT_FOUND, "No text API profiles are exposed. Enable a text profile in API access before requesting text inference.");
+        return error(StatusCode::NOT_FOUND, "No text model configurations are available.");
     }
     let sleeping_model = if method == Method::GET && matches!(path.as_str(), "/props" | "/metrics") {
         // The native router can answer these reads from a sleeping child.
@@ -960,8 +1064,18 @@ fn request_alias(body: &[u8], query: &str) -> String {
 }
 
 /// Read-only router status; never expose process arguments, paths or controls.
-async fn live_catalog(state: &Gateway, route: &GatewayRoute) -> Value {
-    let mut catalog = route.catalog.as_ref().clone();
+fn public_model_selected(catalog: &Value, body: &[u8], query: &str) -> bool {
+    let parsed = serde_json::from_slice::<Value>(body).ok();
+    let body_alias = parsed.as_ref().and_then(|value| value.get("model"));
+    if body_alias.is_some_and(|value| !value.is_string()) { return false; }
+    let mut aliases = body_alias.and_then(Value::as_str).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    aliases.extend(url::form_urlencoded::parse(query.as_bytes()).filter(|(key, _)| key == "model").map(|(_, value)| value.into_owned()));
+    let Some(alias) = aliases.first().filter(|alias| !alias.is_empty()) else { return false; };
+    aliases.iter().all(|value| value == alias)
+        && catalog["data"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"].as_str() == Some(alias.as_str())))
+}
+async fn live_catalog(state: &Gateway, route: &GatewayRoute, private: bool) -> Value {
+    let mut catalog = if private { route.private_catalog.as_deref().unwrap_or(&route.catalog).clone() } else { route.catalog.as_ref().clone() };
     if !catalog["data"].as_array().is_some_and(|rows| {
         rows.iter().any(|row| {
             row.pointer("/h_studio/provider/features")
@@ -1047,6 +1161,139 @@ async fn live_catalog(state: &Gateway, route: &GatewayRoute) -> Value {
 mod admission_tests {
     use super::*;
 
+    #[tokio::test(flavor="multi_thread", worker_threads=2)]
+    async fn private_chat_can_use_hidden_models_without_exposing_them_or_forwarding_owner_credentials() {
+        use axum::{extract::Request, routing::any};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let native = tokio::spawn(async move { axum::serve(listener, Router::new().fallback(any(|request: Request| async move {
+            Json(json!({"ok":true,"privateHeaderForwarded":request.headers().contains_key(PRIVATE_AUTH_HEADER),
+                "privateProfileForwarded":request.headers().contains_key(PRIVATE_PROFILE_HEADER)}))
+        }))).await.unwrap() });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let public = json!({"object":"list","data":[{"id":"public","name":"Public"}]});
+        let all = json!({"object":"list","data":[{"id":"public","h_studio":{"configuration_id":"public-id"}},
+            {"id":"private","h_studio":{"configuration_id":"private-id"}}]});
+        let api = ApiServer::start(listener, backend.clone(), public.clone()).unwrap();
+        *api.route.write().unwrap() = Arc::new(GatewayRoute { backend, backend_epoch:0,
+            catalog:Arc::new(public), private_catalog:Some(Arc::new(all)) });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for path in ["/v1/models", "/models"] {
+            let catalog: Value = client.get(format!("{endpoint}{path}")).send().await.unwrap().json().await.unwrap();
+            assert_eq!(catalog["data"].as_array().unwrap().len(), 1);
+            assert_eq!(catalog["data"][0]["id"], "public");
+            let private_catalog: Value = client.get(format!("{endpoint}{path}")).headers(api.internal_headers()).send().await.unwrap().json().await.unwrap();
+            assert_eq!(private_catalog["data"].as_array().unwrap().len(), 2);
+        }
+        for body in [json!({"model":"private"}), json!({}), json!({"model":null})] {
+            let response = client.post(format!("{endpoint}/v1/chat/completions"))
+                .header(PRIVATE_AUTH_HEADER, "forged").json(&body).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+        for query in ["model=private", "model=public&model=private"] {
+            assert_eq!(client.post(format!("{endpoint}/v1/chat/completions?{query}"))
+                .json(&json!({"model":"public"})).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        }
+        assert_eq!(client.get(format!("{endpoint}/props?model=private&autoload=false"))
+            .send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert!(client.post(format!("{endpoint}/v1/chat/completions")).json(&json!({"model":"public"}))
+            .send().await.unwrap().status().is_success());
+        let mut headers = api.internal_headers(); headers.insert(PRIVATE_PROFILE_HEADER, "private-id".parse().unwrap());
+        let response = client.post(format!("{endpoint}/v1/chat/completions")).headers(headers.clone())
+            .json(&json!({"model":"private"})).send().await.unwrap();
+        assert!(response.status().is_success());
+        let body:Value = response.json().await.unwrap();
+        assert_eq!(body["privateHeaderForwarded"], false); assert_eq!(body["privateProfileForwarded"], false);
+        headers.insert(PRIVATE_PROFILE_HEADER, "different-config".parse().unwrap());
+        assert_eq!(client.post(format!("{endpoint}/v1/chat/completions")).headers(headers)
+            .json(&json!({"model":"private"})).send().await.unwrap().status(), StatusCode::NOT_FOUND,
+            "stale aliases must not execute another configuration after an alias rename/reuse");
+        let stream = admit(&api.admission, "public".into(), false).unwrap();
+        let update = api.begin_update(&BTreeSet::new()).unwrap();
+        assert_eq!(api.activity_snapshot()["activeRequests"], 1, "visibility changes do not cancel admitted streams");
+        drop(update); drop(stream); drop(api); native.abort();
+    }
+
+    #[tokio::test(flavor="multi_thread", worker_threads=2)]
+    async fn metadata_build_keeps_new_chat_subrequests_running_and_publishes_both_views_atomically() {
+        use axum::{extract::Request, routing::any};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let native = tokio::spawn(async move { axum::serve(listener, Router::new().fallback(any(|_: Request| async {
+            Json(json!({"choices":[{"message":{"content":"continued"}}]}))
+        }))).await.unwrap() });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let public = Arc::new(json!({"data":[{"id":"public","h_studio":{"configuration_id":"public-id"}}]}));
+        let private = Arc::new(json!({"data":[
+            {"id":"public","name":"Before","h_studio":{"configuration_id":"public-id"}},
+            {"id":"private","name":"Private","h_studio":{"configuration_id":"private-id"}}
+        ]}));
+        let api = ApiServer::start(listener, backend.clone(), public.as_ref().clone()).unwrap();
+        *api.route.write().unwrap() = Arc::new(GatewayRoute { backend,backend_epoch:0,catalog:public,private_catalog:Some(private.clone()) });
+        let active = admit(&api.admission,"public".into(),false).unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut private_headers = api.internal_headers();
+        private_headers.insert(PRIVATE_PROFILE_HEADER,"private-id".parse().unwrap());
+        for fail in [true,false] {
+            let before = api.route.read().unwrap().clone();
+            let (started,ready) = std::sync::mpsc::channel();
+            let (release,resume) = std::sync::mpsc::channel();
+            let publishing = api.clone(); let private = private.clone();
+            let build = std::thread::spawn(move || publishing.prepare_metadata_update_with(|| {
+                started.send(()).unwrap(); resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                if fail { return Err("Injected metadata build failure".into()); }
+                let mut next = private.as_ref().clone(); next["data"][0]["name"] = json!("After");
+                Ok((Arc::new(json!({"data":[]})),Arc::new(next)))
+            }));
+            ready.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(api.activity_snapshot()["catalogUpdating"],false);
+            // This is the next request in an already working tool turn, not
+            // merely an existing response body surviving a route change.
+            for _ in 0..3 {
+                let reply = client.post(format!("{endpoint}/v1/chat/completions"))
+                    .headers(private_headers.clone()).json(&json!({"model":"private","messages":[]})).send().await.unwrap();
+                assert_eq!(reply.status(),StatusCode::OK,"metadata preparation must never reject a chat subrequest with503");
+                assert_eq!(reply.json::<Value>().await.unwrap()["choices"][0]["message"]["content"],"continued");
+            }
+            assert_eq!(client.post(format!("{endpoint}/v1/chat/completions")).json(&json!({"model":"public"}))
+                .send().await.unwrap().status(),StatusCode::OK,"old public visibility stays valid until commit");
+            let catalog:Value=client.get(format!("{endpoint}/v1/models")).send().await.unwrap().json().await.unwrap();
+            assert_eq!(catalog["data"].as_array().unwrap().len(),1);
+            release.send(()).unwrap();
+            let prepared=build.join().unwrap();
+            if fail {
+                assert!(prepared.is_err());
+                assert!(Arc::ptr_eq(&before,&api.route.read().unwrap()),"failed preparation must retain the exact previous route");
+            } else { api.publish_metadata_update(prepared.unwrap()).unwrap(); }
+        }
+        let public:Value=client.get(format!("{endpoint}/v1/models")).send().await.unwrap().json().await.unwrap();
+        assert!(public["data"].as_array().unwrap().is_empty());
+        assert_eq!(client.post(format!("{endpoint}/v1/chat/completions")).json(&json!({"model":"public"}))
+            .send().await.unwrap().status(),StatusCode::NOT_FOUND);
+        assert_eq!(client.post(format!("{endpoint}/v1/chat/completions")).headers(private_headers.clone())
+            .json(&json!({"model":"private"})).send().await.unwrap().status(),StatusCode::OK);
+        let both:Value=client.get(format!("{endpoint}/v1/models")).headers(private_headers.clone()).send().await.unwrap().json().await.unwrap();
+        assert_eq!(both["data"][0]["name"],"After");assert_eq!(both["data"].as_array().unwrap().len(),2);
+        let mut wrong=private_headers;wrong.insert(PRIVATE_PROFILE_HEADER,"reused-config-id".parse().unwrap());
+        assert_eq!(client.post(format!("{endpoint}/v1/chat/completions")).headers(wrong)
+            .json(&json!({"model":"private"})).send().await.unwrap().status(),StatusCode::NOT_FOUND);
+        assert!(api.begin_update(&BTreeSet::from(["public".into()])).is_err(),"actual native changes still respect active requests");
+        let prepared=api.prepare_metadata_update_with(|| {let route=api.route.read().unwrap();Ok((route.catalog.clone(),route.private_catalog.clone().unwrap()))}).unwrap();
+        let file_transaction=api.begin_update(&BTreeSet::new()).unwrap();
+        let before=api.route.read().unwrap().clone();
+        assert!(api.publish_metadata_update(prepared).is_err(),"metadata cannot bypass a native/file transaction");
+        assert!(Arc::ptr_eq(&before,&api.route.read().unwrap()));drop(file_transaction);
+        let stale=api.prepare_metadata_update_with(|| {let route=api.route.read().unwrap();Ok((route.catalog.clone(),route.private_catalog.clone().unwrap()))}).unwrap();
+        let latest=api.prepare_metadata_update_with(|| {let route=api.route.read().unwrap();Ok((route.catalog.clone(),route.private_catalog.clone().unwrap()))}).unwrap();
+        api.publish_metadata_update(latest).unwrap();let before=api.route.read().unwrap().clone();
+        assert!(api.publish_metadata_update(stale).is_err(),"a stale publication cannot overwrite a newer route");
+        assert!(Arc::ptr_eq(&before,&api.route.read().unwrap()));
+        assert_eq!(api.activity_snapshot()["activeRequests"],1);
+        drop(active);drop(api);native.abort();
+    }
+
     #[test]
     fn image_generation_reserves_idle_provider_without_cancelling_text() {
         let api = ApiServer::start_empty(TcpListener::bind("127.0.0.1:0").unwrap()).unwrap();
@@ -1056,6 +1303,9 @@ mod admission_tests {
         let image = api.admit_image().unwrap();
         assert!(admit(&api.admission, "chat".into(), false).is_err());
         assert!(api.begin_model_action("chat").is_err());
+        assert!(api.begin_update(&BTreeSet::new()).is_err());
+        let metadata = api.prepare_metadata_update(&Settings::default()).unwrap();
+        api.publish_metadata_update(metadata).expect("a route-only visibility edit need not interrupt an image");
         assert!(api.begin_update(&BTreeSet::new()).is_err());
         drop(image);
         assert!(admit(&api.admission, "chat".into(), false).is_ok());

@@ -13,7 +13,7 @@ hStudio is a local model runner with a desktop control room. Each release includ
 
 The same Rust core and interface sources are built for Linux x64, Windows x64 and macOS on Apple Silicon (arm64). These are the three release targets; Intel Macs are outside the release matrix. Platform-specific adapters handle the small parts that differ, rather than maintaining separate applications. Tauri uses the operating system WebView; it does not bundle Chromium. See the [Tauri architecture](https://v2.tauri.app/concept/architecture/).
 
-Model weights remain outside the application bundle. After installing a release, the user downloads or scans a model, exposes its API profile and starts the router; no separate inference executable needs to be installed or selected. The build script compiles the pinned llama.cpp revision and packages the resulting runtime, its libraries and license notices. Changes to that revision are application release changes.
+Model weights remain outside the application bundle. After installing a release, the user downloads or scans a model and starts the provider; no separate inference executable needs to be installed or selected. The build script compiles the pinned llama.cpp revision and packages the resulting runtime, its libraries and license notices. Changes to that revision are application release changes.
 
 ## Runner ownership
 
@@ -27,7 +27,7 @@ loaded model. The tray applies the same distinction using passive model status.
 
 hStudio owns one provider lifecycle and starts its bundled inference process with structured arguments. Start and Stop control inference; Stop preserves the chat/control owner so external-model conversations can continue. Explicit Quit shuts down the ordinary owner, while Provider before login retains its registered owner. The local inference API binds to `127.0.0.1:8082` by default. hStudio does not silently take ownership of an existing operating system service or change its ports, files or GPU settings.
 
-The router starts without preloading weights. Enabled API profile aliases form its catalog; submitted inference requests load profiles, with up to two resident by default and configurable capacity. The provider control panel also exposes explicit Load/Unload through the existing authenticated owner/paired-chat controls, never through public inference management routes. Native LRU handles idle eviction; CPU/Metal shared-memory admission uses verified footprints before allowing co-residence. An HTTP health result alone cannot prove that weights are loaded or inference is using the GPU.
+The router starts without preloading weights. All valid model configurations form its lazy runtime catalog; the public API only lists and accepts configurations whose API access is enabled. Rust-owned hChat requests authenticate to a process-private inference route. Submitted inference requests load models, with up to two resident by default and configurable capacity. The provider control panel also exposes explicit Load/Unload through the existing authenticated owner/paired-chat controls, never through public inference management routes. Native LRU handles idle eviction; CPU/Metal shared-memory admission uses verified footprints before allowing co-residence. An HTTP health result alone cannot prove that weights are loaded or inference is using the GPU.
 
 The integration boundary is llama.cpp's [server API](https://github.com/ggml-org/llama.cpp/tree/master/tools/server). Endpoint availability and response shapes vary by runner revision. Unavailable statistics are displayed as unavailable, rather than converted to zero or fabricated. Router health, model readiness, request activity and process ownership are separate facts.
 
@@ -173,6 +173,33 @@ without overwriting it. This follows the single-item paused/interrupted model of
 and [HTTP range semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests),
 without adding Electron or changing inference providers.
 
+## Model configuration identity
+
+The owner reconciles complete discovered primaries and verified image bundles into
+persisted per-model defaults before desktop or headless provider startup. Existing
+configuration IDs, API names and overrides remain intact. Optional variants are
+independent saved configurations sharing the same model files. The frontend does
+not generate serving defaults.
+
+Text defaults record their discovery root. Removing that root suspends the group,
+including file-symlink imports whose actual weights live outside the root. Saved
+settings survive unavailable mounts and re-adding folders. Scan results carry the
+owner-resolved configuration IDs so browser paths need not resolve filesystem
+symlinks or Windows path casing.
+
+Local hChat stores a configuration ID separately from its current API alias. The
+owner resolves the alias immediately before inference. API visibility does not
+control local availability: public catalogs and requests are exposure-filtered,
+while internal agent requests use a process-private credential and configuration
+binding. Proxies strip these internal headers. The private credential never enters
+browser state, exported client settings or persisted session files.
+
+Preference saves preserve the owner's current model configurations atomically.
+A model editor save modifies just its selected configuration, preserving concurrent
+auxiliary discovery, other models and general settings. Catalog transactions keep
+existing admission and rollback guards. A visibility-only edit republishes the
+public catalog without unloading the engine or interrupting an existing stream.
+
 ## Trust boundaries
 
 The frontend receives structured data and invokes a small set of Rust commands. It does not receive an unrestricted terminal, filesystem or remote administration capability. The native core validates paths and inputs at the boundary. Remote model descriptions are data; they are not shell instructions or frontend HTML.
@@ -180,7 +207,7 @@ The frontend receives structured data and invokes a small set of Rust commands. 
 Public downloads contact Hugging Face only when invoked. External harnesses contact the app's inference endpoint. The design has no required account, analytics service, automatic model update or online license check. An optional catalog can become unavailable without invalidating local GGUF files or the installed app. See [offline operation](OFFLINE.md) for what must be archived to reproduce an installation.
 
 The integrated agent runs in the active provider owner: the desktop process normally, or the before-login owner when configured. Each chat
-selects an enabled local API profile or a saved external OpenAI-compatible model.
+selects a local model configuration by stable ID or a saved external OpenAI-compatible model. API names are resolved when making a request, so renaming them does not change a saved chat's selection.
 External chat inference is independent of the bundled runner's process state.
 Changing a chat's model preserves its transcript and does not change another
 chat's selection. Chat rename changes only its metadata. Permanent deletion

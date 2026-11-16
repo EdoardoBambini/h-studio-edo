@@ -1,3 +1,4 @@
+mod application_icon;
 mod agent;
 mod agent_commands;
 mod agent_providers;
@@ -35,6 +36,7 @@ mod acceleration_commands;
 mod gpu_name;
 mod library;
 mod model_api;
+mod model_configurations;
 mod monitor;
 mod native_security;
 mod power_access;
@@ -89,6 +91,7 @@ pub struct CoreState {
     library: Arc<Mutex<Vec<LocalModel>>>,
     tray_available: Arc<std::sync::atomic::AtomicBool>,
     library_download_count: Arc<std::sync::atomic::AtomicUsize>,
+    configuration_reconcile_pending: Arc<std::sync::atomic::AtomicBool>,
     operation_gate: Arc<Mutex<()>>,
     image_active: Arc<std::sync::atomic::AtomicBool>,
     image_jobs: Arc<image_tasks::ImageJobs>,
@@ -110,6 +113,7 @@ struct RunnerObservation {
     started: Option<Instant>,
     pid: Option<u32>,
     endpoint: Option<String>,
+    telemetry_endpoint: Option<String>,
     error: Option<String>,
     runtime_path: Option<PathBuf>,
     mutation: Value,
@@ -123,6 +127,7 @@ impl RunnerObservation {
             started: runner.started,
             pid: runner.child.as_ref().map(|child| child.id()),
             endpoint: runner.endpoint.clone(),
+            telemetry_endpoint: runner.telemetry_endpoint(),
             error: runner.last_error.clone(),
             runtime_path: running.then(|| runner.runtime_path.clone()).flatten(),
             mutation: runner.mutation_state(),
@@ -135,6 +140,13 @@ impl CoreState {
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let settings_path = data_dir.join("settings.json");
         let mut settings = settings::load(&settings_path)?;
+        #[cfg(test)]
+        if !settings_path.exists() {
+            // Native fixtures use fresh temporary stores. Model discovery at
+            // Start must never traverse or load the developer's real library.
+            settings.download_directory = data_dir.join("models").to_string_lossy().into_owned();
+            settings.model_directories = vec![settings.download_directory.clone()];
+        }
         apply_startup_policy(&mut settings);
         let default = settings::Settings::default().download_directory;
         if settings.download_directory == default {
@@ -171,6 +183,7 @@ impl CoreState {
             library: Arc::new(Mutex::new(vec![])),
             tray_available: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             library_download_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            configuration_reconcile_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             operation_gate: Arc::new(Mutex::new(())),
             image_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             image_jobs: Arc::new(image_tasks::ImageJobs::default()),
@@ -233,15 +246,7 @@ impl CoreState {
         if previous.model_directories != saved.model_directories {
             library.clear();
         } else {
-            let exposed: std::collections::HashSet<_> = saved
-                .effective_profiles()
-                .into_iter()
-                .filter(|profile| profile.enabled)
-                .map(|profile| profile.model_path)
-                .collect();
-            for model in library.iter_mut() {
-                model.exposed = exposed.contains(&model.path);
-            }
+            model_configurations::annotate_library(&saved, &mut library);
         }
         Ok(())
     }
@@ -402,8 +407,12 @@ impl CoreState {
     }
     fn start_runner_checked(
         &self,
-        check: impl FnOnce(&settings::Settings) -> Result<(), String>,
+        check: impl Fn(&settings::Settings) -> Result<(), String>,
     ) -> Result<(), String> {
+        check(&self.settings_snapshot()?)?;
+        // Both desktop startup and the headless service must publish the same
+        // durable model defaults before the first inference request can arrive.
+        self.scan()?;
         let _operation = self
             .operation_gate
             .lock()
@@ -487,31 +496,46 @@ impl CoreState {
     /// Saves never traverse library roots or remove temporarily unavailable profiles.
     pub fn persist_settings(
         &self,
+        next: settings::Settings,
+    ) -> Result<settings::Settings, String> {
+        self.persist_settings_with_intent(next, false, None)
+    }
+    pub(crate) fn persist_settings_with_intent(
+        &self,
         mut next: settings::Settings,
+        preserve_model_configurations: bool,
+        configuration_id: Option<&str>,
     ) -> Result<settings::Settings, String> {
         let _operation = self
             .operation_gate
             .lock()
             .map_err(|_| "Settings operation unavailable")?;
         let previous = self.settings_snapshot()?;
+        if let Some(id) = configuration_id {
+            next = model_configurations::configuration_change(&previous, &next, id)?;
+        } else if preserve_model_configurations {
+            next.model_profiles = previous.model_profiles.clone();
+            next.image_profiles = previous.image_profiles.clone();
+        }
+        model_configurations::preserve_defaults(&previous, &mut next);
         apply_startup_policy(&mut next);
         next.validate()?;
-        let _image_files = if previous.image_profiles != next.image_profiles {
-            // Serializes profile association changes with generation and
+        let image_associations_changed = previous.image_profiles.iter().any(|old| {
+            !next.image_profiles.iter().any(|profile| profile.id == old.id && profile.image_model_id == old.image_model_id && profile.api_alias == old.api_alias)
+        });
+        let _image_files = if image_associations_changed {
+            // Serializes image identity/association changes with generation and
             // deletion, including a deletion from the GUI under daemon ownership.
             let files = image_tasks::lock_model_files(self, true)?;
-            for profile in &next.image_profiles {
-                if !previous.image_profiles.iter().any(|old| {
-                    old.id == profile.id && old.image_model_id == profile.image_model_id
-                        && (old.enabled || !profile.enabled)
-                }) {
-                    downloads::images::library_resolve(&next, &profile.image_model_id)?;
-                }
-            }
             Some(files)
         } else {
             None
         };
+        for profile in &next.image_profiles {
+            if !previous.image_profiles.iter().any(|old| old.id == profile.id && old.image_model_id == profile.image_model_id) {
+                downloads::images::library_resolve(&next, &profile.image_model_id)?;
+            }
+        }
         if provider_mutation::memory_settings_changed(&previous, &next) {
             runner::validate_ram_reserve(&next)?;
         }
@@ -593,6 +617,8 @@ impl CoreState {
         Ok(())
     }
     fn complete_service_removal(&self) -> Result<(), String> {
+        let _operation = self.operation_gate.lock().map_err(|_| "Settings operation unavailable")?;
+        let previous = self.settings_snapshot()?;
         // The stopped daemon may have saved settings after the GUI last read
         // them. Restore desktop choices saved before enabling boot startup.
         let mut saved = settings::load(&self.data_dir.join("settings.json"))?;
@@ -600,7 +626,9 @@ impl CoreState {
         if let Some(previous) = saved.boot_desktop_startup.take() {
             previous.restore(&mut saved);
         }
-        self.persist_settings(saved).map(|_| ())
+        // The exited service's committed file is authoritative. Do not merge
+        // old GUI defaults back into it after the service deleted a model.
+        self.apply_settings_locked(&previous, &saved)
     }
     pub fn scan(&self) -> Result<Vec<LocalModel>, String> {
         let _scan = self
@@ -609,6 +637,11 @@ impl CoreState {
             .map_err(|_| "Scan state unavailable")?;
         let scanned_settings = self.settings_snapshot()?;
         let result = library::scan(&scanned_settings);
+        let images = downloads::images::library_installed(&scanned_settings);
+        let pairings = match downloads::auxiliaries::saved_profile_source(&self.data_dir) {
+            Ok(source) => source,
+            Err(error) => { self.log("warning", error); Downloads::default() }
+        };
         for warning in result.warnings {
             self.log("warning", warning);
         }
@@ -616,27 +649,22 @@ impl CoreState {
             .operation_gate
             .lock()
             .map_err(|_| "Settings operation unavailable")?;
-        let current = self.settings_snapshot()?;
-        let mut stored = self
-            .library
-            .lock()
-            .map_err(|_| "Library state unavailable")?;
+        let mut current = self.settings_snapshot()?;
         if current.model_directories != scanned_settings.model_directories {
-            return Ok(stored.clone());
+            return self.library.lock().map(|stored| stored.clone()).map_err(|_| "Library state unavailable".into());
+        }
+        let (mut next, warnings) = model_configurations::reconcile(&current, &result.models, &images, &pairings);
+        let activity = self.observe_runner()?.mutation;
+        let deferred = model_configurations::defer_busy_auxiliaries(&current, &mut next, &activity);
+        self.configuration_reconcile_pending.store(deferred, std::sync::atomic::Ordering::Release);
+        for warning in warnings { self.log("warning", warning); }
+        if next != current {
+            self.apply_settings_locked(&current, &next)?;
+            current = next;
         }
         let mut models = result.models;
-        if current.effective_profiles() != scanned_settings.effective_profiles() {
-            let exposed: std::collections::HashSet<_> = current
-                .effective_profiles()
-                .into_iter()
-                .filter(|p| p.enabled)
-                .map(|p| p.model_path)
-                .collect();
-            for model in &mut models {
-                model.exposed = exposed.contains(&model.path);
-            }
-        }
-        *stored = models.clone();
+        model_configurations::annotate_library(&current, &mut models);
+        *self.library.lock().map_err(|_| "Library state unavailable")? = models.clone();
         Ok(models)
     }
     /// Desktop deletion owns the download queue and serializes with registration.
@@ -718,10 +746,23 @@ impl CoreState {
             return Err("This model folder is no longer in the library".into());
         }
         let files = library::StagedDeletion::validate(&model, expected_size, &expected_modified)?;
-        let aliases = provider_mutation::aliases_using_files(&previous, &files);
         let mut next = previous.clone();
-        next.model_profiles
-            .retain(|profile| !aliases.contains(&profile.api_alias));
+        next.model_profiles.retain_mut(|profile| {
+            // Removing an auxiliary must not erase the primary model's saved
+            // identity/settings. A primary deletion removes all its variants.
+            if provider_mutation::path_uses_files(&profile.model_path, &files) { return false; }
+            let references = |path: &str| provider_mutation::path_uses_files(path, &files);
+            if profile.projector_path.as_deref().is_some_and(references) {
+                profile.projector_path = None;
+                if profile.vision_mode != Some(settings::AuxiliaryMode::Auto) { profile.vision_mode = Some(settings::AuxiliaryMode::Off); }
+            }
+            if profile.draft.as_ref().is_some_and(|draft| !draft.embedded && references(&draft.model_path)) {
+                profile.draft = None;
+                if profile.acceleration_mode != Some(settings::AuxiliaryMode::Auto) { profile.acceleration_mode = Some(settings::AuxiliaryMode::Off); }
+            }
+            if profile.lora.as_ref().is_some_and(|lora| references(&lora.model_path)) { profile.lora = None; }
+            true
+        });
         next.validate()?;
         // Remove routes and release any idle model mappings before touching
         // files. Busy/loading dependencies reject the transaction beforehand.
@@ -749,6 +790,23 @@ impl CoreState {
         Ok(
             json!({"settings":next,"models":self.library.lock().map_err(|_| "Library state unavailable")?.clone(),"warnings":warnings}),
         )
+    }
+    fn delete_image_model_files(&self, id: &str) -> Result<settings::Settings, String> {
+        let _scan = self.scan_gate.lock().map_err(|_| "Scan state unavailable")?;
+        let _operation = self.operation_gate.lock().map_err(|_| "Settings operation unavailable")?;
+        let _files = image_tasks::lock_model_files(self, true)?;
+        let previous = self.settings_snapshot()?;
+        let mut next = previous.clone();
+        next.image_profiles.retain(|profile| profile.image_model_id != id);
+        let mut staged = None;
+        self.apply_settings_with_file_commit(&previous, &next, Some(Box::new(|| {
+            staged = Some(downloads::images::StagedModelRemoval::prepare(&previous, id)?);
+            Ok(())
+        })))?;
+        if let Err(error) = staged.ok_or("Image model deletion was not committed")?.finish() {
+            self.log("warning", format!("The image model was removed, but some temporary files could not be cleaned up: {error}"));
+        }
+        Ok(next)
     }
     /// Apply the model owner's result and retire only matching GUI history.
     fn finish_model_deletion(
@@ -778,6 +836,7 @@ impl CoreState {
             started,
             pid,
             endpoint,
+            telemetry_endpoint,
             error,
             runtime_path: active_runtime,
             mut mutation,
@@ -822,10 +881,10 @@ impl CoreState {
                     if error.is_none() { error = probe_error; }
                 }
             }
-            if health {
+            if let Some(telemetry_endpoint) = telemetry_endpoint.as_deref().filter(|_| health) {
                 match self
                     .client
-                    .get(format!("{endpoint}/models"))
+                    .get(format!("{telemetry_endpoint}/models"))
                     .timeout(Duration::from_secs(3))
                     .send()
                     .await
@@ -847,9 +906,10 @@ impl CoreState {
                             }
                         }
                     }
-                    _ => {
+                    _ if mutation["catalogUpdating"] != true => {
                         error = Some("Bundled provider did not return its model catalog".into());
                     }
+                    _ => {}
                 }
                 let mut model_metric_samples = Vec::new();
                 for m in &mut models {
@@ -862,12 +922,12 @@ impl CoreState {
                     let mut model_metric_text = String::new();
                     let (metric_response, props_response) = tokio::join!(
                         self.client
-                            .get(format!("{endpoint}/metrics"))
+                            .get(format!("{telemetry_endpoint}/metrics"))
                             .query(&[("model", id), ("autoload", "false")])
                             .timeout(Duration::from_secs(2))
                             .send(),
                         self.client
-                            .get(format!("{endpoint}/props"))
+                            .get(format!("{telemetry_endpoint}/props"))
                             .query(&[("model", id), ("autoload", "false")])
                             .timeout(Duration::from_secs(2))
                             .send()
@@ -904,7 +964,7 @@ impl CoreState {
                     {
                         let slot_response = self
                             .client
-                            .get(format!("{endpoint}/slots"))
+                            .get(format!("{telemetry_endpoint}/slots"))
                             .query(&[("model", id), ("autoload", "false")])
                             .timeout(Duration::from_secs(2))
                             .send()
@@ -1019,14 +1079,22 @@ impl CoreState {
             .cloned()
             .collect::<Vec<_>>();
         let completed = downloads.iter().filter(|j| j.status == "completed").count();
+        let retry_configuration = self.configuration_reconcile_pending.load(std::sync::atomic::Ordering::Acquire)
+            && self.observe_runner().is_ok_and(|runner| {
+                runner.mutation["unknownActivity"] != true && runner.mutation["catalogUpdating"] != true
+                    && ["busyAliases", "transitioningAliases"].iter().all(|key| runner.mutation[*key].as_array().is_none_or(Vec::is_empty))
+            });
         if self
             .library_download_count
             .swap(completed, std::sync::atomic::Ordering::Relaxed)
-            != completed
+            != completed || retry_configuration
         {
             let state = self.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let _ = state.scan();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = scan_current_owner(state.clone()).await {
+                    state.library_download_count.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+                    state.log("warning", error);
+                }
             });
         }
         let library = self
@@ -1077,6 +1145,20 @@ fn apply_startup_policy(settings: &mut settings::Settings) {
     } else {
         settings.start_minimized &= settings.app_autostart;
     }
+}
+
+/// The visible app owns downloads, while inference may belong to the boot
+/// service. Model discovery/configuration writes always go to that owner.
+async fn scan_current_owner(state: CoreState) -> Result<Vec<LocalModel>, String> {
+    if let Some(result) = service::forward::<Vec<LocalModel>>(&state.data_dir, "scan_models", json!({})).await {
+        let models = result?;
+        if let Some(saved) = service::forward::<Value>(&state.data_dir, "get_settings", json!({})).await {
+            state.adopt_settings(service::settings_for_write(saved?)?)?;
+        }
+        *state.library.lock().map_err(|_| "Library state unavailable")? = models.clone();
+        return Ok(models);
+    }
+    tauri::async_runtime::spawn_blocking(move || state.scan()).await.map_err(|error| error.to_string())?
 }
 
 async fn stop_owned_runner(state: CoreState) -> Result<(), String> {
@@ -1260,8 +1342,8 @@ fn aggregate_model_metrics(samples: &[String]) -> Value {
 
 #[tauri::command]
 async fn get_settings(state: State<'_, CoreState>) -> Result<settings::Settings, String> {
-    if let Some(result) = service::forward(&state.data_dir, "get_settings", json!({})).await {
-        let mut saved: settings::Settings = result?;
+    if let Some(result) = service::forward::<Value>(&state.data_dir, "get_settings", json!({})).await {
+        let mut saved = service::settings_for_write(result?)?;
         apply_startup_policy(&mut saved);
         state.adopt_settings(saved.clone())?;
         return Ok(saved);
@@ -1273,6 +1355,8 @@ async fn save_settings(
     app: tauri::AppHandle,
     state: State<'_, CoreState>,
     mut settings: settings::Settings,
+    preserve_model_configurations: Option<bool>,
+    configuration_id: Option<String>,
 ) -> Result<settings::Settings, String> {
     let state = state.inner().clone();
     let _save = state.gui_save_gate.lock().await;
@@ -1282,6 +1366,9 @@ async fn save_settings(
         Some(result) => service::settings_for_write(result?)?,
         None => state.settings_snapshot()?,
     };
+    if let Some(id) = configuration_id.as_deref() {
+        settings = model_configurations::configuration_change(&previous, &settings, id)?;
+    }
     // Boot startup is applied by its own immediate OS transaction, never by
     // saving an unrelated draft captured before that transaction completed.
     settings.runner_before_login = previous.runner_before_login;
@@ -1308,7 +1395,7 @@ async fn save_settings(
     let result = if let Some(result) = service::forward(
         &state.data_dir,
         "save_settings",
-        json!({"settings":settings}),
+        json!({"settings":settings,"preserveModelConfigurations":preserve_model_configurations.unwrap_or(false),"configurationId":configuration_id}),
     )
     .await
     {
@@ -1316,7 +1403,7 @@ async fn save_settings(
         result
     } else {
         let owned = state.clone();
-        tauri::async_runtime::spawn_blocking(move || owned.persist_settings(settings))
+        tauri::async_runtime::spawn_blocking(move || owned.persist_settings_with_intent(settings, preserve_model_configurations.unwrap_or(false), configuration_id.as_deref()))
             .await
             .map_err(|e| e.to_string())?
     };
@@ -1383,15 +1470,7 @@ async fn runtime_devices(state: State<'_, CoreState>) -> Result<runner::runtime_
 }
 #[tauri::command]
 async fn scan_models(state: State<'_, CoreState>) -> Result<Vec<LocalModel>, String> {
-    if let Some(result) = service::forward::<Vec<LocalModel>>(&state.data_dir, "scan_models", json!({})).await {
-        let models = result?;
-        *state.library.lock().map_err(|_| "Library state unavailable")? = models.clone();
-        return Ok(models);
-    }
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.scan())
-        .await
-        .map_err(|e| e.to_string())?
+    scan_current_owner(state.inner().clone()).await
 }
 #[tauri::command]
 async fn delete_model(
@@ -1826,7 +1905,7 @@ async fn install_system_service(
     let mut staged = previous.clone();
     staged.boot_desktop_startup = next.boot_desktop_startup;
     let owner = state.clone();
-    let result = match tauri::async_runtime::spawn_blocking(move || owner.persist_settings(staged))
+    let result = match tauri::async_runtime::spawn_blocking(move || owner.persist_settings_with_intent(staged, true, None))
         .await
         .map_err(|error| error.to_string())
         .and_then(|result| result)
@@ -1842,7 +1921,7 @@ async fn install_system_service(
         if !uncertain && !native.enabled {
             let owner = state.clone();
             if let Err(error) =
-                tauri::async_runtime::spawn_blocking(move || owner.persist_settings(previous))
+                tauri::async_runtime::spawn_blocking(move || owner.persist_settings_with_intent(previous, true, None))
                     .await
                     .map_err(|error| error.to_string())
                     .and_then(|result| result)
@@ -1926,18 +2005,21 @@ async fn start_image_model_download(
 }
 #[tauri::command]
 async fn remove_image_model(state: State<'_, CoreState>, id: String) -> Result<(), String> {
-    let _files = image_tasks::lock_model_files(&state, true)?;
-    let selected = id.clone();
-    let settings_path = state.data_dir.join("settings.json");
-    let directory = tauri::async_runtime::spawn_blocking(move || {
-        // Read the owner's committed settings, including a daemon's changes.
-        let settings = settings::load(&settings_path)?;
-        if settings.image_profiles.iter().any(|profile| profile.image_model_id == selected) {
-            return Err("Remove the API profiles linked to this image model before deleting it.".into());
-        }
-        downloads::images::library_removal_root(&settings, &selected).map(Path::to_path_buf)
-    }).await.map_err(|error| error.to_string())??;
-    downloads::images::remove_install(&state.downloads, &directory, &id).await
+    state.require_download_history()?;
+    let _download_files = state.downloads.file_gate.lock().await;
+    downloads::images::check_removal(&state.downloads, &id)?;
+    let saved = if let Some(result) = service::forward::<settings::Settings>(&state.data_dir, "remove_image_model", json!({"id":id})).await {
+        result?
+    } else {
+        let core = state.inner().clone();
+        let selected = id.clone();
+        tauri::async_runtime::spawn_blocking(move || core.delete_image_model_files(&selected)).await.map_err(|error| error.to_string())??
+    };
+    state.adopt_settings(saved)?;
+    if let Err(error) = downloads::images::finish_removal(&state.downloads, &id) {
+        state.log("warning", format!("Model deleted, but download history could not be updated: {error}"));
+    }
+    Ok(())
 }
 #[tauri::command]
 async fn list_repository_files(state: State<'_, CoreState>, repo: String) -> Result<Value, String> {
@@ -2164,17 +2246,7 @@ pub fn run() {
                 .store(start_on_launch, std::sync::atomic::Ordering::Release);
             let startup_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let owned = startup_state.clone();
-                let result = tauri::async_runtime::spawn_blocking(move || {
-                    let _ = owned.scan();
-                    Ok::<_, String>(())
-                })
-                .await;
-                match result {
-                    Ok(Err(error)) => startup_state.log("error", error),
-                    Err(error) => startup_state.log("error", error.to_string()),
-                    _ => {}
-                }
+                if let Err(error) = scan_current_owner(startup_state.clone()).await { startup_state.log("error", error); }
                 let integration = service::status(&startup_state).await;
                 if startup_state
                     .settings_snapshot()
@@ -2242,6 +2314,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            application_icon::application_icon,
             desktop_chrome::align_window_controls,
             desktop_context_menu::show_system_context_menu,
             updates::app_update_status,
@@ -2387,6 +2460,48 @@ mod empty_provider_tests;
 mod core_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn image_default_deletion_is_coordinated_with_active_use_and_rollback() {
+        let root = std::env::temp_dir().join(format!("hstudio-default-image-delete-{}", uuid::Uuid::new_v4()));
+        let (model, _) = image_generation::fake_engine(&root.join("runtime"), "#!/bin/sh\nexit 0\n");
+        let folder = root.join("models");
+        let id = downloads::images::test_image_install(&folder, &model.weights).await;
+        let state = CoreState::new(root.join("data"), root.join("runtime")).unwrap();
+        let mut settings = state.settings_snapshot().unwrap();
+        settings.model_directories = vec![folder.to_string_lossy().into()];
+        settings.download_directory = folder.to_string_lossy().into();
+        state.persist_settings(settings).unwrap();
+        state.scan().unwrap();
+        let previous = state.settings_snapshot().unwrap();
+        assert_eq!(previous.image_profiles.len(), 1);
+        assert!(previous.image_profiles[0].is_default);
+        let mut stale_preferences = previous.clone();
+        stale_preferences.image_profiles.clear();
+        assert_eq!(state.persist_settings_with_intent(stale_preferences, true, None).unwrap(), previous);
+        let active = image_tasks::lock_model_files(&state, false).unwrap();
+        assert!(state.delete_image_model_files(&id).unwrap_err().contains("Wait for the image model"));
+        assert_eq!(state.settings_snapshot().unwrap(), previous);
+        assert!(downloads::images::library_resolve(&previous, &id).is_ok());
+        let mut hidden = previous.clone();
+        hidden.image_profiles[0].enabled = false;
+        hidden.image_profiles[0].name = "Renamed".into();
+        state.persist_settings_with_intent(hidden.clone(), false, Some(&hidden.image_profiles[0].id)).unwrap();
+        drop(active);
+        let saved_path = state.data_dir.join("settings.json");
+        std::fs::remove_file(&saved_path).unwrap();
+        std::fs::create_dir(&saved_path).unwrap();
+        assert!(state.delete_image_model_files(&id).is_err());
+        assert_eq!(state.settings_snapshot().unwrap(), hidden);
+        assert!(downloads::images::library_resolve(&hidden, &id).is_ok());
+        std::fs::remove_dir(&saved_path).unwrap();
+        state.delete_image_model_files(&id).unwrap();
+        assert!(state.settings_snapshot().unwrap().image_profiles.is_empty());
+        assert!(downloads::images::library_installed(&hidden).is_empty());
+        state.scan().unwrap();
+        assert!(state.settings_snapshot().unwrap().image_profiles.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn resident_model_metrics_combine_counters_and_compute_time_without_losing_a_child() {
         let first = "llamacpp:tokens_predicted_total 100\nllamacpp:tokens_predicted_seconds_total 10\nllamacpp:predicted_tokens_seconds 10\nllamacpp:prompt_tokens_total 200\nllamacpp:prompt_seconds_total 2\nllamacpp:requests_processing 1\nllamacpp:requests_deferred 0\n".to_owned();
@@ -2454,12 +2569,18 @@ mod core_tests {
         let reply = state.client.post(format!("{url}/v1/chat/completions")).json(&json!({"model":"missing","messages":[]})).send().await.unwrap();
         assert_eq!(reply.status(), reqwest::StatusCode::NOT_FOUND);
         assert_eq!(reply.json::<Value>().await.unwrap()["error"]["code"],"model_not_found");
-        // A failed first exposure must restore both settings and the empty API.
-        let before = state.settings_snapshot().unwrap();
-        let mut invalid = before.clone();
-        invalid.model_profiles.push(settings::ModelProfile { id:"missing".into(), api_alias:"missing".into(), model_path:root.join("missing.gguf").to_string_lossy().into(), ..Default::default() });
+        // A stale exposed reference is retained for recovery, but cannot
+        // poison the healthy provider or become a callable API model.
+        let mut unavailable = state.settings_snapshot().unwrap();
+        unavailable.model_profiles.push(settings::ModelProfile { id:"missing".into(), api_alias:"missing".into(), model_path:root.join("missing.gguf").to_string_lossy().into(), ..Default::default() });
+        let saved = state.persist_settings(unavailable).unwrap();
+        assert_eq!(saved.model_profiles[0].id, "missing");
+        assert!(crate::library::runtime_profiles(&saved).unwrap().is_empty());
+        let models: Value = state.client.get(format!("{url}/v1/models")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(models["data"], json!([]));
+        let mut invalid = saved.clone(); invalid.model_profiles[0].gpu_layers = Some("invalid".into());
         assert!(state.persist_settings(invalid).is_err());
-        assert_eq!(state.settings_snapshot().unwrap().model_profiles, before.model_profiles);
+        assert_eq!(state.settings_snapshot().unwrap().model_profiles, saved.model_profiles);
         assert!(state.is_runner_running());
         assert!(state.client.get(format!("{url}/health")).send().await.unwrap().status().is_success());
         state.stop_runner().unwrap();
@@ -2522,10 +2643,7 @@ mod core_tests {
             std::fs::write(&binary, "#!/bin/sh\nexec sleep 60\n").unwrap();
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
             let model = root.join("model.gguf");
-            let mut header = b"GGUF".to_vec();
-            header.extend(3u32.to_le_bytes());
-            header.extend(0u64.to_le_bytes());
-            header.extend(0u64.to_le_bytes());
+            let header = crate::library::test_gguf_descriptor();
             std::fs::write(&model, header).unwrap();
             let port = std::net::TcpListener::bind("127.0.0.1:0")
                 .unwrap()
@@ -2630,10 +2748,7 @@ mod core_tests {
         let mut settings = state.settings_snapshot().unwrap();
         settings.model_directories = vec![models.to_string_lossy().into()];
         state.persist_settings(settings).unwrap();
-        let mut header = b"GGUF".to_vec();
-        header.extend(3u32.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
+        let header = crate::library::test_gguf_descriptor();
         std::fs::write(models.join("model.gguf"), &header).unwrap();
         let model = state.scan().unwrap().remove(0);
         let job = DownloadJob {
@@ -2693,17 +2808,14 @@ mod core_tests {
     }
 
     #[test]
-    fn deleting_a_model_removes_primary_and_draft_profiles_and_rolls_back_on_save_failure() {
+    fn deleting_a_model_removes_its_configs_but_preserves_other_models_using_it_as_a_draft() {
         let root =
             std::env::temp_dir().join(format!("h-studio-delete-core-{}", uuid::Uuid::new_v4()));
         let data = root.join("data");
         let models = root.join("models");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::create_dir_all(&models).unwrap();
-        let mut header = b"GGUF".to_vec();
-        header.extend(3u32.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
+        let header = crate::library::test_gguf_descriptor();
         let path = models.join("main.gguf");
         std::fs::write(&path, &header).unwrap();
         let other = models.join("other.gguf");
@@ -2768,9 +2880,13 @@ mod core_tests {
                 .unwrap()
                 .model_profiles[0]
                 .id,
-            "keep"
+            "other"
         );
-        assert_eq!(state.settings_snapshot().unwrap().model_profiles.len(), 1);
+        let saved = state.settings_snapshot().unwrap();
+        assert_eq!(saved.model_profiles.len(), 2);
+        assert!(saved.model_profiles[0].draft.is_none());
+        assert_eq!(saved.model_profiles[0].acceleration_mode, Some(settings::AuxiliaryMode::Off));
+        assert_eq!(saved.model_profiles[1].id, "keep");
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -3019,10 +3135,7 @@ mod core_tests {
         .unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let model = root.join("model.gguf");
-        let mut header = b"GGUF".to_vec();
-        header.extend(3u32.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
-        header.extend(0u64.to_le_bytes());
+        let header = crate::library::test_gguf_descriptor();
         std::fs::write(&model, header).unwrap();
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = reserved.local_addr().unwrap().port();

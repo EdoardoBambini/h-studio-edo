@@ -30,7 +30,7 @@ describe("offline user manual", () => {
   });
   it("opens the parent topic for a subsection and exposes only safe app shortcuts", () => {
     const {chapters} = manualDocument(manual);
-    const chapter = chapters.find(item => item.title === "API profiles and inference settings")!;
+    const chapter = chapters.find(item => item.title === "Model settings and variants")!;
     const subsection = chapter.sections.find(item => item.level === 3)!;
     const html = renderToStaticMarkup(createElement(UserManual, {selectedSection:subsection.id, onOpenAction:()=>{}}));
     expect(html).toContain(`id="${chapter.id}"`);

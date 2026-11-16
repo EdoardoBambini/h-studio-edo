@@ -202,6 +202,12 @@ pub struct ImageCatalogEntry {
     components: Vec<ImageCatalogComponent>,
 }
 
+impl ImageCatalogEntry {
+    pub(crate) fn configuration_source(&self) -> Option<(&str, &str)> {
+        (!self.repair_needed).then_some((self.id.as_str(), self.name.as_str()))
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ImageCatalogComponent {
@@ -1507,7 +1513,7 @@ pub(crate) fn profile_resource_paths(
     let mut paths = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for profile in settings.image_profiles.iter().filter(|profile| {
-        profile.enabled && selected_profile.is_none_or(|selection| {
+        selected_profile.is_none_or(|selection| {
             selection == profile.api_alias
                 || selection.strip_prefix("image-profile:") == Some(profile.api_alias.as_str())
                 || selection.strip_prefix("image:") == Some(profile.image_model_id.as_str())
@@ -1578,6 +1584,48 @@ pub(crate) fn library_removal_root<'a>(
     })
 }
 
+pub(crate) struct StagedModelRemoval(groups::StagedRemoval);
+
+impl StagedModelRemoval {
+    pub(crate) fn prepare(settings: &crate::settings::Settings, id: &str) -> Result<Self, String> {
+        let root = library_removal_root(settings, id)?.canonicalize().map_err(|error| error.to_string())?;
+        let recipe = installed_recipe(&root, id).ok_or("The image model's installed manifest is unavailable")?;
+        groups::StagedRemoval::prepare(&recipe.job(&root), &recipe.group()).map(Self)
+    }
+
+    pub(crate) fn finish(self) -> Result<(), String> { self.0.finish() }
+}
+
+/// Queue records belong to the desktop even when a headless owner deleted the
+/// package. Retire only completed/stopped records for this exact image bundle.
+pub(crate) fn finish_removal(downloads: &Downloads, id: &str) -> Result<(), String> {
+    downloads.require_ready()?;
+    let ids: Vec<_> = downloads.groups.lock().map_err(lock_err)?.iter()
+        .filter_map(|(job_id, group)| group.image_recipe.as_ref().filter(|recipe| recipe.id() == id).map(|_| job_id.clone()))
+        .collect();
+    let mut jobs = downloads.jobs.lock().map_err(lock_err)?;
+    let mut groups = downloads.groups.lock().map_err(lock_err)?;
+    for job_id in ids {
+        if jobs.get(&job_id).is_some_and(|job| active(&job.status)) { continue; }
+        jobs.remove(&job_id);
+        groups.remove(&job_id);
+    }
+    drop(groups);
+    drop(jobs);
+    downloads.persist()
+}
+
+pub(crate) fn check_removal(downloads: &Downloads, id: &str) -> Result<(), String> {
+    let ids: HashSet<_> = downloads.groups.lock().map_err(lock_err)?.iter()
+        .filter_map(|(job_id, group)| group.image_recipe.as_ref().filter(|recipe| recipe.id() == id).map(|_| job_id.clone())).collect();
+    let active_job = downloads.jobs.lock().map_err(lock_err)?.values().any(|job| ids.contains(&job.id) && active(&job.status));
+    let pausing = downloads.cancellations.lock().map_err(lock_err)?.keys().any(|job_id| ids.contains(job_id));
+    if active_job || pausing {
+        return Err("Wait for the image download to stop before removing the model.".into());
+    }
+    Ok(())
+}
+
 fn resolve(directory: &Path, id: &str) -> Result<InstalledImageModel, String> {
     let directory = directory
         .canonicalize()
@@ -1639,8 +1687,9 @@ pub(super) fn reusable_component(
     })
 }
 
-/// The caller holds the image runtime's model-use guard while unpublishing.
-pub async fn remove_install(
+/// Cleanup for isolated download-integrity fixtures without a provider owner.
+#[cfg(test)]
+async fn remove_test_install(
     downloads: &Downloads,
     directory: &Path,
     id: &str,
@@ -1672,7 +1721,7 @@ pub async fn remove_install(
         }
     }
     let group = recipe.group();
-    tokio::task::spawn_blocking(move || groups::remove_publication(&job, &group))
+    tokio::task::spawn_blocking(move || groups::remove_test_publication(&job, &group))
         .await
         .map_err(|error| error.to_string())??;
     if let Some(previous) = previous {
@@ -2070,7 +2119,7 @@ mod tests {
                             .values()
                             .all(|job| job.status == "completed")
                     );
-                    remove_install(&restored, &destination, &recipe.id())
+                    remove_test_install(&restored, &destination, &recipe.id())
                         .await
                         .unwrap();
                     assert!(!weights.exists());

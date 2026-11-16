@@ -128,7 +128,7 @@ impl FitMemoryPlan {
             .effective_profiles()
             .into_iter()
             .filter(|profile| {
-                profile.enabled && library::profile_memory_fit_enabled(profile, settings)
+                library::profile_memory_fit_enabled(profile, settings)
             })
             .filter_map(|profile| {
                 let selected = if library::profile_uses_cpu_auto_context(&profile, settings) {

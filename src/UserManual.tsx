@@ -18,12 +18,12 @@ const topics: Record<string, {icon: IconName; description: string}> = {
   "First conversation": {icon: "message", description: "Download a model, enable a profile and send your first message"},
   "Navigating the app": {icon: "compass", description: "Use pages, sidebars and history, and choose your appearance"},
   "Finding and managing models": {icon: "model", description: "Choose files, manage downloads and use existing model folders"},
-  "API profiles and inference settings": {icon: "apiProfile", description: "Set context, devices, sampling and model lifetime"},
+  "Model settings and variants": {icon: "apiProfile", description: "Set context, devices, sampling and model lifetime"},
   "Using the chat": {icon: "compose", description: "Manage conversations, projects and remote models"},
   "Tools, permissions and skills": {icon: "hand", description: "Choose what the agent can do and when it asks for approval"},
   "Extensions: plugins and skills": {icon: "blocks", description: "Install, connect and manage plugins and skills"},
   "Context and token usage": {icon: "layers", description: "Understand the context ring, usage and automatic compaction"},
-  "Connecting a harness": {icon: "network", description: "Use your API profiles from another harness"},
+  "Connecting a harness": {icon: "network", description: "Use your models from another harness"},
   "Chat from another device": {icon: "chatSharing", description: "Open this computer’s chats over LAN or Tailscale"},
   "Startup and closing the app": {icon: "monitor", description: "Set startup behavior and availability before login"},
   "Performance and memory": {icon: "memory", description: "Read resource usage and configure memory protection"},
@@ -181,7 +181,7 @@ export function UserManual({sidebarOpen = true, appVersion, selectedSection, onN
             <div className="manual-model-flow">
               {flowNode("models", "model", "Model", "The GGUF files on disk")}
               <Icon name="arrowRight"/>
-              {flowNode("profiles", "apiProfile", "API profile", "A model, alias and inference settings")}
+              {flowNode("models", "settings", "Model settings", "Configured automatically; add variants when needed")}
               <Icon name="arrowRight"/>
               <div className="surface-inset"><Icon name="message"/><strong>Conversation</strong><span className="manual-client-links">
                 {onOpenAction ? <><button type="button" onClick={() => onOpenAction("chat")}>hChat</button><span>or</span><button type="button" onClick={() => onOpenAction("connections")}>a harness</button></> : "hChat or a harness"}

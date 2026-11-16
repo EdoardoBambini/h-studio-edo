@@ -3,6 +3,7 @@ export interface ProviderModelControl {
   id: string;
   name: string;
   enabled: boolean;
+  available?: boolean;
   state: string;
   activeRequests: number;
   contextSize: number | null;
@@ -20,7 +21,6 @@ export interface ProviderModels {
   imageProfiles?: {id: string; apiAlias: string; name: string; enabled: boolean}[];
 }
 export function modelControlState(model:ProviderModelControl):string {
-  if (!model.enabled) return "Not exposed";
   if (model.state === "queued") return "Waiting to load";
   if (model.activeRequests > 0) return model.activeRequests === 1 ? "Working" : `${model.activeRequests} active requests`;
   switch(model.state) {
@@ -38,7 +38,7 @@ export function modelAction(model:ProviderModelControl):"load"|"unload" {
 }
 export function modelActionBlocked(model:ProviderModelControl,running:boolean):string|null {
   if (!running) return "Start the provider before loading a model.";
-  if (!model.enabled) return "Enable this API profile before loading its model.";
+  if (model.available === false) return model.error || "The model files or settings are unavailable. Check Models.";
   if (model.state === "queued") return "Waiting to load";
   if (model.activeRequests > 0) return "Wait for this model's current requests to finish.";
   if (["loading","unloading","transitioning"].includes(model.state)) return "Wait for this model's current operation to finish.";

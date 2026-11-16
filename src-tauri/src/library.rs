@@ -35,6 +35,10 @@ pub struct LocalModel {
     pub compatibility_error: Option<String>,
     pub split: bool,
     pub exposed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_configuration_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub configuration_ids: Vec<String>,
     pub source_directory: String,
     pub error: Option<String>,
     pub modified_at: Option<String>,
@@ -248,6 +252,8 @@ pub fn scan(settings: &Settings) -> ScanResult {
                 compatibility_error: meta.compatibility_error,
                 split,
                 exposed,
+                default_configuration_id: None,
+                configuration_ids: vec![],
                 source_directory: root.clone(),
                 error,
                 download_sha256: provenance.as_ref().map(|receipt| receipt.sha256.clone()),
@@ -589,6 +595,64 @@ pub fn read_profile_context_size(profile: &ModelProfile, default_context: u32) -
         .ok()
         .and_then(|header| header.context_length);
     profile_context_size(profile, default_context, maximum)
+}
+
+/// File availability is independent from configuration validity. A stale
+/// saved reference must not prevent the provider serving unrelated models.
+pub(crate) fn profile_files_available(profile: &ModelProfile) -> bool {
+    profile.required_files().all(|path| {
+        let Ok(files) = model_files(Path::new(path)) else { return false; };
+        let mut tensors = 0u64;
+        for file in files {
+            let Ok(header) = gguf::read_metadata(&file, false) else { return false; };
+            if !header.tensor_info_complete || header.compatibility_error.is_some()
+                || !file.metadata().is_ok_and(|metadata| header.validate_weight_span(metadata.len()).is_ok()) { return false; }
+            tensors = tensors.saturating_add(header.tensor_count);
+        }
+        // Metadata-only split members are valid when another complete member
+        // supplies weights; a standalone header with no tensors is not a model.
+        tensors > 0
+    })
+}
+
+/// Runtime projection is separate from API visibility. Hidden configurations
+/// are still usable by hChat, but unavailable hidden files must not prevent an
+/// unrelated exposed model from starting. Saved configuration is never pruned.
+pub(crate) fn runtime_profiles(settings: &Settings) -> Result<Vec<ModelProfile>, String> {
+    settings.validate()?;
+    let roots: HashSet<_> = settings.model_directories.iter().map(|path| crate::model_configurations::path_identity(path)).collect();
+    let sources: HashMap<_, _> = settings.model_profiles.iter().filter(|profile| profile.is_default)
+        .filter_map(|profile| profile.discovery_directory.as_ref().map(|source| (crate::model_configurations::path_identity(&profile.model_path), crate::model_configurations::path_identity(source))))
+        .collect();
+    let mut probe = settings.clone();
+    probe.model_profiles.clear(); probe.image_profiles.clear();
+    let mut profiles = Vec::new();
+    for profile in settings.effective_profiles() {
+        let source = sources.get(&crate::model_configurations::path_identity(&profile.model_path)).cloned()
+            .or_else(|| profile.discovery_directory.as_ref().map(|source| crate::model_configurations::path_identity(source)));
+        if source.as_ref().is_some_and(|source| !source.is_dir() || !roots.contains(source)) { continue; }
+        if !profile_files_available(&profile) { continue; }
+        let exposed = profile.enabled;
+        let mut runtime = profile;
+        runtime.enabled = true;
+        if !exposed {
+            if validated_profile_metadata(&runtime.model_path, false, runtime.lora.is_some())
+                .is_ok_and(|header| header.role == gguf::ModelRole::Unknown) { continue; }
+            probe.model_profiles.clear(); probe.model_profiles.push(runtime.clone());
+            // Hidden configurations with incompatible settings remain saved
+            // for correction. Exposed configurations retain actionable option
+            // errors once their complete files are available.
+            if generate_preset(&probe).is_err() { continue; }
+        }
+        profiles.push(runtime);
+    }
+    Ok(profiles)
+}
+
+pub(crate) fn runtime_settings(settings: &Settings) -> Result<Settings, String> {
+    let mut runtime = settings.clone();
+    runtime.model_profiles = runtime_profiles(settings)?;
+    Ok(runtime)
 }
 
 /// User configuration preflight, before any provider process or failure state.
@@ -961,6 +1025,18 @@ fn validated_profile_metadata(
     Ok(first)
 }
 
+/// Minimal valid weight span for fake-engine tests. No architecture or model
+/// role is declared, so automatic discovery does not promote it to a model.
+#[cfg(test)]
+pub(crate) fn test_gguf_descriptor() -> Vec<u8> {
+    let mut bytes = b"GGUF".to_vec(); bytes.extend(3u32.to_le_bytes());
+    bytes.extend(1u64.to_le_bytes()); bytes.extend(0u64.to_le_bytes());
+    let name = b"test.weight"; bytes.extend((name.len() as u64).to_le_bytes()); bytes.extend(name);
+    bytes.extend(1u32.to_le_bytes()); bytes.extend(1u64.to_le_bytes());
+    bytes.extend(0u32.to_le_bytes()); bytes.extend(0u64.to_le_bytes());
+    bytes.resize(bytes.len().div_ceil(32) * 32 + 4, 0); bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1024,6 +1100,51 @@ mod tests {
         let header = bytes.len().div_ceil(32) * 32;
         bytes.resize(header + 32, 0);
         bytes
+    }
+    #[test]
+    fn hidden_valid_configurations_run_locally_but_missing_hidden_files_do_not_block_startup() {
+        let (root, _) = deletion_fixture();
+        let valid = root.join("valid.gguf");
+        std::fs::write(&valid, tensor_header(2, Some("llama"))).unwrap();
+        let mut settings = Settings { model_profiles: vec![
+            ModelProfile { id:"visible".into(), api_alias:"visible".into(), model_path:valid.to_string_lossy().into(), ..Default::default() },
+            ModelProfile { id:"private".into(), api_alias:"private".into(), model_path:valid.to_string_lossy().into(), enabled:false, ..Default::default() },
+            ModelProfile { id:"offline".into(), api_alias:"offline".into(), model_path:root.join("missing.gguf").to_string_lossy().into(), enabled:false, ..Default::default() },
+        ], ..Default::default() };
+        let runtime = runtime_settings(&settings).unwrap();
+        assert_eq!(runtime.model_profiles.iter().map(|p| p.api_alias.as_str()).collect::<Vec<_>>(), vec!["visible", "private"]);
+        let ini = generate_preset(&runtime).unwrap();
+        assert!(ini.contains("[private]")); assert!(!ini.contains("[offline]"));
+        assert!(!settings.model_profiles[1].enabled); assert_eq!(settings.model_profiles.len(), 3);
+        assert_eq!(crate::model_api::catalog(&settings)["data"].as_array().unwrap().len(), 1);
+        settings.model_profiles[2].enabled = true;
+        assert_eq!(runtime_profiles(&settings).unwrap().len(), 2, "a stale exposed reference must not stop unrelated models");
+        // Valid files with an invalid model pairing remain an actionable
+        // configuration error, rather than being silently corrected.
+        settings.model_profiles[0].vision_mode = Some(crate::settings::AuxiliaryMode::Manual);
+        settings.model_profiles[0].projector_path = Some(valid.to_string_lossy().into());
+        assert!(generate_preset(&runtime_settings(&settings).unwrap()).unwrap_err().contains("projector"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn discovered_defaults_and_variants_suspend_together_without_losing_identity() {
+        let (root, _) = deletion_fixture();
+        let path = root.join("managed.gguf"); let bytes = tensor_header(2, Some("llama"));
+        std::fs::write(&path, &bytes).unwrap();
+        let main = ModelProfile { id:"managed-main".into(), api_alias:"managed-main".into(), is_default:true,
+            discovery_directory:Some(root.to_string_lossy().into()), model_path:path.to_string_lossy().into(), ..Default::default() };
+        let variant = ModelProfile { id:"managed-variant".into(), api_alias:"managed-variant".into(), is_default:false,
+            discovery_directory:None, enabled:false, ..main.clone() };
+        let mut settings = Settings { model_directories:vec![root.to_string_lossy().into()], model_profiles:vec![main, variant], ..Default::default() };
+        let ids = settings.model_profiles.iter().map(|p|p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(runtime_profiles(&settings).unwrap().len(), 2);
+        settings.model_directories.clear(); assert!(runtime_profiles(&settings).unwrap().is_empty());
+        settings.model_directories.push(root.to_string_lossy().into());
+        std::fs::remove_file(&path).unwrap(); assert!(runtime_profiles(&settings).unwrap().is_empty());
+        std::fs::write(&path, bytes).unwrap(); assert_eq!(runtime_profiles(&settings).unwrap().len(), 2);
+        assert_eq!(settings.model_profiles.iter().map(|p|p.id.clone()).collect::<Vec<_>>(), ids);
+        assert!(settings.model_profiles[0].enabled); assert!(!settings.model_profiles[1].enabled);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn incompatible_renamed_weights_are_reported_and_rejected_before_startup() {

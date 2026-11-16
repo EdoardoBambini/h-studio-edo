@@ -1,6 +1,6 @@
 const DOCS_URL = "https://github.com/hammon5tl/h-studio/blob/main/docs/";
 
-export type ManualAction = "home" | "chat" | "models" | "profiles" | "connections" | "plugins" | "skills" | "settings" | "provider" | "sharing" | "startup" | "memory" | "providerDefaults" | "chatSettings" | "chatTools" | "chatInstructions" | "webSearch";
+export type ManualAction = "home" | "chat" | "models" | "connections" | "plugins" | "skills" | "settings" | "provider" | "sharing" | "startup" | "memory" | "providerDefaults" | "chatSettings" | "chatTools" | "chatInstructions" | "webSearch";
 export interface ManualChapter {
   id: string;
   title: string;
@@ -12,7 +12,7 @@ export interface ManualChapter {
 export function manualActionForLabel(label: string): ManualAction | undefined {
   const names: Record<string, ManualAction> = {
     Home: "home", hChat: "chat", Models: "models", Settings: "settings",
-    "API access": "profiles", "API profiles": "profiles", "API access → API profiles": "profiles",
+    "API access": "connections", "Model settings": "models", "Models → Model settings": "models",
     "How to connect": "connections", "API access → How to connect": "connections",
     "Extensions": "plugins", "Extensions → Plugins": "plugins", "Extensions → Skills": "skills",
     "Provider control panel": "provider", "Chat sharing": "sharing", "hChat → Chat sharing": "sharing",

@@ -18,7 +18,8 @@ describe("workspace navigation", () => {
     expect(visitLocation(plugins, 1, {page: "integrations", section: "skills", itemId: "a-skill"})).toEqual({history: [...plugins, {page: "integrations", section: "skills"}], index: 2});
     expect(pageLocation({page: "help", section: "models"})).toEqual({page: "help", section: "models"});
     expect(pageLocation({page: "agent", chatId: "one"})).toEqual({page: "agent", chatId: "one"});
-    expect(visitLocation([{page: "connections", section: "profiles"}], 0, {page: "connections", section: "guide", itemId: "ssh"})).toEqual({history: [{page: "connections", section: "profiles"}, {page: "connections", section: "guide"}], index: 1});
+    expect(visitLocation([{page: "connections"}], 0, {page: "connections", section: "guide", itemId: "ssh"})).toEqual({history: [{page: "connections"}], index: 0});
+    expect(pageLocation({page:"connections",section:"profiles"})).toEqual({page:"connections"});
   });
   it("normalizes settings groups and preserves real setting subpage history", () => {
     expect(pageLocation({page: "settings"})).toEqual({page: "settings", section: "preferences"});

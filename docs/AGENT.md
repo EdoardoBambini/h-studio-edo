@@ -1,6 +1,6 @@
 # Integrated agent
 
-The Chat page can use the app's enabled API profiles or a saved external
+hChat can use local models and variants, including those hidden from harnesses, or a saved external
 OpenAI-compatible model connection. It does not require Node or a separate
 agent installation. Open a chat, select a model and optionally add a project.
 For an internal model, start the runner; the first request loads the selected

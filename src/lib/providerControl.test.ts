@@ -13,9 +13,12 @@ describe("provider model controls",()=>{
     expect(modelAction(model({state:"loaded"}))).toBe("unload");
     expect(modelActionBlocked(model({state:"loaded"}),true)).toBeNull();
   });
-  it("requires an online provider and an exposed profile",()=>{
+  it("requires an online provider and permits models hidden from harnesses",()=>{
     expect(modelActionBlocked(model(),false)).toMatch(/Start the provider/);
-    expect(modelActionBlocked(model({enabled:false}),true)).toMatch(/Enable this API profile/);
+    expect(modelActionBlocked(model({enabled:false}),true)).toBeNull();
+    expect(modelControlState(model({enabled:false,state:"loaded"}))).toBe("Ready");
+    expect(modelActionBlocked(model({available:false,error:"The model file is missing."}),true)).toBe("The model file is missing.");
+    expect(modelActionBlocked(model({state:"failed",available:true}),true)).toBeNull();
   });
   it("labels the idle countdown as estimated and never negative",()=>{
     expect(idleLabel(65)).toBe("≈1m 5s until release");

@@ -97,6 +97,7 @@ export interface AgentSession {
   projectName?: string;
   projectDirectories?: string[];
   profileAlias: string;
+  profileId?: string | null;
   externalModelId?: string | null;
   config: AgentConfig;
   messages: AgentMessage[];

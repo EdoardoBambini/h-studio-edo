@@ -3,7 +3,6 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   ProfileEditor,
-  newProfile,
   usesModelSamplingDefaults,
   initialCustomSampling,
   samplingProfileForSave,
@@ -12,7 +11,7 @@ import {
 } from "./ProfileEditor";
 import { AUTO_CONTEXT } from "./lib/modelContext";
 import { DEFAULT_SETTINGS } from "./lib/bridge";
-import type { ScannedModel } from "./lib/types";
+import type { ModelProfile, ScannedModel } from "./lib/types";
 function model(contextLength: number | null): ScannedModel {
   return {
     id: "example",
@@ -27,14 +26,43 @@ function model(contextLength: number | null): ScannedModel {
     modifiedAt: null,
   };
 }
-describe("new API profile allocation", () => {
+function configuration(model: ScannedModel): ModelProfile {
+  return {
+    id: "fixture-configuration",
+    isDefault: false,
+    apiAlias: model.id,
+    name: model.name,
+    modelPath: model.path,
+    enabled: true,
+    contextSize: null,
+    reasoning: "auto",
+    reasoningBudget: null,
+    reasoningEffort: null,
+    temperature: null,
+    topP: null,
+    topK: null,
+    minP: null,
+    repeatPenalty: null,
+    gpuLayers: null,
+    device: null,
+    projectorPath: null,
+    visionMode: "off",
+    accelerationMode: "off",
+    draft: null,
+    lora: null,
+    flashAttention: null,
+    fit: null,
+  };
+}
+
+describe("new model configuration allocation", () => {
   it.each([0, null])(
     "shows explicit and inherited model limit when app default uses the model limit (profile %s)",
     (contextSize) => {
       const source = model(131072);
       const html = renderToStaticMarkup(
         createElement(ProfileEditor, {
-          profile: { ...newProfile(source), contextSize },
+          profile: { ...configuration(source), contextSize },
           settings: { ...DEFAULT_SETTINGS, contextSize: 0 },
           library: [source],
           busy: false,
@@ -58,7 +86,7 @@ describe("new API profile allocation", () => {
     expect(DEFAULT_SETTINGS.contextSize).toBe(AUTO_CONTEXT);
     const html = renderToStaticMarkup(
       createElement(ProfileEditor, {
-        profile: newProfile(source),
+        profile: configuration(source),
         settings: DEFAULT_SETTINGS,
         library: [source],
         busy: false,
@@ -71,39 +99,47 @@ describe("new API profile allocation", () => {
     );
     expect(html).not.toContain("Model maximum");
   });
-  it("inherits the model-derived policy rather than baking a global token cap", () => {
-    expect(newProfile(model(4096)).contextSize).toBeNull();
-    expect(newProfile(model(131072)).contextSize).toBeNull();
-  });
-  it("keeps inheritance when the declared model context is unknown or app default is custom", () => {
-    expect(newProfile(model(null), 16384).contextSize).toBeNull();
-    expect(newProfile(model(131072), 32768).contextSize).toBeNull();
-  });
-  it("leaves sampling and effort unset so GGUF and request defaults remain effective", () => {
+
+});
+
+describe("model and variant settings", () => {
+  function render(isDefault: boolean, saved: boolean) {
     const source = model(32768);
-    source.modelDefaults = {
-      temperature: 0.65,
-      topP: 0.9,
-      topK: 20,
-      minP: null,
-      repeatPenalty: 1.1,
-      source: "gguf",
-    };
-    const profile = newProfile(source, 16384);
-    expect([
-      profile.temperature,
-      profile.topP,
-      profile.topK,
-      profile.minP,
-      profile.repeatPenalty,
-      profile.reasoningEffort,
-    ]).toEqual([null, null, null, null, null, null]);
+    const profile = {...configuration(source), isDefault};
+    return renderToStaticMarkup(createElement(ProfileEditor, {
+      profile,
+      settings: {...DEFAULT_SETTINGS, modelProfiles: saved ? [profile] : []},
+      library: [source],
+      busy: false,
+      onSave: () => {},
+      onDelete: () => {},
+      onClose: () => {},
+    }));
+  }
+
+  it("keeps the automatic model configuration editable without offering to delete it", () => {
+    const html = render(true, true);
+    expect(html).toContain('aria-label="Model settings"');
+    expect(html).toContain("Save changes");
+    expect(html).not.toContain("Delete variant");
+    expect(html).not.toContain("Delete profile");
+    expect(html).toContain("General");
+    expect(html).toContain("Available to harnesses");
+    expect(html).toMatch(/data-expanded="false"[\s\S]*?Advanced[\s\S]*?id="api-alias"/);
+  });
+
+  it("distinguishes creating an independent variant from editing a saved one", () => {
+    expect(render(false, false)).toContain('aria-label="Create variant"');
+    const html = render(false, true);
+    expect(html).toContain('aria-label="Variant settings"');
+    expect(html).toContain("Delete variant");
+    expect(html).toContain("Save changes");
   });
 });
 
 describe("auxiliary profile choices", () => {
   it("keeps existing explicit files manual and keeps new acceleration off", () => {
-    const profile = newProfile(model(32768));
+    const profile = configuration(model(32768));
     expect(profileAuxiliaryModes(profile)).toEqual({ vision: "off", acceleration: "off" });
     const legacy = { ...profile, visionMode: undefined, accelerationMode: undefined, projectorPath: "/models/projector.gguf",
       draft: recommendedDraft({ id: "mtp", name: "MTP", kind: "draft-mtp", sizeBytes: 1, localPath: "/models/mtp.gguf" }) };
@@ -122,14 +158,14 @@ describe("auxiliary profile choices", () => {
 
 describe("sampling model-default mode", () => {
   it("starts inherited unless an existing profile has a custom sampling field", () => {
-    const profile = newProfile(model(32768));
+    const profile = configuration(model(32768));
     expect(usesModelSamplingDefaults(profile)).toBe(true);
     expect(usesModelSamplingDefaults({ ...profile, temperature: 0 })).toBe(
       false
     );
   });
   it("initializes custom fields from known GGUF values without inventing missing defaults", () => {
-    const profile = newProfile(model(32768));
+    const profile = configuration(model(32768));
     const defaults = {
       temperature: 0.65,
       topP: 0.9,
@@ -155,7 +191,7 @@ describe("sampling model-default mode", () => {
   });
   it("saves model-default mode as null fields while retaining the temporary custom draft", () => {
     const draft = {
-      ...newProfile(model(32768)),
+      ...configuration(model(32768)),
       temperature: 0.25,
       topP: 0.8,
       topK: 10,

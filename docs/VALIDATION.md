@@ -571,8 +571,8 @@ restoration and a first-message callback arriving after leaving Chat. Navigation
 does not invoke inference, model configuration or provider startup. The Downloads
 popover opens for new work and stays closed after dismissal during progress updates.
 
-API profile creation keeps Models visible on cancel, save failure and a pending
-save; only a successful creation navigates to API access. Opening and closing
+Model settings and optional variant creation keep Models visible on cancel,
+save failure, a pending save and success. Opening and closing
 GGUF/plugin/skill dialogs never adds a Back/Forward destination. A plugin's
 included skill opens directly over the same catalog, with a local modal back
 button restoring its parent plugin. These flows are exercised in Chromium and
@@ -596,8 +596,8 @@ menu placement at window edges, keyboard access to disabled-item explanations,
 focus restoration and row/action event isolation. Settings stay open during folder
 and marketplace mutations. Automatic model discovery tests cover overlapping
 requests, changed directories, and off/on transitions rejecting stale results.
-API profiles and connection guides share one page without a sidebar or duplicate
-version footer.
+API access contains the connection guides without a sidebar or duplicate
+version footer; per-model settings and optional variants are managed in Models.
 
 Marketplace fixtures cover persistent source settings, source removal retaining
 installed items, commit/revision-bound installation review, changed local packages,
@@ -819,3 +819,57 @@ A separate uninstrumented Harness run passed 40 live return checks over short an
 Four additional real-scrollbar cases cover growing/shrinking ranges in both axes
 and engines. No native provider, model or saved user conversation is changed by
 these fixtures. Evidence is grouped under `artifacts/chat-scroll-recovery/`.
+
+## Implicit model settings and stable chat selection — 2026-11-15
+
+The owner creates and persists one default configuration for each complete primary
+model or verified image bundle. Tests cover idempotence, promotion without changing
+existing IDs/aliases/overrides, no recreation of removed variants, and verified
+auxiliary bindings deferred while their model is busy. Source-folder provenance
+covers symlink imports, folder removal, unavailable mounts and re-adding the same
+files. A 5,000-configuration save/load crosses the previous 2 MiB settings limit.
+
+Preference and single-model edit intents are exercised against concurrent
+configuration updates. Image removal covers active-use exclusion, staging,
+failed settings commits, rollback and successful package deletion. Auxiliary
+removal preserves the primary model's identity and unrelated settings.
+
+The gateway tests public/private catalog isolation, unavailable files, ambiguous
+or missing model IDs, forged internal authentication, header stripping through
+LAN forwarding, image generation/editing, and alias reuse. Initial listeners are
+fail-closed. Name and API-visibility edits prepare both catalogs without pausing
+admission, then publish them atomically; paused-builder, failed-build and stale-
+publication tests keep existing and subsequent hChat requests usable. Active
+image jobs likewise continue through name/visibility edits while API-name/model
+association edits remain blocked until the job finishes. Stable chat bindings are recorded separately without rewriting a
+background owner's conversation history.
+
+A real bundled llama.cpp workflow uses a copied SmolLM2-135M model and isolated
+CPU-only data. Discovery and chat selection leave weights unloaded. Public
+inference succeeds; turning off API access retains the loaded model and engine
+PID; private hChat inference still succeeds. Alias rename preserves selection and
+inference, and deleting an unloaded variant retains the shared weights and owner.
+
+Chromium and WebKit checks cover light/dark editors, defaults and variants, narrow
+validation popovers, first-message chat creation, private text/image selection,
+reasoning, alias rename/reuse, and internal/external switching. App-level checks
+exercise variant creation/deletion, shared settings entry points, keyboard event
+isolation and the single-page API access layout. Navigation triggers no loads.
+
+Validation includes TypeScript, the frontend suite, desktop and shared-chat
+production builds, production Rust checking and the native regression suite with
+`--test-threads=2`. Native runtime execution in this pass is on macOS; Windows and
+Linux paths were reviewed but were not executed on those systems. GPU-dependent
+and other environment-specific ignored tests are not reported as executed.
+
+Final native results: **774 library tests passed**, 35 environment-dependent tests
+ignored by the default suite; **five additional real-runtime tests passed** using
+the installed tiny text model and isolated data. Those native tests also cover
+memory presets, hot policy changes, actual request/idle behavior and coordinated
+model/dependency deletion.
+
+Private-model telemetry is read from the owner's captured native backend;
+public model metadata remains filtered. Real tests verify Home's loaded state,
+effective context, token/processing metrics, active slots and busy aliases for
+private inference, including the before-login snapshot RPC. The snapshot continues
+to publish only the public endpoint.

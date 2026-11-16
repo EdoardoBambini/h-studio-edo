@@ -10,6 +10,9 @@ export interface DraftProfile {
   sampling: "greedy" | "probabilistic";
 }
 export interface ModelProfile {
+  discoveryDirectory?: string | null;
+  /** The persisted settings for the model itself; other configurations are variants. */
+  isDefault?: boolean;
   flashAttention: "auto" | "on" | "off" | null;
   fit: "on" | "off" | null;
   id: string;
@@ -87,6 +90,7 @@ export interface RemoteChatBootstrap {
 export type StartPage = "overview" | "agent" | "library" | "discover" | "connections" | "integrations";
 export type MemoryProtectionMode = "off" | "relaxed" | "balanced" | "strict" | "custom";
 export interface Settings {
+  modelConfigurationSchema?: number;
   chat: import("./agent").ChatSettings;
   theme: import("./theme").ThemePreference;
   startPage: StartPage;
@@ -251,6 +255,8 @@ export interface RunnerModel {
   sizeBytes: number | null;
 }
 export interface ScannedModel {
+  defaultConfigurationId?: string | null;
+  configurationIds?: string[];
   id: string;
   name: string;
   path: string;

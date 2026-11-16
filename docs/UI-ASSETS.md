@@ -66,6 +66,9 @@ fallback. Its temporary image handles are released after construction;
 submenus are constructed explicitly so icons do not change the hierarchy.
 No external image service or icon font is used.
 
+- Source: [Material Symbols guide](https://developers.google.com/fonts/docs/material_symbols)
+- License: [Apache License 2.0](../src-tauri/resources/licenses/Material-Symbols-Apache-2.0.txt)
+
 ## File previews
 
 PDF previews use a lazily loaded [PDF.js](https://github.com/mozilla/pdf.js)
@@ -85,14 +88,18 @@ keeps workers restricted to the app's own origin.
 
 `assets/mark.svg` is the shared vector artwork. `npm run icons:generate` derives
 `assets/icon.svg` and the native PNG/ICO/ICNS assets using the existing platform
-optical margins. The foreground `h` uses the same solid orange fill without
-an outline in the native icon, desktop interface and remote chat. The `s`,
-background gradients and depth artwork retain their original treatment.
-The generator also produces `assets/mark-light.svg`, darkening only the gray
-back layer for light surfaces; the orange foreground and vector geometry stay
-unchanged. `BrandMark` switches between the two shared vectors with the theme,
-retaining each placement's dimensions and opacity. Rebuilding icons requires
-no image generation service or manual raster edits.
+optical margins. Both letters use sharp, square relief, including their
+intersections, with vertical orange/silver material gradients, fine procedural
+grain and a shared contact shadow. The native icon adds a dark textured tile.
+The generator also produces `assets/mark-light.svg`, darkening only the silver
+finish for light surfaces; the orange `h`, bevels and vector geometry stay
+unchanged. `BrandMark` switches between these shared vectors in the desktop
+interface and remote chat, retaining each placement's dimensions and opacity.
+Rebuilding icons requires no image generation service or manual raster edits.
 
-- Source: [Material Symbols guide](https://developers.google.com/fonts/docs/material_symbols)
-- License: [Apache License 2.0](../src-tauri/resources/licenses/Material-Symbols-Apache-2.0.txt)
+### In-app mark
+
+`BrandMark` uses `assets/mark-flat.svg` and `assets/mark-flat-light.svg` for
+desktop watermarks and shared chat. These retain the same letter geometry and
+orange foreground, with a translucent neutral S and no relief, grain or shadow.
+Native icons and About artwork retain the embossed finish.

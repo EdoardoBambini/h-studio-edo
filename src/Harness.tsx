@@ -1,4 +1,6 @@
-import { IMAGE_PROFILE_PREFIX, LEGACY_IMAGE_MODEL_PREFIX, resolveImageProfile } from "./lib/imageProfiles";
+import { IMAGE_PROFILE_PREFIX, LEGACY_IMAGE_MODEL_PREFIX } from "./lib/imageProfiles";
+import { availableChatConfigurations, configurationSelection, initialChatSelection, resolveChatConfiguration } from "./lib/chatModelSelection";
+import { configurationModel } from "./lib/modelConfigurations";
 import { ActivityIndicator } from "./ActivityIndicator";
 import { ToolIcon } from "./ToolIcon";
 import { markChatRead, updateChatIndicators, useChatIndicators } from "./lib/chatIndicators";
@@ -148,12 +150,13 @@ export function Harness({
   runnerOperation?: "starting" | "stopping" | null;
   onNotify: (text: string, error?: boolean) => void;
 }) {
-  const profiles = settings.modelProfiles.filter((profile) => profile.enabled);
-  const imageProfiles = (settings.imageProfiles ?? []).filter(profile => profile.enabled);
-  const imageOptions = imageRuntimeReady ? imageProfiles.flatMap(profile => {
-    const model = imageModels.find(item => item.id === profile.imageModelId && !item.repairNeeded);
-    return model ? [{profile, model}] : [];
-  }) : [];
+  const profiles = useMemo(() => availableChatConfigurations(settings.modelProfiles, library), [settings.modelProfiles, library]);
+  const imageProfiles = settings.imageProfiles ?? [];
+  const imageOptions = imageModels.filter(model => !model.repairNeeded).flatMap(model =>
+    imageProfiles.filter(profile => profile.imageModelId === model.id)
+      .sort((a, b) => Number(!!b.isDefault) - Number(!!a.isDefault))
+      .map(profile => ({profile, model})),
+  );
   const profileLabel = (item: Pick<Settings["modelProfiles"][number], "id" | "apiAlias" | "name">) => {
     const label = item.name || item.apiAlias;
     const duplicate = [...profiles, ...imageProfiles].some(
@@ -211,15 +214,19 @@ export function Harness({
   useEffect(() => { pendingChatDraft = pendingChat; }, [pendingChat]);
   const draftTemplate = useRef<AgentSession | null>(null);
   const draftMode = useRef(routeControlled ? !navigationSessionId : preferDraft);
-  const defaultExternalModel = !pendingChat?.profileAlias && !profiles.length ? externalModels[0]?.id || null : null;
-  const defaultImageProfile = imageOptions[0]?.profile;
-  const baseSession = selected ? savedSession : pendingChat && {
-    ...pendingChat,
-    profileAlias: pendingChat.profileAlias || profiles[0]?.apiAlias || (!defaultExternalModel && defaultImageProfile ? IMAGE_PROFILE_PREFIX + defaultImageProfile.apiAlias : ""),
-    externalModelId: pendingChat.externalModelId || defaultExternalModel,
-  };
-  const session = useMemo(() => baseSession && {...baseSession, config: {...baseSession.config, ...settings.chat}},
-    [selected, savedSession, pendingChat, baseSession?.profileAlias, baseSession?.externalModelId, settings.chat]);
+  const baseSession = selected ? savedSession : pendingChat && initialChatSelection(
+    pendingChat, profiles, imageOptions.map(item => item.profile), externalModels[0]?.id,
+  );
+  const session = useMemo(() => {
+    if (!baseSession) return null;
+    const {profile, imageProfile} = resolveChatConfiguration(baseSession, settings.modelProfiles, settings.imageProfiles ?? []);
+    return {...baseSession,
+      profileId: baseSession.externalModelId ? null : baseSession.profileId || profile?.id || imageProfile?.id || null,
+      profileAlias: profile?.apiAlias || (imageProfile ? IMAGE_PROFILE_PREFIX + imageProfile.apiAlias : baseSession.profileAlias),
+      config: {...baseSession.config, ...settings.chat},
+    };
+  }, [selected, savedSession, pendingChat, baseSession?.profileId, baseSession?.profileAlias, baseSession?.externalModelId,
+    settings.modelProfiles, settings.imageProfiles, settings.chat]);
   const selectedProject = selected ? session?.projectId ?? sessions.find(item => item.id === selected)?.projectId : undefined;
   useEffect(() => {
     if (!selectedProject) return;
@@ -281,14 +288,13 @@ export function Harness({
   );
   const usesExternal = !!session?.externalModelId;
   const sessionAlias = session?.profileAlias || "";
-  const usesImageModel = !usesExternal && (sessionAlias.startsWith(IMAGE_PROFILE_PREFIX) || sessionAlias.startsWith(LEGACY_IMAGE_MODEL_PREFIX));
-  const imageProfile = usesImageModel ? resolveImageProfile(sessionAlias, imageProfiles) : undefined;
+  const selection = session ? resolveChatConfiguration(session, settings.modelProfiles, imageProfiles) : {};
+  const imageProfile = selection.imageProfile;
+  const usesImageModel = !usesExternal && (!!imageProfile || sessionAlias.startsWith(IMAGE_PROFILE_PREFIX) || sessionAlias.startsWith(LEGACY_IMAGE_MODEL_PREFIX));
   const imageModel = imageModels.find(model => model.id === imageProfile?.imageModelId && !model.repairNeeded);
-  const profile = usesExternal
-    ? undefined
-    : profiles.find((item) => item.apiAlias === session?.profileAlias);
+  const profile = selection.profile;
   const showStartProvider = remote && !!(profile || imageProfile);
-  const model = library.find((item) => item.path === profile?.modelPath);
+  const model = profile ? configurationModel(profile, library) : undefined;
   const autoContext = !!profile && isAutoContext(profile, settings.contextSize);
   const configuredContext = usesExternal
     ? externalModel?.contextTokens || null
@@ -303,12 +309,13 @@ export function Harness({
   const context = (typeof allocatedContext === "number" && allocatedContext >= 512 ? allocatedContext : null)
     ?? (profile ? residentContext(profile.apiAlias) : null)
     ?? configuredContext;
-  const modelAvailable = usesExternal ? !!externalModel : !!profile;
+  const modelAvailable = usesExternal ? !!externalModel : usesImageModel ? !!imageModel
+    : !!profile && profiles.some(item => item.id === profile.id);
   const localImageInput = (projectorPath?: string | null) => !!projectorPath &&
     library.some(item => item.path === projectorPath && item.capabilities?.imageInput === true);
   const hasMessage = !!text.trim() || attachments.length > 0;
   const imageSendBlock = !usesImageModel ? undefined
-    : !imageProfile ? "Select an enabled image API profile."
+    : !imageProfile ? "The selected model is unavailable. Select another model."
     : !imageModel ? "Download this model again or select another model."
     : !imageRuntimeReady ? "The image generation runtime is unavailable."
     : attachments.length && !imageModel.supportsEdit ? "This model uses text prompts. Remove the attachment or select an image editing model."
@@ -408,7 +415,7 @@ export function Harness({
     ].every((value) => typeof value === "boolean");
   const inferenceReady = running && !runnerBusy && !runnerOperation && ["ready", "running"].includes(runner?.state || "");
   const canInfer =
-    usesImageModel ? inferenceReady && !imageSendBlock : nativeToolsReady && (usesExternal ? !!externalModel : inferenceReady && !!profile);
+    usesImageModel ? inferenceReady && !imageSendBlock : nativeToolsReady && modelAvailable && (usesExternal || inferenceReady);
   const refreshModels = useCallback(async () => {
     if (native) setExternalModels(await api.agentExternalModels());
   }, [native]);
@@ -549,12 +556,13 @@ export function Harness({
   useEffect(() => {
     if (!native || selected || !pendingChat) return;
     let cancelled = false;
-    const draft = {...pendingChat, config: {...pendingChat.config, ...settings.chat}, profileAlias: session?.profileAlias || "", externalModelId: session?.externalModelId || null};
+    const draft = {...pendingChat, config: {...pendingChat.config, ...settings.chat}, profileAlias: session?.profileAlias || "",
+      profileId: session?.profileId || null, externalModelId: session?.externalModelId || null};
     void api.agentEstimate(null, draft)
       .then((cost) => { if (!cancelled) setEstimate(cost); })
       .catch(error => { if (!cancelled) report(error); });
     return () => { cancelled = true; };
-  }, [native, selected, pendingChat, session?.profileAlias, session?.externalModelId, settings.chat, report]);
+  }, [native, selected, pendingChat, session?.profileId, session?.profileAlias, session?.externalModelId, settings.chat, report]);
   useEffect(() => {
     if (!native || !selected) return;
     let cancelled = false;
@@ -914,10 +922,13 @@ export function Harness({
     drafts.current.delete(NEW_CHAT_KEY);
     saveAttachments(NEW_CHAT_KEY, []);
     draftSession.current = NEW_CHAT_KEY;
+    const selection = session || initialChatSelection(draftTemplate.current, profiles,
+      imageOptions.map(item => item.profile), externalModels[0]?.id);
     setPendingChat({
       ...draftTemplate.current,
-      profileAlias: imageProfile ? IMAGE_PROFILE_PREFIX + imageProfile.apiAlias : profile?.apiAlias || profiles[0]?.apiAlias || "",
-      externalModelId: session?.externalModelId || (!profiles.length ? externalModels[0]?.id || null : null),
+      profileAlias: selection.profileAlias,
+      profileId: selection.externalModelId ? null : selection.profileId || null,
+      externalModelId: selection.externalModelId || null,
     });
     setSelected(null);
     initialSessionPublished.current = true;
@@ -953,18 +964,18 @@ export function Harness({
     patch: Partial<AgentConfig>,
     alias = session?.profileAlias,
     projectDirectory?: string,
-    externalModelId: string | null = session?.externalModelId || null
+    externalModelId: string | null = session?.externalModelId || null,
+    profileId: string | null = session?.profileId || null,
   ) => {
     if (!session || isWorking) return Promise.resolve(false);
     const id = session.id;
+    const selectedProfileId = externalModelId ? null : profileId;
+    const local = resolveChatConfiguration({profileAlias:alias || "", profileId:selectedProfileId, externalModelId},
+      settings.modelProfiles, imageProfiles);
     const levels = externalModelId
       ? externalModels.find((item) => item.id === externalModelId)
           ?.reasoningEffortLevels
-      : library.find(
-          (item) =>
-            item.path ===
-            profiles.find((profile) => profile.apiAlias === alias)?.modelPath
-        )?.capabilities?.reasoningEffortLevels;
+      : local.profile ? configurationModel(local.profile, library)?.capabilities?.reasoningEffortLevels : undefined;
     return operation(async () => {
       const config = {
         ...session.config,
@@ -973,7 +984,7 @@ export function Harness({
           patch.reasoningEffort === undefined ? session.config.reasoningEffort : patch.reasoningEffort),
       };
       if (!selected) {
-        setPendingChat({...session, profileAlias: alias || "", externalModelId,
+        setPendingChat({...session, profileAlias: alias || "", profileId:selectedProfileId, externalModelId,
           config, projectDirectory: projectDirectory ?? session.projectDirectory});
         return;
       }
@@ -982,10 +993,12 @@ export function Harness({
         alias || "",
         config,
         projectDirectory,
-        externalModelId
+        externalModelId,
+        selectedProfileId,
       );
       verifyPermissionChange(saved, patch.permissionMode);
-      if ((saved.externalModelId || null) !== externalModelId)
+      if ((saved.externalModelId || null) !== externalModelId ||
+        (selectedProfileId && saved.profileId !== selectedProfileId))
         throw Error(
           "The desktop process did not apply the model selection. Rebuild and restart hStudio."
         );
@@ -999,11 +1012,11 @@ export function Harness({
     setTranscriptFollowing(true);
     setSendError(null);
     void operation(async () => {
-      let target = session;
+      let target: AgentSession = session;
       try {
         const uploads = await Promise.all(attachments.map(attachmentUpload));
         if (!selected) {
-          target = await api.agentCreate(session.projectDirectory, session.profileAlias, session.externalModelId || null);
+          target = await api.agentCreate(session.projectDirectory, session.profileAlias, session.externalModelId || null, session.profileId || null);
           drafts.current.set(target.id, submitted);
           if (attachments.length) {
             saveAttachments(target.id, attachments);
@@ -1017,7 +1030,7 @@ export function Harness({
           setSession(target);
           setSessions(current => [target, ...current.filter(item => item.id !== target.id)]);
           target = await api.agentConfigure(target.id, session.profileAlias, session.config,
-            session.projectDirectory, session.externalModelId || null);
+            session.projectDirectory, session.externalModelId || null, session.profileId || null);
           if (selectedRef.current === target.id) setSession(target);
         }
         await api.agentSend(target.id, submitted, uploads.length ? uploads : undefined);
@@ -1362,11 +1375,10 @@ export function Harness({
                               internalLabel={remoteDeviceName || deviceName || "This device"}
                               options={[
                                 ...profiles.map((item) => {
-                                  const data = library.find(
-                                    (model) => model.path === item.modelPath
-                                  );
+                                  const data = configurationModel(item, library);
                                   return {
-                                    alias: item.apiAlias,
+                                    alias: configurationSelection(item.id),
+                                    variant: !item.isDefault,
                                     label: profileLabel(item),
                                     source: "internal" as const,
                                     provider: "llama.cpp",
@@ -1376,7 +1388,7 @@ export function Harness({
                                     capabilities: ["Text", ...(localImageInput(item.projectorPath) ? ["Image input"] : []),
                                       ...(data?.capabilities?.toolCalls === true ? ["Tools"] : [])],
                                     editDisabledReason: onEditInternalModel ? internalProfileEditBlockedReason
-                                      : "Edit API profiles in the desktop app.",
+                                      : "Edit model settings in the desktop app.",
                                     efforts:
                                       data?.capabilities
                                         ?.reasoningEffortLevels || [],
@@ -1387,14 +1399,15 @@ export function Harness({
                                   };
                                 }),
                                 ...imageOptions.map(({profile: item, model}) => ({
-                                  alias: IMAGE_PROFILE_PREFIX + item.apiAlias,
+                                  alias: configurationSelection(item.id),
+                                  variant: !item.isDefault,
                                   label: profileLabel(item),
                                   source: "internal" as const,
                                   provider: "stable-diffusion.cpp",
                                   imageModel: true,
                                   defaultImageSize: model.width && model.height ? {width: model.width, height: model.height} : undefined,
                                   editDisabledReason: onEditInternalModel ? internalProfileEditBlockedReason
-                                    : "Edit API profiles in the desktop app.",
+                                    : "Edit model settings in the desktop app.",
                                   capabilities: ["Image generation", ...(model.supportsEdit ? ["Image editing"] : [])],
                                   efforts: [],
                                 })),
@@ -1414,7 +1427,7 @@ export function Harness({
                               value={
                                 session.externalModelId
                                   ? `external:${session.externalModelId}`
-                                  : imageProfile ? IMAGE_PROFILE_PREFIX + imageProfile.apiAlias : session.profileAlias
+                                  : session.profileId ? configurationSelection(session.profileId) : session.profileAlias
                               }
                               effort={session.config.reasoningEffort}
                               imageSize={usesImageModel ? session.config.imageSize : null}
@@ -1427,15 +1440,18 @@ export function Harness({
                                 const external = externalModels.find(
                                   (item) => `external:${item.id}` === alias
                                 );
+                                const local = profiles.find(item => configurationSelection(item.id) === alias);
+                                const image = imageOptions.find(item => configurationSelection(item.profile.id) === alias)?.profile;
                                 void configure(
                                   { reasoningEffort: effort, imageSize: imageSize ?? null },
-                                  external ? session.profileAlias : alias,
+                                  external ? session.profileAlias : local?.apiAlias || (image ? IMAGE_PROFILE_PREFIX + image.apiAlias : ""),
                                   undefined,
-                                  external?.id || null
+                                  external?.id || null,
+                                  local?.id || image?.id || null,
                                 );
                               }}
                               onEditModel={(alias) => {
-                                if (alias.startsWith(IMAGE_PROFILE_PREFIX) || profiles.some(item => item.apiAlias === alias)) {
+                                if (alias.startsWith("configuration:")) {
                                   onEditInternalModel?.(alias);
                                   return;
                                 }
@@ -1510,7 +1526,9 @@ export function Harness({
                                   : !nativeToolsReady
                                   ? "Rebuild and restart the desktop app."
                                   : !modelAvailable
-                                  ? "Select a model."
+                                  ? session.profileId || session.profileAlias || session.externalModelId
+                                    ? "The selected model is unavailable. Select another model."
+                                    : "Select a model."
                                   : "Enter a message."
                               }
                               busy={busy}
@@ -1536,7 +1554,7 @@ export function Harness({
             await api.agentDeleteExternalModel(id);
             await refreshModels();
             if (session?.externalModelId === id)
-              await configure({reasoningEffort: null}, session.profileAlias || profiles[0]?.apiAlias || "", undefined, null);
+              await configure({reasoningEffort: null}, profiles[0]?.apiAlias || "", undefined, null, profiles[0]?.id || null);
           }}
           onClose={() => {
             setModelDialogOpen(false);

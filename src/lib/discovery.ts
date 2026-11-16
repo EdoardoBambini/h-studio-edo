@@ -476,7 +476,7 @@ export function modelFit(
       ...base,
       label: "Embedding model",
       reason:
-        "This file is an embedding or encoder model. hChat and generative API profiles require a language model.",
+        "This file is an embedding or encoder model. hChat text generation requires a language model.",
       estimatedBytes: null,
       confidence: "incomplete",
     };

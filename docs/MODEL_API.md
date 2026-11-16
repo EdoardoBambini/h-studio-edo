@@ -1,6 +1,6 @@
 # Model metadata
 
-`GET /v1/models` lists enabled API profiles with the existing aliases. The same
+`GET /v1/models` lists models and variants with API access enabled, using their saved API names. The same
 response is available through loopback, authenticated LAN HTTP and SSH over
 Tailscale.
 Paths, draft paths, API keys and private headers are not included.

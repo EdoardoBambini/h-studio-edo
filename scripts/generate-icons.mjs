@@ -11,38 +11,51 @@ const cli = path.join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
 const icons = path.join(root, 'src-tauri', 'icons');
 const mark = await readFile(path.join(root, 'assets', 'mark.svg'), 'utf8');
 const markMatch = mark.match(/<svg\b[^>]*viewBox="([^"]+)"[^>]*>([\s\S]*)<\/svg>\s*$/);
-const viewBox = markMatch?.[1].trim().split(/[\s,]+/).map(Number);
-if (!viewBox || viewBox.length !== 4 || !viewBox.every(Number.isFinite) || viewBox[2] <= 0 || viewBox[3] <= 0) throw Error('The logo must have a valid viewBox.');
-const theme = await readFile(path.join(root, 'src', 'theme.css'), 'utf8');
-const accent = theme.match(/--accent:\s*(#[\da-f]{6})\s*;/i)?.[1];
-if (!accent) throw Error('The interface accent must be an explicit hex colour.');
-// Keep the same orange foreground in the native icon and interface artwork.
-let foregrounds = 0;
-const iconMark = markMatch[2].replace(/<polygon\b[^>]*\bid="h"[^>]*\/?\s*>/g, polygon => {
-  foregrounds++;
-  return polygon
-    .replace(/\s+(?:fill|stroke(?:-[\w-]+)?)="[^"]*"/g, '')
-    .replace(/\s*\/?>$/, ` fill="${accent}"/>`);
-});
-if (foregrounds !== 1) throw Error('The shared vector must contain one foreground h polygon.');
-// Adapt only the gray back layer to light surfaces, preserving the orange h.
+const viewport = markMatch?.[1].trim().split(/[\s,]+/).map(Number);
+const viewBox = mark.match(/<svg\b[^>]*\bdata-monogram-view-box="([^"]+)"/)?.[1].trim().split(/[\s,]+/).map(Number);
+for (const box of [viewport, viewBox]) {
+  if (!box || box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0) throw Error('The logo must have valid viewport and monogram bounds.');
+}
+const iconMark = markMatch[2];
+if (!/\bid="solid"/.test(iconMark) || !/\bid="h-finish"/.test(iconMark)) throw Error('The shared vector must contain both letter reliefs.');
+// Adapt only the neutral silver finish to light surfaces, preserving the
+// orange h, sharp bevels, procedural grain and original vector geometry.
 // Generate this variant from the shared vector so its geometry cannot drift.
 let backLayers = 0;
-const lightMark = mark.replace(/(<linearGradient\b[^>]*\bid="glass-back"[^>]*>)([\s\S]*?)(<\/linearGradient>)/g, (_gradient, open, stops, close) => {
+const darken = hex => '#' + hex.slice(1).match(/../g)
+  .map(channel => Math.round(parseInt(channel, 16) * .22).toString(16).padStart(2, '0')).join('');
+const lightMark = mark.replace(/(<linearGradient\b[^>]*\bid="silver-(?:face|bevel)"[^>]*>)([\s\S]*?)(<\/linearGradient>)/g, (_gradient, open, stops, close) => {
   backLayers++;
-  const darkStops = stops.replace(/stop-color="(#[\da-f]{6})"/gi, (_stop, hex) => {
-    const channels = hex.slice(1).match(/../g)
-      .map(channel => Math.round(parseInt(channel, 16) * .22).toString(16).padStart(2, '0'));
-    return `stop-color="#${channels.join('')}"`;
-  });
+  const darkStops = stops.replace(/stop-color="(#[\da-f]{6})"/gi, (_stop, hex) => `stop-color="${darken(hex)}"`);
   return open + darkStops + close;
-});
-if (backLayers !== 1) throw Error('The shared vector must contain one gray back-layer gradient.');
+}).replace(/(<use\b[^>]*\bxlink:href="#s-solid"[^>]*\bfill=")(#[\da-f]{6})(")/g,
+  (_use, before, hex, after) => before + darken(hex) + after);
+if (backLayers !== 2) throw Error('The shared vector must contain the silver face and bevel gradients.');
 await writeFile(path.join(root, 'assets', 'mark-light.svg'), lightMark);
-const scale = 320 / Math.max(viewBox[2], viewBox[3]);
+// Preserve the approved monogram/tile proportion (280/412), but normalize the
+// tile to the full canvas before adding each platform's optical margins.
+const scale = (512 * 280 / 412) / Math.max(viewBox[2], viewBox[3]);
 const x = (512 - viewBox[2] * scale) / 2 - viewBox[0] * scale;
 const y = (512 - viewBox[3] * scale) / 2 - viewBox[1] * scale;
-const source = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="icon-surface" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38393b"/><stop offset="0.42" stop-color="#252628"/><stop offset="1" stop-color="#151617"/></linearGradient><radialGradient id="icon-light" cx="0.12" cy="0" r="1"><stop offset="0" stop-color="#fff" stop-opacity="0.1"/><stop offset="0.8" stop-color="#fff" stop-opacity="0"/></radialGradient><linearGradient id="icon-edge" x1="0" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.22"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0.07"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#icon-surface)"/><rect width="512" height="512" rx="112" fill="url(#icon-light)"/><rect x="0.75" y="0.75" width="510.5" height="510.5" rx="111.25" fill="none" stroke="url(#icon-edge)" stroke-width="1.5"/><g transform="translate(${x} ${y}) scale(${scale})">${iconMark}</g></svg>\n`;
+const source = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512">
+<defs>
+  <linearGradient id="icon-surface" gradientUnits="userSpaceOnUse" x1="256" y1="50" x2="256" y2="462">
+    <stop offset="0" stop-color="#353535"/><stop offset=".4" stop-color="#303030"/><stop offset="1" stop-color="#1d1d1d"/>
+  </linearGradient>
+  <filter id="icon-grain" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency="1.7" numOctaves="3" seed="17" stitchTiles="stitch" result="noise"/>
+    <feColorMatrix in="noise" type="saturate" values="0" result="mono"/>
+    <feComponentTransfer in="mono" result="faint"><feFuncA type="linear" slope="0" intercept=".19"/></feComponentTransfer>
+    <feComposite in="faint" in2="SourceAlpha" operator="in" result="grain"/>
+    <feBlend in="grain" in2="SourceGraphic" mode="soft-light" result="textured"/>
+    <feComposite in="textured" in2="SourceAlpha" operator="in"/>
+  </filter>
+</defs>
+<g transform="scale(${512 / 412}) translate(-50 -50)">
+  <g><rect x="50" y="50" width="412" height="412" rx="108" fill="url(#icon-surface)" filter="url(#icon-grain)"/></g>
+</g>
+<g transform="translate(${x} ${y}) scale(${scale})">${iconMark}</g>
+</svg>\n`;
 await writeFile(path.join(root, 'assets', 'icon.svg'), source);
 const match = source.match(/<svg\b[^>]*viewBox="0 0 512 512"[^>]*>([\s\S]*)<\/svg>\s*$/);
 if (!match) throw Error('The icon source must have a square 512-unit viewBox.');
@@ -51,7 +64,8 @@ async function render(name, scale, sizes = []) {
   const input = path.join(temp, `${name}.svg`);
   const output = path.join(temp, name);
   const inset = 256 * (1 - scale);
-  await writeFile(input, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><g transform="translate(${inset} ${inset}) scale(${scale})">${match[1]}</g></svg>`);
+  const artwork = match[1];
+  await writeFile(input, `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512"><g transform="translate(${inset} ${inset}) scale(${scale})">${artwork}</g></svg>`);
   await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, 'icon', input, '--output', output, ...sizes.flatMap(size => ['--png', String(size)])], {cwd: root, stdio: ['ignore', 'ignore', 'pipe']});
     let error = '';
@@ -84,20 +98,25 @@ function encode(entries) {
   return Buffer.concat([header, ...payload]);
 }
 try {
+  // WebKit can render scaled SVG turbulence/filter bounds inconsistently.
+  // Use the same vector renderer as native resources for the About image.
+  const interfaceIcon = await render('interface', 1, [512]);
+  await copyFile(path.join(interfaceIcon, '512x512.png'), path.join(root, 'assets', 'icon.png'));
   // Windows/Linux: 42/48 live area. macOS: Apple template optical sizes,
   // 14/16, 28/32, 52/64, 104/128, 206/256, 412/512 and 824/1024.
   const desktop = await render('desktop', 42 / 48);
   const mac = await render('macos', 824 / 1024);
   const medium = await render('macos-medium', 104 / 128, [64, 128]);
+  const macSmall = await render('macos-small', 42 / 48);
   await mkdir(path.join(icons, 'macos'), {recursive: true});
   for (const name of await readdir(desktop)) {
     if (name.endsWith('.png') || name === 'icon.ico') await copyFile(path.join(desktop, name), path.join(icons, name));
   }
-  for (const [name, directory] of [['32x32.png', desktop], ['64x64.png', medium], ['128x128.png', medium], ['128x128@2x.png', mac], ['icon.png', mac]]) {
+  for (const [name, directory] of [['32x32.png', macSmall], ['64x64.png', medium], ['128x128.png', medium], ['128x128@2x.png', mac], ['icon.png', mac]]) {
     await copyFile(path.join(directory, name), path.join(icons, 'macos', name));
   }
   const entries = chunks(await readFile(path.join(mac, 'icon.icns')));
-  const small = chunks(await readFile(path.join(desktop, 'icon.icns')));
+  const small = chunks(await readFile(path.join(macSmall, 'icon.icns')));
   for (const type of ['is32', 's8mk', 'il32', 'l8mk', 'ic11']) {
     if (entries.has(type) && small.has(type)) entries.set(type, small.get(type));
   }

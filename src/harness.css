@@ -145,7 +145,7 @@
   width: 180px;
   height: 180px;
   color: inherit;
-  background-size:62.5%;
+  --brand-mark-size:62.5%;
 }
 .agent-welcome p {
   color: inherit;
@@ -693,6 +693,7 @@
   flex: 1 1 auto;
   background: transparent;
 }
+.chat-model-row.is-variant > .chat-model-select { padding-inline-start:calc(var(--space-2) * 2); }
 .chat-model-menu .chat-model-edit {
   width: var(--control-height);
   flex: 0 0 var(--control-height);

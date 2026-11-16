@@ -35,7 +35,7 @@ struct GenerationRequest {
 impl GenerationRequest {
     fn validate(&self) -> Result<Option<ImageSize>, String> {
         if self.model.is_empty() || self.model.len() > 160 {
-            return Err("Choose an exposed image API profile in model.".into());
+            return Err("Choose an image model with API access enabled.".into());
         }
         crate::image_generation::validate_prompt(&self.prompt)?;
         if self.n.is_some_and(|n| n != 1) {
@@ -69,22 +69,22 @@ impl GenerationRequest {
     }
 }
 
-pub(crate) async fn append_catalog(executor: ImageExecutor, catalog: &mut Value) {
+pub(crate) async fn append_catalog(executor: ImageExecutor, catalog: &mut Value, private: bool) {
     let Some(rows) = catalog["data"].as_array_mut() else {
         return;
     };
-    let entries = tauri::async_runtime::spawn_blocking(move || catalog_entries(&executor)).await;
+    let entries = tauri::async_runtime::spawn_blocking(move || catalog_entries_with_visibility(&executor, private)).await;
     if let Ok(Ok(entries)) = entries {
         rows.extend(entries);
     }
 }
 
-fn catalog_entries(executor: &ImageExecutor) -> Result<Vec<Value>, String> {
+fn catalog_entries_with_visibility(executor: &ImageExecutor, private: bool) -> Result<Vec<Value>, String> {
     let settings = executor.settings()?;
     if !settings
         .image_profiles
         .iter()
-        .any(|profile| profile.enabled)
+        .any(|profile| private || profile.enabled)
         || !executor.runtime_available()
     {
         return Ok(vec![]);
@@ -96,7 +96,7 @@ fn catalog_entries(executor: &ImageExecutor) -> Result<Vec<Value>, String> {
     for profile in settings
         .image_profiles
         .iter()
-        .filter(|profile| profile.enabled)
+        .filter(|profile| private || profile.enabled)
     {
         let model = resolved
             .entry(&profile.image_model_id)
@@ -124,7 +124,7 @@ fn catalog_entries(executor: &ImageExecutor) -> Result<Vec<Value>, String> {
             "architecture":{"input_modalities":["text"],"output_modalities":["image"]},
             "capabilities":capabilities,
             "h_studio":{
-                "schema_version":1,"provider":identity,
+                "configuration_id":profile.id,"schema_version":1,"provider":identity,
                 "model":{
                     "capabilities":{"imageInput":false,"imageOutput":true,"toolCalls":false,"reasoning":false},
                     "imageSize":{"width":model.width,"height":model.height}
@@ -143,7 +143,7 @@ fn error(status: StatusCode, kind: &str, message: &str) -> Response<Body> {
         .into_response()
 }
 
-pub(crate) async fn generate(executor: Option<ImageExecutor>, request: Request) -> Response<Body> {
+pub(crate) async fn generate(executor: Option<ImageExecutor>, request: Request, private: bool, expected_profile_id: Option<String>) -> Response<Body> {
     let Some(executor) = executor else {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -181,16 +181,22 @@ pub(crate) async fn generate(executor: Option<ImageExecutor>, request: Request) 
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
-            "Image profile settings are unavailable.",
+            "Image model settings are unavailable.",
         );
     };
-    let Some(profile) = image_tasks::enabled_profile(&settings, &request.model) else {
+    let profile = if private { settings.image_profiles.iter().find(|profile| profile.api_alias == request.model) }
+        else { image_tasks::enabled_profile(&settings, &request.model) };
+    let Some(profile) = profile else {
         return error(
             StatusCode::NOT_FOUND,
             "model_not_found",
-            "No enabled image API profile matches this model ID.",
+            "This image model is unavailable through this API.",
         );
     };
+    if expected_profile_id.as_deref().is_some_and(|id| profile.id != id) {
+        return error(StatusCode::NOT_FOUND, "model_not_found", "The selected image model configuration changed. Send the message again.");
+    }
+    let profile_id = profile.id.clone();
     let id = profile.image_model_id.clone();
     let model =
         tauri::async_runtime::spawn_blocking(move || images::library_resolve(&settings, &id)).await;
@@ -210,7 +216,7 @@ pub(crate) async fn generate(executor: Option<ImageExecutor>, request: Request) 
     // and kills the engine child through its kill-on-drop handle.
     let (_cancel, mut receiver) = watch::channel(false);
     match image_tasks::generate(&executor, &request.model, model, request.prompt,
-        None, size, &mut receiver, |_, _, _| {}).await {
+        None, size, !private, Some(profile_id), &mut receiver, |_, _, _| {}).await {
         Ok(bytes) => Json(json!({"created":chrono::Utc::now().timestamp(),"data":[{"b64_json":STANDARD.encode(bytes)}]})).into_response(),
         Err(message) => error(StatusCode::SERVICE_UNAVAILABLE, "server_error", &message),
     }
@@ -238,6 +244,7 @@ mod tests {
                 name: "Disabled".into(),
                 image_model_id: "a".repeat(64),
                 enabled: false,
+                is_default: false,
             });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let response = client

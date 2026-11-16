@@ -3,7 +3,7 @@
 //! controls that service only while startup before login is enabled. Otherwise
 //! inference belongs to the ordinary desktop process, without administration.
 use super::control::{
-    self, read_frame, write_frame, ControlState, Reply, Request, ATTACHMENT_REQUEST_LIMIT, IPC_VERSION,
+    self, read_frame, write_frame, ControlState, Reply, Request, MAX_REQUEST_LIMIT, IPC_VERSION,
     REQUEST_TIMEOUT, RESPONSE_LIMIT,
 };
 use super::{RemovalError, SystemServiceStatus};
@@ -514,24 +514,22 @@ async fn persist(
     let saved = match forward(
         &state.data_dir,
         "save_settings",
-        json!({"settings":configuration}),
+        json!({"settings":configuration,"preserveModelConfigurations":true}),
     )
     .await
     {
         Some(result) => result?,
         None => {
             let owner = state.clone();
-            tokio::task::spawn_blocking(move || owner.persist_settings(configuration))
+            tokio::task::spawn_blocking(move || owner.persist_settings_with_intent(configuration, true, None))
                 .await
                 .map_err(|error| error.to_string())??
         }
     };
-    let owner = state.clone();
-    tokio::task::spawn_blocking(move || owner.persist_settings(saved))
-        .await
-        .map_err(|error| error.to_string())??;
+    state.adopt_settings(saved)?;
     Ok(())
 }
+
 async fn reconcile(state: &CoreState, enabled: bool) -> Result<(), String> {
     let mut configuration = match forward(&state.data_dir, "get_settings", json!({})).await {
         Some(result) => result?,
@@ -941,7 +939,7 @@ async fn serve_client(
     // Read the request before asking Windows for its client security context.
     // ImpersonateNamedPipeClient identifies the most recently read message.
     let mut pipe = pipe;
-    let bytes = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut pipe, ATTACHMENT_REQUEST_LIMIT))
+    let bytes = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut pipe, MAX_REQUEST_LIMIT))
         .await
         .map_err(|_| "The service request was not received in time")??;
     authenticate_client(&pipe, &owner)?;

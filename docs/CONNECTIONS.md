@@ -1,6 +1,6 @@
 # Connections
 
-Connect exposes API profiles to a harness. Choose where the harness runs:
+**API access** connects a harness to your models. Choose where the harness runs:
 
 | Card | Subtitle | Harness endpoint | Setup |
 | --- | --- | --- | --- |
@@ -8,11 +8,11 @@ Connect exposes API profiles to a harness. Choose where the harness runs:
 | **Same network** | HTTP over LAN | `http://<provider-lan-ip>:8083/v1` | Enable LAN access and create a named API key. Use a trusted network. |
 | **Remote client** | Encrypted SSH + Tailscale | `http://127.0.0.1:18082/v1` on the client | Enable remote connections, connect both devices to Tailscale, then run the generated SSH command. |
 
-The page combines each connection's setup and harness instructions. The API profile catalog stays beside it. **Advanced settings** contains the local API port and the LAN listen interface. Change the local API port while the provider is stopped. LAN address and port changes save after a short typing pause or when leaving the field. Incomplete or invalid values are not saved, and edits typed during an earlier save are retained for the next save. Validation appears beside the affected field and clears when it changes.
+The page combines each connection's setup and harness instructions. Per-model settings and optional variants are managed in **Models**. **Advanced settings** contains the local API port and the LAN listen interface. Change the local API port while the provider is stopped. LAN address and port changes save after a short typing pause or when leaving the field. Incomplete or invalid values are not saved, and edits typed during an earlier save are retained for the next save. Validation appears beside the affected field and clears when it changes.
 
 ## This computer
 
-The provider binds its private API to loopback. A harness running on the same computer can use it without network sharing. The app exports the actual local API port and all enabled API profiles. Selecting a profile in a harness determines which model serves its request.
+The provider binds its private API to loopback. A harness running on the same computer can use it without network sharing. The app exports the actual local API port and all models and variants with API access enabled. Selecting a model API name in a harness determines which model serves its request.
 
 ## Same network
 
@@ -56,7 +56,7 @@ An SSH tunnel runs on the harness device. A host restart can end that client pro
 
 ## Client setup and exports
 
-Clients request **API profile IDs**, not GGUF filenames. All enabled profiles are exported together; profiles retain separate limits and capabilities. Profiles inherit the app context by default (32K initially); selecting Model limit resolves to the model's declared maximum. An unknown maximum remains unknown and numeric context/output limits are omitted. The generic output budget in exports is a client allocation policy, not an output maximum claimed from GGUF metadata.
+Clients request **model API names**, not GGUF filenames. All models and variants with API access enabled are exported together; each retains its own limits and capabilities. New model settings inherit the provider context, initially **Auto**; selecting Model limit requests the model's declared maximum. An unknown maximum remains unknown and numeric context/output limits are omitted. The generic output budget in exports is a client allocation policy, not an output maximum claimed from GGUF metadata.
 
 [OpenCode stable 1.x](https://opencode.ai/docs/providers/#custom-provider) uses `provider.h-studio`, `@ai-sdk/openai-compatible` and `options.baseURL`. For LAN, the primary export uses a key saved through the provider form or `/connect` → Other → `h-studio`; it does not force an environment variable. The advanced export uses `{env:H_STUDIO_API_KEY}` instead. Same-computer and SSH-tunneled endpoints use the dummy key `local` when required by the harness. Connecting credentials alone does not register models and selecting a provider does not switch an existing conversation. Preview OpenCode schemas can differ from stable 1.x.
 

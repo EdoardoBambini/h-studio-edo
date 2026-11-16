@@ -1,6 +1,7 @@
 export interface ImageSize { width: number; height: number }
 
 export interface ImageProfile {
+  isDefault?: boolean;
   id: string;
   apiAlias: string;
   name: string;

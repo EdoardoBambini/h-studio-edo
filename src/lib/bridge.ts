@@ -100,8 +100,8 @@ export const api = {
   agentSetProject: (sessionId: string, projectId: string | null) => call<AgentSession>("agent_set_project", {sessionId, projectId}),
   agentSession: (id: string, fromMessage?: string) => call<AgentSession>("agent_session", {id, fromMessage}),
   agentDraft: () => call<AgentSession>("agent_draft"),
-  agentCreate: (projectDirectory: string, profileAlias: string, externalModelId: string | null = null) => call<AgentSession>("agent_create", {projectDirectory, profileAlias, externalModelId}),
-  agentConfigure: (id: string, profileAlias: string, config: AgentConfig, projectDirectory?: string, externalModelId: string | null = null) => call<AgentSession>("agent_configure", {id, profileAlias, config, projectDirectory, externalModelId}),
+  agentCreate: (projectDirectory: string, profileAlias: string, externalModelId: string | null = null, profileId: string | null = null) => call<AgentSession>("agent_create", {projectDirectory, profileAlias, externalModelId, profileId}),
+  agentConfigure: (id: string, profileAlias: string, config: AgentConfig, projectDirectory?: string, externalModelId: string | null = null, profileId: string | null = null) => call<AgentSession>("agent_configure", {id, profileAlias, config, projectDirectory, externalModelId, profileId}),
   agentRename: (id: string, title: string) => call<AgentSession>("agent_rename", {id, title}),
   agentExternalModels: () => call<AgentExternalModel[]>("agent_external_models"),
   agentRefreshExternalModel: (id: string) => call<AgentExternalModel>("agent_refresh_external_model", {id}),
@@ -118,8 +118,8 @@ export const api = {
   chooseAgentDirectory: () => call<string | null>("choose_agent_directory"),
   getSnapshot: () => call<AppSnapshot>("get_snapshot"),
   getSettings: () => call<Settings>("get_settings"),
-  saveSettings: (settings: Settings) =>
-    call<Settings>("save_settings", { settings }),
+  saveSettings: (settings: Settings, options?: {preserveModelConfigurations?: boolean; configurationId?: string}) =>
+    call<Settings>("save_settings", { settings, ...options }),
   chooseDirectories: () => call<string[]>("choose_directories"),
   chooseGgufFile: () => call<string | null>("choose_gguf_file"),
   scanModels: () => call<ScannedModel[]>("scan_models"),
@@ -169,6 +169,7 @@ export const api = {
     call<SystemServiceStatus>("install_system_service", { enabled }),
 };
 export const DEFAULT_SETTINGS: Settings = {
+  modelConfigurationSchema: 1,
   chat: {systemPrompt:"", projectFiles:true, editFiles:true, shell:true, internet:true, skills:true, integrations:true, searxngUrl:"", skillDirectories:[]},
   theme: "system",
   startPage: "overview",

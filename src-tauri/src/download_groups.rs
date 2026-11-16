@@ -1116,7 +1116,55 @@ pub(super) fn cleanup(
     Ok(())
 }
 
-pub(super) fn remove_publication(job: &DownloadJob, group: &SplitGroup) -> Result<(), String> {
+/// Keep a verified package recoverable until the settings/catalogue transaction
+/// commits. Once committed, cleanup errors leave an owned staging folder.
+pub(super) struct StagedRemoval {
+    job: DownloadJob,
+    group: SplitGroup,
+    published: PathBuf,
+    stage: PathBuf,
+    moved: bool,
+    committed: bool,
+    _lock: PartialFileLock,
+}
+
+impl StagedRemoval {
+    pub(super) fn prepare(job: &DownloadJob, group: &SplitGroup) -> Result<Self, String> {
+        group.validate(job)?;
+        let published = published_dir(job)?.to_path_buf();
+        let stage = staging_dir(job)?;
+        let lock = PartialFileLock::acquire(&lock_path(job)?)?;
+        checked_parent(job)?;
+        own_directory(&published, job, group, false)?;
+        directory_files(&published, job, group)?;
+        if stage.try_exists().map_err(|error| error.to_string())? {
+            return Err("An earlier model cleanup is incomplete. Remove it from Downloads before deleting this model.".into());
+        }
+        publish_directory(&published, &stage)?;
+        Ok(Self { job: job.clone(), group: group.clone(), published, stage, moved: true, committed: false, _lock: lock })
+    }
+
+    pub(super) fn finish(mut self) -> Result<(), String> {
+        self.committed = true;
+        // cleanup obtains this same file lock; release ours after committing.
+        let job = self.job.clone();
+        let group = self.group.clone();
+        drop(self);
+        cleanup(&job, &group, &|_| {})
+    }
+}
+
+impl Drop for StagedRemoval {
+    fn drop(&mut self) {
+        if self.moved && !self.committed {
+            // Never replace a newly created destination while rolling back.
+            if !self.published.exists() { let _ = publish_directory(&self.stage, &self.published); }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn remove_test_publication(job: &DownloadJob, group: &SplitGroup) -> Result<(), String> {
     group.validate(job)?;
     let published = published_dir(job)?;
     let stage = staging_dir(job)?;

@@ -192,5 +192,5 @@
 
 
 /* Adapt the gray layer to light surfaces without darkening the orange h. */
-:root[data-theme="light"] .brand-mark { background-image: var(--brand-mark-light); }
+:root[data-theme="light"] .brand-mark::before { background-image: var(--brand-mark-light); }
 .window-close:hover { color: var(--on-danger); }

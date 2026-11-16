@@ -1,6 +1,8 @@
+import { configurationModel, imageDefault, modelDefault } from "./lib/modelConfigurations";
+import type { ImageProfile } from "./lib/imageProfiles";
 import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
 import { Tabs } from "./Tabs";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAutomaticReadRetry } from "./lib/useAutomaticReadRetry";
 import { modelCatalogAvailability } from "./lib/modelCatalog";
 import { Discover } from "./Discover";
@@ -22,6 +24,7 @@ import type {
   ImageCatalogEntry,
   ScannedModel,
   Settings,
+  ModelProfile,
 } from "./lib/types";
 import { Icon } from "./icons";
 import { Button, Empty, Modal, Select, bytes } from "./ui";
@@ -56,6 +59,10 @@ export function Models({
   blockedReason,
   onAddFolders,
   onRemoveFolder,
+  onModelSettings,
+  onImageSettings,
+  onEditVariant,
+  onEditImageVariant,
   onCreateProfile,
   onCreateImageProfile,
   imageProfileReason,
@@ -87,6 +94,10 @@ export function Models({
   blockedReason?: string;
   onAddFolders: () => void | Promise<void>;
   onRemoveFolder: (path: string) => void;
+  onModelSettings: (model: ScannedModel) => void;
+  onImageSettings: (model: ImageCatalogEntry) => void;
+  onEditVariant: (profile: ModelProfile) => void;
+  onEditImageVariant: (profile: ImageProfile) => void;
   onCreateProfile: (model: ScannedModel) => void;
   onCreateImageProfile?: (model: ImageCatalogEntry) => void;
   imageProfileReason?: (model: ImageCatalogEntry) => string | undefined;
@@ -215,12 +226,23 @@ export function Models({
       onDetails(entry.model);
     }
   };
-  const imageProfilesFor = (model: ImageCatalogEntry) =>
-    (settings.imageProfiles ?? []).filter(profile => profile.imageModelId === model.id);
-  const imageDeletionReason = (model: ImageCatalogEntry) =>
+  const textConfigurations = useMemo(() => {
+    const grouped = new Map<string, ModelProfile[]>();
+    for (const profile of settings.modelProfiles) {
+      const model = configurationModel(profile, models);
+      if (model) grouped.set(model.id, [...(grouped.get(model.id) ?? []), profile]);
+    }
+    return grouped;
+  }, [settings.modelProfiles, models]);
+  const imageConfigurations = useMemo(() => {
+    const grouped = new Map<string, ImageProfile[]>();
+    for (const profile of settings.imageProfiles ?? []) grouped.set(profile.imageModelId, [...(grouped.get(profile.imageModelId) ?? []), profile]);
+    return grouped;
+  }, [settings.imageProfiles]);
+  const imageProfilesFor = (model: ImageCatalogEntry) => imageConfigurations.get(model.id) ?? [];
+  const imageDeletionReason = (_model: ImageCatalogEntry) =>
     !native ? "Open the desktop app to delete models." : blockedReason || downloadError ||
-    (!downloadsReady ? "Wait for Downloads to finish loading." : undefined) ||
-    (imageProfilesFor(model).length ? "Remove this model’s API profiles in API access first." : undefined);
+    (!downloadsReady ? "Wait for Downloads to finish loading." : undefined);
   const reviewedImage = imageModels.find(model => model.id === imageReview?.id);
   const install = async () => {
     if (!review || installing) return;
@@ -254,7 +276,7 @@ export function Models({
               onClick={() => openModel(entry)}
             >
               <Icon name={entry.kind === "image" ? "image" : entry.model.isAuxiliary ? "plug" : "model"} />
-              <span>{entry.model.name}</span>
+              <span>{entry.kind === "image" ? imageDefault(settings.imageProfiles ?? [], entry.model.id)?.name || entry.model.name : modelDefault(settings.modelProfiles, entry.model.path, entry.model.defaultConfigurationId)?.name || entry.model.name}</span>
             </button>
         ))}
         {!models.length && !imageModels.length && (
@@ -304,13 +326,22 @@ export function Models({
                 const image = entry.kind === "image" ? entry.model : undefined;
                 const text = entry.kind === "text" ? entry.model : undefined;
                 const profiles = image ? imageProfilesFor(image)
-                  : settings.modelProfiles.filter(profile => profile.modelPath === text?.path);
-                const canHaveProfile = image ? true : !!text && !text.isAuxiliary && text.role !== "embedding";
+                  : textConfigurations.get(text!.id) ?? [];
+                const canHaveProfile = image ? true : !!text && !text.isAuxiliary && text.role !== "embedding" && text.role !== "unknown" && text.tensorInfoComplete !== false && text.tensorCount !== 0;
                 const createReason = image
-                  ? image.repairNeeded ? "Download this model again before creating a profile."
-                    : imageProfileReason?.(image) || (!onCreateImageProfile ? "Image profiles are unavailable." : undefined)
+                  ? image.repairNeeded ? "Download this model again before changing its settings."
+                    : imageProfileReason?.(image) || (!onCreateImageProfile ? "Model settings are still being prepared." : undefined)
                   : text ? profileReason(text) : undefined;
                 const removalReason = image ? imageDeletionReason(image) : text ? deleteReason(text) : undefined;
+                const primary = image ? imageDefault(settings.imageProfiles ?? [], image.id) : text ? modelDefault(settings.modelProfiles, text.path, text.defaultConfigurationId) : undefined;
+                const variants = profiles.filter(profile => !profile.isDefault);
+                const settingsReason = createReason || (!primary ? "Preparing model settings…" : undefined);
+                const openReason = !native ? "Open the desktop app to edit model settings." : blockedReason || (!primary ? "Preparing model settings…" : undefined);
+                const openSettings = () => {
+                  if (openReason) return;
+                  if (image) onImageSettings(image);
+                  else if (text) onModelSettings(text);
+                };
                 const create = () => {
                   if (image) onCreateImageProfile?.(image);
                   else if (text) onCreateProfile(text);
@@ -320,7 +351,7 @@ export function Models({
                   else if (text) onDelete(text);
                 };
                 const features = entry.kind === "image" ? imageModelCapabilities(entry.model.supportsEdit)
-                  : localModelCapabilities(entry.model, hasConfiguredVision(entry.model.path, settings.modelProfiles, models));
+                  : localModelCapabilities(entry.model, hasConfiguredVision(entry.model.path, textConfigurations.get(entry.model.id) ?? [], models));
                 const metadata = image ? imageModelDetails(image) : [
                   text?.quantization || "GGUF", bytes(model.sizeBytes), text?.architecture,
                   text?.isAuxiliary ? "Auxiliary" : null,
@@ -337,39 +368,36 @@ export function Models({
                       <Icon name={image ? "image" : text?.isAuxiliary ? "plug" : "model"} />
                     </div>
                     <div className="unified-model-copy">
-                      <ModelTitle capabilities={features}>{model.name}</ModelTitle>
+                      <ModelTitle capabilities={features}>{primary?.name || model.name}</ModelTitle>
                       <p><ModelSubtitle detail={metadata} /></p>
                       {image?.repairNeeded ? (
                         <p className="model-error">Needs a new download</p>
-                      ) : text?.error ? (
-                        <p className="model-error">{text.error}</p>
+                      ) : text?.error || text?.compatibilityError ? (
+                        <p className="model-error">{text.error || text.compatibilityError}</p>
                       ) : text?.role === "embedding" ? (
-                        <p className="form-help">Not available for generative chat profiles</p>
-                      ) : canHaveProfile && !profiles.length ? (
-                        <p className="model-profile-hint">
-                          <Icon name="info" />
-                          <span>
-                            No API profile.{" "}
-                            <span className="catalog-entry-action">
-                              <button
-                                className="model-profile-create-link"
-                                disabled={!!createReason}
-                                onClick={event => {event.stopPropagation();create();}}
-                              >
-                                Create one
-                              </button>{" "}
-                              to use this model.
-                            </span>
-                          </span>
-                        </p>
+                        <p className="form-help">Not available for chat generation</p>
+                      ) : text?.role === "unknown" ? (
+                        <p className="form-help">Model layout could not be identified</p>
+                      ) : text?.tensorInfoComplete === false || text?.tensorCount === 0 ? (
+                        <p className="form-help">Model metadata is incomplete</p>
+                      ) : canHaveProfile && !primary ? (
+                        <p className="form-help">Preparing model settings…</p>
                       ) : null}
                     </div>
                     <div className="unified-model-actions catalog-entry-action">
                       <CatalogItemMenu label={`Options for ${model.name}`} items={[
-                        ...(canHaveProfile ? [{id:"profile",label:"Create API profile",icon:"plus" as const,disabled:!!createReason,reason:createReason,onSelect:create}] : []),
+                        ...(primary ? [{id:"settings",label:"Model settings",icon:"settings" as const,disabled:!!openReason,reason:openReason,onSelect:openSettings}] : []),
+                        ...(canHaveProfile ? [{id:"profile",label:"Create variant",icon:"plus" as const,disabled:!!settingsReason,reason:settingsReason,onSelect:create}] : []),
                         {id:"delete",label:"Delete model",icon:"trash",danger:true,disabled:!!removalReason,reason:removalReason,onSelect:remove},
                       ]}/>
                     </div>
+                      {variants.length > 0 && <div className="model-variants" aria-label={`Variants of ${model.name}`}>
+                        {variants.map(variant => <button key={variant.id} className="model-variant" onClick={event => {
+                          event.stopPropagation();
+                          if (image) onEditImageVariant(variant as ImageProfile);
+                          else onEditVariant(variant as ModelProfile);
+                        }}><Icon name="apiProfile"/><span>{variant.name}</span><small>Variant</small></button>)}
+                      </div>}
                   </article>
                 );
               })}

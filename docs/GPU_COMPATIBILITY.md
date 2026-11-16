@@ -29,7 +29,7 @@ shows download and verification progress, and completed components are retained
 in hStudio's data rather than installed as a global SDK. Only the needed package
 is obtained; matching, verified cached components can be reused. Verification uses
 an isolated process and generated synthetic data, never the user's model files or
-API profiles. It does not replace or restart the running provider. A newly prepared
+model settings. It does not replace or restart the running provider. A newly prepared
 component is published only after its workload check succeeds and is used after
 the provider next starts. An inconclusive check can be retried without replacing
 the current component.
@@ -112,7 +112,7 @@ an app-managed runtime directory instead.
 
 ## Device and GPU-layer selection
 
-Settings, API profiles and auxiliary-model controls use the same selectors.
+Settings, model settings and auxiliary-model controls use the same selectors.
 **GPU layers** defaults to Auto and offers All and a custom non-negative maximum. Zero keeps
 model layers on the CPU, but the upstream runtime can still accelerate other
 operations; choose **CPU only** in the device selector to disable device offload.

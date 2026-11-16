@@ -46,11 +46,7 @@ impl Policy {
             backend: default_backend.into(),
             ..Self::default()
         };
-        for profile in settings
-            .model_profiles
-            .iter()
-            .filter(|profile| profile.enabled)
-        {
+        for profile in &settings.model_profiles {
             let selected = profile.device.as_deref().unwrap_or(&settings.device);
             let cpu = profile
                 .gpu_layers

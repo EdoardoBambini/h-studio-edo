@@ -345,7 +345,7 @@ export function Connections({
   return (
     <>
       <PageHeading
-        title="How to connect"
+        title="API access"
         description="Connect a harness on this computer, your network or over Tailscale"
       />
       <div className="connections-layout api-connection-guide">
@@ -640,7 +640,7 @@ export function Connections({
                       <strong>Image generation</strong>
                       <p className="form-help">Use an image client that supports the image generation API. Start the provider and send a POST request to this endpoint{lan ? " with your LAN API key" : ""}.</p>
                       <Code text={`${config.api}/images/generations`} onCopy={onCopy} />
-                      <p className="form-help">Example JSON request. Use the API alias of any enabled image profile.</p>
+                      <p className="form-help">Example JSON request. Use the API alias of any image model with API access on.</p>
                       <Code text={JSON.stringify({model:imageProfiles[0].apiAlias, prompt:"A watercolor of a coast at dawn", size:"512x512", response_format:"b64_json"}, null, 2)} onCopy={onCopy} />
                     </div>}
                     {(profiles.length > 0 || !imageProfiles.length || !connectionReady) && <><Tabs role="group" aria-label="Client">
@@ -670,21 +670,20 @@ export function Connections({
                     ) : !profiles.length ? (
                       <Empty
                         icon="layers"
-                        title="No API profiles are exposed"
+                        title="No models are shared with harnesses"
                         action={
                           <Button onClick={onOpenLibrary}>
-                            Manage API profiles
+                            Model settings
                           </Button>
                         }
                       >
-                        Create and enable an API profile before connecting a
-                        client.
+                        Download a model in Models. Its settings include the API access switch and the name to use in your harness.
                       </Empty>
                     ) : (
                       <>
                         <div className="form-field connection-profile-picker">
                           <label htmlFor="connection-profile">
-                            Example profile
+                            Example model
                           </label>
                           <Select
                             id="connection-profile"
@@ -739,7 +738,7 @@ export function Connections({
                                 title="Include context and reasoning metadata"
                               >
                                 The ready-made configuration below includes the
-                                full profile list and known limits/capabilities.
+                                full model list and known limits/capabilities.
                                 Merge its <code>provider.h-studio</code> entry
                                 into the client’s <code>opencode.json</code>,
                                 preserving other providers.{" "}
@@ -760,7 +759,7 @@ export function Connections({
                               </Step>
                               <Step
                                 n={instructionStep(3)}
-                                title="Select the profile in your conversation"
+                                title="Select the model in your conversation"
                               >
                                 Open the model picker or run{" "}
                                 <code>/models</code> and select{" "}
@@ -838,7 +837,7 @@ export function Connections({
                             </Step>
                             <Step
                               n={instructionStep(3)}
-                              title="Choose the profile"
+                              title="Choose the model"
                             >
                               Run <code>/model</code> to reload the file and
                               select <strong>{selected.name || alias}</strong>.{" "}
@@ -879,11 +878,11 @@ export function Connections({
                               title="Discover the model catalog"
                             >
                               Use the client’s fetch/refresh-models action if
-                              available. Otherwise add the profile IDs listed
-                              here manually using their API profile IDs.{" "}
+                              available. Otherwise add the model API names listed
+                              here manually using their model API names.{" "}
                               {contextFor(selected) !== null && (
                                 <>
-                                  For this profile, the context window is{" "}
+                                  For this model, the context window is{" "}
                                   <strong>
                                     {contextFor(selected)?.toLocaleString()}{" "}
                                     tokens
@@ -896,7 +895,7 @@ export function Connections({
                               n={instructionStep(3)}
                               title="Select it and send a message"
                             >
-                              The provider loads the requested profile
+                              The provider loads the requested model
                               automatically. Configure tools, web search and
                               file access in your client.
                             </Step>
@@ -970,7 +969,7 @@ export function Connections({
               by this harness, then update its configuration.
             </p>
             <p>
-              <strong>No models:</strong> expose API profiles, refresh the
+              <strong>No models:</strong> enable API access in the model’s settings, refresh the
               client’s catalog, then select one in the conversation.
             </p>
             <p>

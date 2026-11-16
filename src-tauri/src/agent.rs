@@ -4,6 +4,8 @@
 mod compaction;
 #[path = "agent_model_loading.rs"]
 mod model_loading;
+#[path = "agent_model_identity.rs"]
+mod model_identity;
 #[path = "agent_prompt_progress.rs"]
 mod prompt_reading;
 use prompt_reading::PromptProgress;
@@ -341,6 +343,8 @@ pub struct AgentSession {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_directories: Vec<String>,
     pub profile_alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
     #[serde(default)]
     pub external_model_id: Option<String>,
     pub config: AgentConfig,
@@ -388,6 +392,7 @@ impl AgentSession {
         Self {
             id: self.id.clone(), title: self.title.clone(),
             project_directory: self.project_directory.clone(), profile_alias: self.profile_alias.clone(),
+            profile_id: self.profile_id.clone(),
             project_id: self.project_id.clone(), project_name: self.project_name.clone(),
             project_directories: self.project_directories.clone(),
             external_model_id: self.external_model_id.clone(), config: self.config.clone(),
@@ -409,6 +414,7 @@ impl AgentSession {
             project_name: String::new(),
             project_directories: Vec::new(),
             profile_alias: String::new(),
+            profile_id: None,
             external_model_id: None,
             config: AgentConfig::default(),
             messages: vec![],
@@ -626,11 +632,34 @@ pub struct AgentSkill {
     pub estimated_load_tokens: u64,
 }
 /// Construct only from a validated API profile or a user-saved provider connection.
+pub(crate) fn local_model_selection(settings: &crate::settings::Settings, profile_id: Option<&str>, alias: &str) -> Option<(String, String)> {
+    let text = settings.model_profiles.iter().find(|profile| match profile_id {
+        Some(id) => profile.id == id,
+        None => profile.api_alias == alias,
+    });
+    if let Some(profile) = text { return Some((profile.id.clone(), profile.api_alias.clone())); }
+    let image_alias = alias.strip_prefix(crate::image_tasks::ALIAS_PREFIX);
+    if profile_id.is_none() {
+        if let Some(model_id) = alias.strip_prefix("image:") {
+            let mut matches = settings.image_profiles.iter().filter(|profile| profile.image_model_id == model_id);
+            return match (matches.next(), matches.next()) {
+                (Some(profile), None) => Some((profile.id.clone(), format!("{}{}", crate::image_tasks::ALIAS_PREFIX, profile.api_alias))),
+                _ => None,
+            };
+        }
+    }
+    settings.image_profiles.iter().find(|profile| match profile_id {
+        Some(id) => profile.id == id,
+        None => image_alias.is_some_and(|alias| profile.api_alias == alias),
+    }).map(|profile| (profile.id.clone(), format!("{}{}", crate::image_tasks::ALIAS_PREFIX, profile.api_alias)))
+}
+
 pub struct AgentTarget {
     pub provider: Option<crate::model_api::ProviderIdentity>,
     pub endpoint: String,
     pub chat_url: String,
     pub profile_alias: String,
+    pub profile_id: Option<String>,
     pub context_tokens: u32,
     /// An external user's smaller working limit remains a cap on observed allocation.
     pub context_limit_override: Option<u32>,
@@ -657,6 +686,7 @@ impl AgentTarget {
             chat_url: format!("{}/v1/chat/completions", endpoint.trim_end_matches('/')),
             endpoint,
             profile_alias,
+            profile_id: None,
             context_tokens,
             context_limit_override: None,
             image_input: false,
@@ -802,7 +832,7 @@ impl AgentManager {
             sessions.insert(session.id.clone(), session);
         }
         let projects = projects::load_projects(data_dir, &mut sessions)?;
-        Ok(Self {
+        let manager = Self {
             data_dir: data_dir.into(),
             service_owned: AtomicBool::new(false),
             handoff_pending: AtomicBool::new(false),
@@ -818,7 +848,13 @@ impl AgentManager {
             background_cancel: watch::channel(0).0,
             providers: crate::agent_providers::ExternalModelStore::new(data_dir)?,
             integrations: crate::integrations::Integrations::new(data_dir)?,
-        })
+        };
+        let settings = crate::settings::load(&data_dir.join("settings.json"))?;
+        {
+            let mut sessions = manager.sessions.lock().map_err(|_| "Agent state unavailable")?;
+            model_identity::bind_loaded(data_dir, &mut sessions, &settings)?;
+        }
+        Ok(manager)
     }
     pub(crate) fn data_dir(&self) -> &Path { &self.data_dir }
     /// Catalog network reads have no irreversible work. Drop them on shutdown
@@ -993,6 +1029,7 @@ impl AgentManager {
         tail.tool_icons = session.tool_icons.clone();
         Ok(tail)
     }
+    #[cfg(test)]
     pub fn create(
         &self,
         project_directory: String,
@@ -1000,20 +1037,27 @@ impl AgentManager {
     ) -> Result<AgentSession, String> {
         self.create_selection(project_directory, profile_alias, None)
     }
+    #[cfg(test)]
     pub fn create_selection(
         &self,
         project_directory: String,
         profile_alias: String,
         external_model_id: Option<String>,
     ) -> Result<AgentSession, String> {
-        if let Some(id) = external_model_id.as_deref() {
-            self.providers.get(id)?;
-        }
+        self.create_selection_with_profile(project_directory, profile_alias, external_model_id, None)
+    }
+    pub(crate) fn create_selection_with_profile(
+        &self, project_directory: String, profile_alias: String,
+        external_model_id: Option<String>, profile_id: Option<String>,
+    ) -> Result<AgentSession, String> {
+        if let Some(id) = external_model_id.as_deref() { self.providers.get(id)?; }
+        let (profile_id, profile_alias) = self.resolve_selection(profile_id, profile_alias, external_model_id.is_some())?;
         let project = canonical_project(&project_directory)?;
         let mut session = AgentSession::draft();
         session.id = Uuid::new_v4().to_string();
         session.project_directory = project;
         session.profile_alias = profile_alias;
+        session.profile_id = profile_id;
         session.external_model_id = external_model_id;
         let mut all = self
             .sessions
@@ -1034,6 +1078,7 @@ impl AgentManager {
         );
         Ok(session)
     }
+    #[cfg(test)]
     pub fn configure(
         &self,
         id: &str,
@@ -1042,6 +1087,7 @@ impl AgentManager {
     ) -> Result<AgentSession, String> {
         self.configure_project(id, profile_alias, config, None)
     }
+    #[cfg(test)]
     pub fn configure_project(
         &self,
         id: &str,
@@ -1051,6 +1097,7 @@ impl AgentManager {
     ) -> Result<AgentSession, String> {
         self.configure_selection(id, profile_alias, config, project_directory, None)
     }
+    #[cfg(test)]
     pub fn configure_selection(
         &self,
         id: &str,
@@ -1058,6 +1105,12 @@ impl AgentManager {
         config: AgentConfig,
         project_directory: Option<String>,
         external_model_id: Option<String>,
+    ) -> Result<AgentSession, String> {
+        self.configure_selection_with_profile(id, profile_alias, config, project_directory, external_model_id, None)
+    }
+    pub(crate) fn configure_selection_with_profile(
+        &self, id: &str, profile_alias: String, config: AgentConfig,
+        project_directory: Option<String>, external_model_id: Option<String>, profile_id: Option<String>,
     ) -> Result<AgentSession, String> {
         let active = self.active.lock().map_err(|_| "Agent state unavailable")?;
         if active.contains_key(id) {
@@ -1068,19 +1121,24 @@ impl AgentManager {
         if let Some(id) = external_model_id.as_deref() {
             self.providers.get(id)?;
         }
+        let current = self.get(id)?;
+        let profile_id = profile_id.or_else(|| (external_model_id.is_none() && current.external_model_id.is_none()
+            && current.profile_alias == profile_alias).then_some(current.profile_id).flatten());
+        let (profile_id, profile_alias) = self.resolve_selection(profile_id, profile_alias, external_model_id.is_some())?;
         validate_config(&config)?;
         let project = project_directory
             .as_deref()
             .map(canonical_project)
             .transpose()?;
         let updated = self.update(id, |s| {
-            if s.profile_alias != profile_alias || s.external_model_id != external_model_id {
+            if s.profile_id != profile_id || (profile_id.is_none() && s.profile_alias != profile_alias) || s.external_model_id != external_model_id {
                 s.usage.context_usage_current = false;
                 s.usage.current_context_tokens = None;
                 s.usage.context_limit_tokens = None;
             }
             s.config = config;
             s.profile_alias = profile_alias;
+            s.profile_id = profile_id;
             s.external_model_id = external_model_id;
             if let Some(project) = project {
                 if project != s.project_directory {
@@ -1101,6 +1159,23 @@ impl AgentManager {
             None,
         );
         Ok(updated)
+    }
+    fn resolve_selection(&self, profile_id: Option<String>, alias: String, external: bool) -> Result<(Option<String>, String), String> {
+        if external { return Ok((None, alias)); }
+        let settings = crate::settings::load(&self.data_dir.join("settings.json"))?;
+        match local_model_selection(&settings, profile_id.as_deref(), &alias) {
+            Some((id, alias)) => Ok((Some(id), alias)),
+            None if profile_id.is_some() => Err("The selected model configuration was removed. Choose another model.".into()),
+            None => Ok((None, alias)),
+        }
+    }
+    pub(crate) fn bind_local_selection(&self, id: &str, settings: &crate::settings::Settings) -> Result<AgentSession, String> {
+        let current = self.get(id)?;
+        if current.external_model_id.is_some() { return Ok(current); }
+        let (profile_id, alias) = local_model_selection(settings, current.profile_id.as_deref(), &current.profile_alias)
+            .ok_or("The selected model configuration is unavailable. Choose another model.")?;
+        if current.profile_id.as_deref() == Some(&profile_id) && current.profile_alias == alias { return Ok(current); }
+        self.update(id, |session| { session.profile_id = Some(profile_id); session.profile_alias = alias; })
     }
     pub fn rename(&self, id: &str, title: String) -> Result<AgentSession, String> {
         let title = title.trim();
@@ -1156,6 +1231,7 @@ impl AgentManager {
                 Err(error) => return Err(error.to_string()),
             }
             sessions.remove(id);
+            model_identity::forget(self.data_dir(), id)?;
             emit(
                 None,
                 id,
@@ -1469,7 +1545,7 @@ impl AgentManager {
             crate::agent_providers::normalize_base_url(&target.endpoint)?;
         }
         if target.context_tokens != 0 && target.context_tokens < 1024 {
-            return Err("The profile's context is too small for the agent (minimum 1024 tokens).".into());
+            return Err("This model's context is too small for hChat (minimum 1024 tokens).".into());
         }
         self.send_turn(app, id, text, TurnTarget::Chat(target), uploads)
     }
@@ -1513,7 +1589,10 @@ impl AgentManager {
         let session = self.get(&id)?;
         let selected = match &target {
             TurnTarget::Chat(target) => target.external_model_id == session.external_model_id
-                && (!target.is_internal() || target.profile_alias == session.profile_alias),
+                && (!target.is_internal() || match target.profile_id.as_ref() {
+                    Some(id) => session.profile_id.as_ref() == Some(id),
+                    None => target.profile_alias == session.profile_alias,
+                }),
             TurnTarget::Image { selection, size, .. } => session.uses_image_profile()
                 && session.profile_alias == *selection && session.config.image_size == *size,
         };
@@ -1625,7 +1704,7 @@ impl AgentManager {
         let input = user.attachments.first().map(|file| crate::agent_images::artifact_path(self.data_dir(), &file.id, Some(id))).transpose()?;
         emit(app, id, run, "image_progress", None, None);
         let executor = crate::image_tasks::ImageExecutor::from_core(core);
-        let bytes = crate::image_tasks::generate(&executor, profile_alias, model, user.content.clone(), input, size, &mut cancel, |step, total, preview| {
+        let bytes = crate::image_tasks::generate(&executor, profile_alias, model, user.content.clone(), input, size, false, session.profile_id.clone(), &mut cancel, |step, total, preview| {
             if total == 0 { return; }
             let percent = step.saturating_mul(100).checked_div(total).unwrap_or(0).min(100);
             let changed = if let Ok(mut images) = self.image_progress.lock() {
@@ -4800,7 +4879,7 @@ mod tests {
         let image_id = "a".repeat(64);
         core.settings.lock().unwrap().image_profiles.push(crate::settings::ImageProfile {
             id: "test".into(), api_alias: "image-test".into(), name: "Image test".into(),
-            image_model_id: image_id.clone(), enabled: true,
+            image_model_id: image_id.clone(), enabled: true, is_default: false,
         });
         let selection = "image-profile:image-test".to_owned();
         let chat = manager.create(String::new(), selection.clone()).unwrap();

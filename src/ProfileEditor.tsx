@@ -1,9 +1,11 @@
 import { reportFieldError } from "./FieldErrors";
 import { Tabs } from "./Tabs";
-import { useEffect, useRef, useState } from "react";
+import { Disclosure } from "./Disclosure";
+import { useEffect, useState } from "react";
 import { api } from "./lib/bridge";
 import { DeviceSelect, GpuLayersSelect } from "./InferenceControls";
 import { draftCandidates, draftMethodLabel } from "./lib/draftModels";
+import { configurationModel } from "./lib/modelConfigurations";
 import { ProfileMemoryPreview } from "./ProfileMemoryPreview";
 import type { RuntimeDeviceReport } from "./lib/runtimeDevices";
 import { AUTO_CONTEXT, AUTO_CONTEXT_LABEL, contextLabel, declaredModelContext, resolveModelContext } from "./lib/modelContext";
@@ -62,7 +64,7 @@ function AuxiliaryModeSelect({ id, label, mode, canAuto, autoDescription, onChan
   onChange: (mode: AuxiliaryMode) => void;
 }) {
   return <Select id={id} aria-label={label} value={mode} onChange={(event) => onChange(event.target.value as AuxiliaryMode)}
-    optionDescriptions={{ auto: autoDescription, manual: "Choose the file or method for this profile.", off: "Disable this feature for the profile." }}>
+    optionDescriptions={{ auto: autoDescription, manual: "Choose the file or method.", off: "Disable this feature." }}>
     <option value="auto" disabled={!canAuto && mode !== "auto"}>Auto</option>
     <option value="manual">Manual</option>
     <option value="off">Off</option>
@@ -116,36 +118,6 @@ export function samplingProfileForSave(
       }
     : profile;
 }
-export function newProfile(
-  model: ScannedModel,
-  _appContext = AUTO_CONTEXT,
-): ModelProfile {
-  return {
-    id: crypto.randomUUID(),
-    apiAlias: model.id,
-    name: model.name,
-    modelPath: model.path,
-    enabled: true,
-    contextSize: null,
-    reasoning: "auto",
-    reasoningBudget: null,
-    reasoningEffort: null,
-    temperature: null,
-    topP: null,
-    topK: null,
-    minP: null,
-    repeatPenalty: null,
-    gpuLayers: null,
-    device: null,
-    projectorPath: null,
-    visionMode: "off",
-    accelerationMode: "off",
-    draft: null,
-    lora: null,
-    flashAttention: null,
-    fit: null,
-  };
-}
 export function ProfileEditor({
   profile,
   settings,
@@ -186,16 +158,17 @@ export function ProfileEditor({
     profile.reasoningEffort != null,
   );
   const creating = !settings.modelProfiles.some((item) => item.id === profile.id);
+  const isDefault = profile.isDefault === true;
   const initialModes = profileAuxiliaryModes(profile);
   const [visionMode, setVisionMode] = useState<AuxiliaryMode>(initialModes.vision);
   const [accelerationMode, setAccelerationMode] = useState<AuxiliaryMode>(initialModes.acceleration);
   const [recommendations, setRecommendations] = useState<ProfileAuxiliaries | null>(null);
   const [recommendationsPending, setRecommendationsPending] = useState(true);
   const [recommendationsError, setRecommendationsError] = useState(false);
-  const touchedModes = useRef({ vision: false, acceleration: false });
+  const model = configurationModel(profile, library);
   // The snapshot refreshes while Models is open. Re-evaluate when an auxiliary
   // arrives, without repeating disk checks for unchanged snapshots.
-  const auxiliaryRevision = library.filter((file) => file.isAuxiliary || file.path === profile.modelPath)
+  const auxiliaryRevision = library.filter((file) => file.isAuxiliary || file.path === model?.path)
     .map((file) => `${file.path}:${file.sizeBytes}:${file.modifiedAt}:${file.error || ""}`).sort().join("\n");
   useEffect(() => {
     if (!downloadQueueReady) return;
@@ -205,20 +178,13 @@ export function ProfileEditor({
       if (!active) return;
       setRecommendations(next);
       setRecommendationsError(false);
-      if (creating) {
-        if (!touchedModes.current.vision && next.visionEnabledByDefault && next.vision?.localPath)
-          setVisionMode("auto");
-        if (!touchedModes.current.acceleration && next.accelerationEnabledByDefault && recommendedDraft(next.acceleration))
-          setAccelerationMode("auto");
-      }
     }).catch(() => {
       if (active) setRecommendationsError(true);
     }).finally(() => {
       if (active) setRecommendationsPending(false);
     });
     return () => { active = false; };
-  }, [profile.modelPath, creating, auxiliaryRevision, downloadQueueReady]);
-  const model = library.find((file) => file.path === profile.modelPath);
+  }, [profile.modelPath, auxiliaryRevision, downloadQueueReady]);
   const automaticProjector = recommendations?.vision?.localPath ??
     (profile.visionMode === "auto" ? profile.projectorPath : null) ?? null;
   const automaticDraft = recommendedDraft(recommendations?.acceleration,
@@ -277,22 +243,18 @@ export function ProfileEditor({
   const blockedSave = saveBlockedReason?.(profileForSave()) ||
     (creating && recommendationsPending ? "Checking available model auxiliaries." : undefined);
   const changeVisionMode = (mode: AuxiliaryMode) => {
-    touchedModes.current.vision = true;
     setVisionMode(mode);
     if (mode === "manual" && !draft.projectorPath && automaticProjector) set("projectorPath", automaticProjector);
   };
   const changeAccelerationMode = (mode: AuxiliaryMode) => {
-    touchedModes.current.acceleration = true;
     setAccelerationMode(mode);
     if (mode === "manual" && !draft.draft) set("draft", automaticDraft || emptyDraft());
   };
   const setBuiltInMtp = (enabled: boolean) => {
-    touchedModes.current.acceleration = true;
     if (enabled && !draft.draft?.embedded) set("draft", { ...emptyDraft("draft-mtp"), embedded: true });
     setAccelerationMode(enabled ? "manual" : "off");
   };
   const chooseExternalDraft = () => {
-    touchedModes.current.acceleration = true;
     if (!draft.draft || draft.draft.embedded)
       set("draft", automaticDraft && !automaticDraft.embedded ? automaticDraft : emptyDraft());
     setAccelerationMode("manual");
@@ -322,7 +284,7 @@ export function ProfileEditor({
       );
       return;
     }
-    if (settings.modelProfiles.some(profile => profile.id !== draft.id && profile.apiAlias === draft.apiAlias.trim())) {
+    if ([...settings.modelProfiles, ...(settings.imageProfiles ?? [])].some(profile => profile.id !== draft.id && profile.apiAlias === draft.apiAlias.trim())) {
       setTab("profile"); reportFieldError("api-alias", "This API alias is already in use."); return;
     }
     for (const [field, layers] of [["gpu-layers", draft.gpuLayers], ["draft-gpu-layers", effectiveProfile.draft?.gpuLayers]] as const) {
@@ -398,34 +360,34 @@ export function ProfileEditor({
   );
   return (
     <Modal
-      title="API profile"
+      title={isDefault ? "Model settings" : creating ? "Create variant" : "Variant settings"}
       description={profile.modelPath}
       onClose={onClose}
       footer={
         <>
           <div style={{ marginRight: "auto" }}>
-            {onDelete && (
+            {onDelete && !isDefault && (
               <Button
                 variant="danger"
                 icon="close"
                 disabled={busy || !!deleteBlockedReason}
-                disabledReason={deleteBlockedReason || "A profile is being saved."}
+                disabledReason={deleteBlockedReason || "Settings are being saved."}
                 onClick={onDelete}
               >
-                Delete profile
+                Delete variant
               </Button>
             )}
           </div>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={!!blockedSave} disabledReason={blockedSave} validate onClick={save}>
-            Save profile
+            {creating && !isDefault ? "Create variant" : "Save changes"}
           </Button>
         </>
       }
     >
-      <Tabs role="group" aria-label="Profile sections">
+      <Tabs role="group" aria-label="Model settings sections">
         {[
-          ["profile", "Profile"],
+          ["profile", "General"],
           ["reasoning", "Reasoning"],
           ["sampling", "Sampling"],
           ["gpu", "GPU"],
@@ -445,17 +407,6 @@ export function ProfileEditor({
       {tab === "profile" && (
         <>
           <ProfileMemoryPreview profile={effectiveProfile} settings={settings} library={library} hardware={hardware} runtimeReport={runtimeReport} />
-          <Field
-            label="API alias"
-            help="Clients use this exact identifier in the model field."
-          >
-            <input
-              id="api-alias"
-              className="text-input"
-              value={draft.apiAlias}
-              onChange={(e) => set("apiAlias", e.target.value)}
-            />
-          </Field>
           <Field label="Display name">
             <input
               id="display-name"
@@ -521,19 +472,21 @@ export function ProfileEditor({
             </Field>}
           </div>
           <Setting
-            title="Expose through API"
-            description="The provider loads this profile when a client requests its alias."
+            title="API access"
+            description="Make this model available to other harnesses."
           >
             <Switch
-              label="Expose through API"
+              label="Available to harnesses"
               checked={draft.enabled}
               onChange={() => set("enabled", !draft.enabled)}
             />
           </Setting>
-          <p className="form-help" style={{ marginTop: 15 }}>
-            Different profiles can use the same GGUF file with separate aliases,
-            context allocations, vision projectors, draft settings, and LoRA adapters.
-          </p>
+          <Disclosure summary="Advanced">
+            <Field label="API alias" help="Clients use this exact identifier in the model field.">
+              <input id="api-alias" className="text-input" value={draft.apiAlias}
+                autoCapitalize="none" spellCheck={false} onChange={(event) => set("apiAlias", event.target.value)}/>
+            </Field>
+          </Disclosure>
         </>
       )}
       {tab === "reasoning" && (
@@ -562,7 +515,7 @@ export function ProfileEditor({
           )}
           <Field
             label="Reasoning effort"
-            help="A request can set reasoning_effort. A profile fallback is used only when the request omits it."
+            help="A request can set reasoning_effort. This fallback applies when the request omits it."
           >
             <Select
               id="reasoning-effort"
@@ -574,7 +527,7 @@ export function ProfileEditor({
               }}
             >
               <option value="">From request/model</option>
-              <option value="fallback">Set a profile fallback</option>
+              <option value="fallback">Set a fallback</option>
             </Select>
           </Field>
           {effortOverride && (
@@ -654,7 +607,7 @@ export function ProfileEditor({
           <p className="sampling-intro">
             {modelDefault
               ? "Values and scales below are read-only. Missing GGUF values remain unknown."
-              : "Set profile fallbacks below. Leave a field empty to retain its model/runtime default; request values take priority."}
+              : "Set fallback values below. Leave a field empty to retain its model/runtime default; request values take priority."}
           </p>
           <div className="sampling-controls">
             <SamplingControl
@@ -733,7 +686,7 @@ export function ProfileEditor({
           <div className="two-col-fields">
             <Field
               label="Flash attention"
-              help="DFlash inherits On; other profiles inherit the runtime default."
+              help="DFlash inherits On; other configurations inherit the runtime default."
             >
               <Select
                 id="flash-attention"
@@ -781,7 +734,7 @@ export function ProfileEditor({
           </Field>
           <Field
             label="Device"
-            help="Use the provider default or choose a device for this profile."
+            help="Use the provider default or choose a device for this model."
           >
             <DeviceSelect
               id="device"
@@ -877,7 +830,7 @@ export function ProfileEditor({
         </div>
       )}
       {tab === "lora" && <div className="profile-auxiliary-fields">
-        <Setting title="LoRA adapter" description="Apply an adapter trained for this model to change how this profile responds.">
+        <Setting title="LoRA adapter" description="Apply an adapter trained for this model to change its responses.">
           <Switch label="LoRA adapter" checked={!!draft.lora}
             onChange={() => set("lora", draft.lora ? null : { modelPath: "", scale: 1 })} />
         </Setting>

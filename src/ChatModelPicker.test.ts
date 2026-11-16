@@ -1,7 +1,7 @@
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ChatModelMenuRow, type ChatModelOption } from "./ChatModelPicker";
+import { ChatModelMenuRow, ChatModelPicker, type ChatModelOption } from "./ChatModelPicker";
 
 const external: ChatModelOption = {
   alias: "external:remote-qwen",
@@ -11,18 +11,18 @@ const external: ChatModelOption = {
 };
 
 describe("model menu actions", () => {
-  it("opens the internal profile editor separately from selecting the model", () => {
-    const option = { ...external, alias: "local-qwen", source: "internal" as const };
+  it("opens model settings by the same stable configuration identity used for selection", () => {
+    const option = { ...external, alias: "configuration:local-qwen", source: "internal" as const };
     const onChoose = vi.fn(), onEdit = vi.fn();
     const row = ChatModelMenuRow({ option, selected: false, onChoose, onEdit });
     const [selection, edit] = row.props.children as ReactElement<{ onClick: () => void }>[];
     edit.props.onClick();
-    expect(onEdit).toHaveBeenCalledWith("local-qwen");
+    expect(onEdit).toHaveBeenCalledWith("configuration:local-qwen");
     expect(onChoose).not.toHaveBeenCalled();
     selection.props.onClick();
     expect(onChoose).toHaveBeenCalledWith(option);
   });
-  it("disables profile editing using the supplied library restriction", () => {
+  it("disables model settings using the supplied library restriction", () => {
     const html = renderToStaticMarkup(createElement(ChatModelMenuRow, {
       option: { ...external, source: "internal", editDisabledReason: "The model catalog is updating." },
       selected: false, onChoose: () => {}, onEdit: () => {},
@@ -65,5 +65,14 @@ describe("model menu actions", () => {
     expect(html).toContain('class="chat-model-edit" role="menuitem" aria-label="Edit Remote Qwen" aria-haspopup="dialog"');
     expect(html).toContain('data-icon="settings"');
     expect(html.match(/<button/g)).toHaveLength(2);
+  });
+
+  it("does not show an internal identifier as the label when its configuration was removed", () => {
+    const html = renderToStaticMarkup(createElement(ChatModelPicker, {
+      options: [], value: "configuration:removed-id", effort: null, disabled: false,
+      onSelect: () => {},
+    }));
+    expect(html).toContain("Unavailable model");
+    expect(html).not.toContain("configuration:removed-id");
   });
 });

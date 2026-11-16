@@ -30,7 +30,6 @@
 .catalog-item-menu > .button { width: var(--control-height-small); min-width: var(--control-height-small); height: var(--control-height-small); padding: 0; border: 1px solid transparent; background: transparent; }
 .catalog-item-menu > .button:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-strong); }
 .catalog-entry .catalog-entry-action .button:not(.accent):is(:hover, :focus-visible):not(:disabled) { background: var(--surface-nested-hover); border-color: var(--border-strong); }
-.catalog-entry .model-profile-create-link:is(:hover, :focus-visible):not(:disabled) { background: var(--surface-inset); }
 .catalog-action-menu { position: fixed; z-index: 110; min-width: 185px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; padding: var(--space-1); animation: content-item-in 130ms var(--ease-out); }
 .catalog-action-menu button { display: flex; align-items: center; width: 100%; min-height: var(--control-height); padding: 6px var(--space-2); gap: var(--space-2); text-align: left; font-size: var(--font-control); line-height: var(--leading-compact); border-radius: 0; color: var(--text); font-weight: var(--weight-regular); }
 .catalog-action-menu button:not(:disabled):is(:hover,:focus-visible) { background: var(--surface-hover); outline: none; }

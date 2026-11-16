@@ -60,7 +60,7 @@ export function InstalledImageModelDialog({model, initiallyDeleting = false, pro
   return confirmRemove ? <Modal title={`Delete ${model.name}?`} onClose={closeDelete} footer={<>
       <Button disabled={busy} onClick={closeDelete}>Cancel</Button>
       <Button variant="danger" icon="trash" busy={busy} disabled={!!deleteReason} disabledReason={deleteReason} onClick={() => void remove()}>Delete permanently</Button>
-    </>}><p>Delete the downloaded model files from this computer. You can download the model again from Models.</p></Modal>
+    </>}><p>Delete the downloaded model files and their saved configurations from this computer. You can download the model again from Models.</p></Modal>
     : <Modal title={model.name} description="Model metadata" onClose={onClose}
       headerDetails={<ModelCapabilityList capabilities={imageModelCapabilities(model.supportsEdit)} labels />} footer={<>
       <Button icon="trash" variant="danger" disabled={!!deleteReason} disabledReason={deleteReason} onClick={() => setConfirmRemove(true)}>Delete model</Button>
@@ -74,7 +74,7 @@ export function InstalledImageModelDialog({model, initiallyDeleting = false, pro
         {!!model.width && !!model.height && <div><dt>Default resolution</dt><dd>{model.width} × {model.height}</dd></div>}
         <div><dt>Repository</dt><dd>{model.repo}</dd></div>
         <div><dt>License</dt><dd>{model.license || "Not available"}</dd></div>
-        <div className="wide"><dt>API profiles</dt><dd>{profileNames.join(", ") || "None"}</dd></div>
+        <div className="wide"><dt>API names</dt><dd>{profileNames.join(", ") || "None"}</dd></div>
       </dl>
       <div className="surface-inset model-download-auxiliaries"><Components components={model.components} /></div>
       {model.repairNeeded

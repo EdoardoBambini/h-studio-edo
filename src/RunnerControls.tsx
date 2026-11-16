@@ -22,7 +22,7 @@ export function RunnerControls({
   operation,
   blockedReason,
   remoteDeviceName,
-  settings, library = [], onNotify = () => {}, onRefresh, onManageProfiles, panelOpenRequest = 0,
+  settings, library = [], onNotify = () => {}, onRefresh, onManageModels, panelOpenRequest = 0,
 }: {
   runner: AppSnapshot["runner"] | null | undefined;
   service: Pick<SystemServiceStatus, "active"> | null | undefined;
@@ -36,7 +36,7 @@ export function RunnerControls({
   library?: AppSnapshot["library"];
   onNotify?: (message: string, error?: boolean) => void;
   onRefresh?: () => void | Promise<void>;
-  onManageProfiles?: (model?: ScannedModel) => void;
+  onManageModels?: (model?: ScannedModel) => void;
   panelOpenRequest?: number;
 }) {
   const [panelOpen, setPanelOpen] = useState(false);
@@ -132,7 +132,7 @@ export function RunnerControls({
         busy={busy || transitioning || !!panelOperation || !!blockedReason}
         onStart={() => controlProvider("starting")} onStop={() => controlProvider("stopping")}
         onRefresh={onRefresh} onNotify={onNotify} onClose={() => setPanelOpen(false)}
-        onManageProfiles={onManageProfiles ? model => { setPanelOpen(false); onManageProfiles(model); } : undefined}
+        onManageModels={onManageModels ? model => { setPanelOpen(false); onManageModels(model); } : undefined}
       />, document.body)}
       <span
         id={statusId}

@@ -1,3 +1,4 @@
+import { imageConfigurationChangeReason } from "./mutationPolicy";
 import { describe, expect, it } from "vitest";
 import type { AppSnapshot, ModelProfile } from "./types";
 import { inferenceDefaultReason, memoryFitUpdateReason, modelDeletionReason, profileMutationReason, profileUpdateReason, profilesUsingModel, runtimeConfigurationLocked, runtimeDraftReason } from "./mutationPolicy";
@@ -21,10 +22,10 @@ const devices: RuntimeDeviceReport = {devices: [
 ],warning:null,recommended:{backend:"vulkan",deviceIds:["Vulkan0"]}};
 
 describe("model mutation policy", () => {
-  it("permits new and disabled profiles while a different alias generates", () => {
+  it("protects local-only configurations while permitting unrelated and new variants", () => {
     const runner = engine({busyAliases: ["a"], activeRequests: 1});
     expect(profileMutationReason(undefined, runner)).toBeUndefined();
-    expect(profileMutationReason(profile("a", "/a.gguf", false), runner)).toBeUndefined();
+    expect(profileMutationReason(profile("a", "/a.gguf", false), runner)).toMatch(/processing a request/);
     expect(profileMutationReason(profile("b"), runner)).toBeUndefined();
     expect(profileMutationReason(profile("a"), runner)).toMatch(/processing a request/);
   });
@@ -35,18 +36,18 @@ describe("model mutation policy", () => {
     expect(profileMutationReason(profile("b"), engine({transitioningAliases: ["a"]}))).toBeUndefined();
   });
 
-  it("permits name-only edits during inference but protects runtime edits and disabling", () => {
+  it("permits display-name and API-visibility edits during inference but protects runtime edits", () => {
     const saved = profile("a");
     const runner = engine({busyAliases: ["a"], activeRequests: 1});
     expect(profileUpdateReason(saved, {...saved, name: "New display name"}, runner)).toBeUndefined();
     expect(profileUpdateReason(saved, {...saved}, {...runner, mutation: undefined})).toBeUndefined();
     expect(profileUpdateReason(saved, {...saved, apiAlias: "new-alias"}, runner)).toMatch(/processing a request/);
-    expect(profileUpdateReason(saved, {...saved, enabled: false}, runner)).toMatch(/processing a request/);
+    expect(profileUpdateReason(saved, {...saved, enabled: false}, runner)).toBeUndefined();
     expect(profileUpdateReason(saved, {...saved, contextSize: 4096}, runner)).toMatch(/processing a request/);
     expect(profileUpdateReason(saved, {...saved, projectorPath: "/vision.gguf"}, runner)).toMatch(/processing a request/);
     expect(profileUpdateReason(saved, {...saved, lora: {modelPath: "/lora.gguf", scale: 1}}, runner)).toMatch(/processing a request/);
     expect(profileUpdateReason(saved, {...saved, projectorPath: null, lora: null, accelerationMode: "off"}, runner)).toBeUndefined();
-    expect(profileUpdateReason({...saved, enabled: false}, {...saved, contextSize: 4096}, runner)).toBeUndefined();
+    expect(profileUpdateReason({...saved, enabled: false}, {...saved, contextSize: 4096}, runner)).toMatch(/processing a request/);
     expect(profileUpdateReason(saved, {...saved, contextSize: 4096}, engine())).toBeUndefined();
   });
 
@@ -54,7 +55,7 @@ describe("model mutation policy", () => {
     expect(profileMutationReason(profile("a"), {...engine(), mutation: undefined})).toMatch(/checked/);
     expect(profileMutationReason(profile("a"), {...engine(), ownerConnected: false, pid: null})).toMatch(/connection is restored/);
     expect(profileMutationReason(profile("a"), engine({unknownActivity: true}))).toMatch(/checked/);
-    expect(profileMutationReason(profile("a", "/a.gguf", false), engine({unknownActivity: true}))).toBeUndefined();
+    expect(profileMutationReason(profile("a", "/a.gguf", false), engine({unknownActivity: true}))).toMatch(/checked/);
     expect(profileMutationReason(profile("a"), {...engine(), pid: null})).toBeUndefined();
   });
 
@@ -64,7 +65,7 @@ describe("model mutation policy", () => {
     const reason = "Provider before login could not start. Open Settings → Desktop startup to repair it.";
     expect(profileMutationReason(saved, runner, reason)).toBe(reason);
     expect(profileMutationReason(undefined, runner, reason)).toBeUndefined();
-    expect(profileMutationReason({...saved, enabled: false}, runner, reason)).toBeUndefined();
+    expect(profileMutationReason({...saved, enabled: false}, runner, reason)).toBe(reason);
     expect(profileUpdateReason(saved, {...saved, name: "Display name"}, runner, reason)).toBeUndefined();
     expect(profileUpdateReason(saved, {...saved, contextSize: 4096}, runner, reason)).toBe(reason);
     expect(inferenceDefaultReason("contextSize", [saved], runner, reason)).toBe(reason);
@@ -84,7 +85,7 @@ describe("model mutation policy", () => {
     expect(modelDeletionReason({path: "/models/main-00002-of-00003.gguf"}, [a, b], runner)).toMatch(/a is processing/);
     expect(modelDeletionReason({path: "/models/aux.gguf"}, [a, b], runner)).toMatch(/b is processing/);
     expect(modelDeletionReason({path: "/models/lora.gguf"}, [a, b], runner)).toMatch(/b is processing/);
-    expect(modelDeletionReason({path: "/models/aux.gguf"}, [{...b, enabled: false}], runner)).toBeUndefined();
+    expect(modelDeletionReason({path: "/models/aux.gguf"}, [{...b, enabled: false}], runner)).toMatch(/b is processing/);
     expect(modelDeletionReason({path: a.modelPath}, [a], engine())).toBeUndefined();
   });
 
@@ -121,7 +122,7 @@ describe("router process configuration", () => {
     }
     expect(inferenceDefaultReason("contextSize", [{...explicit, contextSize: 0}], runner)).toBeUndefined();
     expect(inferenceDefaultReason("modelIdleTimeoutSeconds", [explicit], runner)).toMatch(/processing a request/);
-    expect(inferenceDefaultReason("modelIdleTimeoutSeconds", [{...explicit, enabled: false}], runner)).toBeUndefined();
+    expect(inferenceDefaultReason("modelIdleTimeoutSeconds", [{...explicit, enabled: false}], runner)).toMatch(/processing a request/);
   });
 
   it("rechecks an open settings draft without blocking unrelated startup and download edits", () => {
@@ -194,5 +195,18 @@ describe("memory protection modes", () => {
     expect(memoryFitUpdateReason(fixed,busy,devices,"all")).toBeUndefined();
     expect(memoryFitUpdateReason({...metal,modelProfiles:[{...profile("a"),fit:"off"}]},busy,devices,"all")).toBeUndefined();
     expect(memoryFitUpdateReason({...metal,memoryProtectionMode:"off" as const},busy,devices,"all")).toBeUndefined();
+  });
+});
+
+
+describe("image configuration changes", () => {
+  it("allows live metadata but protects active job associations", () => {
+    const profile = {id:"image",apiAlias:"picture",name:"Picture",imageModelId:"bundle",enabled:true};
+    const runner = {...engine(),imageJob:{profileAlias:"picture"}} as AppSnapshot["runner"];
+    expect(imageConfigurationChangeReason(profile,{...profile,name:"Renamed",enabled:false},runner)).toBeUndefined();
+    for (const next of [undefined,{...profile,apiAlias:"new-name"},{...profile,imageModelId:"other"}])
+      expect(imageConfigurationChangeReason(profile,next,runner)).toMatch(/Wait for image generation/);
+    expect(imageConfigurationChangeReason(undefined,profile,runner)).toMatch(/Wait for image generation/);
+    expect(imageConfigurationChangeReason(profile,{...profile,apiAlias:"new-name"},engine())).toBeUndefined();
   });
 });

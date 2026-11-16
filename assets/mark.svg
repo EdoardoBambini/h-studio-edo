@@ -1,24 +1,82 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg id="Livello_1" data-name="Livello 1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1841.26 1840.77">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="76 76 360 360" data-monogram-view-box="116 116 280 280">
+  <title>hStudio — unified machined relief</title>
+  <desc>One continuous raised monogram with orange and silver surface finishes. Vector geometry and procedural grain only.</desc>
   <defs>
-    <linearGradient id="glass-front" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#fff"/>
-      <stop offset="0.32" stop-color="#f6f7f8"/>
-      <stop offset="0.58" stop-color="#e3e5e8"/>
-      <stop offset="0.72" stop-color="#f5f6f7"/>
-      <stop offset="1" stop-color="#c9cbd0"/>
+    <linearGradient id="orange-counter-edge" gradientUnits="userSpaceOnUse" x1="0" y1="264.3191" x2="0" y2="323.6215">
+      <stop offset="0" stop-color="#75411f"/>
+      <stop offset=".5" stop-color="#c58a4e"/>
+      <stop offset="1" stop-color="#ffc28a"/>
     </linearGradient>
-    <linearGradient id="glass-back" x1="0" y1="0" x2="0.8" y2="1">
-      <stop offset="0" stop-color="#f3f4f6"/>
-      <stop offset="1" stop-color="#c3c6cc"/>
+    <path id="solid" d="M395.8974,116.0373 L395.8974,166.4058 L294.6455,166.4058 L294.6455,217.2610 L395.8974,217.2610 L395.8974,370.9237 L268.9320,370.9237 L268.9320,395.9627 L217.4305,395.9627 L217.4305,293.7627 L167.5015,293.7627 L167.5015,395.9627 L116.0000,395.9627 L116.0000,141.0755 L167.5015,141.0755 L167.5015,242.2803 L243.1440,242.2803 L243.1440,116.0373 Z M344.8468,268.5191 L268.9320,268.5191 L268.9320,319.4215 L344.8468,319.4215 Z" fill-rule="evenodd" />
+    <path id="bevel" d="M395.3474,116.5873 L395.3474,165.8558 L294.0955,165.8558 L294.0955,217.8110 L395.3474,217.8110 L395.3474,370.3737 L268.3820,370.3737 L268.3820,395.4127 L217.9805,395.4127 L217.9805,293.2127 L166.9515,293.2127 L166.9515,395.4127 L116.5500,395.4127 L116.5500,141.6255 L166.9515,141.6255 L166.9515,242.8303 L243.6940,242.8303 L243.6940,116.5873 Z M345.3968,267.9691 L268.3820,267.9691 L268.3820,319.9715 L345.3968,319.9715 Z" fill-rule="evenodd" />
+    <path id="face" d="M391.6974,120.2373 L391.6974,162.2058 L290.4455,162.2058 L290.4455,221.4610 L391.6974,221.4610 L391.6974,366.7237 L264.7320,366.7237 L264.7320,391.7627 L221.6305,391.7627 L221.6305,289.5627 L163.3015,289.5627 L163.3015,391.7627 L120.2000,391.7627 L120.2000,145.2755 L163.3015,145.2755 L163.3015,246.4803 L247.3440,246.4803 L247.3440,120.2373 Z M349.0468,264.3191 L264.7320,264.3191 L264.7320,323.6215 L349.0468,323.6215 Z" fill-rule="evenodd" />
+    <clipPath id="h-finish">
+      <path d="M167.5015,242.2803 L167.5015,141.0755 L116.0000,141.0755 L116.0000,395.9627 L167.5015,395.9627 L167.5015,293.7627 L217.4305,293.7627 L217.4305,395.9627 L268.9320,395.9627 L268.9320,242.2803 Z" />
+    </clipPath>
+    <clipPath id="solid-clip">
+      <use xlink:href="#solid" />
+    </clipPath>
+    <linearGradient id="silver-bevel" gradientUnits="userSpaceOnUse" x1="0" y1="116" x2="0" y2="396">
+      <stop offset="0" stop-color="#eeeeee" />
+      <stop offset=".5" stop-color="#aaaaaa" />
+      <stop offset="1" stop-color="#5d5d5d" />
     </linearGradient>
-    <filter id="front-depth" x="-60%" y="-40%" width="220%" height="190%" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="180"/>
-      <feOffset dx="35" dy="40"/>
-      <feComponentTransfer><feFuncA type="linear" slope="0.22"/></feComponentTransfer>
+    <linearGradient id="orange-bevel" gradientUnits="userSpaceOnUse" x1="0" y1="116" x2="0" y2="396">
+      <stop offset="0" stop-color="#ffc28a" />
+      <stop offset=".5" stop-color="#c58a4e" />
+      <stop offset="1" stop-color="#75411f" />
+    </linearGradient>
+    <linearGradient id="silver-face" gradientUnits="userSpaceOnUse" x1="0" y1="116" x2="0" y2="396">
+      <stop offset="0" stop-color="#fcfcfc" />
+      <stop offset=".25" stop-color="#f0f0f0" />
+      <stop offset="1" stop-color="#b5b5b5" />
+    </linearGradient>
+    <linearGradient id="orange-face" gradientUnits="userSpaceOnUse" x1="0" y1="116" x2="0" y2="396">
+      <stop offset="0" stop-color="#ffb675" />
+      <stop offset=".25" stop-color="#f9a35e" />
+      <stop offset="1" stop-color="#cc8144" />
+    </linearGradient>
+    <linearGradient id="counter-bevel" gradientUnits="userSpaceOnUse" x1="0" y1="264.3191444988758" x2="0" y2="323.62146139056955">
+      <stop offset="0" stop-color="#555555" />
+      <stop offset=".5" stop-color="#b8b8b8" />
+      <stop offset="1" stop-color="#f4f4f4" />
+    </linearGradient>
+    <filter id="one-shadow" filterUnits="userSpaceOnUse" x="80" y="80" width="355" height="355" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="7" result="wide" />
+      <feOffset in="wide" dx="1" dy="10" result="down" />
+      <feFlood flood-color="#000" flood-opacity=".58" result="black" />
+      <feComposite in="black" in2="down" operator="in" result="ambient" />
+      <feGaussianBlur in="SourceAlpha" stdDeviation="1.05" result="tight" />
+      <feOffset in="tight" dx=".4" dy="1.8" result="contact-shape" />
+      <feFlood flood-color="#000" flood-opacity=".9" result="contact-color" />
+      <feComposite in="contact-color" in2="contact-shape" operator="in" result="contact" />
+      <feMerge>
+        <feMergeNode in="ambient" />
+        <feMergeNode in="contact" />
+      </feMerge>
+    </filter>
+    <filter id="metal-grain" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="1.7" numOctaves="3" seed="17" stitchTiles="stitch" result="noise" />
+      <feColorMatrix in="noise" type="saturate" values="0" result="mono" />
+      <feComponentTransfer in="mono" result="faint">
+        <feFuncA type="linear" slope="0" intercept="0.26" />
+      </feComponentTransfer>
+      <feComposite in="faint" in2="SourceAlpha" operator="in" result="grain" />
+      <feBlend in="grain" in2="SourceGraphic" mode="soft-light" result="textured" />
+      <feComposite in="textured" in2="SourceAlpha" operator="in" />
     </filter>
   </defs>
-  <polygon id="s" opacity="0.5" fill="url(#glass-back)" points="1841.26 1337.44 1841.26 665.64 1504.88 665.64 1270.08 665.64 1174.76 665.64 1174.76 331.21 1174.76 331.22 1839.91 331.22 1839.91 0 836.09 0 836.09 324.92 836.09 331.22 836.09 445.83 836.09 665.39 836.09 1002.71 1077.57 1002.71 1174.76 1002.71 1504.88 1002.71 1504.88 1004.31 1504.89 1004.31 1504.88 1004.32 1504.88 1337.44 1338.67 1337.44 1174.76 1337.44 836.09 1337.44 836.09 1676.12 1508.01 1676.12 1508.01 1676.11 1841.26 1676.11 1841.26 1337.44 1841.26 1337.44"/>
-  <polygon id="h-shadow" fill="#000" filter="url(#front-depth)" points="812.96 830.29 812.96 830.04 338.67 830.04 338.67 164.65 0 164.65 0 1840.77 338.67 1840.77 338.67 1168.71 667 1168.71 667 1840.77 1005.67 1840.77 1005.67 830.29 812.96 830.29"/>
-  <polygon id="h" fill="#f39a52" points="812.96 830.29 812.96 830.04 338.67 830.04 338.67 164.65 0 164.65 0 1840.77 338.67 1840.77 338.67 1168.71 667 1168.71 667 1840.77 1005.67 1840.77 1005.67 830.29 812.96 830.29"/>
+  <use xlink:href="#solid" fill="#000" filter="url(#one-shadow)" />
+  <g clip-path="url(#solid-clip)" filter="url(#metal-grain)">
+    <use xlink:href="#solid" fill="#626262" />
+    <use xlink:href="#bevel" fill="url(#silver-bevel)" />
+    <path d="M344.8468,268.5191 L268.9320,268.5191 L268.9320,319.4215 L344.8468,319.4215 Z M349.0468,264.3191 L264.7320,264.3191 L264.7320,323.6215 L349.0468,323.6215 Z" fill-rule="evenodd" fill="url(#counter-bevel)" />
+    <use xlink:href="#face" fill="url(#silver-face)" />
+    <g clip-path="url(#h-finish)">
+      <use xlink:href="#solid" fill="#8c572d" />
+      <use xlink:href="#bevel" fill="url(#orange-bevel)" />
+      <use xlink:href="#face" fill="url(#orange-face)" />
+      <path d="M264.7320,264.3191 L268.9320,264.3191 L268.9320,323.6215 L264.7320,323.6215 Z" fill="url(#orange-counter-edge)"/>
+    </g>
+  </g>
 </svg>

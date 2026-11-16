@@ -297,7 +297,7 @@ fn resource_access(
     for profile in settings
         .effective_profiles()
         .into_iter()
-        .filter(|p| p.enabled && selected_profile.is_none_or(|alias| alias == p.api_alias))
+        .filter(|p| crate::model_configurations::discovery_available(settings, p) && selected_profile.is_none_or(|alias| alias == p.api_alias))
     {
         for path in profile.required_files() {
             if !seen.insert(path.to_owned()) {
@@ -555,7 +555,7 @@ async fn linux_inspect(
         settings
             .effective_profiles()
             .into_iter()
-            .filter(|p| p.enabled)
+            .filter(|p| crate::model_configurations::discovery_available(settings, p))
             .flat_map(|p| p.required_files().map(std::path::PathBuf::from).collect::<Vec<_>>()),
     );
     paths.extend(crate::downloads::images::profile_resource_paths(settings, None));
@@ -901,7 +901,7 @@ fn windows_inspect(
         settings
             .effective_profiles()
             .into_iter()
-            .filter(|p| p.enabled)
+            .filter(|p| crate::model_configurations::discovery_available(settings, p))
             .flat_map(|p| p.required_files().map(|path| (path.to_owned(), BootScope::Models)).collect::<Vec<_>>()),
     );
     paths.extend(crate::downloads::images::profile_resource_paths(settings, None).into_iter()
@@ -1003,7 +1003,7 @@ mod tests {
         fs::remove_dir(data).unwrap();
     }
     #[test]
-    fn shared_models_are_checked_once_and_disabled_models_are_ignored() {
+    fn shared_models_are_checked_once_and_private_local_models_remain_required() {
         let data = temporary();
         let model = data.join("model.gguf");
         fs::write(&model, b"GGUF").unwrap();
@@ -1015,9 +1015,7 @@ mod tests {
             model_profiles: vec![profile.clone(), profile],
             ..Default::default()
         };
-        assert!(current_access(&data, &settings, None, vec![])
-            .issues
-            .is_empty());
+        assert!(current_access(&data, &settings, None, vec![]).issues.is_empty());
         fs::remove_file(model).unwrap();
         assert_eq!(
             current_access(&data, &settings, None, vec![]).issues.len(),
@@ -1026,9 +1024,7 @@ mod tests {
         for profile in &mut settings.model_profiles {
             profile.enabled = false;
         }
-        assert!(current_access(&data, &settings, None, vec![])
-            .issues
-            .is_empty());
+        assert_eq!(current_access(&data, &settings, None, vec![]).issues.len(), 1);
         fs::remove_dir(data).unwrap();
     }
     #[cfg(unix)]
@@ -1042,7 +1038,7 @@ mod tests {
             download_directory: folder.to_string_lossy().into_owned(),
             model_directories: vec![],
             image_profiles: vec![crate::settings::ImageProfile {
-                id: "image-profile".into(), api_alias: "illustration".into(), name: "Illustration".into(),
+                id: "image-profile".into(), is_default: false, api_alias: "illustration".into(), name: "Illustration".into(),
                 image_model_id: id, enabled: true,
             }],
             ..Default::default()
@@ -1065,7 +1061,8 @@ mod tests {
         }
         assert!(current_access(&data, &settings, Some(""), vec![]).issues.is_empty());
         settings.image_profiles[0].enabled = false;
-        assert!(current_access(&data, &settings, None, vec![]).issues.is_empty());
+        assert_eq!(current_access(&data, &settings, None, vec![]).issues.len(), 1,
+            "A private local configuration still requires readable model files");
         fs::remove_dir_all(data).unwrap();
     }
 

@@ -86,79 +86,112 @@ async fn memory_protection_profiles_apply_to_a_live_provider_and_real_generation
 #[tokio::test]
 #[ignore = "Requires H_STUDIO_TEST_MODEL and the bundled native runtime"]
 async fn empty_provider_transitions_to_first_profile_without_loading_until_requested() {
-    let model = PathBuf::from(std::env::var_os("H_STUDIO_TEST_MODEL").unwrap())
-        .canonicalize()
-        .unwrap();
-    let data =
-        std::env::temp_dir().join(format!("hstudio-empty-transition-{}", uuid::Uuid::new_v4()));
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let resources = std::env::var_os("H_STUDIO_TEST_RESOURCES")
-        .map(PathBuf::from)
+    let model = PathBuf::from(std::env::var_os("H_STUDIO_TEST_MODEL").expect("H_STUDIO_TEST_MODEL")).canonicalize().unwrap();
+    let root = std::env::temp_dir().join(format!("hstudio-native-model-configuration-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let models = root.join("models");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let resources = std::env::var_os("H_STUDIO_TEST_RESOURCES").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
-    let state = CoreState::new(data.clone(), resources).unwrap();
+    let state = CoreState::new(root.join("data"), resources).unwrap();
+    struct Cleanup { state:CoreState, root:PathBuf }
+    impl Drop for Cleanup { fn drop(&mut self) { let _=self.state.stop_runner(); let _=std::fs::remove_dir_all(&self.root); } }
+    let _cleanup = Cleanup { state:state.clone(), root:root.clone() };
     let mut configuration = state.settings_snapshot().unwrap();
-    configuration.api_port = port;
-    configuration.context_size = 4096;
-    configuration.gpu_layers = "0".into();
-    state.persist_settings(configuration.clone()).unwrap();
-    state.start_runner().unwrap();
-    let base = state.endpoint().unwrap();
-    configuration.memory_protection_mode = crate::settings::MemoryProtectionMode::Off;
-    configuration.memory_reserve_mib = 1048576;
-    configuration.vram_reserve_mib = 1048576;
-    configuration.model_profiles.push(settings::ModelProfile {
-        id: "first".into(),
-        api_alias: "first".into(),
-        model_path: model.to_string_lossy().into(),
-        ..Default::default()
+    configuration.api_port=port; configuration.context_size=2048; configuration.gpu_layers="0".into(); configuration.device="none".into();
+    configuration.model_idle_timeout_seconds=300;
+    configuration.memory_protection_mode=crate::settings::MemoryProtectionMode::Off;
+    configuration.model_directories=vec![models.to_string_lossy().into()];
+    configuration.download_directory=models.to_string_lossy().into();
+    configuration.chat=crate::settings::ChatSettings { project_files:false,edit_files:false,shell:false,internet:false,skills:false,integrations:false,..Default::default() };
+    state.persist_settings(configuration).unwrap(); state.start_runner().unwrap();
+    assert!(state.runner.lock().unwrap().child.is_none());
+    let path=models.join("model.gguf"); std::fs::copy(model,&path).unwrap();
+    state.scan().unwrap();
+    let configuration=state.settings_snapshot().unwrap();
+    let profile=configuration.model_profiles.iter().find(|p|p.model_path==path.to_string_lossy()).unwrap().clone();
+    assert!(profile.is_default);
+    let base=state.endpoint().unwrap();
+    let pid=state.runner.lock().unwrap().child.as_ref().unwrap().id();
+    let manager=std::sync::Arc::new(crate::agent::AgentManager::new(&state.data_dir).unwrap());
+    let chat=manager.create_selection_with_profile(String::new(),profile.api_alias.clone(),None,Some(profile.id.clone())).unwrap();
+    let controls=crate::provider_control::models(&state).await.unwrap();
+    assert_eq!(controls["models"][0]["state"],"unloaded","discovery and selection must never activate a model");
+    let request=json!({"model":profile.api_alias,"messages":[{"role":"user","content":"Say hello."}],"max_tokens":8,"stream":false});
+    let response=state.client.post(format!("{base}/v1/chat/completions")).json(&request)
+        .timeout(Duration::from_secs(120)).send().await.unwrap();
+    let status=response.status(); let body:Value=response.json().await.unwrap();
+    assert!(status.is_success(),"{status}: {body}");
+    let mut hidden=state.settings_snapshot().unwrap();hidden.model_profiles[0].enabled=false;
+    state.persist_settings(hidden).unwrap();
+    let public:Value=state.client.get(format!("{base}/v1/models")).send().await.unwrap().json().await.unwrap();
+    assert!(public["data"].as_array().unwrap().is_empty());
+    assert_eq!(state.client.post(format!("{base}/v1/chat/completions")).json(&request).send().await.unwrap().status(),reqwest::StatusCode::NOT_FOUND);
+    assert_eq!(state.runner.lock().unwrap().child.as_ref().unwrap().id(),pid);
+    assert_eq!(crate::provider_control::models(&state).await.unwrap()["models"][0]["state"],"loaded","API visibility cannot unload a local model");
+    let dashboard=state.snapshot().await.unwrap();
+    let current=dashboard["models"].as_array().unwrap().iter().find(|row|row["id"]==profile.api_alias).unwrap();
+    assert_eq!(current["state"],"loaded","private models remain visible to owner telemetry");
+    assert_eq!(current["contextSize"],2048,"owner telemetry reports the loaded allocation");
+    assert!(dashboard["metrics"]["totalGeneratedTokens"].as_f64().unwrap_or(0.0)>0.0,"private model metrics disappeared: {}",dashboard["metrics"]);
+    assert_eq!(dashboard["runner"]["endpoint"],format!("{base}/v1"));
+    assert!(dashboard["runner"].get("telemetryEndpoint").is_none());
+    let forwarded=crate::service::test_dispatch(crate::service::TestControlState::new(state.clone(),true),crate::service::TestControlRequest {
+        version:crate::service::TEST_IPC_VERSION,method:"get_snapshot".into(),params:json!({}),
+    }).await.unwrap();
+    assert!(forwarded["models"].as_array().unwrap().iter().any(|row|row["id"]==profile.api_alias && row["state"]=="loaded"));
+    assert!(forwarded["metrics"]["totalGeneratedTokens"].as_f64().unwrap_or(0.0)>0.0);
+    assert_eq!(forwarded["runner"]["endpoint"],format!("{base}/v1"));
+    let mut headers=state.runner.lock().unwrap().model_control().unwrap().0.internal_headers();
+    headers.insert(crate::model_api::PRIVATE_PROFILE_HEADER,profile.id.parse().unwrap());
+    let client=state.client.clone();let request_base=base.clone();let private_alias=profile.api_alias.clone();
+    let working=tokio::spawn(async move {
+        client.post(format!("{request_base}/v1/chat/completions")).headers(headers).json(&json!({
+            "model":private_alias,"messages":[{"role":"user","content":"Write x on each line."}],
+            "grammar":"root ::= (\"x\\n\")+","max_tokens":1024,"t_max_predict_ms":2000,
+            "ignore_eos":true,"temperature":0,"stream":false
+        })).timeout(Duration::from_secs(120)).send().await.unwrap()
     });
-    state.persist_settings(configuration.clone()).unwrap();
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            if let Ok(reply) = state.client.get(format!("{base}/models")).send().await {
-                if let Ok(value) = reply.json::<Value>().await {
-                    if value["data"][0]["status"]["value"] == "unloaded" {
-                        break;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut observed_private_work=false;
+    while !working.is_finished() {
+        let progress=state.snapshot().await.unwrap();
+        if progress["metrics"]["requestsProcessing"].as_f64().unwrap_or(0.0)>0.0
+            && progress["slots"].as_array().unwrap().iter().any(|slot|slot["modelId"]==profile.api_alias&&slot["state"]=="processing") {
+            assert!(progress["runner"]["mutation"]["busyAliases"].as_array().unwrap().iter().any(|alias|alias==&profile.api_alias));
+            observed_private_work=true;
         }
-    })
-    .await
-    .expect("First profile must be published without loading its weights");
-    let response=state.client.post(format!("{base}/v1/chat/completions"))
-        .json(&json!({"model":"first","messages":[{"role":"user","content":"Say hello."}],"max_tokens":8,"stream":false}))
-        .send().await.unwrap();
-    assert!(
-        response.status().is_success(),
-        "{}",
-        response.text().await.unwrap()
-    );
-    configuration.model_profiles[0].enabled = false;
-    state.persist_settings(configuration).unwrap();
-    let models: Value = state
-        .client
-        .get(format!("{base}/v1/models"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(models["data"], json!([]));
-    assert!(state.is_runner_running());
-    assert!(
-        state.runner.lock().unwrap().child.is_none(),
-        "The last exposure releases the engine and keeps the empty API online"
-    );
-    state.stop_runner().unwrap();
-    drop(state);
-    std::fs::remove_dir_all(data).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let response=working.await.unwrap();let status=response.status();let output:Value=response.json().await.unwrap();
+    assert!(status.is_success(),"{status}: {output}");
+    assert!(observed_private_work,"Home must report in-progress private model inference");
+    async fn complete(state:&CoreState,manager:&std::sync::Arc<crate::agent::AgentManager>,id:&str) -> crate::agent::AgentSession {
+        crate::agent_commands::send_from_client(None,state,manager,id.into(),"Reply with hello in one short sentence.".into(),None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(120),async {
+            loop {let session=manager.get(id).unwrap();if session.status!="running"{break session;}tokio::time::sleep(Duration::from_millis(20)).await;}
+        }).await.unwrap()
+    }
+    let completed=complete(&state,&manager,&chat.id).await;
+    assert_eq!(completed.status,"idle","{:?}",completed.last_error);
+    assert!(completed.messages.iter().any(|m|m.role=="assistant"&&!m.content.trim().is_empty()));
+    let mut renamed=state.settings_snapshot().unwrap();renamed.model_profiles[0].api_alias="renamed-native-model".into();
+    state.persist_settings(renamed).unwrap();
+    let renamed_chat=complete(&state,&manager,&chat.id).await;
+    assert_eq!(renamed_chat.status,"idle","{:?}",renamed_chat.last_error);
+    assert_eq!(renamed_chat.profile_id.as_deref(),Some(profile.id.as_str()));
+    assert_eq!(renamed_chat.profile_alias,"renamed-native-model");
+    let mut variant=state.settings_snapshot().unwrap();let mut extra=variant.model_profiles[0].clone();
+    extra.id="native-variant".into();extra.api_alias="native-variant".into();extra.is_default=false;variant.model_profiles.push(extra);
+    state.persist_settings(variant).unwrap();
+    let controls=crate::provider_control::models(&state).await.unwrap();
+    assert_eq!(controls["models"].as_array().unwrap().iter().find(|row|row["id"]=="native-variant").unwrap()["state"],"unloaded");
+    let mut without_variant=state.settings_snapshot().unwrap();without_variant.model_profiles.retain(|p|p.id!="native-variant");
+    state.persist_settings(without_variant).unwrap();
+    assert!(path.is_file(),"removing a variant must not remove shared model weights");
+    assert_eq!(state.settings_snapshot().unwrap().model_profiles[0].id,profile.id);
+    assert_eq!(state.runner.lock().unwrap().child.as_ref().unwrap().id(),pid);
+    eprintln!("Native runtime: discovered without autoload; public inference; API off preserves loaded model; private hChat inference; alias rename preserves chat; variant deletion preserves weights and provider PID");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -173,10 +206,7 @@ async fn online_core_updates_thresholds_and_deletes_an_idle_mapped_model_without
     let model = root.join("models/model.gguf");
     std::fs::copy(&fixture, &model).unwrap();
     let keep = root.join("models/keep.gguf");
-    let mut header = b"GGUF".to_vec();
-    header.extend(3u32.to_le_bytes());
-    header.extend(0u64.to_le_bytes());
-    header.extend(0u64.to_le_bytes());
+    let header = crate::library::test_gguf_descriptor();
     std::fs::write(&keep, header).unwrap();
     let resources = std::env::var_os("H_STUDIO_TEST_RESOURCES")
         .map(PathBuf::from)
@@ -242,7 +272,7 @@ async fn online_core_updates_thresholds_and_deletes_an_idle_mapped_model_without
         .json()
         .await
         .unwrap();
-    assert_eq!(models["data"][0]["status"]["value"], "loaded");
+    assert_eq!(models["data"][0]["h_studio"]["runtime"]["state"], "loaded");
     // Disabling is a real hot policy update, not just a desktop UI flag.
     let mut disabled = settings.clone();
     disabled.memory_protection_mode = crate::settings::MemoryProtectionMode::Off;
@@ -270,7 +300,8 @@ async fn online_core_updates_thresholds_and_deletes_an_idle_mapped_model_without
         state.runner.lock().unwrap().child.as_ref().unwrap().id(),
         pid
     );
-    // Disabled draft references are removed together with a mapped primary.
+    // Deleting draft weights clears their binding while preserving the
+    // unrelated primary configuration and its stable identity.
     settings.model_profiles.push(settings::ModelProfile {
         id: "draft-user".into(),
         api_alias: "draft-user".into(),
@@ -299,7 +330,11 @@ async fn online_core_updates_thresholds_and_deletes_an_idle_mapped_model_without
     assert!(!model.exists());
     assert!(keep.is_file());
     assert!(fixture.is_file());
-    assert!(state.settings_snapshot().unwrap().model_profiles.is_empty());
+    let remaining = state.settings_snapshot().unwrap().model_profiles;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, "draft-user");
+    assert!(remaining[0].draft.is_none());
+    assert!(!remaining[0].enabled);
     assert!(state.is_runner_running());
     assert!(state.runner.lock().unwrap().child.is_none());
     let response = state

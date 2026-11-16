@@ -2,8 +2,18 @@ import type { AppSnapshot, ModelProfile, ScannedModel, Settings } from "./types"
 import { AUTO_CONTEXT } from "./modelContext";
 import { effectiveRuntimeDevices, resolveRuntimeSelection, type RuntimeDeviceReport } from "./runtimeDevices";
 import { memoryDeviceFitMarginMib, memoryPoolPolicyKey } from "./memoryProtection";
+import type { ImageProfile } from "./imageProfiles";
 
 type Runner = AppSnapshot["runner"] | null | undefined;
+
+/** Image jobs retain their configuration association until completion;
+ * names and public visibility only change the published metadata. */
+export function imageConfigurationChangeReason(previous: ImageProfile | undefined, next: ImageProfile | undefined, runner: Runner): string | undefined {
+  if (!runner?.imageJob) return undefined;
+  if (!previous || !next || previous.apiAlias !== next.apiAlias || previous.imageModelId !== next.imageModelId)
+    return "Wait for image generation to finish before making this change.";
+  return undefined;
+}
 
 /** These settings configure the router process itself, not an individual alias. */
 export const PROCESS_RUNTIME_FIELDS = [
@@ -19,11 +29,11 @@ export function runtimeConfigurationLocked(runner: Runner, running: boolean, bus
   return !["ready", "running"].includes(runner?.state || "") || runner?.ownerConnected === false;
 }
 
-/** Only aliases already exposed by the saved profile can interrupt existing work. */
+/** Local hChat can use a configuration even when it is hidden from harnesses. */
 export function profileMutationReason(profile: ModelProfile | undefined, runner: Runner, ownerUnavailableReason?: string): string | undefined {
   const activity = runner?.mutation;
   if (activity?.catalogUpdating) return "The model catalog is updating.";
-  if (!profile?.enabled) return undefined;
+  if (!profile) return undefined;
   if (runner?.ownerConnected === false) return ownerUnavailableReason || "Wait until the provider connection is restored.";
   if (!runner?.pid) return undefined;
   if (!activity || activity.unknownActivity) return "Wait until the provider’s model activity can be checked.";
@@ -35,7 +45,7 @@ export function profileMutationReason(profile: ModelProfile | undefined, runner:
 }
 
 const PROFILE_RUNTIME_FIELDS = [
-  "apiAlias", "modelPath", "enabled", "contextSize", "reasoning", "reasoningBudget",
+  "apiAlias", "modelPath", "contextSize", "reasoning", "reasoningBudget",
   "reasoningEffort", "temperature", "topP", "topK", "minP", "repeatPenalty",
   "gpuLayers", "device", "draft", "projectorPath", "lora", "flashAttention", "fit",
 ] as const;
@@ -43,7 +53,7 @@ const PROFILE_RUNTIME_FIELDS = [
 /** Display metadata can change without reloading the alias, even during inference. */
 export function profileUpdateReason(previous: ModelProfile | undefined, next: ModelProfile, runner: Runner, ownerUnavailableReason?: string): string | undefined {
   if (runner?.mutation?.catalogUpdating) return "The model catalog is updating.";
-  if (!previous?.enabled) return undefined;
+  if (!previous) return undefined;
   if (!PROFILE_RUNTIME_FIELDS.some(field => JSON.stringify(previous[field] ?? null) !== JSON.stringify(next[field] ?? null))) return undefined;
   return profileMutationReason(previous, runner, ownerUnavailableReason);
 }
@@ -51,7 +61,6 @@ export function profileUpdateReason(previous: ModelProfile | undefined, next: Mo
 export function inferenceDefaultReason(field: HotRuntimeField, profiles: ModelProfile[], runner: Runner, ownerUnavailableReason?: string): string | undefined {
   if (runner?.mutation?.catalogUpdating) return "The model catalog is updating.";
   for (const profile of profiles) {
-    if (!profile.enabled) continue;
     const inherited = field === "modelIdleTimeoutSeconds" || field === "vramReserveMib" || field === "memoryProtectionMode" ||
       (field === "contextSize" ? profile.contextSize == null : profile[field] == null);
     if (!inherited) continue;
@@ -67,7 +76,7 @@ export function memoryFitUpdateReason(settings: Settings, runner: Runner, report
   kind: "ram" | "vram" | "all", ownerUnavailableReason?: string): string | undefined {
   if (settings.memoryProtectionMode === "off") return undefined;
   for (const profile of settings.modelProfiles) {
-    if (!profile.enabled || profile.fit === "off" ||
+    if (profile.fit === "off" ||
       ((profile.contextSize ?? settings.contextSize) !== AUTO_CONTEXT && (profile.gpuLayers ?? settings.gpuLayers) !== "auto")) continue;
     const selected = resolveRuntimeSelection(report || null, profile.device ?? settings.device,
       profile.device ? profile.deviceIdentities : settings.deviceIdentities);
@@ -87,7 +96,7 @@ export function memoryFitUpdateReason(settings: Settings, runner: Runner, report
 function memoryFitChangeReason(saved: Settings, draft: Settings, runner: Runner, report: RuntimeDeviceReport | null | undefined,
   ownerUnavailableReason?: string, systemTotalBytes?: number | null): string | undefined {
   for (const profile of saved.modelProfiles) {
-    if (!profile.enabled || profile.fit === "off" ||
+    if (profile.fit === "off" ||
       ((profile.contextSize ?? saved.contextSize) !== AUTO_CONTEXT && (profile.gpuLayers ?? saved.gpuLayers) !== "auto")) continue;
     const selected = resolveRuntimeSelection(report || null, profile.device ?? saved.device,
       profile.device ? profile.deviceIdentities : saved.deviceIdentities);
@@ -148,7 +157,6 @@ export function modelDeletionReason(model: Pick<ScannedModel, "path"> | null, pr
   if (!model) return undefined;
   // Removing an unrelated file does not change the running catalog.
   for (const profile of profilesUsingModel(model, profiles)) {
-    if (!profile.enabled) continue;
     const reason = profileMutationReason(profile, runner, ownerUnavailableReason);
     if (reason) return reason;
   }

@@ -19,7 +19,8 @@ import type {
 } from "./lib/types";
 import { useAppTheme } from "./lib/theme";
 import { useModelAutoScan } from "./lib/useModelAutoScan";
-import { chatProfileModelReason, draftMethodLabel } from "./lib/draftModels";
+import { configurationModel, createModelVariant, imageDefault, modelDefault } from "./lib/modelConfigurations";
+import { chatProfileModelReason } from "./lib/draftModels";
 import { Icon, type IconName } from "./icons";
 import {
   Badge,
@@ -50,10 +51,10 @@ import { hasConfiguredVision, localModelCapabilities, ModelCapabilityList } from
 import { DownloadPanel } from "./DownloadPanel";
 import { pageLocation, locationKey, sameLocation, visitLocation, forgetChatLocation, rememberLocationScroll, restoreLocationScroll, type AppLocation, type AppPage } from "./lib/navigation";
 import "./workspaces.css";
-import { ProfileEditor, newProfile, CONTEXT_PRESETS } from "./ProfileEditor";
+import { ProfileEditor, CONTEXT_PRESETS } from "./ProfileEditor";
 import { RunnerControls } from "./RunnerControls";
 import { DesktopSurface, desktopPlatform, WindowControls } from "./DesktopChrome";
-import { AUTO_CONTEXT, AUTO_CONTEXT_LABEL, resolveModelContext, contextLabel, declaredModelContext, isAutoContext } from "./lib/modelContext";
+import { AUTO_CONTEXT, AUTO_CONTEXT_LABEL, resolveModelContext, contextLabel, declaredModelContext } from "./lib/modelContext";
 import {
   bootServiceFailureReason,
   bootStartupBlockedReason,
@@ -65,7 +66,7 @@ import { memoryPresentation } from "./lib/memory";
 import { MEMORY_PROTECTION_MODES } from "./lib/memoryProtection";
 import { gpuMemoryAttributionDescription, memoryAttributionDescription, memoryPercent } from "./lib/resourceUsage";
 import { ResourceBar } from "./ResourceBar";
-import { inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, memoryFitUpdateReason, type HotRuntimeField } from "./lib/mutationPolicy";
+import { imageConfigurationChangeReason, inferenceDefaultReason, modelDeletionReason, profileMutationReason, profileUpdateReason, runtimeConfigurationLocked, runtimeDraftReason, memoryFitUpdateReason, type HotRuntimeField } from "./lib/mutationPolicy";
 import { Presence, PresenceList } from "./Presence";
 import { MemoryProtectionSettings } from "./MemoryProtectionSettings";
 import { DeviceSelect, GpuLayersSelect, useRuntimeDevices } from "./InferenceControls";
@@ -95,7 +96,7 @@ const NAV: { id: Page; label: string; icon: IconName }[] = [
   { id: "connections", label: "API access", icon: "network" },
   { id: "integrations", label: "Extensions", icon: "blocks" },
 ];
-const SIDEBAR_PAGES: Page[] = ["agent", "help", "library", "integrations", "connections", "settings"];
+const SIDEBAR_PAGES: Page[] = ["agent", "help", "library", "integrations", "settings"];
 const PAGE_ORDER: Page[] = [...NAV.map(item => item.id), "help", "settings"];
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function normalizedSettings(value: Settings): Settings {
@@ -162,8 +163,6 @@ export default function App() {
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(
     null,
   );
-  const [creatingProfile, setCreatingProfile] = useState(false);
-  const [profileModelPath, setProfileModelPath] = useState("");
   const [settingsReady, setSettingsReady] = useState(!native);
   const appearanceTheme = settingsReady ? (page === "settings" ? settingsDraft.theme : settings.theme) : undefined;
   const resolvedTheme = useAppTheme(appearanceTheme);
@@ -202,7 +201,7 @@ export default function App() {
   const acceleration = useAccelerationSetup({
     enabled: native && settingsReady,
     canPrompt: settings.device !== "none" && !settings.runnerPath && !settingsDirty &&
-      !powerModal && !creatingProfile && !editingProfile && !editingImageProfile && !detail && !chatRemoteOpen &&
+      !powerModal && !editingProfile && !editingImageProfile && !detail && !chatRemoteOpen &&
       !confirmMacTailscaleBoot && !pendingNavigation && !confirmAccelerationRestart,
     onError: text => notify(text, true),
   });
@@ -212,6 +211,7 @@ export default function App() {
   const runtimeDevices = useRuntimeDevices(runtimeDeviceKey, native && settingsReady && (page === "settings" || page === "library" || !!editingProfile));
   const runtimeTweaks = runtimeTweakAvailability(runtimeDevices.report, settingsDraft);
   useEffect(() => { void acceleration.refresh(); }, [acceleration.refresh, snapshot?.runner.runtimePath, snapshot?.runner.pid]);
+  const configurationSyncKey = useRef("");
   const refresh = useCallback(async () => {
     if (!native || snapshotPending.current) return;
     snapshotPending.current = true;
@@ -219,6 +219,17 @@ export default function App() {
       const next = await api.getSnapshot();
       setSnapshot(next);
       setLibrary(next.library || []);
+      const key = JSON.stringify([(next.library || []).map(model => [model.id, model.modifiedAt, model.error, model.defaultConfigurationId, model.configurationIds]),
+        (next.imageModels || []).map(model => [model.id, model.repairNeeded])]);
+      if (configurationSyncKey.current !== key) {
+        const previous = settingsRef.current;
+        const saved = await api.getSettings();
+        // A newer explicit save wins over a passive discovery response.
+        if (settingsRef.current === previous) {
+          adoptSettings(saved);
+          configurationSyncKey.current = key;
+        }
+      }
       setError(null);
     } catch (e) {
       setError(message(e));
@@ -297,9 +308,9 @@ export default function App() {
         .filter((profile) => profile.enabled)
         .map((profile) => profile.modelPath),
     );
-    setLibrary((files) =>
-      files.map((file) => ({ ...file, exposed: exposedPaths.has(file.path) })),
-    );
+    const exposedIds = new Set(saved.modelProfiles.filter(profile => profile.enabled).map(profile => profile.id));
+    setLibrary((files) => files.map(file => ({...file, exposed: file.configurationIds
+      ? file.configurationIds.some(id => exposedIds.has(id)) : exposedPaths.has(file.path)})));
     setSettingsDraft((draft) => {
       if (reset) return saved;
       const dirty = Object.fromEntries(
@@ -384,8 +395,8 @@ export default function App() {
       setBusy((v) => ({ ...v, [key]: false }));
     }
   };
-  const persist = async (next: Settings, reset = false) => {
-    const saved = await api.saveSettings(next);
+  const persist = async (next: Settings, reset = false, configurationId?: string) => {
+    const saved = await api.saveSettings(next, {preserveModelConfigurations: !configurationId, configurationId});
     adoptSettings(saved, false, reset ? next : undefined);
     return saved;
   };
@@ -431,7 +442,14 @@ export default function App() {
   const profiles = settings.modelProfiles;
   const imageProfiles = settings.imageProfiles ?? [];
   const imageModels = snapshot?.imageModels ?? [];
-  const enabledProfiles = [...profiles, ...imageProfiles].filter(profile => profile.enabled);
+  const availableProfiles = [
+    ...profiles.filter(profile => {
+      const model = configurationModel(profile, library);
+      return model && !chatProfileModelReason(model);
+    }),
+    ...imageProfiles.filter(profile => imageModels.some(model => model.id === profile.imageModelId && !model.repairNeeded)),
+  ];
+  const enabledProfiles = availableProfiles.filter(profile => profile.enabled);
   const processing =
     snapshot?.slots.filter((s) =>
       ["processing", "generating", "busy"].includes(s.state),
@@ -497,7 +515,13 @@ export default function App() {
     ? "Model deletion requires the desktop app."
     : configReason || downloadHistoryReason || modelDeletionReason(detail, settings.modelProfiles, runner, ownerUnavailableReason);
   useModelAutoScan({enabled:native && settingsReady && !busy.settings && !busy.service && !busy["delete-model"] && runner?.ownerConnected !== false,
-    active:page === "library",directories:settings.modelDirectories,scan:api.scanModels,onScanned:setLibrary});
+    active:page === "library",directories:settings.modelDirectories,scan:async () => {
+      const models = await api.scanModels();
+      const previous = settingsRef.current;
+      const saved = await api.getSettings();
+      if (settingsRef.current === previous) adoptSettings(saved);
+      return models;
+    },onScanned:setLibrary});
   const [pageHistory, setPageHistory] = useState<AppLocation[]>([{page:"overview"}]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const navigationHistory=useRef({history:pageHistory,index:historyIndex});
@@ -570,7 +594,7 @@ export default function App() {
     if (action === "sharing") { if (native) setChatRemoteOpen(true); return; }
     const targets: Record<Exclude<ManualAction, "provider" | "sharing">, AppLocation> = {
       home: {page:"overview"}, chat: {page:"agent"}, models: {page:"library"},
-      profiles: {page:"connections",section:"profiles"}, connections: {page:"connections",section:"guide"},
+      connections: {page:"connections"},
       plugins: {page:"integrations",section:"plugins"}, skills: {page:"integrations",section:"skills"},
       settings: {page:"settings",section:"preferences"}, startup: {page:"settings",section:"startup"}, memory: {page:"settings",section:"memory"},
       providerDefaults: {page:"settings",section:"provider-defaults"}, chatSettings: {page:"settings",section:"chat-sharing"},
@@ -721,31 +745,23 @@ export default function App() {
     window.addEventListener("beforeunload", guard);
     return () => window.removeEventListener("beforeunload", guard);
   }, [settingsDirty]);
-  const availableModels = library.filter(
-    (model) => !chatProfileModelReason(model),
-  );
+  const openModelSettings = (model: ScannedModel) => {
+    const profile = modelDefault(settingsRef.current.modelProfiles, model.path, model.defaultConfigurationId);
+    if (profile) setEditingProfile(profile);
+  };
+  const openImageSettings = (model: ImageCatalogEntry) => {
+    const profile = imageDefault(settingsRef.current.imageProfiles ?? [], model.id);
+    if (profile) setEditingImageProfile(profile);
+  };
   const createProfile = (model: ScannedModel) => {
-    if (chatProfileModelReason(model)) return;
-    const profile = newProfile(model, settings.contextSize);
-    let suffix = 2;
-    while ([...profiles, ...imageProfiles].some(existing => existing.apiAlias === profile.apiAlias))
-      profile.apiAlias = `${model.id}-${suffix++}`;
-    setCreatingProfile(false);
-    setEditingProfile(profile);
+    const current = settingsRef.current;
+    const base = modelDefault(current.modelProfiles, model.path, model.defaultConfigurationId);
+    if (base) setEditingProfile(createModelVariant(base, [...current.modelProfiles, ...(current.imageProfiles ?? [])], crypto.randomUUID()));
   };
-  const availableImageModels = imageModels.filter(model => !model.repairNeeded);
   const createImageProfile = (model: ImageCatalogEntry) => {
-    if (model.repairNeeded) return;
-    const base = model.name.replace(/[^a-zA-Z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 128) || "image-model";
-    let apiAlias = base;
-    for (let suffix = 2; [...profiles, ...imageProfiles].some(profile => profile.apiAlias === apiAlias); suffix++)
-      apiAlias = `${base}-${suffix}`;
-    setCreatingProfile(false);
-    setEditingImageProfile({id: crypto.randomUUID(), name: model.name, apiAlias, imageModelId: model.id, enabled: true});
-  };
-  const openProfilePicker = () => {
-    setProfileModelPath(availableModels[0]?.path || (availableImageModels[0] ? IMAGE_PROFILE_PREFIX + availableImageModels[0].id : ""));
-    setCreatingProfile(true);
+    const current = settingsRef.current;
+    const base = imageDefault(current.imageProfiles ?? [], model.id);
+    if (base) setEditingImageProfile(createModelVariant(base, [...current.modelProfiles, ...(current.imageProfiles ?? [])], crypto.randomUUID()));
   };
   const requestAccelerationRestart = () => {
     acceleration.closePrompt();
@@ -791,46 +807,45 @@ export default function App() {
       "settings",
       async () => {
         const current = settingsRef.current;
-        const creating = !current.modelProfiles.some(p => p.id === profile.id);
         const next = current.modelProfiles.some((p) => p.id === profile.id)
           ? current.modelProfiles.map((p) =>
               p.id === profile.id ? profile : p,
             )
           : [...current.modelProfiles, profile];
-        await persist({ ...current, modelProfiles: next });
+        await persist({ ...current, modelProfiles: next }, false, profile.id);
         setEditingProfile(null);
-        if (creating) navigate({page:"connections",section:"profiles"});
       },
-      "API profile saved.",
+      "Model settings saved.",
     );
   const saveImageProfile = (profile: ImageProfile) =>
     void action("settings", async () => {
       const current = settingsRef.current;
       const profiles = current.imageProfiles ?? [];
       const creating = !profiles.some(item => item.id === profile.id);
-      await persist({...current, imageProfiles: creating ? [...profiles, profile] : profiles.map(item => item.id === profile.id ? profile : item)});
+      await persist({...current, imageProfiles: creating ? [...profiles, profile] : profiles.map(item => item.id === profile.id ? profile : item)}, false, profile.id);
       setEditingImageProfile(null);
-      if (creating) navigate({page:"connections",section:"profiles"});
-    }, "API profile saved.");
+    }, "Model settings saved.");
   const deleteImageProfile = (id: string) =>
     void action("settings", async () => {
       const current = settingsRef.current;
-      await persist({...current, imageProfiles: (current.imageProfiles ?? []).filter(item => item.id !== id)});
+      if ((current.imageProfiles ?? []).find(item => item.id === id)?.isDefault) return;
+      await persist({...current, imageProfiles: (current.imageProfiles ?? []).filter(item => item.id !== id)}, false, id);
       setEditingImageProfile(null);
-    }, "API profile deleted.");
+    }, "Variant deleted.");
   const deleteProfile = (id: string) =>
     void action(
       "settings",
       async () => {
+        if (settingsRef.current.modelProfiles.find(item => item.id === id)?.isDefault) return;
         await persist({
           ...settingsRef.current,
           modelProfiles: settingsRef.current.modelProfiles.filter(
             (p) => p.id !== id,
           ),
-        });
+        }, false, id);
         setEditingProfile(null);
       },
-      "API profile deleted.",
+      "Variant deleted.",
     );
   const deleteModel = () => {
     if (!detail || modelDeletionBlocked) return;
@@ -894,149 +909,10 @@ export default function App() {
   const profileForActive = profiles.find((p) => p.apiAlias === activeModel?.id);
   const context =
     declaredModelContext(activeModel?.contextSize) ??
-    (profileForActive ? resolveModelContext(profileForActive, settings.contextSize, library.find((model) => model.path === profileForActive.modelPath)) : null);
+    (profileForActive ? resolveModelContext(profileForActive, settings.contextSize, configurationModel(profileForActive, library)) : null);
   const runnerState = !native ? "Browser preview" : runner?.state || "Checking";
   const imageJob = snapshot?.runner.imageJob;
   const providerHasModel = runnerReady && (!!imageJob || !!snapshot?.models.some(model => ["loaded", "running"].includes(model.state)));
-  const profilesPanel = (
-              <div className="api-profiles-section" id="api-profiles">
-                <Panel
-                  title="API profiles"
-                  icon="apiProfile"
-                  subtitle="Enabled profiles are available in hChat and through the API."
-                  action={
-                    <Button
-                      small
-                      variant="primary"
-                      icon="plus"
-                      disabled={
-                        !!profileReason() || (!availableModels.length && !availableImageModels.length)
-                      }
-                      disabledReason={
-                        profileReason() || "Scan a complete target model first."
-                      }
-                      onClick={openProfilePicker}
-                    >
-                      Create profile
-                    </Button>
-                  }
-                >
-                  {profiles.length || imageProfiles.length ? (
-                    <div className="table-wrap">
-                      <table className="model-table">
-                        <thead>
-                          <tr>
-                            <th>API alias</th>
-                            <th>Context</th>
-                            <th>Acceleration</th>
-                            <th>Exposed</th>
-                            <th />
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {profiles.map((profile) => (
-                            <tr key={profile.id}>
-                              <td>
-                                <div className="api-profile-identity">
-                                  <strong className="model-title">{profile.apiAlias}</strong>
-                                  <button className="icon-button copy-control" aria-label={`Copy profile ID ${profile.apiAlias}`}
-                                    onClick={() => void copy(profile.apiAlias)}><Icon name="copy" /></button>
-                                </div>
-                                <div className="model-path">
-                                  {profile.name}
-                                </div>
-                              </td>
-                              <td>
-                                {contextLabel(
-                                  resolveModelContext(profile, settings.contextSize, library.find((model) => model.path === profile.modelPath)),
-                                  isAutoContext(profile, settings.contextSize),
-                                )}
-                              </td>
-                              <td>
-                                {profile.draft
-                                  ? `${draftMethodLabel(profile.draft.specType)}${profile.draft.embedded ? " (built in)" : ""} · ${profile.draft.draftMax}`
-                                  : "Off"}
-                              </td>
-                              <td>
-                                <Switch
-                                  checked={profile.enabled}
-                                  label={`Expose ${profile.apiAlias}`}
-                                  disabled={!!profileReason(profile)}
-                                  disabledReason={profileReason(profile)}
-                                  onChange={() =>
-                                    saveProfile({
-                                      ...profile,
-                                      enabled: !profile.enabled,
-                                    })
-                                  }
-                                />
-                              </td>
-                              <td>
-                                <div className="model-row-actions">
-                                  <Button
-                                    small
-                                    icon="settings"
-                                    disabled={!!profileEditorBlockedReason}
-                                    disabledReason={profileEditorBlockedReason}
-                                    onClick={() => setEditingProfile(profile)}
-                                  >
-                                    Edit
-                                  </Button>
-                                  <Button
-                                    small
-                                    icon="plus"
-                                    disabled={!!profileReason()}
-                                    disabledReason={profileReason()}
-                                    onClick={() =>
-                                      setEditingProfile({
-                                        ...structuredClone(profile),
-                                        id: crypto.randomUUID(),
-                                        apiAlias: profile.apiAlias + "-copy",
-                                        name: profile.name + " (copy)",
-                                      })
-                                    }
-                                  >
-                                    Duplicate
-                                  </Button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                          {imageProfiles.map(profile => <tr key={profile.id}>
-                            <td>
-                              <div className="api-profile-identity">
-                                <strong className="model-title">{profile.apiAlias}</strong>
-                                <button className="icon-button copy-control" aria-label={`Copy profile ID ${profile.apiAlias}`}
-                                  onClick={() => void copy(profile.apiAlias)}><Icon name="copy" /></button>
-                              </div>
-                              <div className="model-path">{profile.name} · Image generation</div>
-                            </td>
-                            <td>—</td>
-                            <td>—</td>
-                            <td><Switch checked={profile.enabled} label={`Expose ${profile.apiAlias}`}
-                              disabled={!!profileReason() || (!profile.enabled && !availableImageModels.some(model => model.id === profile.imageModelId))}
-                              disabledReason={profileReason() || "The image model is unavailable."}
-                              onChange={() => saveImageProfile({...profile, enabled: !profile.enabled})}/></td>
-                            <td><div className="model-row-actions">
-                              <Button small icon="settings" disabled={!!profileEditorBlockedReason} disabledReason={profileEditorBlockedReason}
-                                onClick={() => setEditingImageProfile(profile)}>Edit</Button>
-                              <Button small icon="plus" disabled={!!profileReason()} disabledReason={profileReason()}
-                                onClick={() => setEditingImageProfile({...profile, id: crypto.randomUUID(), apiAlias: `${profile.apiAlias.slice(0, 150)}-copy`, name: `${profile.name} (copy)`})}>Duplicate</Button>
-                            </div></td>
-                          </tr>)}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <Empty icon="apiProfile" title="No API profiles">
-                      Create a profile from a target model. Clients request
-                      its alias; the provider loads its model and optional draft
-                      automatically.
-                    </Empty>
-                  )}
-                </Panel>
-              </div>
-  );
   return (
     <div className="app" data-platform={platform}>
       <FieldErrors />
@@ -1060,7 +936,7 @@ export default function App() {
             : !settingsReady ? "Settings are loading." : undefined}
           settings={settings} library={library} onRefresh={refresh} onNotify={notify}
           panelOpenRequest={manualPanelRequest}
-          onManageProfiles={model => model ? createProfile(model) : navigate({page:"connections",section:"profiles"})}
+          onManageModels={model => model ? openModelSettings(model) : navigate("library")}
         />
         <div className="window-controls-slot" data-tauri-drag-region><WindowControls native={native} platform={platform} onError={text => notify(text, true)} /></div>
       </header>
@@ -1115,7 +991,7 @@ export default function App() {
               })}><Icon name="close" /></button>
           </div></Presence>
         </div>
-        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["library","integrations","connections","settings"].includes(page)?"content-workspace":"content-with-version"}`}>
+        <div key={page} ref={contentRef} data-page-motion={pageMotion} className={`content ${page === "agent" ? "content-agent" : page === "help" ? "content-manual" : ["library","integrations","settings"].includes(page)?"content-workspace":"content-with-version"}`}>
           {!settingsReady ? <div className="app-loading" role="status"><Spinner /><span>Opening hStudio…</span></div> : <>
           {page === "help" && <Suspense fallback={<Empty title="Opening manual…" />}><UserManual sidebarOpen={sidebarOpen} selectedSection={location.section} onNavigateSection={section=>navigate({page:"help",section})} onOpenAction={openManualAction} unavailableActions={native?[]:["provider","sharing"]} appVersion={appVersion} /></Suspense>}
           {!native && (
@@ -1194,10 +1070,10 @@ export default function App() {
                           <Icon name="layers" />
                         </div>
                         <div className="runner-model-copy">
-                          <h3>{imageJob ? imageJob.modelName : loaded.length > 1 ? `${loaded.length} models ready` : activeModel?.name || (enabledProfiles.length ? "No model loaded" : "No profiles exposed")}</h3>
+                          <h3>{imageJob ? imageJob.modelName : loaded.length > 1 ? `${loaded.length} models ready` : activeModel?.name || (availableProfiles.length ? "No model loaded" : "No models available")}</h3>
                           <p>
                             {imageJob ? `Generating · ${imageJob.width} × ${imageJob.height}` : loaded.length > 1 ? loaded.map(model=>model.name || model.id).join(" · ") : activeModel?.id ||
-                              (enabledProfiles.length ? "Models load when a client requests an exposed API alias." : "Enable a profile in API access to make a model available.")}
+                              (availableProfiles.length ? "Send a message or choose Load in the control panel to use a model." : "Download a model or add its folder in Models.")}
                           </p>
                         </div>
                         {(imageJob || loaded.length > 0) && <Badge tone="success">{imageJob ? "Generating" : "Ready"}</Badge>}
@@ -1245,9 +1121,9 @@ export default function App() {
                         <Button
                           small
                           icon="folder"
-                          onClick={() => navigate({page:"connections",section:"profiles"})}
+                          onClick={() => navigate("library")}
                         >
-                          API profiles
+                          Models
                         </Button>
                       </div>
                     </div>
@@ -1341,18 +1217,18 @@ export default function App() {
                       <div className="catalog-summary">
                         <strong>{enabledProfiles.length}</strong>
                         <span>
-                          enabled profiles · {library.length + imageModels.length} models
+                          models shared with harnesses · {library.length + imageModels.length} models
                         </span>
                       </div>
                       <p className="status-description">
-                        Clients select an exposed profile alias. Text profiles configure
-                        context and sampling. Image profiles select a generator.
+                        Models use their saved settings automatically. Optional variants expose
+                        a separate API name while sharing the same model files.
                       </p>
                       <div className="inline-actions" style={{ marginTop: 18 }}>
-                        <Button small onClick={() => navigate({page:"connections",section:"profiles"})}>
-                          Manage profiles
+                        <Button small onClick={() => navigate("library")}>
+                          Model settings
                         </Button>
-                        <Button small onClick={() => navigate({page:"connections",section:"guide"})}>
+                        <Button small onClick={() => navigate("connections")}>
                           Client configuration
                         </Button>
                       </div>
@@ -1370,7 +1246,7 @@ export default function App() {
             downloads={snapshot?.downloads||[]} downloadsReady={snapshot?snapshot.downloadQueueReady??true:!native} downloadError={snapshot?.downloadQueueError}
             onNotify={notify} onRefresh={refresh}
             foldersBusy={!!busy.settings} choosingFolder={choosingModelFolders} blockedReason={!native?nativeReason:configReason} onAddFolders={addFolders} onRemoveFolder={removeFolder}
-            onCreateProfile={createProfile} onCreateImageProfile={createImageProfile} imageProfileReason={model => model.repairNeeded ? "Download this image model again." : profileReason()} profileReason={model=>chatProfileModelReason(model)||profileReason()} onDetails={model=>{setConfirmModelDelete(false);setDetail(model);}} onDelete={model=>{setModelSelection(model.id);setDetail(model);setConfirmModelDelete(true);}} deleteReason={model=>!native?nativeReason:configReason||downloadHistoryReason||modelDeletionReason(model,settings.modelProfiles,runner,ownerUnavailableReason)}
+            onCreateProfile={createProfile} onCreateImageProfile={createImageProfile} onModelSettings={openModelSettings} onImageSettings={openImageSettings} onEditVariant={setEditingProfile} onEditImageVariant={setEditingImageProfile} imageProfileReason={model => model.repairNeeded ? "Download this image model again." : profileReason()} profileReason={model=>chatProfileModelReason(model)||profileReason()} onDetails={model=>{setConfirmModelDelete(false);setDetail(model);}} onDelete={model=>{setModelSelection(model.id);setDetail(model);setConfirmModelDelete(true);}} deleteReason={model=>!native?nativeReason:configReason||downloadHistoryReason||modelDeletionReason(model,settings.modelProfiles,runner,ownerUnavailableReason)}
             selectedId={modelSelection} onNavigate={itemId=>setModelSelection(itemId)} appVersion={appVersion}/>}
           {page === "agent" && (
             <Suspense fallback={<div className="agent-loading" role="status">Opening chat…</div>}>
@@ -1378,7 +1254,13 @@ export default function App() {
               newChatRequest={chatCreationRequest} onNewChatRequestHandled={id => setChatCreationRequest(current => current?.id === id ? null : current)}
               onEditInternalModel={alias => {
                 if (profileEditorBlockedReason) return;
-                if (alias.startsWith(IMAGE_PROFILE_PREFIX)) {
+                if (alias.startsWith("configuration:")) {
+                  const id = alias.slice("configuration:".length);
+                  const profile = profiles.find(item => item.id === id);
+                  const image = imageProfiles.find(item => item.id === id);
+                  if (profile) setEditingProfile(profile);
+                  else if (image) setEditingImageProfile(image);
+                } else if (alias.startsWith(IMAGE_PROFILE_PREFIX)) {
                   const profile = imageProfiles.find(item => item.apiAlias === alias.slice(IMAGE_PROFILE_PREFIX.length));
                   if (profile) setEditingImageProfile(profile);
                 } else {
@@ -1391,15 +1273,7 @@ export default function App() {
               runnerBusy={!!busy.runner || transitioning} onNotify={notify} onDiscover={() => navigate("library")} navigationSessionId={location.chatId} onNavigateSession={visitChat} />
             </Suspense>
           )}
-          {page === "connections" && <div className="workspace">
-            <aside className={`section-sidebar workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`} aria-label="API access" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
-              <div className="section-sidebar-inner"><h2>API access</h2>
-              <button aria-current={location.section !== "guide" ? "page" : undefined} onClick={() => navigate({page:"connections",section:"profiles"})}><Icon name="apiProfile"/><span>API profiles</span></button>
-              <button aria-current={location.section === "guide" ? "page" : undefined} onClick={() => navigate({page:"connections",section:"guide"})}><Icon name="plug"/><span>How to connect</span></button></div>
-            </aside>
-            <div className="workspace-scroll" data-workspace-scroll="api-access">
-            {location.section !== "guide" && <><PageHeading title="API profiles" description="Manage the models and inference settings exposed to harnesses"/>{profilesPanel}</>}
-            <div hidden={location.section !== "guide"}>
+          {page === "connections" && <div className="connections-page">
             <Connections
               connectionMode={connectionMode}
               onConnectionModeChange={setConnectionMode}
@@ -1417,11 +1291,8 @@ export default function App() {
               onSaveLocalPort={apiPort => saveConnections({ apiPort })}
               onSaveConnection={saveConnections}
               onCopy={(text) => void copy(text)}
-              onOpenLibrary={() => navigate({page:"connections",section:"profiles"})}
+              onOpenLibrary={() => navigate("library")}
             />
-            </div>
-            <footer className="page-version" aria-label="App version">hStudio {appVersion}</footer>
-            </div>
           </div>}
           {page === "settings" && (
             <SettingsWorkspace sidebarOpen={sidebarOpen} section={location.section} onNavigate={section => navigate({page:"settings",section})} appVersion={appVersion}
@@ -1940,55 +1811,6 @@ export default function App() {
           )}
         </Modal>
       )}
-      {creatingProfile && (
-        <Modal
-          title="Create API profile"
-          description="Select a target model. The profile supplies the alias exposed to clients."
-          onClose={() => setCreatingProfile(false)}
-          footer={
-            <>
-              <Button onClick={() => setCreatingProfile(false)}>Cancel</Button>
-              <Button
-                variant="primary"
-                icon="plus"
-                disabled={!profileModelPath}
-                onClick={() => {
-                  const model = availableModels.find(
-                    (model) => model.path === profileModelPath,
-                  );
-                  if (model) createProfile(model);
-                  else if (profileModelPath.startsWith(IMAGE_PROFILE_PREFIX)) {
-                    const image = availableImageModels.find(item => item.id === profileModelPath.slice(IMAGE_PROFILE_PREFIX.length));
-                    if (image) createImageProfile(image);
-                  }
-                }}
-              >
-                Continue
-              </Button>
-            </>
-          }
-        >
-          <Field label="Target model">
-            <Select
-              id="target-model"
-              value={profileModelPath}
-              onChange={(event) => setProfileModelPath(event.target.value)}
-            >
-              <option value="" disabled>
-                Select a model…
-              </option>
-              {availableModels.map((model) => (
-                <option key={model.path} value={model.path}>
-                  {model.name} · {model.quantization || "GGUF"}
-                </option>
-              ))}
-              {availableImageModels.map(model => <option key={model.id} value={IMAGE_PROFILE_PREFIX + model.id}>
-                {model.name} · Image
-              </option>)}
-            </Select>
-          </Field>
-        </Modal>
-      )}
       {editingProfile && (
         <ProfileEditor
           key={editingProfile.id}
@@ -2003,7 +1825,7 @@ export default function App() {
           deleteBlockedReason={profileReason(profiles.find(p => p.id === editingProfile.id))}
           onSave={saveProfile}
           onDelete={
-            profiles.some((p) => p.id === editingProfile.id)
+            (!editingProfile.isDefault && profiles.some((p) => p.id === editingProfile.id))
               ? () => deleteProfile(editingProfile.id)
               : undefined
           }
@@ -2013,8 +1835,11 @@ export default function App() {
       {editingImageProfile && <ImageProfileEditor key={editingImageProfile.id} profile={editingImageProfile}
         model={imageModels.find(model => model.id === editingImageProfile.imageModelId)}
         busy={!!busy.settings} blockedReason={profileReason()}
+        saveBlockedReason={draft => imageConfigurationChangeReason(imageProfiles.find(item => item.id === editingImageProfile.id), draft, runner)}
+        deleteBlockedReason={imageConfigurationChangeReason(editingImageProfile, undefined, runner)}
         aliasTaken={alias => [...profiles, ...imageProfiles].some(item => item.id !== editingImageProfile.id && item.apiAlias === alias)}
-        onSave={saveImageProfile} onDelete={imageProfiles.some(item => item.id === editingImageProfile.id)
+        creating={!imageProfiles.some(item => item.id === editingImageProfile.id)}
+        onSave={saveImageProfile} onDelete={!editingImageProfile.isDefault && imageProfiles.some(item => item.id === editingImageProfile.id)
           ? () => deleteImageProfile(editingImageProfile.id) : undefined}
         onClose={() => setEditingImageProfile(null)}/>}
       {chatRemoteOpen && <RemoteChatDialog deviceName={snapshot?.system.hostname} initialSection={chatRemoteSection} onSectionChange={setChatRemoteSection} onClose={() => setChatRemoteOpen(false)} onEnabledChange={setChatSharing} onNotify={notify}/>}
@@ -2081,8 +1906,9 @@ export default function App() {
             <Notice tone="warning" icon="alert">
               Delete this model file
               {detail.split ? " and all of its GGUF shards" : ""} permanently?
-              API profiles that use it as a main model, vision projector,
-              draft, or LoRA adapter will also be removed. This cannot be undone.
+              Its saved configurations will also be removed. If it is a vision
+              projector, draft or LoRA adapter, its association will be cleared
+              from other models’ settings. This cannot be undone.
             </Notice>
           )}
           <dl className="model-detail-grid">
@@ -2111,7 +1937,7 @@ export default function App() {
               <dd>{detail.path}</dd>
             </div>
             <div className="wide">
-              <dt>API profiles</dt>
+              <dt>Model configurations</dt>
               <dd>
                 {profiles
                   .filter(

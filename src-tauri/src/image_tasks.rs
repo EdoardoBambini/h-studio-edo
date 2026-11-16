@@ -31,19 +31,19 @@ pub(crate) fn chat_profile<'a>(
     selection: &str,
 ) -> Result<&'a crate::settings::ImageProfile, String> {
     if let Some(alias) = selection.strip_prefix(ALIAS_PREFIX) {
-        return enabled_profile(settings, alias)
-            .ok_or_else(|| "Enable this image API profile in API access before generating.".into());
+        return settings.image_profiles.iter().find(|profile| profile.api_alias == alias)
+            .ok_or_else(|| "The selected image model configuration is unavailable.".into());
     }
     // A legacy conversation can keep its selection only if it maps to a
     // single enabled profile. Never expose an installed package implicitly.
-    let model_id = selection.strip_prefix(LEGACY_ALIAS_PREFIX).ok_or("Select an image API profile.")?;
+    let model_id = selection.strip_prefix(LEGACY_ALIAS_PREFIX).ok_or("Select an image model.")?;
     let mut candidates = settings.image_profiles.iter().filter(|profile| {
-        profile.enabled && profile.image_model_id == model_id
+        profile.image_model_id == model_id
     });
     match (candidates.next(), candidates.next()) {
         (Some(profile), None) => Ok(profile),
-        (None, _) => Err("Create and enable an API profile for this image model in API access.".into()),
-        _ => Err("Choose which image API profile to use in the model selector.".into()),
+        (None, _) => Err("The selected image model configuration is unavailable. Choose another model.".into()),
+        _ => Err("Choose a configuration for this image model in the model selector.".into()),
     }
 }
 
@@ -208,14 +208,16 @@ fn admit(
     profile_alias: &str,
     model_id: &str,
     job_info: ImageJobInfo,
+    require_exposed: bool,
+    expected_profile_id: Option<&str>,
 ) -> Result<(Settings, Admission), String> {
     let _operation = core
         .operation_gate
         .lock()
         .map_err(|_| "Provider operation unavailable")?;
     let settings = core.settings()?;
-    if !enabled_profile(&settings, profile_alias).is_some_and(|profile| profile.image_model_id == model_id) {
-        return Err("The image API profile was disabled or changed. Choose it again.".into());
+    if !settings.image_profiles.iter().any(|profile| profile.api_alias == profile_alias && profile.image_model_id == model_id && (!require_exposed || profile.enabled) && expected_profile_id.is_none_or(|id| profile.id == id)) {
+        return Err("The image model configuration changed or its API access was disabled. Choose it again.".into());
     }
     let files = lock_model_files_at(&core.data_dir, false)?;
     if core.image_active.swap(true, Ordering::AcqRel) {
@@ -445,6 +447,8 @@ pub(crate) async fn generate(
     prompt: String,
     input: Option<PathBuf>,
     size: Option<ImageSize>,
+    require_exposed: bool,
+    expected_profile_id: Option<String>,
     cancel: &mut watch::Receiver<bool>,
     progress: impl FnMut(u32, u32, Option<String>) + Send,
 ) -> Result<Vec<u8>, String> {
@@ -476,7 +480,7 @@ pub(crate) async fn generate(
     // Provider API threads shut down with their listener. Use the host pool
     // so stopping the provider while admission waits cannot deadlock it.
     let (settings, admission) = tauri::async_runtime::spawn_blocking(move || {
-        admit(&owner, &alias, &model_id, info)
+        admit(&owner, &alias, &model_id, info, require_exposed, expected_profile_id.as_deref())
     }).await.map_err(|_| "Image admission stopped.")??;
     let mut provider_cancel = admission.cancellation.clone();
     let (cancel_job, mut job_cancel) = watch::channel(false);
@@ -655,7 +659,7 @@ mod tests {
 
         settings.image_profiles.push(crate::settings::ImageProfile {
             id: "first".into(), api_alias: "first".into(), name: "First".into(),
-            image_model_id: id, enabled: true,
+            image_model_id: id, enabled: true, is_default: false,
         });
         assert_eq!(chat_profile(&settings, &selection).unwrap().api_alias, "first");
         assert_eq!(chat_profile(&settings, &legacy).unwrap().api_alias, "first");
@@ -668,8 +672,9 @@ mod tests {
         assert_eq!(chat_profile(&settings, &selection).unwrap().api_alias, "first");
 
         settings.image_profiles[0].enabled = false;
-        assert!(chat_profile(&settings, &selection).is_err());
-        assert_eq!(chat_profile(&settings, &legacy).unwrap().api_alias, "second");
+        assert_eq!(chat_profile(&settings, &selection).unwrap().api_alias, "first");
+        assert!(enabled_profile(&settings, "first").is_none());
+        assert!(chat_profile(&settings, &legacy).is_err());
     }
 
     #[cfg(not(windows))]

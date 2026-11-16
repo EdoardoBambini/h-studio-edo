@@ -55,7 +55,7 @@ Offload follows the pinned loader's actual tail indices, with input tensors on t
 
 The profile preview uses its effective context, device, GPU layers, Flash Attention and draft choices. Inherited context is capped at a known smaller model limit; explicit context overrides remain deliberate. Physical device identities are resolved before assigning a memory pool, and DFlash's implicit Flash Attention default matches the generated preset. A regular draft has independent native f16 cache defaults and its own planning allowance; its configured CPU/GPU placement is included when known. Automatic draft offload, DFlash/EAGLE/MTP sharing, and input-dependent projector activations remain explicitly incomplete/uncertain.
 
-In the download dialog, **Context for estimate** sets the context used by the file badges and memory breakdown. It starts at the provider's configured context, or 8,192 tokens when the provider uses Auto. Set the context used for inference in the API profile. Context beyond the model's published training context receives a warning; available memory does not establish extended-context support.
+In the download dialog, **Context for estimate** sets the context used by the file badges and memory breakdown. It starts at the provider's configured context, or 8,192 tokens when the provider uses Auto. Set the context used for inference in the model settings. Context beyond the model's published training context receives a warning; available memory does not establish extended-context support.
 
 ## Inspecting a file
 
@@ -105,7 +105,7 @@ auxiliaries** links a selection already on disk. A matching local file can be
 reused after verification. Downloaded components can be paused or resumed in
 the download queue. You can also select and download an auxiliary file by itself.
 The linked files become available to the profile's automatic mode after
-verification. Choose **Manual** or **Off** in the API profile to override it.
+verification. Choose **Manual** or **Off** in the model settings to override it.
 
 ## Capacity and current usage
 
@@ -158,6 +158,6 @@ After deletion, reopening the repository checks the filesystem again and re-enab
 
 ## Deleting a local model
 
-Use the model row's actions menu, then **Delete model**. The confirmation displays the file path and associated API profiles and states that deletion is permanent. Unrelated files and idle loaded models can be deleted while the provider remains online; an idle affected model is unloaded first. Deletion is disabled while the affected model is loading, unloading or serving a request, and while its catalog is changing. Deleting removes profiles referencing the file as their main model, vision projector, draft, or LoRA adapter, including disabled profiles. A split model deletes its complete shard set. Only a model in the current scanned library is accepted, with size and modification-time checks to reject stale confirmations.
+Use the model row's actions menu, then **Delete model**. The confirmation displays the file path and associated model configurations and states that deletion is permanent. Unrelated files and idle loaded models can be deleted while the provider remains online; an idle affected model is unloaded first. Deletion is disabled while the affected model is loading, unloading or serving a request, and while its catalog is changing. Deleting a primary model removes its configurations. Deleting a projector, draft, or LoRA adapter clears that binding from affected configurations while preserving their identities and other settings. A split model deletes its complete shard set. Only a model in the current scanned library is accepted, with size and modification-time checks to reject stale confirmations.
 
 Files are staged by same-filesystem rename before saving the updated profiles. A failed settings save restores the staged files; if the filesystem prevents restoration, the error identifies the retained staging path. Rollback does not replace a new file created at the original name. Successful deletion removes the files and download receipts; any disk-cleanup failure is reported with its remaining staging path. A model already removed externally is not treated as present by stale receipt or job history.

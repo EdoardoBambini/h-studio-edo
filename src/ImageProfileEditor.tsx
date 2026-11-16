@@ -3,18 +3,23 @@ import { reportFieldError } from "./FieldErrors";
 import type { ImageProfile } from "./lib/imageProfiles";
 import type { ImageCatalogEntry } from "./lib/types";
 import { Button, Field, Modal, Setting, Switch } from "./ui";
+import { Disclosure } from "./Disclosure";
 
-export function ImageProfileEditor({profile, model, busy, blockedReason, aliasTaken, onSave, onDelete, onClose}: {
+export function ImageProfileEditor({profile, model, creating = false, busy, blockedReason, saveBlockedReason, deleteBlockedReason, aliasTaken, onSave, onDelete, onClose}: {
   profile: ImageProfile;
   model?: ImageCatalogEntry;
+  creating?: boolean;
   busy: boolean;
   blockedReason?: string;
+  saveBlockedReason?: (profile: ImageProfile) => string | undefined;
+  deleteBlockedReason?: string;
   aliasTaken: (alias: string) => boolean;
   onSave: (profile: ImageProfile) => void;
   onDelete?: () => void;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(profile);
+  const isDefault = profile.isDefault === true;
   const unavailable = model?.repairNeeded || !model;
   const save = () => {
     const apiAlias = draft.apiAlias.trim();
@@ -33,27 +38,29 @@ export function ImageProfileEditor({profile, model, busy, blockedReason, aliasTa
     }
     onSave({...draft, apiAlias, name});
   };
-  const saveBlocked = blockedReason || (unavailable && draft.enabled ? "The image model is unavailable." : undefined);
-  return <Modal title="API profile" description={model?.name || "Image model unavailable"} onClose={onClose}
+  const saveBlocked = blockedReason || saveBlockedReason?.(draft) || (unavailable && draft.enabled ? "The image model is unavailable." : undefined);
+  return <Modal title={isDefault ? "Model settings" : creating ? "Create variant" : "Variant settings"} description={model?.name || "Image model unavailable"} onClose={onClose}
     footer={<>
       <div style={{marginRight:"auto"}}>
-        {onDelete && <Button variant="danger" icon="close" disabled={busy || !!blockedReason}
-          disabledReason={blockedReason} onClick={onDelete}>Delete profile</Button>}
+        {onDelete && !isDefault && <Button variant="danger" icon="close" disabled={busy || !!blockedReason || !!deleteBlockedReason}
+          disabledReason={blockedReason || deleteBlockedReason} onClick={onDelete}>Delete variant</Button>}
       </div>
       <Button onClick={onClose}>Cancel</Button>
       <Button variant="primary" busy={busy} disabled={!!saveBlocked} disabledReason={saveBlocked}
-        validate onClick={save}>Save profile</Button>
+        validate onClick={save}>{creating && !isDefault ? "Create variant" : "Save changes"}</Button>
     </>}>
     <Field label="Display name" htmlFor="image-profile-name">
       <input className="text-input" id="image-profile-name" value={draft.name} maxLength={160}
         onChange={event => setDraft({...draft, name: event.target.value})}/>
     </Field>
-    <Field label="API alias" htmlFor="image-profile-alias">
-      <input className="text-input" id="image-profile-alias" value={draft.apiAlias} maxLength={160}
-        autoCapitalize="none" spellCheck={false} onChange={event => setDraft({...draft, apiAlias: event.target.value})}/>
-    </Field>
-    <Setting title="Expose profile" description="Make this image model available in hChat and through the image generation API.">
-      <Switch checked={draft.enabled} label="Expose image profile" onChange={() => setDraft({...draft, enabled: !draft.enabled})}/>
+    <Setting title="API access" description="Make this image model available to other harnesses.">
+      <Switch checked={draft.enabled} label="Available to harnesses" onChange={() => setDraft({...draft, enabled: !draft.enabled})}/>
     </Setting>
+    <Disclosure summary="Advanced">
+      <Field label="API alias" htmlFor="image-profile-alias" help="Clients use this exact identifier in the model field.">
+        <input className="text-input" id="image-profile-alias" value={draft.apiAlias} maxLength={160}
+          autoCapitalize="none" spellCheck={false} onChange={event => setDraft({...draft, apiAlias: event.target.value})}/>
+      </Field>
+    </Disclosure>
   </Modal>;
 }

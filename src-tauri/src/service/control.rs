@@ -15,8 +15,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub(crate) const IPC_VERSION: u32 = 1;
 pub(crate) const REQUEST_LIMIT: usize = 2 * 1024 * 1024;
 pub(crate) const ATTACHMENT_REQUEST_LIMIT: usize = crate::agent_attachments::ATTACHMENT_REQUEST_LIMIT;
-// A complete persisted chat may occupy 8 MiB before its protocol envelope.
-pub(crate) const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
+const SETTINGS_REQUEST_LIMIT: usize = crate::settings::SETTINGS_FILE_LIMIT + 64 * 1024;
+pub(crate) const MAX_REQUEST_LIMIT: usize = if ATTACHMENT_REQUEST_LIMIT > SETTINGS_REQUEST_LIMIT { ATTACHMENT_REQUEST_LIMIT } else { SETTINGS_REQUEST_LIMIT };
+// A complete settings snapshot can occupy 16 MiB before its protocol envelope.
+pub(crate) const RESPONSE_LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +29,9 @@ pub(crate) struct Request {
 }
 impl Request {
     pub(crate) fn size_limit(&self) -> usize {
-        if self.method == "agent_command" && self.params["command"] == "agent_send" {
+        if self.method == "save_settings" {
+            SETTINGS_REQUEST_LIMIT
+        } else if self.method == "agent_command" && self.params["command"] == "agent_send" {
             ATTACHMENT_REQUEST_LIMIT
         } else {
             REQUEST_LIMIT
@@ -41,6 +45,21 @@ pub(crate) fn decode_request(bytes: &[u8]) -> Result<Request, String> {
         return Err("The service control message exceeds its size limit".into());
     }
     Ok(request)
+}
+
+#[cfg(test)]
+mod configuration_frame_tests {
+    use super::*;
+    #[test]
+    fn large_settings_fit_the_transport_without_relaxing_other_operation_limits() {
+        let mut request = Request { version: IPC_VERSION, method: "save_settings".into(), params: json!({"settings":"x".repeat(REQUEST_LIMIT)}) };
+        let bytes = serde_json::to_vec(&request).unwrap();
+        assert!(bytes.len() > REQUEST_LIMIT);
+        assert!(bytes.len() <= MAX_REQUEST_LIMIT);
+        assert!(decode_request(&bytes).is_ok());
+        request.method = "get_snapshot".into();
+        assert!(decode_request(&serde_json::to_vec(&request).unwrap()).err().unwrap().contains("size limit"));
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -196,8 +215,10 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
                     .cloned()
                     .ok_or("Missing settings")?,
             )?;
+            let preserve = request.params["preserveModelConfigurations"].as_bool().unwrap_or(false);
+            let configuration_id = request.params["configurationId"].as_str().map(String::from);
             let owner = state.clone();
-            let saved = blocking(move || owner.persist_settings(settings)).await?;
+            let saved = blocking(move || owner.persist_settings_with_intent(settings, preserve, configuration_id.as_deref())).await?;
             if let Err(error) = crate::remote::sync(&state).await {
                 state.log("error", error);
             }
@@ -259,6 +280,11 @@ pub(crate) async fn dispatch(control: ControlState, request: Request) -> Result<
                 state.scan()?;
                 state.delete_model_files(&id, size, modified)
             }).await
+        }
+        "remove_image_model" => {
+            let id = string_param(&request.params, "id")?.to_owned();
+            let _operation = control.runner_gate.lock().await;
+            serde_json::to_value(blocking(move || state.delete_image_model_files(&id)).await?).map_err(|error| error.to_string())
         }
         "provider_models" => crate::provider_control::models(&state).await,
         "load_provider_model" | "unload_provider_model" => {
@@ -402,7 +428,7 @@ pub(crate) async fn serve_client<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<(), String> {
     let bytes = tokio::time::timeout(
         Duration::from_secs(5),
-        read_frame(&mut stream, ATTACHMENT_REQUEST_LIMIT),
+        read_frame(&mut stream, MAX_REQUEST_LIMIT),
     )
     .await
     .map_err(|_| "The service request was not received in time")??;
