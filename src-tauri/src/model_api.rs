@@ -1328,6 +1328,90 @@ mod admission_tests {
         assert!(admit(&api.admission, "chat".into(), false).is_ok());
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn image_tool_handoff_preserves_other_requests_and_reloads_text_on_the_next_turn() {
+        use axum::routing::{get, post};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let loaded = Arc::new(AtomicBool::new(true));
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let unloads = Arc::new(AtomicUsize::new(0));
+        let finish_other = Arc::new(tokio::sync::Notify::new());
+        let catalog = loaded.clone(); let resident = loaded.clone();
+        let reload_count = reloads.clone(); let unload_count = unloads.clone();
+        let released = loaded.clone(); let finish = finish_other.clone();
+        let app = Router::new()
+            .route("/models", get(move || { let catalog = catalog.clone(); async move {
+                Json(json!({"data":[{"id":"chat","status":{"value":if catalog.load(Ordering::SeqCst){"loaded"}else{"unloaded"}}}]}))
+            }}))
+            .route("/metrics", get(|| async { "llamacpp:requests_processing 0\nllamacpp:requests_deferred 0" }))
+            .route("/models/unload", post(move |Json(body): Json<Value>| {
+                let released = released.clone(); let unloads = unload_count.clone(); async move {
+                    assert_eq!(body["model"], "chat");
+                    unloads.fetch_add(1, Ordering::SeqCst);
+                    released.store(false, Ordering::SeqCst);
+                    Json(json!({"success":true}))
+                }
+            }))
+            .route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+                let resident = resident.clone(); let reloads = reload_count.clone(); let finish = finish.clone();
+                async move {
+                    if body["model"] == "chat" && !resident.swap(true, Ordering::SeqCst) {
+                        reloads.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let other = body["model"] == "other";
+                    let stream = futures_util::stream::unfold((0, finish), move |(step, finish)| async move {
+                        match step {
+                            0 => Some((Ok::<_, std::io::Error>("data: {\"choices\":[{\"delta\":{\"content\":\"ready\"}}]}\n\n"), (1, finish))),
+                            1 => {
+                                if other { finish.notified().await; }
+                                Some((Ok("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"), (2, finish)))
+                            }
+                            _ => None,
+                        }
+                    });
+                    Response::builder().header(header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(stream)).unwrap()
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let native = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let api = ApiServer::start(listener, backend.clone(), json!({"data":[]})).unwrap();
+        let logs = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        api.set_runtime_logs(logs.clone());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let completion = |alias: &str| client.post(format!("{endpoint}/v1/chat/completions"))
+            .json(&json!({"model":alias,"stream":true}));
+
+        let mut other = completion("other").send().await.unwrap().error_for_status().unwrap();
+        assert!(other.chunk().await.unwrap().is_some());
+        let first = completion("chat").send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+        assert!(first.contains("[DONE]"));
+        assert!(api.admit_image().is_err(), "an unrelated HTTP stream must block memory reclamation even if native telemetry says idle");
+        assert_eq!(unloads.load(Ordering::SeqCst), 0);
+        finish_other.notify_one();
+        assert!(other.text().await.unwrap().contains("[DONE]"));
+
+        let image = api.admit_image().expect("consuming the full text response releases its admission before the image tool");
+        assert!(crate::provider_control::release_for_image(&backend).await.unwrap());
+        assert!(!loaded.load(Ordering::SeqCst));
+        assert_eq!(completion("chat").send().await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reloads.load(Ordering::SeqCst), 0, "new text cannot race the image job");
+        drop(image);
+        let next = completion("chat").send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+        assert!(next.contains("ready"));
+        assert_eq!(reloads.load(Ordering::SeqCst), 1);
+        assert_eq!(unloads.load(Ordering::SeqCst), 1);
+        assert!(logs.lock().unwrap().iter().all(|entry| entry.level != "error" && entry.level != "warning"),
+            "an expected memory handoff must not create provider failure diagnostics");
+        drop(api);
+        native.abort();
+        let _ = native.await;
+    }
+
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
     async fn oversized_native_event_becomes_a_readable_sse_error_after_prior_valid_events() {
         use axum::routing::post;

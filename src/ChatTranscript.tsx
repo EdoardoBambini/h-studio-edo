@@ -328,7 +328,7 @@ function VirtualTurns({turns, statusFor, renderTurn, sendFailure, memory, scroll
   </div>;
 }
 function attachedResult(message: AgentMessage) {
-  if (message.role !== "tool" || message.toolName !== "attach_file") return null;
+  if (message.role !== "tool" || !["attach_file", "generate_image"].includes(message.toolName || "")) return null;
   try {
     const value = JSON.parse(message.content);
     const id = typeof value?.artifactId === "string" && artifactId(`hstudio-artifact:${value.artifactId}`);

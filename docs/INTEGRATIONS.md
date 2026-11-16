@@ -146,3 +146,20 @@ the filter. Model folder actions use the same inline pending convention.
 Catalog searches publish each marketplace's results independently, while retaining
 configured source order. Errors are reported per source and do not hide results
 from others; stale responses from an earlier query or page are discarded.
+
+
+### Built-in Image generation skill
+
+In the Image generation system skill's details, choose Local or Remote. Local
+selects an installed image model configuration by its stable ID, including
+configurations not exposed to API clients. Remote uses a complete OpenAI-compatible
+image generation endpoint URL, optional model ID and optional private API key.
+Blank keys preserve the saved value only for the same full endpoint; changing
+the endpoint clears an omitted key. Credentials are never placed in skill bodies
+or tool calls. Remote URL results are downloaded only from validated public HTTPS
+addresses without forwarding endpoint authorization or cookies.
+
+The skill and global Skills switch gate the tool. Remote requests also honor
+the Internet switch and each chat's approval mode. Changing the configuration
+loads no model and makes no image request. See [AGENT.md](AGENT.md) for generation,
+attachments, cancellation and text/image handoff semantics.

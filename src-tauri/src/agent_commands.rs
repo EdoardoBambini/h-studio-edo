@@ -16,7 +16,7 @@ use tauri::{Manager, State};
 /// Passive chat inspection remains available while the optional boot provider
 /// is stopped. Mutations still belong to that provider until it is restarted.
 fn read_only_agent_command(command: &str) -> bool {
-    matches!(command, "agent_projects" | "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval" | "integrations_list" | "integration_skills" | "integration_catalog_entry" | "marketplaces_list" | "integration_skill_detail" | "marketplace_detail" | "marketplace_installed" | "agent_read_artifact")
+    matches!(command, "agent_projects" | "agent_sessions_page" | "agent_session" | "agent_external_models" | "agent_estimate" | "agent_skills" | "agent_pending_approval" | "integrations_list" | "integration_skills" | "integration_catalog_entry" | "marketplaces_list" | "integration_skill_detail" | "marketplace_detail" | "marketplace_installed" | "agent_read_artifact" | "image_generation_skill_get")
 }
 pub(crate) async fn forward_agent<T: DeserializeOwned>(manager: &Arc<AgentManager>, command: &str, args: Value) -> Option<Result<T, String>> {
     if let Some(result) = crate::service::forward(manager.data_dir(), "agent_command", json!({"command":command,"args":args})).await {
@@ -87,6 +87,26 @@ async fn task<T: Send + 'static>(
     })
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn image_generation_skill_get(manager: State<'_, Arc<AgentManager>>) -> Result<crate::image_skill::ImageGenerationSkillConfig, String> {
+    if let Some(result) = forward_agent(&manager, "image_generation_skill_get", json!({})).await { return result; }
+    read_task(&manager, |manager| crate::image_skill::get(manager.data_dir())).await
+}
+#[tauri::command]
+pub async fn image_generation_skill_save(manager: State<'_, Arc<AgentManager>>, config: crate::image_skill::ImageGenerationSkillInput) -> Result<crate::image_skill::ImageGenerationSkillConfig, String> {
+    if let Some(result) = forward_agent(&manager, "image_generation_skill_save", json!({"config":&config})).await { return result; }
+    task(&manager, |manager| save_image_skill(&manager, config)).await
+}
+pub(crate) fn save_image_skill(manager: &AgentManager, config: crate::image_skill::ImageGenerationSkillInput) -> Result<crate::image_skill::ImageGenerationSkillConfig, String> {
+    if config.source == crate::image_skill::ImageGenerationSource::Local && !config.local_profile_id.is_empty() {
+        let settings = settings::load(&manager.data_dir().join("settings.json"))?;
+        let profile = settings.image_profiles.iter().find(|profile| profile.id == config.local_profile_id)
+            .ok_or("The selected image model configuration is unavailable. Choose another model.")?;
+        crate::downloads::images::library_resolve(&settings, &profile.image_model_id)?;
+    }
+    crate::image_skill::save(manager.data_dir(), config)
 }
 
 // Read-only snapshots cannot race a service restart into a second writer.
@@ -385,6 +405,7 @@ async fn send_request(
     {
         return Err("hStudio is preparing to quit".into());
     }
+    manager.set_image_executor(crate::image_tasks::ImageExecutor::from_core(state))?;
     let chat_settings = state.settings_snapshot()?.chat;
     let for_settings = manager.clone();
     let settings_id = id.clone();

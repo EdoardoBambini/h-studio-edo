@@ -8,6 +8,12 @@ pub struct SystemSkill {
 
 pub const SKILLS: &[SystemSkill] = &[
     SystemSkill {
+        name: "image-generation",
+        description:
+            "Generate an image with the local configuration or remote endpoint selected in Skills.",
+        body: include_str!("../system-skills/image-generation/SKILL.md"),
+    },
+    SystemSkill {
         name: "create-skill",
         description: "Create or improve a reusable Agent Skills package.",
         body: include_str!("../system-skills/create-skill/SKILL.md"),
@@ -51,8 +57,12 @@ pub fn resource(name: &str, resource: &str) -> Result<String, String> {
         ("create-plugin", "references/package-format.md") => {
             include_str!("../system-skills/create-plugin/references/package-format.md")
         }
-        ("create-plugin", "references/marketplaces.md") => include_str!("../../docs/MARKETPLACES.md"),
-        ("create-plugin", "references/integrations.md") => include_str!("../../docs/INTEGRATIONS.md"),
+        ("create-plugin", "references/marketplaces.md") => {
+            include_str!("../../docs/MARKETPLACES.md")
+        }
+        ("create-plugin", "references/integrations.md") => {
+            include_str!("../../docs/INTEGRATIONS.md")
+        }
         ("hstudio-docs", "references/user-manual.md") => include_str!("../../docs/USER_MANUAL.md"),
         ("hstudio-docs", "references/agent.md") => include_str!("../../docs/AGENT.md"),
         ("hstudio-docs", "references/integrations.md") => {
@@ -81,7 +91,7 @@ mod tests {
     use super::*;
     #[test]
     fn packages_have_real_frontmatter_and_resources_are_explicit_and_version_matched() {
-        assert_eq!(SKILLS.len(), 5);
+        assert_eq!(SKILLS.len(), 6);
         for skill in SKILLS {
             assert!(skill.body.starts_with("---\n"));
             assert!(skill.body.contains(&format!("name: {}\n", skill.name)));
@@ -92,7 +102,11 @@ mod tests {
         assert!(docs.starts_with(&format!("hStudio {}", env!("CARGO_PKG_VERSION"))));
         assert!(docs.contains("# hStudio"));
         assert!(resource("hstudio-docs", "../../settings.json").is_err());
-        assert!(resource("image-generation", "SKILL.md").is_err());
+        let image = resource("image-generation", "SKILL.md").unwrap();
+        assert!(image.contains("generate_image"));
+        assert!(image.contains("hstudio-artifact:"));
+        assert!(image.contains("local image configuration"));
+        assert!(resource("image-generation", "references/credentials.json").is_err());
         assert!(resource("review-agent", "SKILL.md")
             .unwrap()
             .contains("current model"));

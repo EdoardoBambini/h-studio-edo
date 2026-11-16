@@ -514,6 +514,95 @@ mod tests {
             native_busy("llamacpp:requests_processing 1\nllamacpp:requests_deferred 0").unwrap()
         );
     }
+
+    #[tokio::test]
+    async fn image_memory_handoff_skips_native_work_and_waits_for_actual_release() {
+        use axum::{extract::Query, routing::{get, post}, Json, Router};
+        use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+
+        let released = Arc::new(AtomicBool::new(false));
+        let acknowledged = Arc::new(tokio::sync::Notify::new());
+        let finish_release = Arc::new(tokio::sync::Notify::new());
+        let unloads = Arc::new(Mutex::new(Vec::<String>::new()));
+        let catalog_state = released.clone();
+        let unloaded = unloads.clone();
+        let ack = acknowledged.clone();
+        let finish = finish_release.clone();
+        let native_release = released.clone();
+        let app = Router::new()
+            .route("/models", get(move || { let released = catalog_state.clone(); async move {
+                Json(json!({"data":[
+                    {"id":"busy","status":{"value":"loaded"}},
+                    {"id":"deferred","status":{"value":"loaded"}},
+                    {"id":"chat","status":{"value":if released.load(Ordering::SeqCst){"unloaded"}else{"loaded"}}}
+                ]}))
+            }}))
+            .route("/metrics", get(|Query(query): Query<BTreeMap<String,String>>| async move {
+                assert_eq!(query.get("autoload").map(String::as_str), Some("false"));
+                match query.get("model").map(String::as_str).unwrap() {
+                    "busy" => "llamacpp:requests_processing 1\nllamacpp:requests_deferred 0",
+                    "deferred" => "llamacpp:requests_processing 0\nllamacpp:requests_deferred 1",
+                    "chat" => "llamacpp:requests_processing 0\nllamacpp:requests_deferred 0",
+                    alias => panic!("unexpected activity request for {alias}"),
+                }
+            }))
+            .route("/models/unload", post(move |Json(body): Json<Value>| {
+                let unloaded = unloaded.clone(); let ack = ack.clone();
+                let finish = finish.clone(); let released = native_release.clone();
+                async move {
+                    unloaded.lock().unwrap().push(body["model"].as_str().unwrap().to_owned());
+                    tokio::spawn(async move {
+                        finish.notified().await;
+                        released.store(true, Ordering::SeqCst);
+                    });
+                    ack.notify_one();
+                    Json(json!({"success":true}))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let native = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let api = model_api::ApiServer::start_empty(std::net::TcpListener::bind("127.0.0.1:0").unwrap()).unwrap();
+        let image = api.admit_image().unwrap();
+        let endpoint = backend.clone();
+        let mut handoff = tokio::spawn(async move { release_for_image(&endpoint).await });
+        tokio::time::timeout(Duration::from_secs(10), acknowledged.notified()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(80), &mut handoff).await.is_err(),
+            "the unload acknowledgement does not prove native memory was released");
+        assert_eq!(*unloads.lock().unwrap(), vec!["chat"]);
+        finish_release.notify_one();
+        assert!(tokio::time::timeout(Duration::from_secs(10), handoff).await.unwrap().unwrap().unwrap());
+        assert!(!release_for_image(&backend).await.unwrap(), "busy and deferred native work must survive the handoff");
+        drop(image);
+        assert!(api.admit_image().is_ok());
+        drop(api);
+        native.abort();
+        let _ = native.await;
+    }
+
+    #[tokio::test]
+    async fn image_memory_handoff_does_not_guess_when_native_activity_is_unavailable() {
+        use axum::{routing::{get, post}, Json, Router};
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+
+        let unloads = Arc::new(AtomicUsize::new(0));
+        let unloaded = unloads.clone();
+        let app = Router::new()
+            .route("/models", get(|| async { Json(json!({"data":[{"id":"chat","status":{"value":"loaded"}}]})) }))
+            .route("/metrics", get(|| async { "llamacpp:requests_processing 0" }))
+            .route("/models/unload", post(move || { let unloaded = unloaded.clone(); async move {
+                unloaded.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"success":true}))
+            }}));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let native = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert!(release_for_image(&backend).await.unwrap_err().contains("verify whether the model is idle"));
+        assert_eq!(unloads.load(Ordering::SeqCst), 0);
+        native.abort();
+        let _ = native.await;
+    }
+
     #[tokio::test]
     async fn allocation_retry_is_pre_inference_bounded_and_only_evicts_confirmed_idle_peers() {
         use axum::{

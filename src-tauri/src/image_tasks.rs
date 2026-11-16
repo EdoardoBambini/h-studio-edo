@@ -548,7 +548,12 @@ pub(crate) async fn generate(
                     desired.filter(|(device, _)| backend.is_none() || *device != engine::ImageBackend::Cpu)
                 {
                     while !*cancel.borrow() {
-                        match provider_control::release_for_image(endpoint).await {
+                        let released = provider_control::release_for_image(endpoint).await;
+                        // Keep admission until an in-flight unload settles,
+                        // then treat an interrupted Stop as cancellation rather
+                        // than reporting an expected engine shutdown as a fault.
+                        if *cancel.borrow() { return Err("Cancelled".into()); }
+                        match released {
                             Ok(true) => {}
                             Ok(false) => break,
                             Err(error) if backend.is_some() => {
@@ -675,6 +680,53 @@ mod tests {
         assert_eq!(chat_profile(&settings, &selection).unwrap().api_alias, "first");
         assert!(enabled_profile(&settings, "first").is_none());
         assert!(chat_profile(&settings, &legacy).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_stale_and_failed_tool_preparation_release_image_admission() {
+        let root = std::env::temp_dir().join(format!("hstudio-image-tool-admission-{}", uuid::Uuid::new_v4()));
+        let core = CoreState::new(root.join("data"), root.join("resources")).unwrap();
+        let fixture = root.join("fixture.safetensors");
+        std::fs::write(&fixture, "fake weights").unwrap();
+        let folder = root.join("models");
+        let id = crate::downloads::images::test_image_install(&folder, &fixture).await;
+        let mut settings = core.settings_snapshot().unwrap();
+        settings.api_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        settings.download_directory = folder.to_string_lossy().into_owned();
+        settings.model_directories = vec![settings.download_directory.clone()];
+        settings.image_profiles.push(crate::settings::ImageProfile {
+            id: "current-profile".into(), api_alias: "image-tool".into(), name: "Image tool".into(),
+            image_model_id: id.clone(), enabled: false, is_default: false,
+        });
+        core.persist_settings(settings).unwrap();
+        core.start_runner().unwrap();
+        let executor = ImageExecutor::from_core(&core);
+        let library_settings = core.settings_snapshot().unwrap();
+        let model = || crate::downloads::images::library_resolve(&library_settings, &id).unwrap();
+        let (cancel, mut receiver) = watch::channel(true);
+        let cancelled = generate(&executor, "image-tool", model(), "A coast".into(), None,
+            None, false, Some("current-profile".into()), &mut receiver, |_, _, _| {}).await.unwrap_err();
+        assert_eq!(cancelled, "Cancelled");
+        cancel.send_replace(false);
+        let stale = generate(&executor, "image-tool", model(), "A coast".into(), None,
+            None, false, Some("replaced-profile".into()), &mut receiver, |_, _, _| {}).await.unwrap_err();
+        assert!(stale.contains("configuration changed"), "{stale}");
+        let hidden_public = generate(&executor, "image-tool", model(), "A coast".into(), None,
+            None, true, Some("current-profile".into()), &mut receiver, |_, _, _| {}).await.unwrap_err();
+        assert!(hidden_public.contains("API access was disabled"), "{hidden_public}");
+        let unavailable = generate(&executor, "image-tool", model(), "A coast".into(), None,
+            None, false, Some("current-profile".into()), &mut receiver, |_, _, _| {}).await.unwrap_err();
+        assert!(unavailable.contains("runtime is unavailable"), "private local tools may use hidden profiles but still require their runtime: {unavailable}");
+        assert!(!core.image_active.load(Ordering::Acquire));
+        assert!(core.image_jobs.snapshot().is_none());
+        let (api, _) = core.runner.lock().unwrap().model_control().unwrap();
+        assert!(api.admit_image().is_ok(), "failed tool preparation must not strand exclusive provider admission");
+        drop(api);
+        core.stop_runner().unwrap();
+        assert!(!core.is_runner_running());
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(not(windows))]

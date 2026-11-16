@@ -30,6 +30,7 @@ impl AgentManager {
                 }
                 let metadata = crate::integration_skills::skill_presentation(skill);
                 let icon_name = match skill.name.as_str() {
+                    "image-generation" => "image",
                     "create-skill" => "compose",
                     "create-plugin" => "blocks",
                     "install-skill" => "download",
@@ -46,6 +47,7 @@ impl AgentManager {
                     icon_name,
                 )
             }
+            "generate_image" => ("Image generation".into(), None, "image"),
             "call_integration_tool" | "list_integration_tools" | "request_integration_setup" => {
                 let id = args["integrationId"].as_str()?;
                 if let Ok(integration) = self.integrations.get(id) {

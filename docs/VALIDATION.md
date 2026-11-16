@@ -997,3 +997,46 @@ preview host remained mounted throughout navigation. Additional checks covered
 real pointer exit, outside clicks, Escape, keyboard opening, explicit docking,
 and a dialog opened from the preview: the dialog covered/dismissed it and did not
 allow it to reopen beneath the backdrop. TypeScript and 513 frontend tests passed.
+
+## Image generation from text chats — 2026-11-16
+
+The bundled Image generation skill uses private per-owner configuration: a
+stable installed image configuration ID or an explicitly configured remote
+OpenAI-compatible image endpoint. The model receives neither endpoint credentials
+nor image base64 results. Generation results use the existing chat artifact
+store and render as attachments even if the text model omits a Markdown link.
+
+Checks performed:
+
+- The real text-agent HTTP/tool loop generates a remote image, saves its artifact
+  and sends only metadata into the continuing text request. Local generation
+  exercises the same loop with an isolated native image-process fixture and a
+  private image configuration. Verified external hStudio text targets are covered.
+- The actual HTTP gateway admission and native model-control protocols are
+  exercised through controlled services: a finished text stream releases its
+  slot, idle text models unload, image work reserves the provider, and the next
+  text request autoloads. Active/deferred peers and unknown activity are never
+  treated as evictable. An unload acknowledgement alone does not prove release.
+- Skill/global tool switches and Internet permission gate tool availability.
+  Remote approval denial, cancellation and an endpoint change while approval
+  is pending never send the generation request. Approval uses one atomic
+  redacted/private configuration snapshot. Expected cancellation while memory
+  reclamation settles does not emit a misleading fallback warning.
+- Remote tests cover optional model IDs and custom endpoint paths, authenticated
+  requests, signed public HTTPS result downloads without credential forwarding,
+  redirects, private-address refusal, malformed/error/oversized responses,
+  cancellation, private configuration files and replaced endpoint keys.
+- UI checks use the actual settings component in Chromium and WebKit, dark and
+  light: local availability, URL-only remote setup, field validation, key
+  preservation/replacement/removal, save errors and unsaved-change dismissal.
+  Hidden unfinished remote edits do not block saving a local selection.
+- TypeScript, 525 frontend tests and desktop/shared-chat production builds pass.
+  Native Rust suites pass on macOS (812 tests, 35 intentionally ignored) and Linux
+  (787 tests, 34 intentionally ignored). Linux runs in an isolated source/target
+  directory using existing native runtime resources; no installed app, service
+  registration, personal settings or active model was stopped or replaced.
+
+The unload/reload tests use deterministic services and native process fixtures;
+this validation does not claim a new benchmark of physical GPU generation on the
+Qwen Image model on Linux. The image engine and its
+hardware placement are reused rather than changed by this feature.

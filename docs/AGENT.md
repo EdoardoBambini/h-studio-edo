@@ -197,12 +197,39 @@ available; otherwise it uses the profile/model default.
 
 ## Skills
 
-Five system skills ship with the app: **Create skill**, **Create plugin**, **Install skill**,
-**Review agent**, and **hStudio Docs**. They use the
+Six system skills ship with the app: **Create skill**, **Create plugin**, **Install skill**,
+**Review agent**, **Image generation**, and **hStudio Docs**. They use the
 [Agent Skills format](https://agentskills.io/specification), with `SKILL.md`
 frontmatter and optional supporting resources. Full bodies load only when needed.
 Review agent is a review pass by the current model; it does not spawn another agent.
 hStudio Docs reads offline documentation bundled with the same app version.
+
+**Image generation** exposes `generate_image` to text models after setup in
+**Extensions → Skills → Image generation**. Select **Local** and an installed
+image model configuration, or **Remote** and a complete OpenAI-compatible image
+endpoint URL (for example `/v1/images/generations`). The remote model ID and API
+key are optional when the endpoint supplies its own defaults/authentication.
+Configuration uses stable local profile IDs and private host storage; secrets
+are never added to the skill instructions, model context or tool arguments.
+
+The tool is advertised only while Skills and this system skill are enabled and
+a target is configured. Remote generation additionally requires Internet and
+asks permission in Ask for approval; local generation follows the local provider
+lifecycle without a network approval. It generates from text, not reference-image
+editing. A successful result is saved as a private chat attachment and returned
+as small metadata, not base64 tokens. Local progress uses the existing percentage
+and preview display. Remote services may not report intermediate progress.
+
+Text inference finishes before the tool runs. The local gateway releases that
+completed request before image admission. If image placement needs memory, only
+idle text models may be unloaded; another active request prevents the image job
+from taking over. The provider remains running, image resources are released
+when the job ends, and the next text request reloads the original text model if
+needed. No tools are replayed and no generation request is automatically retried.
+Failures remain tool errors; a genuine text reload failure follows the ordinary
+chat error path. Stop response, provider stop and service shutdown cancel local
+image work using the same owner and cancellation controls.
+
 
 Manage packages from **Extensions → Skills**. **Settings → hChat → Tools**
 contains the global Skills switch and a **Manage skills** link. The app discovers project `.agents/skills` folders,

@@ -4,6 +4,7 @@ mod agent_commands;
 mod agent_providers;
 mod agent_attachments;
 mod agent_images;
+mod image_skill;
 mod image_api;
 mod image_generation;
 mod image_tasks;
@@ -2384,6 +2385,8 @@ pub fn run() {
             agent_commands::get_connection_identity,
             agent_commands::integration_catalog_entry,
             agent_commands::integration_skills,
+            agent_commands::image_generation_skill_get,
+            agent_commands::image_generation_skill_save,
             agent_commands::integration_import_skill,
             agent_commands::integration_delete_skill,
             marketplace_commands::marketplaces_list,

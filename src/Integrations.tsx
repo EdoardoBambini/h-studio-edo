@@ -11,6 +11,7 @@ import { copyText } from "./lib/remoteChatTransport";
 import { extensionsApi, extensionFilters, matchesExtensionFilter, connectionCanEdit, installedPackageKey, packageForInstalledId, type ExtensionFilter, type ExtensionOrigin } from "./lib/extensions";
 import { reportFieldError } from "./FieldErrors";
 import { Spinner } from "./Spinner";
+import { ImageGenerationSkillSettings } from "./ImageGenerationSkillSettings";
 import { Button, Empty, Field, Modal, Select, Switch, number } from "./ui";
 import {
   integrationDraft, integrationInput, integrationCredentialsDraft, integrationCredentialsInput, integrationStatusLabel, isMcpLoopbackHost, checkSavedIntegration, IntegrationFieldError, canSearchIntegrationRegistry, pluginMarketplaceTarget,
@@ -31,10 +32,10 @@ export type PluginNavigation = {section: PluginSection; selectedId?: string};
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const needsSignIn = (result: IntegrationCheckResult) => result.integration.status === "needsAuth" && (!result.failure || /authenticat|authoriz|sign[ -]?in|\b401\b/i.test(result.failure));
 const openLink = (url?: string) => url && /^https:\/\//i.test(url) ? url : undefined;
-const skillName = (skill: InstalledSkill) => skill.displayName || ({"create-skill": "Create skill", "create-plugin": "Create plugin", "install-skill": "Install skill", "review-agent": "Review agent", "hstudio-docs": "hStudio Docs"}[skill.name] || skill.name);
+const skillName = (skill: InstalledSkill) => skill.displayName || ({"create-skill": "Create skill", "create-plugin": "Create plugin", "install-skill": "Install skill", "review-agent": "Review agent", "hstudio-docs": "hStudio Docs", "image-generation": "Image generation"}[skill.name] || skill.name);
 
 function skillIcon(skill: AgentSkill): IconName {
-  const icons: Record<string, IconName> = {"create-skill": "compose", "create-plugin": "blocks", "install-skill": "download", "review-agent": "check", "hstudio-docs": "help"};
+  const icons: Record<string, IconName> = {"create-skill": "compose", "create-plugin": "blocks", "install-skill": "download", "review-agent": "check", "hstudio-docs": "help", "image-generation": "imageGeneration"};
   return skill.id.startsWith("builtin:") ? icons[skill.id.slice(8)] || "file" : "file";
 }
 
@@ -742,6 +743,13 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
   const sidebarPackages = orderMarketplaceEntries(installedPackages, sources);
   const installedCards = <>{activeSection === "plugins" ? looseConnections.map(connectionCard) : looseSkills.map(skillCard)}{installedEntries.map(packageCard)}</>;
   const availableCards = <>{availableEntries.map(packageCard)}</>;
+  const skillHeaderActions = skillDetails && <Switch label={`Enable ${skillName(skillDetails)}`} checked={skillDetails.enabled !== false} disabled={!!busy[`enable:${skillDetails.id}`] || skillDetailLoading} onChange={() => toggleSkill(skillDetails)}/>;
+  const skillIdentity = skillDetails && <>
+    <ExtensionIdentity icon={marketplaceIcon(skillDetails.icon) ? <img src={marketplaceIcon(skillDetails.icon)} alt=""/> : <Icon name={skillIcon(skillDetails)}/>} description={skillDetails.shortDescription || skillDetails.description}/>
+    <dl className="plugin-review-metadata"><div><dt>Source</dt><dd>{skillDetails.id.startsWith("builtin:") ? "Included with hStudio" : skillDetails.source}</dd></div><div><dt>When loaded</dt><dd>≈{number(skillDetails.estimatedLoadTokens)} tokens</dd></div></dl>
+    {skillDetails.requirement && <p className="form-help">{skillDetails.requirement}</p>}
+  </>;
+  const skillInstructions = skillDetails && (skillDetailLoading ? <p className="plugins-catalog-status" role="status"><Spinner/>Reading skill…</p> : skillDetailError ? <div className="integration-search-error"><span>{skillDetailError}</span></div> : skillDetails.content && <div className="surface-inset extension-content extension-skill-source" tabIndex={0} role="region" aria-label="Skill instructions"><ChatMarkdown text={skillDetails.content} onCopy={copy}/></div>);
   return <>
     <div className={`plugins-workspace workspace${sidebarOpen ? "" : " sidebar-collapsed"}`}>
       <aside className={`section-sidebar plugins-sidebar workspace-sidebar${sidebarOpen ? "" : " is-collapsed"}`} aria-hidden={!sidebarOpen} inert={!sidebarOpen} aria-label="Extensions"><div className="section-sidebar-inner"><h2>Extensions</h2>
@@ -835,14 +843,16 @@ export function Integrations({native = true, onNotify, requestedCatalogId, onSet
       {openLink(packageDetails.website) && <a className="plugin-documentation-link" href={openLink(packageDetails.website)} target="_blank" rel="noopener noreferrer">Documentation<Icon name="external"/></a>}
       {!!packageContent(packageDetails) && <div className="surface-inset extension-content extension-skill-source" tabIndex={0} role="region" aria-label={packageDetails.kind === "skills" ? "Skill instructions" : "Plugin description"}><ChatMarkdown text={packageContent(packageDetails)} onCopy={copy}/></div>}
     </Modal>}
-    {skillDetails && <Modal title={skillName(skillDetails)} className="plugin-details-dialog" onClose={closeSkill}
+    {skillDetails?.id === "builtin:image-generation" && <ImageGenerationSkillSettings title={skillName(skillDetails)} native={native} onNotify={onNotify}
+      headerActions={skillHeaderActions} onClose={closeSkill} onSaved={() => {void refreshSkills(); setSkillDetailRetry(value => value + 1);}}
+      instructions={<Disclosure summary="Skill instructions">{skillInstructions}</Disclosure>}>
+      {skillIdentity}
+    </ImageGenerationSkillSettings>}
+    {skillDetails && skillDetails.id !== "builtin:image-generation" && <Modal title={skillName(skillDetails)} className="plugin-details-dialog" onClose={closeSkill}
       onBack={skillParent ? backToPlugin : undefined} backLabel={skillParent ? `Back to ${packageName(skillParent)}` : undefined}
-      headerActions={<Switch label={`Enable ${skillName(skillDetails)}`} checked={skillDetails.enabled !== false} disabled={!!busy[`enable:${skillDetails.id}`] || skillDetailLoading} onChange={() => toggleSkill(skillDetails)}/>}
+      headerActions={skillHeaderActions}
       footer={<>{skillDetails.removable && <Button variant="danger" icon="trash" onClick={() => { setRemovingSkill(skillDetails); closeSkill(); }}>Uninstall</Button>}<Button onClick={closeSkill}>Done</Button></>}>
-      <ExtensionIdentity icon={marketplaceIcon(skillDetails.icon) ? <img src={marketplaceIcon(skillDetails.icon)} alt=""/> : <Icon name={skillIcon(skillDetails)}/>} description={skillDetails.shortDescription || skillDetails.description}/>
-      <dl className="plugin-review-metadata"><div><dt>Source</dt><dd>{skillDetails.id.startsWith("builtin:") ? "Included with hStudio" : skillDetails.source}</dd></div><div><dt>When loaded</dt><dd>≈{number(skillDetails.estimatedLoadTokens)} tokens</dd></div></dl>
-      {skillDetails.requirement && <p className="form-help">{skillDetails.requirement}</p>}
-      {skillDetailLoading ? <p className="plugins-catalog-status" role="status"><Spinner/>Reading skill…</p> : skillDetailError ? <div className="integration-search-error"><span>{skillDetailError}</span></div> : skillDetails.content && <div className="surface-inset extension-content extension-skill-source" tabIndex={0} role="region" aria-label="Skill instructions"><ChatMarkdown text={skillDetails.content} onCopy={copy}/></div>}
+      {skillIdentity}{skillInstructions}
     </Modal>}
     {credentialsDraft && <ConnectionCredentialsEditor draft={credentialsDraft} setDraft={setCredentialsDraft} busy={!!busy.credentials} onSave={saveCredentials} onClose={closeCredentials}/>}
     {draft && <IntegrationEditor draft={draft} onBack={connectionParent ? backFromConnection : undefined} backLabel={connectionParent ? `Back to ${packageName(connectionParent)}` : undefined} setDraft={setDraft} busy={!!busy.editor || !!busy["choose-icon"] || !!(draft.id && busy[draft.id])} onSave={save} onClose={closeEditor}

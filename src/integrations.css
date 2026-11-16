@@ -145,3 +145,10 @@
 .integration-credential-rows .integration-token-remove { margin-top:8px; }
 .integration-credentials-editor .plugin-review-metadata { margin-bottom:var(--space-4); }
 .integration-credentials-editor .plugin-review-metadata code { overflow-wrap:anywhere; white-space:pre-wrap; }
+
+.image-skill-settings-fields { display: grid; gap: var(--space-3); min-width: 0; margin: 0; padding: 0; border: 0; }
+.image-skill-settings-fields .form-field { margin: 0; }
+.image-skill-settings-fields > .form-help { margin: 0; }
+.image-skill-settings .plugins-catalog-status { margin: 0; padding: 0; }
+.image-skill-settings .integration-search-error { padding: 0; }
+.image-skill-save-error { margin: var(--space-3) 0 0; color: var(--danger); font-size: var(--font-control); line-height: var(--leading-body); overflow-wrap: anywhere; }

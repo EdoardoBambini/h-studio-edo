@@ -33,6 +33,35 @@ const session = (status: string): AgentSession =>
       { id: "f", role: "assistant", content: "## Final answer" },
     ],
   } as AgentSession);
+describe("generated image results", () => {
+  const id = "8eea3f50-0fe6-4071-b843-5fc5e868d366";
+  const render = (final?: string, artifactId = id) => {
+    const chat = session("idle");
+    chat.messages = [chat.messages[0],
+      {id: "image-call", role: "assistant", content: "", toolCalls: [{id: "image", name: "generate_image", arguments: '{"prompt":"A mountain"}'}]},
+      {id: "image-result", role: "tool", toolName: "generate_image", toolCallId: "image", content: JSON.stringify({artifactId, fileName: "mountain.png", mimeType: "image/png", sizeBytes: 1024})},
+      ...(final === undefined ? [] : [{id: "final", role: "assistant" as const, content: final}])];
+    return renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Working", onCopy: () => {}}));
+  };
+
+  it("renders a generated image outside the work region even if the model omits its URL", () => {
+    for (const final of [undefined, "Here is your image."]) {
+      const html = render(final);
+      expect(html).toContain('aria-label="Preview mountain.png"');
+      expect(html).toContain('aria-label="Download mountain.png"');
+      expect(html.indexOf('aria-label="Preview mountain.png"')).toBeGreaterThan(html.indexOf("Generated image"));
+    }
+  });
+
+  it("deduplicates a generated image also referenced in the final response", () => {
+    const html = render(`Here is your image.\n\n![Mountain](hstudio-artifact:${id})`);
+    expect(html.match(/aria-label="Preview mountain.png"/g)).toHaveLength(1);
+  });
+
+  it("ignores invalid generated artifact IDs", () => {
+    expect(render("Generation failed.", "invalid")).not.toContain('aria-label="Preview mountain.png"');
+  });
+});
 describe("compact work transcript", () => {
   it("keeps model loading as a standalone non-expandable delimiter", () => {
     const chat=session("running");

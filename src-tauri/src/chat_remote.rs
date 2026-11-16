@@ -1311,6 +1311,11 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
         "integration_catalog_entry" if desktop => {
             let id:String=field(&args,"id")?;manager.integrations.catalog_entry(&id)
         }
+        "image_generation_skill_get" if desktop => blocking(move || json_value(crate::image_skill::get(manager.data_dir())?)).await,
+        "image_generation_skill_save" if desktop => {
+            let input = field(&args, "config")?;
+            blocking(move || json_value(crate::agent_commands::save_image_skill(&manager, input)?)).await
+        }
         "integration_skills" if desktop => blocking(move || crate::integration_skills::list(&manager)).await,
         "integration_import_skill" if desktop => {
             let path:String=field(&args,"path")?;

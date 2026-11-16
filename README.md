@@ -106,6 +106,7 @@ access, startup and troubleshooting.
 - Hardware-aware optional GPU acceleration, prepared from the app without a global SDK installation.
 - Folder scanning, including existing LM Studio model folders, without copying weights.
 - Automatic per-model settings with context, sampling, vision and draft models; optional named variants.
+- Image generation from text chats through a configurable system skill, using an installed local image model or a compatible remote endpoint.
 - Hugging Face search for chat and image models, per-file memory guidance for
   GGUF chat models and resumable, verified downloads.
 - On-demand loading, configurable model residency, manual Load/Unload and an adjustable inactivity timeout.

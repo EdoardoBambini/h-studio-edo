@@ -47,6 +47,8 @@ export async function listenAgentEvents(handler: (event: AgentEvent) => void): P
   return () => stream.close();
 }
 export const api = {
+  imageGenerationSkillGet: () => call<import("./imageGenerationSkill").ImageGenerationSkillConfig>("image_generation_skill_get"),
+  imageGenerationSkillSave: (config: import("./imageGenerationSkill").ImageGenerationSkillInput) => call<import("./imageGenerationSkill").ImageGenerationSkillConfig>("image_generation_skill_save", {config}),
   imageModelOptions: (repo: string) => call<ImageDownloadOption[]>("image_model_options", {repo}),
   startImageModelDownload: (repo: string, file: string, revision: string, id: string) =>
     call<DownloadJob>("start_image_model_download", {repo, file, revision, id}),

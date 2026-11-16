@@ -331,6 +331,7 @@ pub(crate) fn skill_presentation(skill: &crate::agent::AgentSkill) -> Value {
     let mut icon = Value::Null;
     if skill.source == "hStudio" {
         display_name = match skill.name.as_str() {
+            "image-generation" => "Image generation",
             "create-skill" => "Create skill",
             "create-plugin" => "Create plugin",
             "install-skill" => "Install skill",

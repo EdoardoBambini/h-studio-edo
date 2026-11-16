@@ -70,6 +70,21 @@ scripts or open embedded links.
 
 ### Generate and edit images
 
+You can also ask a text model to generate an image without changing the chat's
+selected model. In **Extensions → Skills**, open **Image generation** and choose
+**Local** with an installed image model, or **Remote** with the image service's
+full generation URL. Set an optional model ID or API key if the service requires
+one, then save. Keep Skills enabled in **Settings → hChat → Tools**. Remote
+requests also require Internet access and ask permission in Ask for approval.
+For local generation, start the provider first. The result appears as a chat
+attachment, and the text model can continue its response afterwards. If memory
+is needed, hStudio releases an idle text model and reloads it for the next step.
+Other running requests are preserved; wait for them to finish before trying again.
+The skill generates from text; to edit an attached image, select an image-editing
+model directly in the chat.
+
+To work directly with an image model:
+
 1. In **Models**, search for an image model and open its repository. Choose a
    model file and review the required components and memory estimate. If
    several verified component combinations are available, choose the required
@@ -583,7 +598,7 @@ Use **Add → Create Skill** or **Add → Create Plugin** in the respective cata
 open a fresh hChat draft with a creation request ready to edit. The message is
 not sent automatically and does not start a model.
 
-The bundled system skills are **Create skill**, **Create plugin**, **Install skill**, **Review agent**, and **hStudio Docs**. Documentation is included with this app
+The bundled system skills are **Create skill**, **Create plugin**, **Install skill**, **Review agent**, **Image generation**, and **hStudio Docs**. Documentation is included with this app
 version and works offline. Review agent guides the selected model.
 
 ## Context and token usage
