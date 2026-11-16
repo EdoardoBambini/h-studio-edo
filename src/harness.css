@@ -552,7 +552,8 @@
   transition: transform 150ms var(--ease-out);
 }
 .chat-model-trigger {
-  max-width: 300px;
+  max-width: min(300px, 45vw);
+  flex-shrink: 1;
 }
 .chat-model-trigger > span,
 .agent-permission-select .chat-permission-trigger > span {
@@ -563,11 +564,12 @@
 .agent-permission-select .chat-permission-trigger {
   width: max-content;
   flex-shrink: 0;
+  max-width: min(300px, 45vw);
 }
 .agent-permission-select .chat-permission-trigger > span {
-  flex: 0 0 auto;
-  overflow: visible;
-  text-overflow: clip;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .agent-permission-select .chat-permission-trigger > svg {
   flex: 0 0 16px;
@@ -602,11 +604,11 @@
 .agent-permission-select .chat-permission-trigger:hover:not(:disabled) {
   background: var(--surface-hover);
 }
-.chat-model-trigger[aria-expanded="true"]:not(:disabled),
+.chat-model-trigger[data-model-menu-open="true"]:not(:disabled),
 .agent-permission-select .chat-permission-trigger[aria-expanded="true"]:not(:disabled) {
   background: var(--surface-selected);
 }
-.chat-model-trigger[aria-expanded="true"]:hover:not(:disabled),
+.chat-model-trigger[data-model-menu-open="true"]:hover:not(:disabled),
 .agent-permission-select .chat-permission-trigger[aria-expanded="true"]:hover:not(:disabled) {
   background: var(--surface-selected-hover);
 }
@@ -640,6 +642,9 @@
 .chat-model-menu-content {
   animation: chat-submenu-in 130ms ease-out;
 }
+.chat-model-menu { max-width:min(420px, calc(100vw - 24px)); }
+.select-menu.chat-permission-menu.select-menu-fit-content { --select-menu-max-width:min(420px, calc(100vw - 24px)); }
+.chat-permission-menu .select-option-description { white-space:normal; overflow-wrap:anywhere; }
 .chat-model-menu button,
 .chat-permission-menu .select-option {
   display: flex;
@@ -1095,7 +1100,7 @@ body[data-chat-dragging] * { -webkit-user-select: none !important; user-select: 
 .agent-project-folder > span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: var(--font-control); }
 .agent-project-folder > .button, .agent-project-folder > .control-hint { flex: 0 0 auto; }
 .agent-project-editor .setting-row { padding: 0; border: 0; }
-.chat-model-trigger[aria-expanded="true"]:not(:disabled),
+.chat-model-trigger[data-model-menu-open="true"]:not(:disabled),
 .agent-permission-select .chat-permission-trigger[aria-expanded="true"]:not(:disabled) {
   outline: 1px solid var(--accent);
   outline-offset: -1px;

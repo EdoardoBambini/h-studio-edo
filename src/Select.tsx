@@ -301,7 +301,7 @@ export function Select({
               left: position?.left ?? 0,
               width: fitContent ? "max-content" : position?.width,
               minWidth: position?.minWidth,
-              maxWidth: fitContent ? "calc(100vw - 24px)" : undefined,
+              maxWidth: fitContent ? "var(--select-menu-max-width, calc(100vw - 24px))" : undefined,
               maxHeight: Math.min(position?.maxHeight ?? 320, 320),
               visibility: position?.visible ? "visible" : "hidden",
             }}

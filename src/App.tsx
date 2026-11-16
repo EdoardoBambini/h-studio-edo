@@ -1279,9 +1279,6 @@ export default function App() {
                         a separate API name while sharing the same model files.
                       </p>
                       <div className="inline-actions" style={{ marginTop: 18 }}>
-                        <Button small onClick={() => navigate("library")}>
-                          Model settings
-                        </Button>
                         <Button small onClick={() => navigate("connections")}>
                           Client configuration
                         </Button>
