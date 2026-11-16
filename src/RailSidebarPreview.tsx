@@ -53,7 +53,7 @@ export function useRailSidebarPreview(enabled: boolean) {
     restoringFocus.current = false;
   }, [close]);
   const replaceWithSidebar = useCallback((page: AppPage) => {
-    const matching = !!current.current.target && mainPage(current.current.target.page) === mainPage(page);
+    const matching = current.current.open && !!current.current.target && mainPage(current.current.target.page) === mainPage(page);
     remove();
     return matching;
   }, [remove]);

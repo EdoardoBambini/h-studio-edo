@@ -91,8 +91,26 @@
   transition:transform var(--sidebar-motion-duration) var(--ease-out);
 }
 .section-sidebar.is-collapsed > .section-sidebar-inner { transform:translateX(calc(-1 * var(--workspace-sidebar-width, 248px))); }
-/* A visible floating preview is already open; docking it is a replacement. */
+/* Dock the already visible preview in place: fill its four cutouts and restore
+   the docked opacity, without replaying the sidebar's slide-in animation. */
 .app[data-sidebar-handoff] :is(.section-sidebar, .section-sidebar-inner) { transition:none; }
+.app[data-sidebar-handoff] .section-sidebar:not(.is-collapsed) {
+  animation: sidebar-dock var(--sidebar-motion-duration) var(--ease-out) both;
+}
+@keyframes sidebar-dock {
+  from {
+    clip-path:inset(4px); opacity:.94;
+    outline:1px solid var(--line); outline-offset:-5px;
+  }
+  80% { outline-color:var(--line); }
+  to {
+    clip-path:inset(0); opacity:1;
+    outline:1px solid transparent; outline-offset:-1px;
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  .app[data-sidebar-handoff] .section-sidebar:not(.is-collapsed) { animation:none; }
+}
 .section-sidebar h2 {
   display: flex;
   align-items: center;

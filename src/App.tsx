@@ -138,9 +138,9 @@ export default function App() {
   const railPreview = useRailSidebarPreview(!sidebarOpen);
   useLayoutEffect(() => {
     if (!sidebarHandoff) return;
-    let next = 0;
-    const frame = requestAnimationFrame(() => {next = requestAnimationFrame(() => setSidebarHandoff(false));});
-    return () => {cancelAnimationFrame(frame);cancelAnimationFrame(next);};
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => setSidebarHandoff(false), reduced ? 0 : 200);
+    return () => window.clearTimeout(timer);
   }, [sidebarHandoff]);
   const [previewSelection, setPreviewSelection] = useState<SidebarPreviewSelection | null>(null);
   const [requestedExtensionSelection, setRequestedExtensionSelection] = useState<SidebarPreviewSelection["extension"]>(undefined);
@@ -585,7 +585,7 @@ export default function App() {
     navigate(destination);
   };
   const toggleSidebar = () => {
-    if (!sidebarOpen && railPreview.replaceWithSidebar(page)) setSidebarHandoff(true);
+    setSidebarHandoff(!sidebarOpen && railPreview.replaceWithSidebar(page));
     setSidebarOpen(!sidebarOpen);
   };
   const openRailPage = (next: Page) => {

@@ -6,15 +6,15 @@
   max-width:calc(100vw - var(--sidebar-width, 56px));
   overflow:hidden;
   /* Cut the gaps out of the docked sidebar's footprint. Content coordinates
-     and the right edge stay exactly where the ordinary sidebar puts them. */
-  clip-path:inset(var(--preview-inset) 0 var(--preview-inset) var(--preview-inset));
+     stay exactly where the ordinary sidebar puts them. */
+  clip-path:inset(var(--preview-inset));
   opacity:.94;
   transition:width var(--sidebar-motion-duration) var(--ease-out);
 }
 .rail-sidebar-preview::after {
   content:"";
   position:absolute;
-  inset:var(--preview-inset) 0 var(--preview-inset) var(--preview-inset);
+  inset:var(--preview-inset);
   border:1px solid var(--line);
   pointer-events:none;
   transition:opacity var(--sidebar-opacity-duration) ease;
