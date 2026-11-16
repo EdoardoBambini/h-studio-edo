@@ -157,15 +157,8 @@ export function Harness({
       .sort((a, b) => Number(!!b.isDefault) - Number(!!a.isDefault))
       .map(profile => ({profile, model})),
   );
-  const profileLabel = (item: Pick<Settings["modelProfiles"][number], "id" | "apiAlias" | "name" | "isDefault">) => {
-    const label = item.name || item.apiAlias;
-    if (!item.isDefault) return label;
-    const duplicate = [...profiles, ...imageProfiles].some(
-      (other) =>
-        other.id !== item.id && (other.name || other.apiAlias) === label
-    );
-    return duplicate ? `${label} · ${item.apiAlias}` : label;
-  };
+  const profileLabel = (item: Pick<Settings["modelProfiles"][number], "apiAlias" | "name">) =>
+    item.name || item.apiAlias;
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [projects, setProjects] = useState<AgentProject[]>([]);
   const [chatQuery, setChatQuery] = useState("");
