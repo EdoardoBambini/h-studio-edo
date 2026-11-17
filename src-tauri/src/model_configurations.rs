@@ -387,7 +387,7 @@ mod tests {
     #[tokio::test]
     async fn image_defaults_use_verified_complete_installs_and_preserve_disabled_existing_configs() {
         let fixture = Fixture::new();
-        let (model, _) = crate::image_generation::fake_engine(&fixture.0.join("runtime"), "#!/bin/sh\nexit 0\n");
+        let model = crate::image_generation::fake_model(&fixture.0.join("runtime"));
         let folder = fixture.0.join("images");
         let id = downloads::images::test_image_install(&folder, &model.weights).await;
         let settings = Settings { model_directories: vec![folder.to_string_lossy().into()], download_directory: folder.to_string_lossy().into(), ..Default::default() };

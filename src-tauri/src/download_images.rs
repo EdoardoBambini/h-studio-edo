@@ -2135,9 +2135,9 @@ mod tests {
     }
 }
 
-/// A verified-receipt fixture for integration tests. The engine is replaced
-/// with a tiny deterministic child, so no checkpoint weights are needed.
-#[cfg(all(test, unix))]
+/// A portable verified-receipt fixture for filesystem integration tests.
+/// It publishes the supplied bytes without starting an inference engine.
+#[cfg(test)]
 pub(crate) async fn test_image_install(root: &Path, fixture: &Path) -> String {
     let bytes = std::fs::read(fixture).unwrap();
     let recipe = Recipe {

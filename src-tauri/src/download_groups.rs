@@ -2195,7 +2195,7 @@ pub(super) fn audit_stage_image_fixture(
     Ok(stage)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) async fn audit_publish_image_fixture(
     root: &Path,
     recipe: &images::Recipe,

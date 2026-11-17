@@ -2485,7 +2485,7 @@ mod core_tests {
     #[tokio::test]
     async fn image_default_deletion_is_coordinated_with_active_use_and_rollback() {
         let root = std::env::temp_dir().join(format!("hstudio-default-image-delete-{}", uuid::Uuid::new_v4()));
-        let (model, _) = image_generation::fake_engine(&root.join("runtime"), "#!/bin/sh\nexit 0\n");
+        let model = image_generation::fake_model(&root.join("runtime"));
         let folder = root.join("models");
         let id = downloads::images::test_image_install(&folder, &model.weights).await;
         let state = CoreState::new(root.join("data"), root.join("runtime")).unwrap();

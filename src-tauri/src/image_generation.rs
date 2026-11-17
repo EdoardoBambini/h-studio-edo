@@ -950,6 +950,8 @@ pub(crate) async fn generate_bound_with_stages(
 
 #[cfg(all(test, unix))]
 pub(crate) use tests::fake_engine;
+#[cfg(test)]
+pub(crate) use tests::fake_model;
 
 #[cfg(test)]
 mod tests {
@@ -1133,21 +1135,25 @@ mod tests {
         let bytes = manifest.to_string();
         let digest = format!("{:x}", Sha256::digest(bytes.as_bytes()));
         fs::write(engine.join("runtime-manifest.json"), bytes).unwrap();
+        (fake_model(root), digest)
+    }
+
+    /// Metadata-only image weights shared by filesystem tests on every OS.
+    /// Executable fixtures belong in fake_engine and remain Unix-specific.
+    pub(crate) fn fake_model(root: &Path) -> ImageModel {
+        fs::create_dir_all(root).unwrap();
         let weights = root.join("fixture.safetensors");
         fs::write(&weights, "fake weights").unwrap();
-        (
-            ImageModel {
-                weights,
-                text_encoder: None,
-                clip_l: None,
-                clip_g: None,
-                t5xxl: None,
-                vae: None,
-                complete_checkpoint: true,
-                sigma_preset: None,
-            },
-            digest,
-        )
+        ImageModel {
+            weights,
+            text_encoder: None,
+            clip_l: None,
+            clip_g: None,
+            t5xxl: None,
+            vae: None,
+            complete_checkpoint: true,
+            sigma_preset: None,
+        }
     }
 
     #[cfg(unix)]
