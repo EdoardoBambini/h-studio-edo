@@ -2037,7 +2037,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(180), async {
             loop {
                 let state = fixture.queue.jobs.lock().unwrap()[&job.id].clone();
-                if state.status == "completed" {
+                if state.status == "completed" && !fixture.queue.cancellations.lock().unwrap().contains_key(&job.id) {
                     break;
                 }
                 assert_ne!(

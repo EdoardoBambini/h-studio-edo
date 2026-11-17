@@ -3617,7 +3617,7 @@ mod tests {
             let started = Instant::now();
             loop {
                 let job = state.jobs.lock().unwrap().get(&job.id).unwrap().clone();
-                if job.status == "completed" {
+                if job.status == "completed" && !state.cancellations.lock().unwrap().contains_key(&job.id) {
                     break;
                 }
                 assert_ne!(job.status, "failed", "{:?}", job.error);
@@ -3685,7 +3685,7 @@ mod tests {
                     .get(&repeated.id)
                     .unwrap()
                     .clone();
-                if job.status == "completed" {
+                if job.status == "completed" && !state.cancellations.lock().unwrap().contains_key(&job.id) {
                     break;
                 }
                 assert_ne!(job.status, "failed", "{:?}", job.error);

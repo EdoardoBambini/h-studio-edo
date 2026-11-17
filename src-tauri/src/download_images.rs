@@ -1983,7 +1983,10 @@ mod tests {
             loop {
                 let job = downloads.jobs.lock().unwrap()[&job.id].clone();
                 match job.status.as_str() {
-                    "failed" => break job.error.unwrap(),
+                    // A visible terminal state precedes its final queue
+                    // checkpoint. Production remove/retry waits for the worker
+                    // registry too; teardown must observe the same boundary.
+                    "failed" if !downloads.cancellations.lock().unwrap().contains_key(&job.id) => break job.error.unwrap(),
                     "completed" => panic!("the package was published despite a bad auxiliary"),
                     _ => tokio::time::sleep(Duration::from_millis(20)).await,
                 }
@@ -1994,6 +1997,9 @@ mod tests {
         assert!(failure.contains("published SHA-256"), "{failure}");
         assert!(!Path::new(&job.destination).exists());
         assert!(installed(&root).is_empty());
+        crate::downloads::remove(downloads.clone(), job.id.clone(), |_| {}).await.unwrap();
+        assert!(!downloads.jobs.lock().unwrap().contains_key(&job.id));
+        assert!(!stage.exists(), "The public remove action must clean the unpublished package");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2096,7 +2102,7 @@ mod tests {
                         loop {
                             let job = downloads.jobs.lock().unwrap()[&job.id].clone();
                             match job.status.as_str() {
-                                "completed" => break,
+                                "completed" if !downloads.cancellations.lock().unwrap().contains_key(&job.id) => break,
                                 "failed" => panic!("native image download failed: {:?}", job.error),
                                 _ => tokio::time::sleep(Duration::from_millis(25)).await,
                             }
