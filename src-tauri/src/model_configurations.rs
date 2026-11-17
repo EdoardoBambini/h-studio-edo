@@ -305,7 +305,7 @@ mod tests {
     fn automatic_aliases_do_not_reuse_an_existing_public_contract() {
         let fixture = Fixture::new();
         let model = fixture.model("conflict");
-        let saved = Settings { model_profiles: vec![ModelProfile { id: "other".into(), api_alias: model.id.clone(), model_path: "/missing.gguf".into(), ..Default::default() }], ..Default::default() };
+        let saved = Settings { model_profiles: vec![ModelProfile { id: "other".into(), api_alias: model.id.clone(), model_path: fixture.0.join("missing.gguf").to_string_lossy().into_owned(), ..Default::default() }], ..Default::default() };
         let (next, _) = reconcile(&saved, &[model], &[], &Downloads::default());
         assert_eq!(next.model_profiles[0].api_alias, "conflict");
         assert_eq!(next.model_profiles[1].api_alias, "conflict-2");
