@@ -3457,12 +3457,14 @@ fn prompt_token_estimate(session: &AgentSession) -> u64 {
     if core.is_empty() {
         0
     } else {
-        token_estimate(&json!({"role":"system","content":core}).to_string())
+        token_estimate(&json!({"role":if session.config.system_prompt.trim().is_empty(){"user"}else{"system"},"content":core}).to_string())
     }
 }
+const CHAT_REFERENCE_GUIDANCE: &str = "Use explicit Markdown links [label](target) when directing the user to a resource: websites use https URLs; files/folders use actual paths (angle-bracket paths with spaces); attachments use hstudio-artifact:ID; app pages use hstudio://page/ID; skills, plugins, models, chats and projects use hstudio://KIND/ID with singular kind and URL-encoded actual ID. Page IDs: home, chat, models, connections (API access), plugins (Extensions), skills, settings, provider, sharing, startup, memory, providerDefaults, chatSettings, chatTools, chatInstructions, webSearch. Only link known destinations; never invent IDs or link ordinary mentions. Host paths and app links are inactive in Chat sharing.";
+
 fn session_core_prompt(session: &AgentSession) -> String {
     if session.config.system_prompt.trim().is_empty() {
-        return String::new();
+        return CHAT_REFERENCE_GUIDANCE.into();
     }
     let mut prompt = session.config.system_prompt.clone();
     prompt.push_str(match session.config.permission_mode {
@@ -3491,6 +3493,8 @@ fn session_core_prompt(session: &AgentSession) -> String {
     if session.project_revision != 0 {
         prompt.push_str(" Earlier project tool results may be stale; inspect files again.");
     }
+    prompt.push_str("\n");
+    prompt.push_str(CHAT_REFERENCE_GUIDANCE);
     prompt
 }
 fn truncate(text: &str, bytes: usize) -> String {
@@ -5069,14 +5073,14 @@ mod tests {
         }
 
         let text_only = manager.request_messages_for_target(&session, false);
-        assert_eq!(text_only.len(), 2);
-        for (message, name) in text_only.iter().zip(["first.png", "second.png"]) {
+        assert_eq!(text_only.len(), 3);
+        for (message, name) in text_only.iter().skip(1).zip(["first.png", "second.png"]) {
             let content = message["content"].as_str().unwrap();
             assert!(content.contains(name) && content.contains("source path on host"));
             assert!(!content.contains("iVBORw0KGgo"));
         }
         let visual = manager.request_messages_for_target(&session, true);
-        for message in &visual {
+        for message in visual.iter().skip(1) {
             assert_eq!(message["content"][1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
             assert!(message["content"][0]["text"].as_str().unwrap().contains("source path on host"));
         }
@@ -7518,9 +7522,9 @@ for line in sys.stdin:
         assert_eq!(manager.get(&chat.id).unwrap().config.system_prompt, custom);
         config.system_prompt.clear();
         let reset = manager.configure(&chat.id, "test".into(), config).unwrap();
-        assert!(session_core_prompt(&reset).is_empty());
-        assert!(manager.request_messages(&reset).is_empty());
-        assert_eq!(manager.estimate(&chat.id).unwrap().core_tokens, 0);
+        assert_eq!(session_core_prompt(&reset), CHAT_REFERENCE_GUIDANCE);
+        assert_eq!(manager.request_messages(&reset)[0]["role"], "user");
+        assert!(manager.estimate(&chat.id).unwrap().core_tokens > 0);
         drop(manager);
         let manager = AgentManager::new(&data.0).unwrap();
         assert!(manager
@@ -7546,10 +7550,11 @@ for line in sys.stdin:
         chat.messages
             .push(AgentMessage::text("user", "Read my desktop".into()));
         let plain = manager.request_messages(&chat);
-        assert_eq!(plain.len(), 1);
+        assert_eq!(plain.len(), 2);
         assert_eq!(plain[0]["role"], "user");
-        assert_eq!(plain[0]["content"], "Read my desktop");
-        assert_eq!(prompt_token_estimate(&chat), 0);
+        assert_eq!(plain[0]["content"], CHAT_REFERENCE_GUIDANCE);
+        assert_eq!(plain[1]["content"], "Read my desktop");
+        assert!(prompt_token_estimate(&chat) > 0);
         assert!(!tool_schemas(&chat.config).is_empty());
         assert_eq!(chat.config.permission_mode, AgentPermissionMode::Ask);
         chat.config.skills = true;

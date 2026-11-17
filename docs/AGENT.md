@@ -283,8 +283,7 @@ Use Markdown links, for example `[report](./report.txt)` or
 code and bare filesystem paths remain text. Literal web URLs use standard
 Markdown/GFM link recognition.
 
-References are resolved by the interface. The app does not add a destination
-catalog or formatting prompt to every model request. Unknown or ambiguous
+References are resolved by the interface. A compact formatting instruction is included in agent requests and token estimates, even with an empty custom System prompt. No per-object destination catalog is injected. Unknown or ambiguous
 destinations are not guessed. Internal links navigate or open an existing detail
 dialog; displaying a link does not start setup, load a model or execute a tool.
 
