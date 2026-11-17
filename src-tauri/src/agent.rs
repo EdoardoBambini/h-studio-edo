@@ -4977,11 +4977,21 @@ mod tests {
         let weights = std::env::var_os("H_STUDIO_IMAGE_TEST_MODEL").expect("Stable Diffusion 1.5 checkpoint");
         let data = Temp::new();
         let core = crate::CoreState::new(data.0.clone(), resources.into()).unwrap();
+        let mut settings = core.settings_snapshot().unwrap();
+        settings.api_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        settings.model_directories = vec![data.0.join("models").to_string_lossy().into_owned()];
+        settings.download_directory = data.0.join("models").to_string_lossy().into_owned();
+        // This fixture tests the real engine/lifecycle, independently of other
+        // applications consuming this host's RAM. Admission has dedicated tests.
+        settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Off;
         if std::env::var_os("H_STUDIO_IMAGE_TEST_RELAXED").is_some() {
-            let mut settings = core.settings_snapshot().unwrap();
             settings.memory_protection_mode = crate::settings::MemoryProtectionMode::Relaxed;
-            core.persist_settings(settings).unwrap();
         }
+        core.persist_settings(settings).unwrap();
+        core.start_runner().unwrap();
+        struct StopProvider(crate::CoreState);
+        impl Drop for StopProvider { fn drop(&mut self) { let _ = self.0.stop_runner(); } }
+        let _provider = StopProvider(core.clone());
         let manager = Arc::new(AgentManager::new(&data.0).unwrap());
         let image_id = "a".repeat(64);
         core.settings.lock().unwrap().image_profiles.push(crate::settings::ImageProfile {
@@ -5009,6 +5019,11 @@ mod tests {
         assert_eq!(attachment.mime_type, "image/png");
         let (_, bytes) = crate::agent_images::read_artifact_bytes(&data.0, &attachment.id, Some(&chat.id)).unwrap();
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (256, 256));
+        assert!(core.is_runner_running(), "Image completion must preserve the shared provider");
+        assert!(!core.image_active.load(Ordering::Acquire));
+        core.stop_runner().unwrap();
         assert!(!core.is_runner_running());
         if let Ok(backend) = std::env::var("H_STUDIO_IMAGE_TEST_BACKEND") {
             let state = core.snapshot().await.unwrap();

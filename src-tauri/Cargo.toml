@@ -1,6 +1,6 @@
 [package]
 name = "h-studio"
-version = "0.2.5"
+version = "0.2.6"
 description = "An independent local model runner with bundled llama.cpp"
 authors = ["hStudio contributors"]
 edition = "2021"

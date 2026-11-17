@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, readFile, writeFile, symlink, rm} from 'node:fs/promises';
+import {mkdtemp, mkdir, readFile, writeFile, symlink, rm, cp, chmod} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
-import {refreshRuntimeManifest, verifyRuntimePrefix} from '../normalize-linux-appimage.mjs';
+import {refreshRuntimeManifest, restoreImageRuntime, verifyRuntimePrefix} from '../normalize-linux-appimage.mjs';
 
 const lock = {commit:'pinned-engine',recipeVersion:3};
 async function fixture(work) {
@@ -58,3 +58,51 @@ test('repacking may refresh AppImage digest metadata but cannot replace runtime 
   packed[64]=1;
   assert.throws(() => verifyRuntimePrefix(original,packed), /loader/);
 });
+
+async function imageFixture(work) {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'hstudio-image-appimage-'));
+  try {
+    const source = path.join(temporary, 'source'), packaged = path.join(temporary, 'packaged');
+    await mkdir(path.join(source,'cpu'), {recursive:true}); await mkdir(path.join(source,'vulkan'));
+    const files = {};
+    for (const name of ['LICENSE','THIRD-PARTY-NOTICES.txt','cpu/sd-cli','vulkan/sd-cli']) {
+      const bytes = name.endsWith('sd-cli') ? Buffer.from(`\x7fELF\x02\x01\x01\0native-${name}`) : Buffer.from(name);
+      await writeFile(path.join(source,name), bytes);
+      if (name.endsWith('sd-cli')) await chmod(path.join(source,name),0o755);
+      files[name] = createHash('sha256').update(bytes).digest('hex');
+    }
+    const lock = {commit:'image-engine-pin',recipeVersion:1};
+    const manifest = Buffer.from(JSON.stringify({schema:1,platform:'linux',arch:'x64',...lock,files},null,2)+'\n');
+    await writeFile(path.join(source,'runtime-manifest.json'),manifest);
+    await cp(source,packaged,{recursive:true});
+    await work({temporary,source,packaged,lock,manifest});
+  } finally {await rm(temporary,{recursive:true,force:true});}
+}
+test('image executables are restored byte-for-byte instead of changing the compiled manifest digest', async () => imageFixture(async ({source,packaged,lock,manifest}) => {
+  await writeFile(path.join(packaged,'cpu/sd-cli'),'linuxdeploy-rewritten-ELF');
+  await writeFile(path.join(packaged,'vulkan/sd-cli'),'linuxdeploy-stripped-ELF');
+  assert.deepEqual(await restoreImageRuntime(packaged,source,lock),['cpu/sd-cli','vulkan/sd-cli']);
+  for (const name of ['cpu/sd-cli','vulkan/sd-cli']) assert.deepEqual(await readFile(path.join(packaged,name)),await readFile(path.join(source,name)));
+  assert.deepEqual(await readFile(path.join(packaged,'runtime-manifest.json')),manifest);
+  assert.deepEqual(await restoreImageRuntime(packaged,source,lock),[]);
+}));
+test('image restoration fails closed for a different manifest or corrupted source before repairing any file', async () => imageFixture(async ({source,packaged,lock}) => {
+  await assert.rejects(restoreImageRuntime(packaged,source,{...lock,commit:'wrong'}),/pinned complete/);
+  await writeFile(path.join(packaged,'runtime-manifest.json'),'{}');
+  await assert.rejects(restoreImageRuntime(packaged,source,lock),/compiled source inventory/);
+  await cp(path.join(source,'runtime-manifest.json'),path.join(packaged,'runtime-manifest.json'));
+  await writeFile(path.join(source,'vulkan/sd-cli'),'corrupted');
+  await writeFile(path.join(packaged,'cpu/sd-cli'),'changed');
+  await assert.rejects(restoreImageRuntime(packaged,source,lock),/Source image runtime integrity/);
+  assert.equal(await readFile(path.join(packaged,'cpu/sd-cli'),'utf8'),'changed');
+}));
+test('image restoration rejects extra files, missing GPU engines and symlink escapes', async () => imageFixture(async ({temporary,source,packaged,lock}) => {
+  await writeFile(path.join(packaged,'unknown.dll'),'unexpected');
+  await assert.rejects(restoreImageRuntime(packaged,source,lock),/unexpected file/);
+  await rm(path.join(packaged,'unknown.dll'));
+  await rm(path.join(packaged,'vulkan/sd-cli'));
+  await assert.rejects(restoreImageRuntime(packaged,source,lock));
+  await writeFile(path.join(temporary,'outside'),'outside');
+  await symlink(path.join(temporary,'outside'),path.join(packaged,'vulkan/sd-cli'));
+  await assert.rejects(restoreImageRuntime(packaged,source,lock),/Unsafe/);
+}));

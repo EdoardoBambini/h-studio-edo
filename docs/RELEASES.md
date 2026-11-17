@@ -1,6 +1,6 @@
 # Building and releasing
 
-Release installers include the hStudio interface, Rust core and pinned llama.cpp runtime. Apple Silicon installers also include the optional Tailscale system CLI/daemon used for access before login. Users install the app and add a model; they do not compile or separately install llama.cpp, Go or Homebrew. GGUF model files are not bundled.
+Release installers include the hStudio interface, Rust core and pinned llama.cpp and stable-diffusion.cpp runtimes for text and image inference. Apple Silicon installers also include the optional Tailscale system CLI/daemon used for access before login. Users install the app and add a model; they do not compile or separately install llama.cpp, Go or Homebrew. GGUF model files are not bundled.
 
 Generated binaries, runtime build directories, downloaded dependencies and release installers are ignored by git. Source, lockfiles, build scripts and license notices belong in the repository. Distribute binaries as GitHub Release assets, not source commits.
 

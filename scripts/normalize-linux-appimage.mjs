@@ -50,6 +50,61 @@ export async function refreshRuntimeManifest(manifestPath, lock) {
   await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
   return changes;
 }
+/** The image inventory is bound into Rust at compile time. Unlike llama's
+ * inventory it must remain byte-identical; undo ELF rewriting instead. */
+export async function restoreImageRuntime(directory, source, lock) {
+  for (const root of [directory, source]) {
+    if (!(await fs.lstat(root)).isDirectory()) throw new Error('Invalid AppImage image runtime directory.');
+  }
+  const manifestName = 'runtime-manifest.json';
+  const manifestFile = path.join(source, manifestName);
+  const metadata = await fs.lstat(manifestFile);
+  if (!metadata.isFile() || metadata.size > 8192) throw new Error('Invalid source image runtime manifest.');
+  const manifestBytes = await fs.readFile(manifestFile);
+  const manifest = JSON.parse(manifestBytes);
+  const names = ['LICENSE', 'THIRD-PARTY-NOTICES.txt', 'cpu/sd-cli', 'vulkan/sd-cli'];
+  if (manifest.schema !== 1 || manifest.platform !== 'linux' || manifest.arch !== 'x64'
+      || manifest.commit !== lock.commit || manifest.recipeVersion !== lock.recipeVersion
+      || !manifest.files || Object.keys(manifest.files).length !== names.length
+      || !names.every(name => /^[a-f0-9]{64}$/.test(manifest.files[name] || ''))) {
+    throw new Error('Source image runtime does not match the pinned complete Linux build.');
+  }
+  const packagedManifest = path.join(directory, manifestName);
+  if (!(await fs.lstat(packagedManifest)).isFile()
+      || !(await fs.readFile(packagedManifest)).equals(manifestBytes)) {
+    throw new Error('AppImage image runtime manifest differs from the compiled source inventory.');
+  }
+  const declared = new Set([...names, manifestName, '.gitkeep']);
+  for (const file of await filesUnder(directory)) {
+    if (!declared.has(path.relative(directory, file))) throw new Error('AppImage image runtime contains an unexpected file.');
+  }
+  const verified = [];
+  for (const name of names) {
+    for (const root of [source, directory]) {
+      const file = path.join(root, name);
+      const metadata = await fs.lstat(file);
+      if (!metadata.isFile() || metadata.size === 0 || metadata.size > 128 * 1024 ** 2
+          || !(await fs.realpath(file)).startsWith(await fs.realpath(root) + path.sep)) {
+        throw new Error(`Unsafe AppImage image runtime file: ${name}`);
+      }
+    }
+    const file = path.join(source, name);
+    if (await hash(file) !== manifest.files[name]) throw new Error(`Source image runtime integrity check failed: ${name}`);
+    const mode = (await fs.stat(file)).mode & 0o777;
+    const changed = await hash(path.join(directory, name)) !== manifest.files[name]
+      || name.endsWith('/sd-cli') && ((await fs.stat(path.join(directory, name))).mode & 0o777) !== mode;
+    if (changed && !name.endsWith('/sd-cli')) throw new Error(`AppImage changed image runtime metadata: ${name}`);
+    verified.push({name, changed, mode});
+  }
+  const changes = [];
+  for (const {name, changed, mode} of verified) {
+    const target = path.join(directory, name);
+    if (changed) { await fs.copyFile(path.join(source, name), target); changes.push(name); }
+    if (name.endsWith('/sd-cli')) await fs.chmod(target, mode);
+    if (await hash(target) !== manifest.files[name]) throw new Error(`Cannot restore the compiled image runtime: ${name}`);
+  }
+  return changes;
+}
 async function verifyRuntimeManifest(manifestPath, expected) {
   const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
   if (JSON.stringify(manifest) !== JSON.stringify(expected)) throw new Error('Repacked AppImage runtime metadata changed.');
@@ -103,7 +158,7 @@ export function verifyRuntimePrefix(original, packed) {
     if (original[index] !== packed[index] && (index < digest.start || index >= digest.start + digest.size)) throw new Error('AppImage repack changed the original runtime loader.');
   }
 }
-async function normalize(file, options, lock) {
+async function normalize(file, options, lock, imageLock) {
   file = path.resolve(file);
   const temporary = await fs.mkdtemp(path.join(path.dirname(file), '.normalize-appimage-'));
   try {
@@ -117,9 +172,15 @@ async function normalize(file, options, lock) {
     const manifests = Object.keys(before).filter(relative => relative.endsWith('/runtimes/runtime-manifest.json'));
     if (manifests.length !== 1) throw new Error(`Expected one runtime manifest inside AppImage, found ${manifests.length}.`);
     const changedRuntimeFiles = await refreshRuntimeManifest(path.join(appdir, manifests[0]), lock);
+    const imageManifests = Object.keys(before).filter(relative => relative.endsWith('/image-runtime/runtime-manifest.json'));
+    if (imageManifests.length !== 1) throw new Error(`Expected one image runtime manifest inside AppImage, found ${imageManifests.length}.`);
+    const imageDirectory = path.dirname(imageManifests[0]);
+    const changedImages = await restoreImageRuntime(path.join(appdir, imageDirectory),
+      path.join(root, 'src-tauri/resources/image-runtime'), imageLock);
+    const permittedChanges = new Set([manifests[0], ...changedImages.map(name => path.join(imageDirectory, name))]);
     const after = await snapshot(appdir);
     for (const relative of Object.keys(before)) {
-      if (relative !== manifests[0] && JSON.stringify(before[relative]) !== JSON.stringify(after[relative])) throw new Error(`Normalization changed an unexpected AppImage file: ${relative}`);
+      if (!permittedChanges.has(relative) && JSON.stringify(before[relative]) !== JSON.stringify(after[relative])) throw new Error(`Normalization changed an unexpected AppImage file: ${relative}`);
     }
     const expectedManifest = JSON.parse(await fs.readFile(path.join(appdir, manifests[0]), 'utf8'));
     const offset = Number(run(file, ['--appimage-offset'], temporary));
@@ -152,7 +213,7 @@ async function normalize(file, options, lock) {
     if (JSON.stringify(after) !== JSON.stringify(await snapshot(verified))) throw new Error('AppImage packager changed files after manifest normalization.');
     await verifyRuntimeManifest(path.join(verified, manifests[0]), expectedManifest);
     await fs.rename(output, file);
-    console.log(`AppImage runtime inventory verified: ${path.basename(file)} (${changedRuntimeFiles.length} packaged hashes refreshed; all other files unchanged).`);
+    console.log(`AppImage runtime inventories verified: ${path.basename(file)} (${changedRuntimeFiles.length} text hashes refreshed; ${changedImages.length} image executables restored to compiled inventory).`);
   } finally {
     await fs.rm(temporary, {recursive:true, force:true});
   }
@@ -173,5 +234,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (!files.length) files.push(...(await filesUnder(path.join(root, 'src-tauri/target/release/bundle/appimage'))).filter(file => file.endsWith('.AppImage')));
   if (!files.length) throw new Error('No AppImage package found to normalize.');
   const lock = JSON.parse(await fs.readFile(options.lock || path.join(root, 'runtime.lock.json'), 'utf8'));
-  for (const file of files) await normalize(file, options, lock);
+  const imageLock = JSON.parse(await fs.readFile(path.join(root, 'image.runtime.lock.json'), 'utf8'));
+  for (const file of files) await normalize(file, options, lock, imageLock);
 }

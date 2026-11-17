@@ -171,7 +171,7 @@ jobs:
           if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
             test "$(jq -r .isDraft release-state.json)" = true || { echo 'Refusing to overwrite a published release'; exit 1; }
           else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "hStudio $RELEASE_TAG" --notes 'Includes the pinned llama.cpp runtime. Model weights are downloaded separately. Windows builds are unsigned; macOS builds use ad-hoc signing, without Developer ID or notarization. Verify the supplied SHA-256 manifests; see docs/RELEASES.md for platform requirements and validation limits.'
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "hStudio $RELEASE_TAG" --notes 'Includes the pinned llama.cpp and stable-diffusion.cpp runtimes. Model weights are downloaded separately. Windows builds are unsigned; macOS builds use ad-hoc signing, without Developer ID or notarization. Verify the supplied SHA-256 manifests; see docs/RELEASES.md for platform requirements and validation limits.'
           fi
           gh release upload "$RELEASE_TAG" release-assets/* --clobber
       - name: Assemble signed native update manifest
