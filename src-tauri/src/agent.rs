@@ -177,6 +177,10 @@ pub struct AgentMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_load_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_load_progress: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_load_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_progress: Option<PromptProgress>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
@@ -206,6 +210,8 @@ impl AgentMessage {
             compaction_trigger: None,
             generation_finish_reason: None,
             model_load_status: None,
+            model_load_progress: None,
+            model_load_stage: None,
             prompt_progress: None,
             reasoning: String::new(),
             tool_name: None,
@@ -377,6 +383,12 @@ struct ImageGenerationProgress {
     width: u32,
     height: u32,
     percent: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<crate::image_generation::ImageStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage_percent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loading_part: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview_png: Option<String>,
 }
@@ -658,6 +670,7 @@ pub(crate) fn local_model_selection(settings: &crate::settings::Settings, profil
     }).map(|profile| (profile.id.clone(), format!("{}{}", crate::image_tasks::ALIAS_PREFIX, profile.api_alias)))
 }
 
+#[derive(Clone)]
 pub struct AgentTarget {
     pub provider: Option<crate::model_api::ProviderIdentity>,
     pub endpoint: String,
@@ -812,6 +825,8 @@ impl AgentManager {
                 for message in &mut session.messages {
                     if message.model_load_status.as_deref() == Some("loading") {
                         message.model_load_status = Some("cancelled".into());
+                        message.model_load_progress = None;
+                        message.model_load_stage = None;
                     }
                     if let Some(progress) = message.prompt_progress.as_mut().filter(|progress| progress.status == "reading") {
                         progress.status = "cancelled".into();
@@ -1606,6 +1621,14 @@ impl AgentManager {
             return Err("The selected profile changed. Choose it again.".into());
         }
         validate_config(&session.config)?;
+        let image_dimensions = if let TurnTarget::Image {core,profile_alias,model,size,..} = &target {
+            Some(crate::image_tasks::resolve_image_size(&core.settings_snapshot()?,profile_alias,model,*size,session.profile_id.as_deref())?)
+        } else { None };
+        // Validate the chat's saved selection first, then freeze this request's
+        // effective size. A default edited while admission waits affects only
+        // subsequent requests, not this preview or the work already accepted.
+        let mut target = target;
+        if let TurnTarget::Image {size,..} = &mut target { *size = image_dimensions; }
         let run_id = Uuid::new_v4().to_string();
         let (cancel, receiver) = watch::channel(false);
         let started = std::time::Instant::now();
@@ -1631,13 +1654,15 @@ impl AgentManager {
             crate::agent_attachments::remove_uploads(self.data_dir(), &id, &attachments);
             return Err(error);
         }
-        if let TurnTarget::Image { model, size, .. } = &target {
+        if let Some(size) = image_dimensions {
             if let Ok(mut images) = self.image_progress.lock() {
-                let size = size.unwrap_or(crate::image_tasks::ImageSize { width: model.width, height: model.height });
                 images.insert(id.clone(), ImageGenerationProgress {
                     width: size.width,
                     height: size.height,
                     percent: 0,
+                    stage: None,
+                    stage_percent: None,
+                    loading_part: None,
                     preview_png: None,
                 });
             }
@@ -1668,6 +1693,8 @@ impl AgentManager {
                 for message in &mut s.messages {
                     if message.model_load_status.as_deref() == Some("loading") {
                         message.model_load_status = Some(if cancelled { "cancelled" } else { "failed" }.into());
+                        message.model_load_progress = None;
+                        message.model_load_stage = None;
                     }
                     if let Some(progress) = message.prompt_progress.as_mut().filter(|progress| progress.status == "reading") {
                         progress.status = if cancelled { "cancelled" } else if error.is_some() { "failed" } else { "completed" }.into();
@@ -1710,7 +1737,7 @@ impl AgentManager {
         let input = user.attachments.first().map(|file| crate::agent_images::artifact_path(self.data_dir(), &file.id, Some(id))).transpose()?;
         emit(app, id, run, "image_progress", None, None);
         let executor = crate::image_tasks::ImageExecutor::from_core(core);
-        let bytes = crate::image_tasks::generate(&executor, profile_alias, model, user.content.clone(), input, size, false, session.profile_id.clone(), &mut cancel, |step, total, preview| {
+        let bytes = crate::image_tasks::generate_with_stages(&executor, profile_alias, model, user.content.clone(), input, size, false, session.profile_id.clone(), &mut cancel, |step, total, preview| {
             if total == 0 { return; }
             let percent = step.saturating_mul(100).checked_div(total).unwrap_or(0).min(100);
             let changed = if let Ok(mut images) = self.image_progress.lock() {
@@ -1726,7 +1753,7 @@ impl AgentManager {
             if changed {
                 emit(app, id, run, "image_progress", None, None);
             }
-        }).await?;
+        }, |stage| self.image_stage(app, id, run, stage)).await?;
         cancelled(&cancel)?;
         let attachment = crate::agent_images::store_artifact(self.data_dir(), id, "generated-image.png", &bytes)?;
         if let Err(error) = self.update(id, |session| {
@@ -1738,6 +1765,17 @@ impl AgentManager {
             return Err(error);
         }
         Ok(())
+    }
+
+    fn image_stage(&self, app: Option<&AppHandle>, id: &str, run: &str, stage: crate::image_generation::ImageStageProgress) {
+        let changed = self.image_progress.lock().ok().and_then(|mut images| images.get_mut(id).map(|progress| {
+            let changed = progress.stage != Some(stage.stage) || progress.stage_percent != stage.percent || progress.loading_part != stage.loading_part;
+            progress.stage = Some(stage.stage);
+            progress.stage_percent = stage.percent;
+            progress.loading_part = stage.loading_part;
+            changed
+        })).unwrap_or(false);
+        if changed { emit(app, id, run, "image_progress", None, None); }
     }
     fn save(&self, session: &AgentSession) -> Result<(), String> {
         let bytes = serde_json::to_vec(session).map_err(|e| e.to_string())?;
@@ -1960,7 +1998,7 @@ fn tool_schemas(config: &AgentConfig) -> Vec<Value> {
     if config.project_files {
         tools.push(function(
             "attach_file",
-            "Share a file up to 10 MiB as a chat attachment.",
+            "Share a file up to 10 MiB as a chat attachment. An existing hstudio-artifact URL reuses that chat attachment.",
             json!({"path":{"type":"string"}}),
             &["path"],
         ));
@@ -2173,7 +2211,7 @@ impl AgentManager {
             && crate::integration_skills::disabled_ids(self.data_dir()).is_ok_and(|ids| !ids.contains("builtin:image-generation"))
             && crate::image_skill::get(self.data_dir()).is_ok_and(|config| config.is_configured()
                 && (config.source == crate::image_skill::ImageGenerationSource::Local || session.config.internet)) {
-            tools.push(function("generate_image", "Generate an image with the user-configured image skill. Read builtin:image-generation when needed. Returns a saved chat attachment; do not repeat a successful generation. Local text models may be released and reloaded automatically between steps.",
+            tools.push(function("generate_image", "Generate an image with the user-configured image skill. Omit dimensions unless the user requests a size. Read builtin:image-generation when needed. Automatically attaches the result; do not call attach_file or repeat a successful generation. Local text models may be released and reloaded automatically between steps.",
                 json!({"prompt":{"type":"string"},"width":{"type":"integer","minimum":256,"maximum":1536},"height":{"type":"integer","minimum":256,"maximum":1536}}), &["prompt"]));
         }
         if self.shared_project_context(session) {
@@ -2226,6 +2264,17 @@ impl AgentManager {
             .timeout(Duration::from_secs(20 * 60))
             .build()
             .map_err(|e| e.to_string())?;
+        // A scoped passive observer keeps loading telemetry flowing while a
+        // token-count or generation request is awaiting the cold model.
+        // Dropping the sender cancels it on every return/error path.
+        let (_load_observer_stop, finished) = tokio::sync::oneshot::channel::<()>();
+        if target.supports("model-load-status") {
+            let manager=self.clone();let observed=target.clone();let observer_client=client.clone();
+            let app=app.cloned();let id=id.to_owned();let run=run_id.to_owned();let cancel=cancel.clone();
+            tokio::spawn(async move {
+                tokio::select! {biased; _=finished=>{}, _=manager.follow_model_loading(&id,&observed,&observer_client,app.as_ref(),&run,cancel)=>{}}
+            });
+        }
         emit(app, id, run_id, "status", Some("running".into()), None);
         if target.context_tokens == 0 && !target.supports("model-load-status") {
             emit(app, id, run_id, "notice", Some("Context limit is unknown. Automatic context compaction is unavailable; the provider will enforce its actual limit.".into()), None);
@@ -3097,6 +3146,17 @@ impl AgentManager {
         if tool == "generate_image" {
             return self.generate_image_tool(app, id, run, session, &arguments, cancel).await;
         }
+        if tool == "attach_file" && arguments["path"].as_str().is_some_and(|path| path.starts_with("hstudio-artifact:")) {
+            cancelled(cancel)?;
+            let data = self.data_dir().to_owned();
+            let session_id = id.to_owned();
+            let url = arg_string(&arguments, "path")?.to_owned();
+            let artifact = tokio::task::spawn_blocking(move || {
+                crate::agent_attachments::reuse_artifact(&data, &session_id, &url)
+            }).await.map_err(|error| error.to_string())??;
+            cancelled(cancel)?;
+            return Ok(crate::agent_attachments::attachment_result(artifact, true));
+        }
         if tool == "search_project_chats" {
             cancelled(cancel)?;
             return self.search_project_chats(session, &arguments, cancel);
@@ -3353,8 +3413,7 @@ impl AgentManager {
                 let file = tokio::task::spawn_blocking(move || {
                     crate::agent_images::store_artifact(&data, &session_id, &name, &bytes)
                 }).await.map_err(|error| error.to_string())??;
-                Ok(json!({"artifactId":file.id,"fileName":file.file_name,"mimeType":file.mime_type,
-                    "sizeBytes":file.size_bytes,"url":format!("hstudio-artifact:{}",file.id)}).to_string())
+                Ok(crate::agent_attachments::attachment_result(file, false))
             }
             "search_skills" => {
                 let query = arguments["query"].as_str().unwrap_or("").to_lowercase();
@@ -4922,7 +4981,7 @@ mod tests {
         let manager = Arc::new(AgentManager::new(&data.0).unwrap());
         let image_id = "a".repeat(64);
         core.settings.lock().unwrap().image_profiles.push(crate::settings::ImageProfile {
-            id: "test".into(), api_alias: "image-test".into(), name: "Image test".into(),
+            image_size: None, id: "test".into(), api_alias: "image-test".into(), name: "Image test".into(),
             image_model_id: image_id.clone(), enabled: true, is_default: false,
         });
         let selection = "image-profile:image-test".to_owned();
@@ -4950,7 +5009,7 @@ mod tests {
         if let Ok(backend) = std::env::var("H_STUDIO_IMAGE_TEST_BACKEND") {
             let state = core.snapshot().await.unwrap();
             assert!(state["logs"].as_array().unwrap().iter().any(|row| row["message"].as_str().is_some_and(|text|
-                text == format!("Generating an image with Stable Diffusion 1.5 using {backend}"))), "{:?}", state["logs"]);
+                text == format!("Generating 256 × 256 image with Stable Diffusion 1.5 using {backend}"))), "{:?}", state["logs"]);
         }
     }
 
@@ -5180,6 +5239,9 @@ for line in sys.stdin:
             width: 1024,
             height: 768,
             percent: 25,
+            stage: Some(crate::image_generation::ImageStage::Generating),
+            stage_percent: None,
+            loading_part: None,
             preview_png: Some("test-frame".into()),
         });
 
@@ -5189,7 +5251,23 @@ for line in sys.stdin:
             let progress = received.image_generation.unwrap();
             assert_eq!((progress.width, progress.height, progress.percent), (1024, 768, 25));
             assert_eq!(progress.preview_png.as_deref(), Some("test-frame"));
+            assert_eq!(progress.stage, Some(crate::image_generation::ImageStage::Generating));
         }
+        manager.image_stage(None, &session.id, "load", crate::image_generation::ImageStageProgress {
+            stage: crate::image_generation::ImageStage::LoadingModel, percent: Some(42), loading_part: Some(2),
+        });
+        let snapshot = serde_json::to_value(manager.get_for_chat(&session.id, None).unwrap()).unwrap();
+        assert_eq!(snapshot["imageGeneration"]["percent"], 25, "Loading a component must not alter sampled image progress");
+        assert_eq!(snapshot["imageGeneration"]["stagePercent"], 42);
+        assert_eq!(snapshot["imageGeneration"]["loadingPart"], 2);
+        let received: AgentSession = serde_json::from_value(snapshot).unwrap();
+        assert_eq!(received.image_generation.unwrap().stage_percent, Some(42));
+        manager.image_stage(None, &session.id, "load", crate::image_generation::ImageStageProgress {
+            stage: crate::image_generation::ImageStage::EncodingPrompt, percent: None, loading_part: None,
+        });
+        let snapshot = serde_json::to_value(manager.get_for_chat(&session.id, None).unwrap()).unwrap();
+        assert!(snapshot["imageGeneration"].get("stagePercent").is_none());
+        assert!(snapshot["imageGeneration"].get("loadingPart").is_none());
         let on_disk = std::fs::read_to_string(manager.directory.join(format!("{}.json", session.id))).unwrap();
         assert!(!on_disk.contains("imageGeneration"));
         assert!(manager.list_summaries().unwrap()[0].image_generation.is_none());

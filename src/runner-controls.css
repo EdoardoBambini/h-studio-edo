@@ -117,3 +117,6 @@
 .runner-controls .runner-status-button { max-width: min(360px, 44vw); }
 .runner-tag-text { overflow: hidden; }
 .runner-tag-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runner-tag-state.has-load-percent { display: flex; align-items: center; gap: 6px; }
+.runner-tag-state .native-load-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.runner-tag-state .native-load-percent { flex: none; font-variant-numeric: tabular-nums; }

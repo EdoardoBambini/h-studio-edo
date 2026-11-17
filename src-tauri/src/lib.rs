@@ -869,6 +869,7 @@ impl CoreState {
         let mut health = false;
         let mut latency = None;
         let mut models = vec![];
+        let load_telemetry=self.runner.lock().ok().and_then(|mut runner|runner.model_control().ok()).map(|(api,_)|api);
         let mut slots = vec![];
         let mut version = Value::Null;
         let mut metrics = json!({"generationTokensPerSecond":null,"promptTokensPerSecond":null,"requestsProcessing":null,"requestsDeferred":null,"totalGeneratedTokens":null,"source":null});
@@ -916,6 +917,9 @@ impl CoreState {
                                     let profiles = settings.effective_profiles();
                                     let profile = profiles.iter().find(|p| p.api_alias == id);
                                     models.push(json!({"id":id,"name":profile.map(|p|p.name.as_str()).filter(|n|!n.is_empty()).unwrap_or(id),"path":m["path"],"state":state,"contextSize":m["meta"]["n_ctx"].as_u64().filter(|value| *value > 0).or_else(|| { let path = profile.map(|p| p.model_path.as_str())?; let context = self.library.lock().ok()?.iter().find(|model| model.path == path).and_then(|model| model.context_length); profile.and_then(|p| library::profile_context_size(p, settings.context_size, context)).map(u64::from) }),"sizeBytes":m["meta"]["size"]}));
+                                    if let Some(progress)=load_telemetry.as_ref().and_then(|api|api.loading_progress(id,&state)) {
+                                        let row=models.last_mut().unwrap();row["loadProgress"]=progress["loadProgress"].clone();row["loadStage"]=progress["loadStage"].clone();
+                                    }
                                 }
                             }
                         }

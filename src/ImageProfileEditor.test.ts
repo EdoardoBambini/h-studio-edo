@@ -35,4 +35,14 @@ describe("image model and variant settings", () => {
     expect(html).not.toContain("Delete model");
     expect(html).toContain("Save changes");
   });
+  it("shows the saved ratio and default dimensions without reverting to the model's native size", () => {
+    const html=renderToStaticMarkup(createElement(ImageProfileEditor, {
+      profile:{...profile,imageSize:{width:512,height:384}},busy:false,aliasTaken:()=>false,onSave:()=>{},onClose:()=>{},
+    }));
+    expect(html).toContain("Default ratio");
+    expect(html).toContain("Default size");
+    expect(html).toContain("4:3");
+    expect(html).toContain("512 × 384");
+    expect(html).toContain("Used when a chat or API request does not specify a size.");
+  });
 });

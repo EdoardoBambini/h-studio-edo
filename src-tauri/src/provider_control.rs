@@ -188,6 +188,9 @@ pub(crate) async fn models(core: &CoreState) -> Result<Value, String> {
             "idleRemainingSeconds":remaining,"idleCountdownEstimated":true,
             "error":if live.is_some() && row.is_none() {Some("This model or one of its required files is unavailable. Check its model settings.")}
                 else if row.is_some_and(|row|row.pointer("/status/failed")==Some(&Value::Bool(true))){Some("Model failed to load. Check the runtime log in Home.")}else{None}}));
+        if let Some(progress)=live.as_ref().and_then(|(api,_)|api.loading_progress(&profile.api_alias,state)) {
+            let row=result.last_mut().unwrap();row["loadProgress"]=progress["loadProgress"].clone();row["loadStage"]=progress["loadStage"].clone();
+        }
     }
     let image_profiles = settings.image_profiles.iter().map(|profile| json!({
         "id":profile.id, "apiAlias":profile.api_alias, "name":profile.name, "enabled":profile.enabled,

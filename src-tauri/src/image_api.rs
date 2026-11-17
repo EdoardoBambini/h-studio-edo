@@ -127,7 +127,7 @@ fn catalog_entries_with_visibility(executor: &ImageExecutor, private: bool) -> R
                 "configuration_id":profile.id,"schema_version":1,"provider":identity,
                 "model":{
                     "capabilities":{"imageInput":false,"imageOutput":true,"toolCalls":false,"reasoning":false},
-                    "imageSize":{"width":model.width,"height":model.height}
+                    "imageSize":profile.image_size.unwrap_or(ImageSize {width:model.width,height:model.height})
                 }
             }
         }));
@@ -239,7 +239,7 @@ mod tests {
             .unwrap()
             .image_profiles
             .push(crate::settings::ImageProfile {
-                id: "image-profile".into(),
+                image_size: None, id: "image-profile".into(),
                 api_alias: "disabled".into(),
                 name: "Disabled".into(),
                 image_model_id: "a".repeat(64),

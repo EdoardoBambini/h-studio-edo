@@ -44,7 +44,7 @@ export function ImageModelInfo({model, profiles = [], runtimeReady}: {
       <div><dt>Size</dt><dd>{bytes(model.sizeBytes)}</dd></div>
       <div><dt>Format</dt><dd>{model.file.toLowerCase().endsWith(".gguf") ? "GGUF" : "Safetensors"}</dd></div>
       <div><dt>Quantization</dt><dd>{quantization(model.file) || "Not available"}</dd></div>
-      {!!model.width && !!model.height && <div><dt>Default resolution</dt><dd>{model.width} × {model.height}</dd></div>}
+      {!!model.width && !!model.height && <div><dt>Original resolution</dt><dd>{model.width} × {model.height}</dd></div>}
       <div><dt>Repository</dt><dd>{model.repo}</dd></div>
       <div><dt>License</dt><dd>{model.license || "Not available"}</dd></div>
       <div className="wide"><dt>Model IDs</dt><dd>{profiles.filter(profile => profile.imageModelId === model.id).map(profile => profile.apiAlias).join(", ") || "None"}</dd></div>

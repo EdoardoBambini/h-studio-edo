@@ -178,6 +178,23 @@ impl DesktopStartup {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ImageSize {
+    pub(crate) fn validate(self) -> Result<(), String> {
+        if [self.width, self.height].into_iter().all(|side| (256..=1536).contains(&side) && side % 64 == 0) {
+            Ok(())
+        } else {
+            Err("Use image dimensions between 256 and 1,536 pixels in multiples of 64.".into())
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageProfile {
@@ -188,6 +205,8 @@ pub struct ImageProfile {
     pub name: String,
     pub image_model_id: String,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_size: Option<ImageSize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -708,6 +727,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
     }
     let mut default_images = std::collections::HashSet::new();
     for profile in &settings.image_profiles {
+        if let Some(size) = profile.image_size { size.validate()?; }
         if profile.is_default && !default_images.insert(profile.image_model_id.as_str()) {
             return Err("Each image model can have only one default configuration".into());
         }
@@ -1084,5 +1104,26 @@ mod tests {
             ..DraftProfile::default()
         });
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn image_profile_size_defaults_round_trip_and_validate_without_changing_native_inheritance() {
+        let mut settings=Settings::default();
+        let legacy=serde_json::json!({"id":"image","apiAlias":"image","name":"Image","imageModelId":"a".repeat(64),"enabled":true});
+        let profile:ImageProfile=serde_json::from_value(legacy).unwrap();
+        assert_eq!(profile.image_size,None);
+        settings.image_profiles.push(profile);
+        settings.validate().unwrap();
+        settings.image_profiles[0].image_size=Some(ImageSize {width:512,height:384});
+        settings.validate().unwrap();
+        let serialized=serde_json::to_value(&settings).unwrap();
+        assert_eq!(serialized["imageProfiles"][0]["imageSize"],serde_json::json!({"width":512,"height":384}));
+        let parsed:Settings=serde_json::from_value(serialized).unwrap();
+        assert_eq!(parsed.image_profiles[0].image_size,settings.image_profiles[0].image_size);
+        for (width,height) in [(0,512),(255,512),(512,385),(1600,512)] {
+            settings.image_profiles[0].image_size=Some(ImageSize {width,height});
+            assert!(settings.validate().is_err());
+        }
+        assert!(serde_json::from_value::<ImageSize>(serde_json::json!({"width":512,"height":384,"extra":true})).is_err());
     }
 }

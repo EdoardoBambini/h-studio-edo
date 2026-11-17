@@ -45,6 +45,10 @@ when it needs room, it releases an idle model before loading another.
 When a sent message wakes a model, the chat
 shows **Loading model name**, then **model name ready**. The same status is
 available for external hStudio providers that advertise model-loading support.
+When reported by the provider, the loading line, status control and control panel
+show a real percentage. Vision projectors and draft models have their own
+counters and are named separately. A completed weight counter does not mark the
+model ready until the engine confirms it.
 
 ### Attach files in hChat
 
@@ -95,7 +99,22 @@ To work directly with an image model:
    attach a PNG or JPEG and describe the change. Send the prompt. The chat
    shows the percentage where the PNG will appear.
    Models that support a live preview show a rough image as generation progresses.
+   The preview keeps the same size for a given aspect ratio when you change the
+   output resolution, with a 256 px short side and a responsive fit on mobile.
    Use **Stop response** to cancel, or save the finished PNG from its attachment.
+
+Set the default aspect ratio and resolution in the image model's settings under
+**General**. Each variant can keep its own defaults. **Model default** in hChat
+uses these saved settings; a size chosen for one chat or supplied by an API
+request overrides them. Leaving the model's resolution on **Model default**
+uses the image package's original dimensions.
+
+Before the sampling percentage advances, the image engine may still be loading
+the model, encoding the prompt or preparing GPU work. The preview shows the
+reported phase without inventing a percentage for those preparation steps.
+Weight loading shows its native percentage. If loading happens in several
+parts, each part is named and has its own counter. Phases without a measurable
+total show a loading indicator instead of a percentage.
 
 The provider runs text and image inference on this computer, including requests
 from Chat sharing. A submitted request loads its selected text model or starts its image job;

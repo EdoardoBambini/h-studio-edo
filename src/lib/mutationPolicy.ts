@@ -7,7 +7,7 @@ import type { ImageProfile } from "./imageProfiles";
 type Runner = AppSnapshot["runner"] | null | undefined;
 
 /** Image jobs retain their configuration association until completion;
- * names and public visibility only change the published metadata. */
+ * names, public visibility and default output size only change future requests. */
 export function imageConfigurationChangeReason(previous: ImageProfile | undefined, next: ImageProfile | undefined, runner: Runner): string | undefined {
   if (!runner?.imageJob) return undefined;
   if (!previous || !next || previous.apiAlias !== next.apiAlias || previous.imageModelId !== next.imageModelId)

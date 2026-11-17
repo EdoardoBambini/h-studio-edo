@@ -6,6 +6,7 @@ import type {
   ScannedModel,
 } from "./lib/types";
 import { runnerControlState } from "./lib/runnerControls";
+import { loadPercent, modelLoadSuffix } from "./lib/modelLoadProgress";
 import { useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { ControlHint } from "./ui";
@@ -72,7 +73,7 @@ export function RunnerControls({
   const modelStatus = imageJob ? `Generating ${imageJob.modelName}` : modelTransition
     ? `${modelTransition.state === "unloading" ? "Unloading" : "Loading"} ${
         modelTransition.name || modelTransition.id
-      }`
+      }${modelTransition.state === "loading" ? modelLoadSuffix(modelTransition.loadProgress, modelTransition.loadStage) : ""}`
     : loadedModels.length > 1 ? `${loadedModels.length} models ready` : loaded
     ? `${loaded.name || loaded.id} ready`
     : "Provider online";
@@ -94,6 +95,9 @@ export function RunnerControls({
     ? "Checking"
     : "Provider stopped";
   const reason = !native ? "Open the desktop app to control the provider." : undefined;
+  const nativeLoadPercent = modelTransition?.state === "loading" ? loadPercent(modelTransition.loadProgress) : undefined;
+  const percentSuffix = nativeLoadPercent === undefined ? "" : ` ${nativeLoadPercent}%`;
+  const splitProgress = !!percentSuffix && status.endsWith(percentSuffix);
   const action = "Control panel";
   const canRoll = true;
   const control = (
@@ -118,7 +122,10 @@ export function RunnerControls({
         }`}
       />
       <span className="runner-tag-text" aria-hidden="true">
-        <span className="runner-tag-state">{status}</span>
+        <span className={`runner-tag-state${splitProgress ? " has-load-percent" : ""}`}>{splitProgress ? <>
+          <span className="native-load-label">{status.slice(0, -percentSuffix.length)}</span>
+          <span className="native-load-percent">{nativeLoadPercent}%</span>
+        </> : status}</span>
         <span className="runner-tag-action">{action}</span>
       </span>
 

@@ -35,11 +35,15 @@ const session = (status: string): AgentSession =>
   } as AgentSession);
 describe("generated image results", () => {
   const id = "8eea3f50-0fe6-4071-b843-5fc5e868d366";
-  const render = (final?: string, artifactId = id) => {
+  const render = (final?: string, artifactId = id, reattached = false) => {
     const chat = session("idle");
     chat.messages = [chat.messages[0],
       {id: "image-call", role: "assistant", content: "", toolCalls: [{id: "image", name: "generate_image", arguments: '{"prompt":"A mountain"}'}]},
       {id: "image-result", role: "tool", toolName: "generate_image", toolCallId: "image", content: JSON.stringify({artifactId, fileName: "mountain.png", mimeType: "image/png", sizeBytes: 1024})},
+      ...(reattached ? [
+        {id:"reattach-call",role:"assistant",content:"",toolCalls:[{id:"reattach",name:"attach_file",arguments:JSON.stringify({path:`hstudio-artifact:${id}`})}]},
+        {id:"reattach-result",role:"tool",toolName:"attach_file",toolCallId:"reattach",content:JSON.stringify({artifactId, fileName:"mountain.png", mimeType:"image/png", sizeBytes:1024,attached:true,alreadyAttached:true})},
+      ] : []),
       ...(final === undefined ? [] : [{id: "final", role: "assistant" as const, content: final}])];
     return renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Working", onCopy: () => {}}));
   };
@@ -61,6 +65,44 @@ describe("generated image results", () => {
   it("ignores invalid generated artifact IDs", () => {
     expect(render("Generation failed.", "invalid")).not.toContain('aria-label="Preview mountain.png"');
   });
+  it("keeps one visible attachment when a text model reuses its generated artifact", () => {
+    const html = render("Here is your image.", id, true);
+    expect(html.match(/aria-label="Preview mountain.png"/g)).toHaveLength(1);
+    expect(html).not.toContain("Attach file failed");
+  });
+});
+describe("image generation preview layout", () => {
+  it("shows the engine phase without inventing sampling progress", () => {
+    const chat = session("running"); chat.messages = [chat.messages[0]];
+    for (const [stage, label] of [["loadingModel","Loading model"], ["encodingPrompt","Encoding prompt"], ["generating","Generating"], ["decoding","Decoding image"]] as const) {
+      chat.imageGeneration = {width:512,height:384,percent:stage === "decoding" ? 100 : 0,stage};
+      const html = renderToStaticMarkup(createElement(ChatTranscript,{session:chat,workingLabel:"Working",onCopy:()=>{}}));
+      expect(html).toContain(`<small>${label}</small>`);
+      if (stage === "generating") expect(html).toContain('aria-valuenow="0"');
+      else expect(html).not.toContain("aria-valuenow=");
+    }
+  });
+  it("shows loading counters separately from sampling and clears them in unknown phases", () => {
+    const chat = session("running"); chat.messages = [chat.messages[0]];
+    chat.imageGeneration = {width:512,height:384,percent:0,stage:"loadingModel",stagePercent:42,loadingPart:2};
+    const render=()=>renderToStaticMarkup(createElement(ChatTranscript,{session:chat,workingLabel:"Working",onCopy:()=>{}}));
+    expect(render()).toContain('aria-valuenow="42"');
+    expect(render()).toContain("Loading weights · Part 2");
+    chat.imageGeneration.stage="encodingPrompt";
+    expect(render()).not.toContain("aria-valuenow=");
+    expect(render()).not.toContain("42%");
+    expect(render()).toContain("Encoding prompt");
+  });
+  it("keeps a 256px short side across output resolutions and orientations", () => {
+    for (const [width, height, previewWidth] of [[256,256,256], [1024,1024,256], [512,256,512], [256,512,256], [512,384,1024/3]]) {
+      const chat = session("running");
+      chat.messages = [chat.messages[0]];
+      chat.imageGeneration = {width, height, percent: 20};
+      const html = renderToStaticMarkup(createElement(ChatTranscript, {session: chat, workingLabel: "Working", onCopy: () => {}}));
+      expect(html).toContain(`width:${previewWidth}px;aspect-ratio:${width} / ${height}`);
+      expect(html).toContain('aria-label="Generating image"');
+    }
+  });
 });
 describe("compact work transcript", () => {
   it("keeps model loading as a standalone non-expandable delimiter", () => {
@@ -70,6 +112,10 @@ describe("compact work transcript", () => {
     expect(html).toContain("Loading Qwen");
     const marker=html.match(/<div class="agent-model-load-step[^]*?<\/div>/)?.[0];
     expect(marker).toBeDefined();expect(marker).not.toContain("<button");expect(marker).not.toContain("disclosure");
+    chat.messages[1].modelLoadProgress=42;
+    expect(renderToStaticMarkup(createElement(ChatTranscript,{session:chat,workingLabel:"Loading model",onCopy:()=>{}}))).toContain("Loading Qwen 42%");
+    chat.messages[1].modelLoadStage="projector";
+    expect(renderToStaticMarkup(createElement(ChatTranscript,{session:chat,workingLabel:"Loading model",onCopy:()=>{}}))).toContain("Loading Qwen · Vision projector 42%");
     chat.status="idle";chat.messages[1].modelLoadStatus="ready";
     expect(renderToStaticMarkup(createElement(ChatTranscript,{session:chat,workingLabel:"Working",onCopy:()=>{}}))).toContain("Qwen ready");
   });

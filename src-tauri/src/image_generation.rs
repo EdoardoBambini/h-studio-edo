@@ -31,6 +31,133 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const LOCK: &str = include_str!("../../image.runtime.lock.json");
 const MANIFEST_SHA256: &str = env!("H_STUDIO_IMAGE_MANIFEST_SHA256");
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ImageStage {
+    LoadingModel,
+    EncodingPrompt,
+    Generating,
+    Decoding,
+}
+
+impl ImageStage {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::LoadingModel => "Loading model",
+            Self::EncodingPrompt => "Encoding prompt",
+            Self::Generating => "Generating",
+            Self::Decoding => "Decoding image",
+        }
+    }
+}
+
+/// Loading counters describe one native tensor batch, not the whole image job.
+/// Keeping them separate prevents a completed file transfer becoming sampled
+/// image progress or implying that every model component is already resident.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) struct ImageStageProgress {
+    pub stage: ImageStage,
+    pub percent: Option<u32>,
+    pub loading_part: Option<u32>,
+}
+
+impl ImageStageProgress {
+    fn phase(stage: ImageStage) -> Self {
+        Self {stage, percent: None, loading_part: None}
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum EngineFailure { Memory, DeviceLost }
+
+fn failure_line(line: &[u8]) -> Option<EngineFailure> {
+    let line = std::str::from_utf8(line).ok()?.trim().to_ascii_lowercase();
+    if !["[e] ", "[w] ", "ggml_", "vulkan", "vk::", "vk_error_", "terminate called", "what():"]
+        .iter().any(|prefix| line.starts_with(prefix)) {
+        return None;
+    }
+    if line.contains("vk_error_device_lost") || line.contains("error_device_lost") || line.contains("errordevicelost") {
+        Some(EngineFailure::DeviceLost)
+    } else if line.contains("out of memory") || line.contains("cannot make enough memory available")
+        || line.contains("failed to allocate") || line.contains("not enough device memory")
+        || line.contains("out_of_device_memory") || line.contains("out_of_host_memory")
+        || line.contains("erroroutofdevicememory") || line.contains("erroroutofhostmemory")
+        || line.contains("cannot allocate memory") || line.contains("std::bad_alloc") {
+        Some(EngineFailure::Memory)
+    } else { None }
+}
+
+fn stage_line(line: &[u8]) -> Option<ImageStage> {
+    let line = std::str::from_utf8(line).ok()?.trim().strip_prefix("[I] ")?;
+    if line.starts_with("loading diffusion model from ") || line.starts_with("loading model from ") {
+        Some(ImageStage::LoadingModel)
+    } else if line.starts_with("generate_image ") {
+        Some(ImageStage::EncodingPrompt)
+    } else if line.starts_with("generating image: ") {
+        Some(ImageStage::Generating)
+    } else if line.starts_with("decoding ") && line.contains("latents") {
+        Some(ImageStage::Decoding)
+    } else { None }
+}
+
+fn loading_complete_line(line: &[u8]) -> bool {
+    std::str::from_utf8(line).ok().is_some_and(|line| {
+        line.trim().starts_with("[I] loading tensors completed,")
+    })
+}
+
+fn loading_progress_line(line: &[u8]) -> Option<(u32, u32)> {
+    let line = std::str::from_utf8(line).ok()?.trim();
+    let (_, transfer) = line.strip_prefix('|')?.split_once('|')?;
+    let (fraction, speed) = transfer.trim().split_once(" - ")?;
+    let speed = speed.trim().split_whitespace().next()?;
+    let amount = speed.strip_suffix("MB/s").or_else(|| speed.strip_suffix("GB/s"))?;
+    let amount: f64 = amount.parse().ok()?;
+    if !amount.is_finite() || amount < 0.0 { return None; }
+    let (completed, total) = fraction.split_once('/')?;
+    let (completed, total) = (completed.trim().parse::<u32>().ok()?, total.trim().parse::<u32>().ok()?);
+    (completed > 0 && total > 0 && completed <= total).then_some((completed, total))
+}
+
+#[derive(Default)]
+struct LoadingProgress {
+    /// Native stage to restore after loading a component on demand.
+    phase: Option<ImageStage>,
+    part: u32,
+    current: Option<(u32, u32)>,
+    reported: Option<ImageStageProgress>,
+}
+
+impl LoadingProgress {
+    fn sampling(&mut self) -> Option<ImageStageProgress> {
+        self.phase = Some(ImageStage::Generating);
+        self.current = None;
+        let next = ImageStageProgress::phase(ImageStage::Generating);
+        if self.reported == Some(next) { return None; }
+        self.reported = Some(next);
+        Some(next)
+    }
+    fn line(&mut self, line: &[u8]) -> Option<ImageStageProgress> {
+        let next = if let Some(phase) = stage_line(line) {
+            self.phase = Some(phase);
+            self.current = None;
+            ImageStageProgress::phase(phase)
+        } else if let Some((completed, total)) = loading_progress_line(line) {
+            if self.current.is_none_or(|(previous, previous_total)| previous_total != total || completed < previous) {
+                self.part = self.part.saturating_add(1);
+            }
+            self.current = Some((completed, total));
+            ImageStageProgress {stage: ImageStage::LoadingModel,
+                percent: Some((u64::from(completed) * 100 / u64::from(total)) as u32), loading_part: Some(self.part)}
+        } else if loading_complete_line(line) && self.current.take().is_some() {
+            ImageStageProgress::phase(self.phase.unwrap_or(ImageStage::LoadingModel))
+        } else { return None; };
+        if self.reported == Some(next) { return None; }
+        self.reported = Some(next);
+        Some(next)
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ImageBackend {
@@ -538,30 +665,40 @@ async fn read_preview(path: &Path) -> Option<String> {
 
 async fn monitor(
     mut stream: impl AsyncRead + Unpin,
-    preview_path: &Path,
+    preview_path: Option<&Path>,
     preview_interval: u32,
     mut progress: impl FnMut(u32, u32, Option<String>),
-) -> io::Result<()> {
+    mut stage: impl FnMut(ImageStageProgress),
+) -> io::Result<Option<EngineFailure>> {
     let mut chunk = [0; 4096];
     let mut line = Vec::new();
     let mut oversized = false;
     let mut sent_previews = 0;
     let mut last_preview = None;
+    let mut failure = None;
+    let mut loading = LoadingProgress::default();
     loop {
         let count = stream.read(&mut chunk).await?;
         if count == 0 {
-            return Ok(());
+            if !oversized {
+                failure = failure_line(&line).or(failure);
+                if let Some(next) = loading.line(&line) { stage(next); }
+            }
+            return Ok(failure);
         }
         for &byte in &chunk[..count] {
             if matches!(byte, b'\r' | b'\n' | b'\x1b') {
                 if !oversized {
+                    failure = failure_line(&line).or(failure);
+                    if let Some(next) = loading.line(&line) { stage(next); }
                     if let Some((step, total)) = progress_line(&line) {
+                        if let Some(next) = loading.sampling() { stage(next); }
                         // Repeated and intermediate denoiser steps can replace the same
                         // frame. Read only complete images and bound traffic per run.
-                        let preview = if sent_previews < PREVIEW_FRAMES
+                        let preview = if let Some(path) = preview_path.filter(|_| sent_previews < PREVIEW_FRAMES
                             && (step.is_multiple_of(preview_interval) || step == total)
-                        {
-                            read_preview(preview_path)
+                        ) {
+                            read_preview(path)
                                 .await
                                 .filter(|image| last_preview.as_ref() != Some(image))
                         } else {
@@ -612,7 +749,7 @@ fn generation_command(
             "--mode",
             "img_gen",
             "--log-level",
-            "warn",
+            "info",
             "--backend",
             if request.vulkan.is_some_and(|placement| placement.text_encoder_cpu) {
                 "Vulkan0,te=cpu"
@@ -660,7 +797,7 @@ fn generation_command(
         })
         .arg(file_path(&model.weights)?)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     for (flag, path) in [
         ("--llm", &model.text_encoder),
         ("--clip_l", &model.clip_l),
@@ -690,15 +827,12 @@ fn generation_command(
     Ok(command)
 }
 
-pub async fn generate(
-    resources: &Path,
-    model: &ImageModel,
-    request: &ImageRequest,
-    backend: ImageBackend,
-    cancel: &mut watch::Receiver<bool>,
-    progress: impl FnMut(u32, u32, Option<String>) + Send,
+pub(crate) async fn generate_with_stages(
+    resources: &Path, model: &ImageModel, request: &ImageRequest, backend: ImageBackend,
+    cancel: &mut watch::Receiver<bool>, progress: impl FnMut(u32, u32, Option<String>) + Send,
+    stage: impl FnMut(ImageStageProgress) + Send,
 ) -> Result<Vec<u8>, String> {
-    generate_bound(
+    generate_bound_with_stages(
         resources,
         MANIFEST_SHA256,
         model,
@@ -706,10 +840,12 @@ pub async fn generate(
         backend,
         cancel,
         progress,
+        stage,
     )
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn generate_bound(
     resources: &Path,
     manifest_hash: &str,
@@ -719,10 +855,20 @@ pub(crate) async fn generate_bound(
     cancel: &mut watch::Receiver<bool>,
     progress: impl FnMut(u32, u32, Option<String>) + Send,
 ) -> Result<Vec<u8>, String> {
+    generate_bound_with_stages(resources, manifest_hash, model, request, backend, cancel, progress, |_| {}).await
+}
+
+pub(crate) async fn generate_bound_with_stages(
+    resources: &Path, manifest_hash: &str, model: &ImageModel, request: &ImageRequest,
+    backend: ImageBackend, cancel: &mut watch::Receiver<bool>,
+    progress: impl FnMut(u32, u32, Option<String>) + Send,
+    mut stage: impl FnMut(ImageStageProgress) + Send,
+) -> Result<Vec<u8>, String> {
     validate_request(request)?;
     if *cancel.borrow() {
         return Err("Cancelled".into());
     }
+    stage(ImageStageProgress::phase(ImageStage::LoadingModel));
     let scratch = Scratch::create().map_err(|_| "Could not create a temporary image folder.")?;
     let resources = resources.to_owned();
     let directory = scratch.0.clone();
@@ -753,18 +899,20 @@ pub(crate) async fn generate_bound(
             .spawn()
             .map_err(|_| "The image engine could not start.")?;
     let stdout = child.stdout.take().expect("image engine stdout");
-    let status = tokio::select! {
+    let stderr = child.stderr.take().expect("image engine stderr");
+    let (status, failure) = tokio::select! {
         biased;
         _ = async { let _ = cancel.wait_for(|cancelled| *cancelled).await; } => {
             let _ = child.kill().await;
             return Err("Cancelled".into());
         }
         result = tokio::time::timeout(RUN_TIMEOUT, async {
-            let (status, ()) = tokio::try_join!(
+            let (status, output_failure, error_failure) = tokio::try_join!(
                 child.wait(),
-                monitor(stdout, &preview, request.steps.div_ceil(PREVIEW_FRAMES), progress),
+                monitor(stdout, Some(&preview), request.steps.div_ceil(PREVIEW_FRAMES), progress, stage),
+                monitor(stderr, None, 1, |_, _, _| {}, |_| {}),
             )?;
-            Ok::<_, io::Error>(status)
+            Ok::<_, io::Error>((status, error_failure.or(output_failure)))
         }) => match result {
             Ok(Ok(status)) => status,
             Ok(Err(_)) => {
@@ -778,14 +926,22 @@ pub(crate) async fn generate_bound(
         }
     };
     if !status.success() {
-        return Err("The image engine could not generate the image. Check the model files and available memory.".into());
+        return Err(match failure {
+            Some(EngineFailure::Memory) => "The image engine ran out of memory. Reduce the image size, unload other models, or review Memory protection in Settings.",
+            Some(EngineFailure::DeviceLost) => "The GPU stopped responding during image generation. Restart the provider and try a smaller image or another device.",
+            None => "The image engine could not generate the image. Check the model files and available memory.",
+        }.into());
     }
+    let expected_dimensions = (request.width, request.height);
     tokio::task::spawn_blocking(move || {
         let bytes = crate::agent_images::read_attachment_file(&output).map_err(|_| {
             "The image engine did not return a usable PNG within the attachment limit."
         })?;
-        image_dimensions(&bytes, true)
+        let (_, width, height) = image_dimensions(&bytes, true)
             .map_err(|_| "The image engine returned an invalid or oversized PNG.")?;
+        if (width, height) != expected_dimensions {
+            return Err("The image engine returned a different image size than requested. Check this model's supported sizes.".into());
+        }
         Ok(bytes)
     })
     .await
@@ -820,6 +976,79 @@ mod tests {
         );
         assert_eq!(progress_line(b"  |====>  |  5/20 -  12.30MB/s"), None);
         assert_eq!(progress_line(b"  |====>  | 21/20 -      2.00it/s"), None);
+    }
+
+    #[test]
+    fn loading_counters_are_distinct_from_sampling_and_accept_large_tensor_totals() {
+        assert_eq!(loading_progress_line(b"|###### | 1700/3400 - 512.00MB/s"), Some((1700, 3400)));
+        assert_eq!(loading_progress_line(b"|###### | 1700/3400 - 1.25GB/s - ETA 00:01"), Some((1700, 3400)));
+        assert_eq!(progress_line(b"|###### | 1700/3400 - 512.00MB/s"), None);
+        for line in [b"|### | 1/25 - 0.25s/it".as_slice(), b"|### | 1/25 - 4.00it/s", b"|### | 5/4 - 1.00MB/s",
+            b"|### | 1/0 - 1.00GB/s", b"|### | 0/4 - 1.00MB/s", b"|### | 1/4 - NaNMB/s", b"prompt: |### | 1/4 - 1.00MB/s"] {
+            assert_eq!(loading_progress_line(line), None);
+        }
+    }
+
+    #[test]
+    fn loading_parts_reset_counters_and_restore_the_real_native_phase() {
+        let mut progress = LoadingProgress::default();
+        assert_eq!(progress.line(b"[I] generate_image 512x384"), Some(ImageStageProgress::phase(ImageStage::EncodingPrompt)));
+        assert_eq!(progress.line(b"|### | 600/1200 - 1.00GB/s"), Some(ImageStageProgress {
+            stage:ImageStage::LoadingModel, percent:Some(50), loading_part:Some(1),
+        }));
+        assert_eq!(progress.line(b"|### | 600/1200 - 1.20GB/s"), None);
+        assert_eq!(progress.line(b"|### | 1200/1200 - 1.00GB/s").unwrap().percent, Some(100));
+        let completed = progress.line(b"[I] loading tensors completed, taking 1.00s").unwrap();
+        assert_eq!(completed, ImageStageProgress::phase(ImageStage::EncodingPrompt));
+        let next = progress.line(b"|### | 1/4 - 5.00MB/s").unwrap();
+        assert_eq!((next.percent, next.loading_part), (Some(25), Some(2)));
+        // A new sampling bar also clears a load counter if no completion line
+        // was delivered (for example, an older runtime's log configuration).
+        assert_eq!(progress.sampling(), Some(ImageStageProgress::phase(ImageStage::Generating)));
+        assert_eq!(progress.sampling(), None);
+        let next = progress.line(b"|### | 2/8 - 5.00MB/s").unwrap();
+        assert_eq!(next.loading_part, Some(3));
+        assert_eq!(progress.line(b"[I] loading tensors completed, taking 1.00s"), Some(ImageStageProgress::phase(ImageStage::Generating)));
+        assert_eq!(progress.line(b"[I] decoding 1 latents"), Some(ImageStageProgress::phase(ImageStage::Decoding)));
+    }
+
+    #[tokio::test]
+    async fn fragmented_loading_output_never_advances_sampled_image_progress() {
+        use tokio::io::AsyncWriteExt;
+        let (mut writer, reader) = tokio::io::duplex(32);
+        let task = tokio::spawn(async move {
+            for bytes in [b"[I] generate_image 512x384\n\r|##".as_slice(), b"## | 600/1200 - 1.00GB/s\x1b[K\r",
+                b"|#### | 1200/1200 - 1.00GB/s\x1b[K\n[I] loading tensors completed, taking 1s\n",
+                b"[I] generating image: 1/1 - seed 42\n\r|====>| 1/25 - 2.0it/s\x1b[K\r"] {
+                writer.write_all(bytes).await.unwrap();
+            }
+        });
+        let mut sampled = Vec::new();
+        let mut phases = Vec::new();
+        assert_eq!(monitor(reader, None, 1, |step,total,_| sampled.push((step,total)), |phase| phases.push(phase)).await.unwrap(), None);
+        task.await.unwrap();
+        assert_eq!(sampled, vec![(1,25)]);
+        assert!(phases.iter().any(|phase| phase.percent == Some(50) && phase.loading_part == Some(1)));
+        assert!(phases.iter().any(|phase| phase.percent == Some(100) && phase.loading_part == Some(1)));
+        assert_eq!(phases.last(), Some(&ImageStageProgress::phase(ImageStage::Generating)));
+    }
+
+    #[test]
+    fn native_phase_and_failure_labels_never_expose_raw_log_data() {
+        assert_eq!(stage_line(b"[I] loading diffusion model from '/private/model' --- diffusion_engine.cpp:692"), Some(ImageStage::LoadingModel));
+        assert_eq!(stage_line(b"[I] generate_image 512x384 --- image.cpp:924"), Some(ImageStage::EncodingPrompt));
+        assert_eq!(stage_line(b"[I] generating image: 1/1 - seed 42 --- image.cpp:976"), Some(ImageStage::Generating));
+        assert_eq!(stage_line(b"[I] decoding 1 latents --- image.cpp:659"), Some(ImageStage::Decoding));
+        assert_eq!(stage_line(b"[I] prompt: private text loading model"), None);
+        assert_eq!(stage_line(b"private user text"), None);
+        assert_eq!(failure_line(b"[W] model manager cannot make enough memory available on Vulkan0: /private/model"), Some(EngineFailure::Memory));
+        assert_eq!(failure_line(b"vk::Device::waitForFences: ErrorDeviceLost VK_ERROR_DEVICE_LOST"), Some(EngineFailure::DeviceLost));
+        assert_eq!(failure_line(b"vk::Device::allocateMemory: ErrorOutOfDeviceMemory"), Some(EngineFailure::Memory));
+        assert_eq!(failure_line(b"what(): std::bad_alloc"), Some(EngineFailure::Memory));
+        assert_eq!(failure_line(b"[I] memory usage 1024MB"), None);
+        assert_eq!(failure_line(b"[I] prompt: a cube labelled out of memory, VK_ERROR_DEVICE_LOST"), None);
+        assert_eq!(failure_line(b"user prompt says failed to allocate"), None);
+        assert_eq!(serde_json::to_string(&ImageStage::EncodingPrompt).unwrap(), "\"encodingPrompt\"");
     }
 
     #[test]
@@ -944,6 +1173,49 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn rectangular_dimensions_reach_the_engine_and_mismatched_outputs_fail() {
+        let scratch = Scratch::create().unwrap();
+        let script = "#!/bin/sh\nset -eu\nwhile [ \"$#\" -gt 0 ]; do case \"$1\" in '--width') w=$2;; '--height') h=$2;; '--output') out=$2;; esac; shift; done\n[ \"$w\" = 512 ] && [ \"$h\" = 384 ]\ncp \"$(dirname \"$0\")/fixture.png\" \"$out\"\n";
+        let (model, digest) = fake_engine(&scratch.0, script);
+        let request = ImageRequest { prompt: "A red cube".into(), width: 512, height: 384, steps: 2,
+            seed: Some(42), input_image: None, guidance: None, vulkan: None,
+            vulkan_memory_workaround: crate::settings::VulkanMemoryWorkaround::Auto };
+        let (_sender, mut cancel) = watch::channel(false);
+        let failed = generate_bound(&scratch.0, &digest, &model, &request, ImageBackend::Cpu,
+            &mut cancel, |_, _, _| {}).await.unwrap_err();
+        assert!(failed.contains("different image size"), "{failed}");
+        let binary = engine_directory(&scratch.0).join(ImageBackend::Cpu.file());
+        image::RgbImage::new(512, 384).save(binary.with_file_name("fixture.png")).unwrap();
+        let bytes = generate_bound(&scratch.0, &digest, &model, &request, ImageBackend::Cpu,
+            &mut cancel, |_, _, _| {}).await.unwrap();
+        assert_eq!(image_dimensions(&bytes, true), Ok((ImageFormat::Png, 512, 384)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_failures_are_read_from_both_streams_without_exposing_log_contents() {
+        for (stream, error, expected) in [
+            ("", "[W] model manager cannot make enough memory available on Vulkan0: /private/model", "ran out of memory"),
+            (" >&2", "VK_ERROR_DEVICE_LOST secret-prompt", "GPU stopped responding"),
+            (" >&2", "[E] failed to read /private/path secret-prompt", "could not generate"),
+        ] {
+            let scratch = Scratch::create().unwrap();
+            let script = format!("#!/bin/sh\nprintf '%s\\n' '{error}'{stream}\nexit 1\n");
+            let (model, digest) = fake_engine(&scratch.0, &script);
+            let request = ImageRequest { prompt: "A red cube".into(), width: 512, height: 512, steps: 2,
+                seed: None, input_image: None, guidance: None, vulkan: None,
+                vulkan_memory_workaround: crate::settings::VulkanMemoryWorkaround::Auto };
+            let (_sender, mut cancel) = watch::channel(false);
+            let error = generate_bound(&scratch.0, &digest, &model, &request, ImageBackend::Cpu,
+                &mut cancel, |_, _, _| {}).await.unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("secret-prompt"));
+            assert!(!error.contains("/private"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn renders_artifact_reports_progress_and_kills_cancelled_child() {
         let root = Scratch::create().unwrap();
         let script = concat!(
@@ -951,7 +1223,9 @@ mod tests {
             "case $(cat prompt.txt) in 'cancel') exec /bin/sleep 30;; esac\n",
             "while [ \"$#\" -gt 0 ]; do case \"$1\" in '--preview-path') preview=$2;; '--output') out=$2; break;; esac; shift; done\n",
             "cp \"$(dirname \"$0\")/preview.png\" \"$preview\"\n",
+            "printf '[I] loading diffusion model from private-file\\n[I] generate_image 512x512\\n[I] generating image: 1/1 - seed 42\\n'\n",
             "printf '\\r  |==>| 1/2 -   1.00s/it\\033[K\\r  |====| 2/2 -   1.00s/it\\033[K\\n'\n",
+            "printf '[I] decoding 1 latents\\n'\n",
             "cp \"$(dirname \"$0\")/fixture.png\" \"$out\"\n"
         );
         let (model, digest) = fake_engine(&root.0, script);
@@ -969,7 +1243,8 @@ mod tests {
         };
         let (cancel, mut receiver) = watch::channel(false);
         let mut progress = vec![];
-        let image = generate_bound(
+        let mut stages = vec![];
+        let image = generate_bound_with_stages(
             &root.0,
             &digest,
             &model,
@@ -977,10 +1252,13 @@ mod tests {
             ImageBackend::Cpu,
             &mut receiver,
             |step, total, preview| progress.push((step, total, preview)),
+            |stage| stages.push(stage.stage),
         )
         .await
         .unwrap();
         assert_eq!(progress.len(), 2);
+        assert!(stages.windows(2).any(|pair| pair == [ImageStage::EncodingPrompt, ImageStage::Generating]));
+        assert_eq!(stages.last(), Some(&ImageStage::Decoding));
         let (step, total, preview) = &progress[0];
         assert_eq!((*step, *total), (1, 2));
         let preview = STANDARD.decode(preview.as_deref().unwrap()).unwrap();

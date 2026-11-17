@@ -91,6 +91,23 @@ pub(crate) fn remove_uploads(data: &Path, session: &str, attachments: &[Artifact
     }
 }
 
+/// A chat artifact URL is an existing shared result, never a filesystem path.
+/// Reusing one is idempotent and cannot promote a host-only preview or expose
+/// an artifact from a different conversation.
+pub(crate) fn reuse_artifact(data: &Path, session: &str, url: &str) -> Result<ArtifactRef, String> {
+    let id = url.strip_prefix("hstudio-artifact:").ok_or("Invalid attachment reference")?;
+    agent_images::artifact_path(data, id, Some(session))?;
+    let (artifact, _) = agent_images::read_shared_artifact_bytes(data, id)?;
+    Ok(artifact)
+}
+
+pub(crate) fn attachment_result(artifact: ArtifactRef, already_attached: bool) -> String {
+    let mut result = json!({"artifactId":artifact.id,"fileName":artifact.file_name,"mimeType":artifact.mime_type,
+        "sizeBytes":artifact.size_bytes,"url":format!("hstudio-artifact:{}",artifact.id),"attached":true});
+    if already_attached { result["alreadyAttached"] = json!(true); }
+    result.to_string()
+}
+
 pub(crate) fn user_content(
     data: &Path,
     session: &str,

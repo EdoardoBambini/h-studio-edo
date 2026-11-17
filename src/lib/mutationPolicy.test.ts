@@ -204,6 +204,7 @@ describe("image configuration changes", () => {
     const profile = {id:"image",apiAlias:"picture",name:"Picture",imageModelId:"bundle",enabled:true};
     const runner = {...engine(),imageJob:{profileAlias:"picture"}} as AppSnapshot["runner"];
     expect(imageConfigurationChangeReason(profile,{...profile,name:"Renamed",enabled:false},runner)).toBeUndefined();
+    expect(imageConfigurationChangeReason(profile,{...profile,imageSize:{width:512,height:384}},runner)).toBeUndefined();
     for (const next of [undefined,{...profile,apiAlias:"new-name"},{...profile,imageModelId:"other"}])
       expect(imageConfigurationChangeReason(profile,next,runner)).toMatch(/Wait for image generation/);
     expect(imageConfigurationChangeReason(undefined,profile,runner)).toMatch(/Wait for image generation/);

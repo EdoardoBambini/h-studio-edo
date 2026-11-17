@@ -6,6 +6,8 @@ mod load_admission;
 mod gateway_sse;
 #[path = "provider_runtime_oom.rs"]
 mod runtime_oom;
+#[path = "model_load_progress.rs"]
+mod model_load_progress;
 pub(crate) use load_admission::wait_until_unloaded;
 use crate::{gguf, image_api, image_tasks::ImageExecutor, library, settings::Settings};
 use axum::{
@@ -161,6 +163,7 @@ pub struct ApiServer {
     load_gate: Arc<tokio::sync::Mutex<()>>,
     load_policy: Arc<std::sync::RwLock<load_admission::Policy>>,
     private_auth: Arc<str>,
+    load_progress: Arc<Mutex<model_load_progress::Cache>>,
 }
 struct ApiLifetime {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -176,6 +179,7 @@ struct Gateway {
     load_gate: Arc<tokio::sync::Mutex<()>>,
     load_policy: Arc<std::sync::RwLock<load_admission::Policy>>,
     private_auth: Arc<str>,
+    load_progress: Arc<Mutex<model_load_progress::Cache>>,
 }
 #[derive(Default)]
 struct Admission {
@@ -336,6 +340,10 @@ fn catalog_bindings(catalog: &Value) -> BTreeMap<String, Option<String>> {
 const PRIVATE_AUTH_HEADER: &str = "x-hstudio-private-auth";
 pub(crate) const PRIVATE_PROFILE_HEADER: &str = "x-hstudio-private-profile";
 impl ApiServer {
+    pub(crate) fn loading_progress(&self, alias: &str, state: &str) -> Option<Value> {
+        let route=self.route.read().ok()?.clone();
+        model_load_progress::get(&self.load_progress,&route,alias,state).and_then(|progress|serde_json::to_value(progress).ok())
+    }
     /// Process-only credentials: never serialized into settings, IPC or JS.
     pub(crate) fn internal_headers(&self) -> reqwest::header::HeaderMap {
         let mut headers = reqwest::header::HeaderMap::new();
@@ -543,6 +551,8 @@ impl ApiServer {
         let serving_admission = admission.clone();
         let runtime_logs = RuntimeLogs::default();
         let serving_logs = runtime_logs.clone();
+        let load_progress=Arc::new(Mutex::new(model_load_progress::Cache::default()));
+        let serving_progress=load_progress.clone();
         let images = ImageGateway::default();
         let serving_images = images.clone();
         let load_gate=Arc::new(tokio::sync::Mutex::new(()));
@@ -568,6 +578,7 @@ impl ApiServer {
                     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
                         return;
                     };
+                    tokio::spawn(model_load_progress::watch(client.clone(),serving_route.clone(),serving_progress.clone()));
                     let app = Router::new().fallback(any(proxy)).with_state(Gateway {
                         route: serving_route,
                         client,
@@ -577,6 +588,7 @@ impl ApiServer {
                         load_gate:serving_load_gate,
                         load_policy:serving_load_policy,
                         private_auth:serving_auth,
+                        load_progress:serving_progress,
                     });
                     tokio::select! { _ = axum::serve(listener, app) => {}, _ = stopped => {} }
                 });
@@ -594,6 +606,7 @@ impl ApiServer {
             load_gate,
             load_policy,
             private_auth,
+            load_progress,
         })
     }
 }
@@ -1162,6 +1175,10 @@ async fn live_catalog(state: &Gateway, route: &GatewayRoute, private: bool) -> V
                     })
                 {
                     entry["h_studio"]["runtime"] = json!({"state":status});
+                    if let Some(progress)=model_load_progress::get(&state.load_progress,route,entry["id"].as_str().unwrap_or_default(),status) {
+                        entry["h_studio"]["runtime"]["loadProgress"]=json!(progress.load_progress);
+                        entry["h_studio"]["runtime"]["loadStage"]=json!(progress.load_stage);
+                    }
                     if let Some(Some(context))=entry["id"].as_str().and_then(|alias|contexts.get(alias)) {
                         entry["h_studio"]["model"]["contextTokens"]=json!(context);
                         entry["meta"]["n_ctx"]=json!(context);

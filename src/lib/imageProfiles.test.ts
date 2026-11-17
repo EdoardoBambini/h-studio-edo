@@ -1,7 +1,14 @@
 import {describe, expect, it} from "vitest";
-import {imageAspectRatios, imageRatioIndex, imageSizesForRatio, resolveImageProfile} from "./imageProfiles";
+import {imageAspectRatios, imageRatioIndex, imageSizesForRatio, imageSizeForRatio, resolveImageProfile} from "./imageProfiles";
 
 describe("image generation dimensions", () => {
+  it("commits a supported explicit size immediately when its default ratio changes", () => {
+    expect(imageSizeForRatio([4,3], {width:512,height:512})).toEqual({width:512,height:384});
+    expect(imageSizeForRatio([3,4], {width:512,height:384})).toEqual({width:384,height:512});
+    for (const ratio of imageAspectRatios) {
+      expect(imageSizesForRatio(ratio)).toContainEqual(imageSizeForRatio(ratio,{width:1536,height:1536}));
+    }
+  });
   it("provides small and large square sizes", () => {
     const sizes = imageSizesForRatio([1, 1]);
     expect(sizes).toContainEqual({width: 256, height: 256});

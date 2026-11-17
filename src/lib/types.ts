@@ -250,6 +250,8 @@ export interface SystemServiceStatus {
   warning?: string | null;
 }
 export interface RunnerModel {
+  loadProgress?: number;
+  loadStage?: import("./modelLoadProgress").ModelLoadStage;
   id: string;
   name: string;
   path: string | null;

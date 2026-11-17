@@ -216,7 +216,7 @@ pub(crate) fn reconcile(settings: &Settings, models: &[LocalModel], images: &[do
             next.image_profiles[*index].is_default = true;
         } else {
             next.image_profiles.push(ImageProfile { id: uuid::Uuid::new_v4().to_string(), is_default: true,
-                api_alias: alias(&format!("image-{}", &id[..16]), &mut aliases), name: display_name(name), image_model_id: id.into(), enabled: true });
+                image_size: None, api_alias: alias(&format!("image-{}", &id[..16]), &mut aliases), name: display_name(name), image_model_id: id.into(), enabled: true });
             grouped.entry(id.into()).or_default().push(next.image_profiles.len() - 1);
         }
         defaults += 1;
@@ -396,6 +396,7 @@ mod tests {
         assert_eq!(first.image_profiles.len(), 1);
         assert_eq!(first.image_profiles[0].image_model_id, id);
         first.image_profiles[0].enabled = false;
+        first.image_profiles[0].image_size = Some(crate::settings::ImageSize {width:512,height:384});
         let second = reconcile(&first, &[], &images, &Downloads::default()).0;
         assert_eq!(first, second);
         assert!(first.image_profiles[0].is_default);

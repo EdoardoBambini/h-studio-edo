@@ -79,7 +79,7 @@ export function ProviderControlPanel({snapshot,settings,busy=false,onStart,onSto
         const local=working[model.id];const remaining=model.idleRemainingSeconds===null?null:Math.max(0,model.idleRemainingSeconds-Math.max(0,now-sampled)/1000);
         return <div className="provider-control-model" key={model.id}>
           <span className="provider-control-icon"><Icon name="model"/></span>
-          <div className="provider-control-model-info"><strong title={model.name}>{model.name}</strong><span>{local?(local==="load"?"Loading":"Unloading"):modelControlState(model)}{model.contextSize?` · ${model.contextSize.toLocaleString()} context`:""}</span>
+          <div className="provider-control-model-info"><strong title={model.name}>{model.name}</strong><span>{local && model.state !== "loading" ? (local === "load" ? "Loading" : "Unloading") : modelControlState(model)}{model.contextSize?` · ${model.contextSize.toLocaleString()} context`:""}</span>
             {remaining!==null&&model.state==="loaded"&&model.activeRequests===0&&<small>{idleLabel(remaining)}</small>}
             {model.error&&<small className="danger-text">{model.error}</small>}
           </div>

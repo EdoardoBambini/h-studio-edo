@@ -1039,7 +1039,7 @@ mod tests {
             model_directories: vec![],
             image_profiles: vec![crate::settings::ImageProfile {
                 id: "image-profile".into(), is_default: false, api_alias: "illustration".into(), name: "Illustration".into(),
-                image_model_id: id, enabled: true,
+                image_model_id: id, enabled: true, image_size: None,
             }],
             ..Default::default()
         };

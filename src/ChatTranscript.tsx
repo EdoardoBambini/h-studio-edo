@@ -20,6 +20,7 @@ import { workflowToolLabel } from "./lib/toolPresentation";
 import { Button } from "./ui";
 import { estimateTurnHeight, turnLayoutVersion, VIRTUAL_TRANSCRIPT_MIN_TURNS } from "./lib/virtualTranscript";
 import { TranscriptScrollIntent } from "./lib/transcriptScroll";
+import { loadPercent, modelLoadSuffix } from "./lib/modelLoadProgress";
 import "./chat-transcript.css";
 
 const LAZY_DETAIL_LENGTH = 2048;
@@ -454,9 +455,13 @@ const Turn = memo(function Turn({
       const loading = message.modelLoadStatus === "loading" && active;
       const label = message.modelLoadStatus === "ready" ? `${message.content} ready`
         : message.modelLoadStatus === "failed" ? `Failed to load ${message.content}`
-        : !loading ? `Loading ${message.content} interrupted` : `Loading ${message.content}`;
-      flow.push(<div key={message.id} className={`agent-model-load-step${loading ? " is-loading" : ""}`} role="status">
-        <Icon name={loading ? "memory" : message.modelLoadStatus === "ready" ? "check" : "alert"}/><span>{label}</span>
+        : !loading ? `Loading ${message.content} interrupted` : `Loading ${message.content}${modelLoadSuffix(message.modelLoadProgress, message.modelLoadStage)}`;
+      const percent = loading ? loadPercent(message.modelLoadProgress) : undefined;
+      const suffix = percent === undefined ? "" : ` ${percent}%`;
+      flow.push(<div key={message.id} className={`agent-model-load-step${loading ? " is-loading" : ""}`} role="status" aria-label={label}>
+        <Icon name={loading ? "memory" : message.modelLoadStatus === "ready" ? "check" : "alert"}/><span className={suffix ? "has-load-percent" : undefined}>{suffix ? <>
+          <span className="native-load-label">{label.slice(0,-suffix.length)}</span><span className="native-load-percent">{percent}%</span>
+        </> : label}</span>
       </div>);
       continue;
     }
@@ -566,17 +571,24 @@ const Turn = memo(function Turn({
     ));
 });
 function ImageGenerationPreview({progress}: {progress: ImageGenerationProgress}) {
-  const {width, height, percent, previewPng} = progress;
-  const displayWidth = Math.min(width, 700, 700 * width / height);
-  const phase = percent === 0 ? "Preparing image" : percent === 100 ? "Finalizing image" : null;
+  const {width, height, percent, previewPng, stage, stagePercent, loadingPart} = progress;
+  // Keep the preview independent of output resolution, with a 256px short side.
+  // max-width still lets it shrink proportionally on a narrow chat viewport.
+  const displayWidth = 256 * width / Math.min(width, height);
+  const loadingPercent = stage === "loadingModel" ? loadPercent(stagePercent) : undefined;
+  const part = loadingPercent !== undefined && Number.isSafeInteger(loadingPart) && loadingPart! > 0 ? ` · Part ${loadingPart}` : "";
+  const phase = stage ? ({loadingModel:loadingPercent === undefined ? "Loading model" : `Loading weights${part}`,encodingPrompt:"Encoding prompt",generating:"Generating",decoding:"Decoding image"} as const)[stage]
+    : percent === 0 ? "Preparing image" : percent === 100 ? "Finalizing image" : null;
+  const shownPercent = stage === "loadingModel" ? loadingPercent
+    : stage === "encodingPrompt" || stage === "decoding" || !stage && percent === 0 ? undefined : loadPercent(percent);
   return <div
     className={`chat-image-generation${previewPng ? " has-preview" : ""}`}
     style={{width: displayWidth, aspectRatio: `${width} / ${height}`}}
-    role="progressbar" aria-label="Generating image" aria-valuenow={percent}
-    aria-valuetext={phase ? `${phase} · ${percent}%` : undefined}
+    role="progressbar" aria-label="Generating image" aria-valuenow={shownPercent}
+    aria-valuetext={phase ? `${phase}${shownPercent === undefined ? "" : ` · ${shownPercent}%`}` : undefined}
   >
     {previewPng && <img src={`data:image/png;base64,${previewPng}`} alt="" />}
-    <span>{percent}%{phase && <small>{phase}</small>}</span>
+    <span>{shownPercent === undefined ? <Spinner/> : `${shownPercent}%`}{phase && <small>{phase}</small>}</span>
   </div>;
 }
 function CompactionStep({message, active, onCopy, stateKey}: {message: AgentMessage; active: boolean; onCopy: (text: string) => void; stateKey?: string}) {

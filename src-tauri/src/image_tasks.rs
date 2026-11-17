@@ -423,21 +423,17 @@ fn choose_backend(
     (backends.contains(&Cpu) && working_set <= ram_budget).then_some((Cpu, None))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ImageSize {
-    pub width: u32,
-    pub height: u32,
-}
+pub(crate) type ImageSize = crate::settings::ImageSize;
 
-impl ImageSize {
-    pub(crate) fn validate(self) -> Result<(), String> {
-        if [self.width, self.height].into_iter().all(|side| (256..=1536).contains(&side) && side % 64 == 0) {
-            Ok(())
-        } else {
-            Err("Use image dimensions between 256 and 1,536 pixels in multiples of 64.".into())
-        }
-    }
+pub(crate) fn resolve_image_size(settings: &Settings, profile_alias: &str, model: &InstalledImageModel,
+    requested: Option<ImageSize>, expected_profile_id: Option<&str>,
+) -> Result<ImageSize, String> {
+    let profile = settings.image_profiles.iter().find(|profile| profile.api_alias == profile_alias
+        && profile.image_model_id == model.id && expected_profile_id.is_none_or(|id| profile.id == id))
+        .ok_or("The image model configuration changed or its API access was disabled. Choose it again.")?;
+    let size = requested.or(profile.image_size).unwrap_or(ImageSize {width:model.width,height:model.height});
+    size.validate()?;
+    Ok(size)
 }
 
 pub(crate) async fn generate(
@@ -452,14 +448,26 @@ pub(crate) async fn generate(
     cancel: &mut watch::Receiver<bool>,
     progress: impl FnMut(u32, u32, Option<String>) + Send,
 ) -> Result<Vec<u8>, String> {
+    generate_with_stages(core, profile_alias, model, prompt, input, size, require_exposed,
+        expected_profile_id, cancel, progress, |_| {}).await
+}
+
+pub(crate) async fn generate_with_stages(
+    core: &ImageExecutor, profile_alias: &str, model: InstalledImageModel,
+    prompt: String, input: Option<PathBuf>, size: Option<ImageSize>, require_exposed: bool,
+    expected_profile_id: Option<String>, cancel: &mut watch::Receiver<bool>,
+    progress: impl FnMut(u32, u32, Option<String>) + Send,
+    mut stage: impl FnMut(engine::ImageStageProgress) + Send,
+) -> Result<Vec<u8>, String> {
     if *cancel.borrow() {
         return Err("Cancelled".into());
     }
     if input.is_some() && !model.supports_edit {
         return Err("This model generates images from text. Choose a model with image editing to use an attachment.".into());
     }
-    let size = size.unwrap_or(ImageSize { width: model.width, height: model.height });
-    size.validate()?;
+    let size = resolve_image_size(&core.settings()?, profile_alias, &model, size, expected_profile_id.as_deref())?;
+    let started = std::time::Instant::now();
+    core.log("info", format!("Preparing image generation: {} × {}, {} sampling steps", size.width, size.height, model.steps));
     let reference_pixels = u64::from(model.width) * u64::from(model.height);
     let requested_pixels = u64::from(size.width) * u64::from(size.height);
     let resources = core.resources.clone();
@@ -594,8 +602,8 @@ pub(crate) async fn generate(
         core.log(
             "info",
             format!(
-                "Generating an image with {} using {:?}{}",
-                model.name, backend,
+                "Generating {} × {} image with {} using {:?}{}",
+                size.width, size.height, model.name, backend,
                 if vulkan.is_some_and(|placement| placement.text_encoder_cpu) {
                     " (text encoder on CPU)"
                 } else {
@@ -614,22 +622,31 @@ pub(crate) async fn generate(
             vulkan,
             vulkan_memory_workaround: settings.vulkan_memory_workaround,
         };
+        let mut last_stage = None;
+        let phases = |next: engine::ImageStageProgress| {
+            if last_stage != Some(next.stage) {
+                core.log("info", format!("Image generation {} × {}: {} after {:.1}s", size.width, size.height, next.stage.label(), started.elapsed().as_secs_f32()));
+                last_stage = Some(next.stage);
+            }
+            stage(next);
+        };
         #[cfg(test)]
         if let Some(hash) = &core.manifest_test_hash {
-            return engine::generate_bound(&resources, hash, &model_files, &request, backend, cancel, progress).await;
+            return engine::generate_bound_with_stages(&resources, hash, &model_files, &request, backend, cancel, progress, phases).await;
         }
-        engine::generate(
+        engine::generate_with_stages(
             &resources,
             &model_files,
             &request,
             backend,
             cancel,
             progress,
+            phases,
         )
         .await
     };
     tokio::pin!(generation);
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         _ = async { let _ = cancel.wait_for(|cancelled| *cancelled).await; } => {
             cancel_job.send_replace(true);
@@ -644,7 +661,10 @@ pub(crate) async fn generate(
             generation.await
         }
         result = &mut generation => result,
-    }
+    };
+    let status = if result.is_ok() { "completed" } else if result.as_ref().err().is_some_and(|error| error == "Cancelled") { "cancelled" } else { "failed" };
+    core.log(if status == "failed" {"error"} else {"info"}, format!("Image generation {} × {} {status} after {:.1}s", size.width, size.height, started.elapsed().as_secs_f32()));
+    result
 
 }
 
@@ -652,6 +672,24 @@ pub(crate) async fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_request_size_overrides_saved_default_and_keeps_native_inheritance() {
+        let mut settings = Settings::default();
+        let native = InstalledImageModel { id: "fixture-image".into(), name: "Fixture".into(),
+            weights: PathBuf::new(), vae: None, clip_l: None, clip_g: None, t5xxl: None,
+            text_encoder: None, complete_checkpoint: true, width: 1024, height: 1024,
+            steps: 2, guidance: 1.0, sigma_preset: None, supports_edit: true, size_bytes: 1 };
+        settings.image_profiles.push(crate::settings::ImageProfile { id: "fixture-profile".into(),
+            api_alias: "fixture-alias".into(), name: "Fixture".into(), image_model_id: native.id.clone(),
+            enabled: false, is_default: false, image_size: Some(ImageSize { width: 512, height: 384 }) });
+        assert_eq!(resolve_image_size(&settings, "fixture-alias", &native, None, Some("fixture-profile")).unwrap(), ImageSize { width: 512, height: 384 });
+        assert_eq!(resolve_image_size(&settings, "fixture-alias", &native, Some(ImageSize { width: 256, height: 512 }), Some("fixture-profile")).unwrap(), ImageSize { width: 256, height: 512 });
+        settings.image_profiles[0].image_size = None;
+        assert_eq!(resolve_image_size(&settings, "fixture-alias", &native, None, None).unwrap(), ImageSize { width: 1024, height: 1024 });
+        assert!(resolve_image_size(&settings, "fixture-alias", &native, Some(ImageSize { width: 257, height: 512 }), None).is_err());
+        assert!(resolve_image_size(&settings, "fixture-alias", &native, None, Some("replaced-profile")).is_err());
+    }
 
     #[test]
     fn image_selections_never_implicitly_expose_a_model() {
@@ -663,7 +701,7 @@ mod tests {
         assert!(chat_profile(&settings, &legacy).is_err());
 
         settings.image_profiles.push(crate::settings::ImageProfile {
-            id: "first".into(), api_alias: "first".into(), name: "First".into(),
+            image_size: None, id: "first".into(), api_alias: "first".into(), name: "First".into(),
             image_model_id: id, enabled: true, is_default: false,
         });
         assert_eq!(chat_profile(&settings, &selection).unwrap().api_alias, "first");
@@ -696,7 +734,7 @@ mod tests {
         settings.download_directory = folder.to_string_lossy().into_owned();
         settings.model_directories = vec![settings.download_directory.clone()];
         settings.image_profiles.push(crate::settings::ImageProfile {
-            id: "current-profile".into(), api_alias: "image-tool".into(), name: "Image tool".into(),
+            image_size: None, id: "current-profile".into(), api_alias: "image-tool".into(), name: "Image tool".into(),
             image_model_id: id.clone(), enabled: false, is_default: false,
         });
         core.persist_settings(settings).unwrap();
@@ -704,6 +742,17 @@ mod tests {
         let executor = ImageExecutor::from_core(&core);
         let library_settings = core.settings_snapshot().unwrap();
         let model = || crate::downloads::images::library_resolve(&library_settings, &id).unwrap();
+        let native = model();
+        assert_eq!(resolve_image_size(&library_settings,"image-tool",&native,None,Some("current-profile")).unwrap(),ImageSize {width:native.width,height:native.height});
+        let mut with_defaults=library_settings.clone();
+        with_defaults.image_profiles[0].image_size=Some(ImageSize {width:512,height:384});
+        assert_eq!(resolve_image_size(&with_defaults,"image-tool",&native,None,Some("current-profile")).unwrap(),ImageSize {width:512,height:384});
+        let accepted=resolve_image_size(&with_defaults,"image-tool",&native,None,Some("current-profile")).unwrap();
+        with_defaults.image_profiles[0].image_size=Some(ImageSize {width:768,height:512});
+        assert_eq!(resolve_image_size(&with_defaults,"image-tool",&native,Some(accepted),Some("current-profile")).unwrap(),accepted);
+        assert_eq!(resolve_image_size(&with_defaults,"image-tool",&native,None,Some("current-profile")).unwrap(),ImageSize {width:768,height:512});
+        assert_eq!(resolve_image_size(&with_defaults,"image-tool",&native,Some(ImageSize {width:256,height:256}),Some("current-profile")).unwrap(),ImageSize {width:256,height:256});
+        assert!(resolve_image_size(&with_defaults,"image-tool",&native,None,Some("replaced-profile")).is_err());
         let (cancel, mut receiver) = watch::channel(true);
         let cancelled = generate(&executor, "image-tool", model(), "A coast".into(), None,
             None, false, Some("current-profile".into()), &mut receiver, |_, _, _| {}).await.unwrap_err();

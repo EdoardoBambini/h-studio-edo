@@ -55,7 +55,7 @@ pub(crate) fn enabled_profiles_changed(previous: &Settings, next: &Settings) -> 
     enabled(previous) != enabled(next)
 }
 
-/// Only labels and API visibility can use atomic route publication. Model
+/// Labels, API visibility and per-request image size defaults can use atomic route publication. Model
 /// identity, files, execution options and provider policies remain native
 /// transactions even when their current preset happens to compare equal.
 pub(crate) fn model_metadata_only_changed(previous: &Settings, next: &Settings) -> bool {
@@ -63,7 +63,7 @@ pub(crate) fn model_metadata_only_changed(previous: &Settings, next: &Settings) 
         let mut settings = settings.clone();
         for profile in &mut settings.model_profiles { profile.name.clear(); profile.enabled = false; }
         settings.model_profiles.sort_by(|a, b| a.id.cmp(&b.id));
-        for profile in &mut settings.image_profiles { profile.name.clear(); profile.enabled = false; }
+        for profile in &mut settings.image_profiles { profile.name.clear(); profile.enabled = false; profile.image_size = None; }
         settings.image_profiles.sort_by(|a, b| a.id.cmp(&b.id));
         settings
     }
@@ -173,9 +173,10 @@ mod tests {
     #[test]
     fn atomic_metadata_publication_is_limited_to_names_visibility_and_row_order() {
         let previous=Settings { model_profiles:vec![profile("one",&std::env::temp_dir().join("model.gguf")),profile("two",&std::env::temp_dir().join("other.gguf"))],
-            image_profiles:vec![crate::settings::ImageProfile {id:"image".into(),is_default:false,api_alias:"image".into(),name:"Image".into(),image_model_id:"a".repeat(64),enabled:true}], ..Default::default() };
+            image_profiles:vec![crate::settings::ImageProfile {id:"image".into(),is_default:false,api_alias:"image".into(),name:"Image".into(),image_model_id:"a".repeat(64),enabled:true, image_size: None, }], ..Default::default() };
         let mut next=previous.clone();next.model_profiles[0].name="Renamed".into();next.model_profiles[0].enabled=false;next.model_profiles.reverse();
         next.image_profiles[0].name="Renamed image".into();next.image_profiles[0].enabled=false;
+        next.image_profiles[0].image_size=Some(crate::settings::ImageSize {width:512,height:384});
         assert!(model_metadata_only_changed(&previous,&next));
         for change in [
             |settings:&mut Settings|settings.model_profiles[0].context_size=Some(8192),

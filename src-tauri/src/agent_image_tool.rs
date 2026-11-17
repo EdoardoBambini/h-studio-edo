@@ -59,7 +59,7 @@ impl AgentManager {
             }
             _ => {
                 return Err(
-                    "Set both width and height, or omit both to use the image model default."
+                    "Set both width and height, or omit both to use the configured default size."
                         .into(),
                 )
             }
@@ -101,10 +101,10 @@ impl AgentManager {
                         let model = crate::downloads::images::library_resolve(&settings, &profile.image_model_id)?;
                         Ok::<_, String>((profile, model))
                     }).await.map_err(|_| "Could not prepare the image model.")??;
-                    let dimensions = size.unwrap_or(crate::image_tasks::ImageSize {width:model.width, height:model.height});
+                    let dimensions = size.or(profile.image_size).unwrap_or(crate::image_tasks::ImageSize {width:model.width, height:model.height});
                     self.begin_tool_image_progress(id, run, app, dimensions)?;
-                    let bytes = crate::image_tasks::generate(&executor, &profile.api_alias, model, prompt.to_owned(), None,
-                        size, false, Some(profile.id), cancel, |step, total, preview| {
+                    let bytes = crate::image_tasks::generate_with_stages(&executor, &profile.api_alias, model, prompt.to_owned(), None,
+                        Some(dimensions), false, Some(profile.id), cancel, |step, total, preview| {
                             if total == 0 { return; }
                             let percent = (step.saturating_mul(100) / total).min(100);
                             let changed = self.image_progress.lock().ok().and_then(|mut images| images.get_mut(id).map(|progress| {
@@ -114,7 +114,7 @@ impl AgentManager {
                                 changed
                             })).unwrap_or(false);
                             if changed { emit(app, id, run, "image_progress", None, None); }
-                        }).await?;
+                        }, |stage| self.image_stage(app, id, run, stage)).await?;
                     Ok((bytes, "png".to_owned()))
                 }
                 crate::image_skill::ImageGenerationTarget::Remote(target) => {
@@ -139,8 +139,7 @@ impl AgentManager {
             &format!("generated-image.{extension}"),
             &bytes,
         )?;
-        Ok(json!({"artifactId":artifact.id,"fileName":artifact.file_name,"mimeType":artifact.mime_type,
-            "sizeBytes":artifact.size_bytes,"url":format!("hstudio-artifact:{}",artifact.id)}).to_string())
+        Ok(crate::agent_attachments::attachment_result(artifact, false))
     }
 
     fn begin_tool_image_progress(
@@ -159,6 +158,9 @@ impl AgentManager {
                     width: size.width,
                     height: size.height,
                     percent: 0,
+                    stage: None,
+                    stage_percent: None,
+                    loading_part: None,
                     preview_png: None,
                 },
             );
@@ -204,6 +206,36 @@ mod tests {
             .iter()
             .any(|tool| tool["function"]["name"] == "generate_image")
     }
+    #[tokio::test]
+    async fn reusing_a_chat_artifact_obeys_ownership_preview_permission_and_cancellation_guards() {
+        let root=Temp::new();
+        let manager=AgentManager::new(&root.0).unwrap();
+        let chat=manager.create(String::new(),"text".into()).unwrap();
+        let other=manager.create(String::new(),"text".into()).unwrap();
+        let file=crate::agent_images::store_artifact(&root.0,&chat.id,"generated.png",b"shared result").unwrap();
+        let url=format!("hstudio-artifact:{}",file.id);
+        let (cancel_tx,mut cancel)=watch::channel(false);
+        let call=|path:String| ("attach_file",json!({"path":path}));
+        let result:Value=serde_json::from_str(&manager.execute(None,&chat.id,"test",&chat,call(url.clone()),&mut cancel).await.unwrap()).unwrap();
+        assert_eq!(result["artifactId"],file.id);
+        assert_eq!(result["attached"],true);
+        assert_eq!(result["alreadyAttached"],true);
+        assert!(manager.pending_approval(&chat.id).unwrap().is_none(),"Already shared bytes need no new approval");
+        assert_eq!(std::fs::read_dir(root.0.join("agent/artifacts")).unwrap().count(),2);
+        assert!(manager.execute(None,&other.id,"test",&other,call(url.clone()),&mut cancel).await.is_err());
+        let snapshot=crate::agent_images::store_reference_artifact(&root.0,&chat.id,&root.0.join("private-preview.txt"),"preview.txt",b"host-only").unwrap();
+        assert!(manager.execute(None,&chat.id,"test",&chat,call(format!("hstudio-artifact:{}",snapshot.id)),&mut cancel).await.is_err());
+        for invalid in ["hstudio-artifact:../settings.json".to_owned(),"hstudio-artifact:missing".into(),format!("hstudio-artifact:{}",Uuid::new_v4()),format!("{url}?other=1")] {
+            assert!(manager.execute(None,&chat.id,"test",&chat,call(invalid),&mut cancel).await.is_err());
+        }
+        let mut disabled=chat.clone();disabled.config.project_files=false;
+        assert!(manager.execute(None,&chat.id,"test",&disabled,call(url.clone()),&mut cancel).await.is_err());
+        cancel_tx.send(true).unwrap();
+        assert_eq!(manager.execute(None,&chat.id,"test",&chat,call(url.clone()),&mut cancel).await.unwrap_err(),"Cancelled");
+        cancel_tx.send(false).unwrap();
+        crate::agent_images::remove_artifact(&root.0,&chat.id,&file.id).unwrap();
+        assert!(manager.execute(None,&chat.id,"test",&chat,call(url),&mut cancel).await.is_err());
+    }
     #[test]
     fn image_skill_tool_tracks_configuration_permissions_and_enablement_without_loading_models() {
         let root = Temp::new();
@@ -244,7 +276,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn text_tool_generates_a_remote_artifact_then_continues_without_resending_image_bytes() {
+    async fn text_tool_generates_then_reuses_its_attachment_without_duplicates_or_resending_image_bytes() {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let png=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j4i8AAAAASUVORK5CYII=").unwrap();
         let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -255,9 +287,15 @@ mod tests {
             assert_eq!(value["prompt"],"A square test image");assert_eq!(value["size"],"256x256");assert!(value.get("model").is_none());calls.fetch_add(1,Ordering::SeqCst);
             Json(json!({"data":[{"b64_json":STANDARD.encode(png)}]}))
         }})).route("/v1/chat/completions",post(move|Json(request):Json<Value>|{let captured=captured.clone();async move{
-            let finished=request["messages"].as_array().unwrap().iter().any(|m|m["role"]=="tool");captured.lock().unwrap().push(request);
-            let event=if finished {json!({"choices":[{"delta":{"content":"Here is your image."},"finish_reason":"stop"}]})}
+            let results:Vec<_>=request["messages"].as_array().unwrap().iter().filter(|m|m["role"]=="tool").collect();
+            let event=if results.len()>1 {json!({"choices":[{"delta":{"content":"Here is your image."},"finish_reason":"stop"}]})}
+                else if let Some(result)=results.first() {
+                    let artifact:Value=serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+                    assert_eq!(artifact["attached"],true);
+                    json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"reattach-call","function":{"name":"attach_file","arguments":json!({"path":artifact["url"]}).to_string()}}]},"finish_reason":"tool_calls"}]})
+                }
                 else {json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"image-call","function":{"name":"generate_image","arguments":"{\"prompt\":\"A square test image\",\"width\":256,\"height\":256}"}}]},"finish_reason":"tool_calls"}]})};
+            captured.lock().unwrap().push(request);
             ([("content-type","text/event-stream")],format!("data: {event}\n\ndata: [DONE]\n\n"))
         }}));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -312,6 +350,10 @@ mod tests {
         .unwrap();
         assert_eq!(meta.mime_type, "image/png");
         assert!(!bytes.is_empty());
+        let reattached:Value=serde_json::from_str(&saved.messages.iter().find(|message| message.tool_name.as_deref()==Some("attach_file")).unwrap().content).unwrap();
+        assert_eq!(reattached["artifactId"],artifact["artifactId"]);
+        assert_eq!(reattached["alreadyAttached"],true);
+        assert_eq!(std::fs::read_dir(root.0.join("agent/artifacts")).unwrap().count(),2,"one artifact file and its metadata");
         assert_eq!(images.load(Ordering::SeqCst), 1);
         assert_eq!(
             saved.messages.last().unwrap().content,
@@ -319,8 +361,9 @@ mod tests {
         );
         assert!(saved.image_generation.is_none());
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         assert!(!requests[1].to_string().contains("data:image"));
+        assert!(!requests[2].to_string().contains("data:image"));
         assert!(requests[1].to_string().contains("hstudio-artifact:"));
         server.abort();
     }
@@ -376,6 +419,8 @@ mod tests {
         let resources = root.0.join("resources");
         let (weights, hash)=crate::image_generation::fake_engine(&resources,
             "#!/bin/sh\nset -eu\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = '--output' ]; then out=$2; break; fi; shift; done\ncp \"$(dirname \"$0\")/fixture.png\" \"$out\"\n");
+        image::RgbImage::new(512,384).save(resources.join("image-runtime")
+            .join(if cfg!(target_os="macos") {"metal"} else {"cpu"}).join("fixture.png")).unwrap();
         let model_root = root.0.join("models");
         let model_id =
             crate::downloads::images::test_image_install(&model_root, &weights.weights).await;
@@ -398,6 +443,7 @@ mod tests {
             name: "Private image".into(),
             image_model_id: model_id,
             enabled: false,
+            image_size: Some(crate::settings::ImageSize {width:512,height:384}),
         });
         core.persist_settings(settings).unwrap();
         core.start_runner().unwrap();
@@ -459,6 +505,8 @@ mod tests {
         .unwrap();
         assert_eq!(file.mime_type, "image/png");
         assert!(!bytes.is_empty());
+        let image=image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(),image.height()),(512,384),"The image skill inherits the saved profile's output size");
         assert_eq!(requests.lock().unwrap().len(), 2);
         assert!(session
             .messages

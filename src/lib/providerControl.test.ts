@@ -2,6 +2,11 @@ import { describe,expect,it } from "vitest";
 import {idleLabel,modelAction,modelActionBlocked,modelControlState,type ProviderModelControl} from "./providerControl";
 const model=(patch:Partial<ProviderModelControl>={}):ProviderModelControl=>({id:"one",name:"One",enabled:true,state:"unloaded",activeRequests:0,contextSize:null,idleRemainingSeconds:null,idleCountdownEstimated:true,error:null,...patch});
 describe("provider model controls",()=>{
+  it("reports native loading progress even with an inference request waiting",()=>{
+    expect(modelControlState(model({state:"loading",activeRequests:1,loadProgress:42,loadStage:"model"}))).toBe("Loading 42%");
+    expect(modelControlState(model({state:"loading",loadProgress:15,loadStage:"draft"}))).toBe("Loading · Draft model 15%");
+    expect(modelControlState(model({state:"loaded",loadProgress:99}))).toBe("Ready");
+  });
   it("never offers a destructive action on an active or transitioning model",()=>{
     for(const state of ["loading","unloading","transitioning"]) expect(modelActionBlocked(model({state}),true)).toMatch(/operation/);
     expect(modelActionBlocked(model({state:"loaded",activeRequests:1}),true)).toMatch(/requests/);

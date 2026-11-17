@@ -1455,7 +1455,7 @@ export function Harness({
                                   source: "internal" as const,
                                   provider: "stable-diffusion.cpp",
                                   imageModel: true,
-                                  defaultImageSize: model.width && model.height ? {width: model.width, height: model.height} : undefined,
+                                  defaultImageSize: item.imageSize ?? (model.width && model.height ? {width: model.width, height: model.height} : undefined),
                                   editDisabledReason: onEditInternalModel ? internalProfileEditBlockedReason
                                     : "Edit model settings in the desktop app.",
                                   capabilities: ["Image generation", ...(model.supportsEdit ? ["Image editing"] : [])],

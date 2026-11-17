@@ -964,6 +964,9 @@
 .agent-model-load-step { display:flex; align-items:center; gap:8px; min-height:30px; padding:4px 0; color:var(--muted); font-size: var(--font-control); line-height:1.5; }
 .agent-model-load-step > svg { width:14px; height:14px; flex:none; opacity:.75; }
 .agent-model-load-step > span:not(.spinner) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-model-load-step > .has-load-percent { display:flex; align-items:center; gap:6px; }
+.agent-model-load-step .native-load-label { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.agent-model-load-step .native-load-percent { flex:none; font-variant-numeric:tabular-nums; }
 .agent-model-load-step.is-loading > span:not(.spinner) { animation:model-loading-fade 1.5s ease-in-out infinite; }
 @keyframes model-loading-fade { 0%,100% { opacity:.55; } 50% { opacity:1; } }
 .agent-permission-select .chat-permission-trigger.is-full-access,

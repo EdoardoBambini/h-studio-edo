@@ -222,9 +222,27 @@ The tool is advertised only while Skills and this system skill are enabled and
 a target is configured. Remote generation additionally requires Internet and
 asks permission in Ask for approval; local generation follows the local provider
 lifecycle without a network approval. It generates from text, not reference-image
-editing. A successful result is saved as a private chat attachment and returned
-as small metadata, not base64 tokens. Local progress uses the existing percentage
-and preview display. Remote services may not report intermediate progress.
+editing. A successful result is already attached to the chat and returned
+as small metadata with `attached: true`, not base64 tokens. The text model does
+not need to call `attach_file` again. Reusing a valid artifact URL from the same
+chat returns the existing attachment without creating another file; references
+from another chat or desktop-only previews are rejected. Local progress uses the existing percentage
+and preview display. Its frame keeps a 256 px short side regardless of the output
+resolution, preserving the aspect ratio and shrinking to fit narrow viewports.
+Remote services may not report intermediate progress.
+
+Image configurations can save a default size independently of the package's
+native dimensions. An explicit request size takes precedence, then the saved
+configuration size, then the package default. This applies to direct hChat
+generation, the local image skill and the images API. Local engine phases
+(model loading, prompt encoding, generation and decoding) remain ephemeral
+progress state; they do not add messages or tokens to the conversation.
+
+Native weight-transfer counters are shown separately from sampling. The image
+engine can transfer several batches: `stagePercent` is the current batch's
+percentage and `loadingPart` identifies it. Both are cleared when that transfer
+ends. Prompt encoding, GPU preparation and decoding remain indeterminate when
+the engine supplies no total; no elapsed-time percentage is invented.
 
 Text inference finishes before the tool runs. The local gateway releases that
 completed request before image admission. If image placement needs memory, only
@@ -462,6 +480,13 @@ Runtime model states feed the status control:
 ready models show their profile name; loading/unloading phases show their names;
 sleeping/unloaded models leave the control at Provider online. Matching router stop
 logs supplement the pinned catalog, which has no unloading state of its own.
+
+Native router SSE supplies sanitized per-stage load counters through
+`h_studio.runtime.loadProgress` and `loadStage`. Main weights, the vision
+projector and the draft model retain separate counters. This passive observer
+does not load models or postpone idle release. hChat exposes those values only
+on its loading marker; they never enter inference messages or add prompt tokens.
+Readiness and failures continue to follow the actual request/lifecycle state.
 
 The context ring shows occupancy of the current request, including streamed
 reasoning, text and tool arguments. Existing stream refreshes update it every

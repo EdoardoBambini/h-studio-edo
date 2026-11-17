@@ -491,6 +491,7 @@ mod tests {
         );
         let pid_path = resources.join("image-runtime")
             .join(if cfg!(target_os = "macos") { "metal" } else { "cpu" }).join("cancel.pid");
+        image::RgbImage::new(384, 256).save(pid_path.with_file_name("fixture.png")).unwrap();
         async fn wait_image_child(path: &std::path::Path) -> i32 {
             tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
@@ -518,6 +519,7 @@ mod tests {
             name: "Test image profile".into(),
             image_model_id: id,
             enabled: true,
+            image_size: None,
         });
         state.persist_settings(settings).unwrap();
 
@@ -571,6 +573,8 @@ mod tests {
             .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
         let png = STANDARD.decode(output["data"][0]["b64_json"].as_str().unwrap()).unwrap();
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoded = image::load_from_memory(&png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (384, 256));
 
         let cancel_request = client.post(&url).bearer_auth(&key.secret)
             .json(&json!({"model":"test-image","prompt":"cancel","size":"384x256"}));

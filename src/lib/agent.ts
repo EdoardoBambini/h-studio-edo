@@ -60,6 +60,8 @@ export interface AgentMessage {
   compactionTrigger?: {reason: string; contextTokens: number; thresholdTokens: number; inputTokens: number; outputTokens: number; estimated: boolean; finishReason?: string};
   generationFinishReason?: string;
   modelLoadStatus?: "loading" | "ready" | "failed" | "cancelled";
+  modelLoadProgress?: number;
+  modelLoadStage?: import("./modelLoadProgress").ModelLoadStage;
   promptProgress?: {status: "reading" | "completed" | "failed" | "cancelled"; total: number; cached: number; processed: number};
   reasoning?: string;
   toolName?: string;
@@ -88,6 +90,9 @@ export interface ImageGenerationProgress {
   height: number;
   percent: number;
   previewPng?: string;
+  stage?: "loadingModel" | "encodingPrompt" | "generating" | "decoding";
+  stagePercent?: number;
+  loadingPart?: number;
 }
 export interface AgentSession {
   id: string;

@@ -7,12 +7,13 @@ export interface ImageProfile {
   name: string;
   imageModelId: string;
   enabled: boolean;
+  imageSize?: ImageSize | null;
 }
 
 export const IMAGE_PROFILE_PREFIX = "image-profile:";
 export const LEGACY_IMAGE_MODEL_PREFIX = "image:";
 
-export const imageAspectRatios = [[1, 1], [4, 3], [3, 4], [3, 2], [2, 3], [16, 9], [9, 16]] as const;
+export const imageAspectRatios = [[1, 1], [4, 3], [3, 4], [3, 2], [2, 3], [16, 9], [9, 16], [2, 1], [1, 2]] as const;
 
 export function imageSizesForRatio([width, height]: (typeof imageAspectRatios)[number]): ImageSize[] {
   const sizes: ImageSize[] = [];
@@ -31,6 +32,14 @@ export function imageRatioIndex(size?: ImageSize | null) {
 
 export function imageSizeLabel(size: ImageSize) {
   return `${size.width} × ${size.height}`;
+}
+
+/** Changing ratio commits a real supported size, never a transient UI-only choice. */
+export function imageSizeForRatio(ratio: (typeof imageAspectRatios)[number], previous?: ImageSize | null): ImageSize {
+  const choices = imageSizesForRatio(ratio);
+  const previousSide = Math.max(previous?.width || 512, previous?.height || 512);
+  return choices.reduce((best, size) => Math.abs(Math.max(size.width, size.height) - previousSide)
+    < Math.abs(Math.max(best.width, best.height) - previousSide) ? size : best);
 }
 
 export function sameImageSize(a?: ImageSize | null, b?: ImageSize | null) {
