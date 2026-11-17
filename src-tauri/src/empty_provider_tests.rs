@@ -109,6 +109,11 @@ async fn empty_provider_transitions_to_first_profile_without_loading_until_reque
     assert!(state.runner.lock().unwrap().child.is_none());
     let path=models.join("model.gguf"); std::fs::copy(model,&path).unwrap();
     state.scan().unwrap();
+    let mut configuration=state.settings_snapshot().unwrap();
+    // Identity/visibility checks must not depend on stochastic long answers
+    // from a 135M fixture model. Keep real generation, but sample greedily.
+    configuration.model_profiles.iter_mut().find(|p|p.model_path==path.to_string_lossy()).unwrap().temperature=Some(0.0);
+    state.persist_settings(configuration).unwrap();
     let configuration=state.settings_snapshot().unwrap();
     let profile=configuration.model_profiles.iter().find(|p|p.model_path==path.to_string_lossy()).unwrap().clone();
     assert!(profile.is_default);
@@ -130,6 +135,8 @@ async fn empty_provider_transitions_to_first_profile_without_loading_until_reque
     assert_eq!(state.client.post(format!("{base}/v1/chat/completions")).json(&request).send().await.unwrap().status(),reqwest::StatusCode::NOT_FOUND);
     assert_eq!(state.runner.lock().unwrap().child.as_ref().unwrap().id(),pid);
     assert_eq!(crate::provider_control::models(&state).await.unwrap()["models"][0]["state"],"loaded","API visibility cannot unload a local model");
+    assert!(matches!(state.runner_status().await.phase, crate::tray::Phase::Loaded),
+        "Tray/control status must include loaded private models, not the public API catalog");
     let dashboard=state.snapshot().await.unwrap();
     let current=dashboard["models"].as_array().unwrap().iter().find(|row|row["id"]==profile.api_alias).unwrap();
     assert_eq!(current["state"],"loaded","private models remain visible to owner telemetry");
@@ -167,7 +174,7 @@ async fn empty_provider_transitions_to_first_profile_without_loading_until_reque
     assert!(status.is_success(),"{status}: {output}");
     assert!(observed_private_work,"Home must report in-progress private model inference");
     async fn complete(state:&CoreState,manager:&std::sync::Arc<crate::agent::AgentManager>,id:&str) -> crate::agent::AgentSession {
-        crate::agent_commands::send_from_client(None,state,manager,id.into(),"Reply with hello in one short sentence.".into(),None).await.unwrap();
+        crate::agent_commands::send_from_client(None,state,manager,id.into(),"Reply with exactly hello, then stop.".into(),None).await.unwrap();
         tokio::time::timeout(Duration::from_secs(120),async {
             loop {let session=manager.get(id).unwrap();if session.status!="running"{break session;}tokio::time::sleep(Duration::from_millis(20)).await;}
         }).await.unwrap()
@@ -191,7 +198,11 @@ async fn empty_provider_transitions_to_first_profile_without_loading_until_reque
     assert!(path.is_file(),"removing a variant must not remove shared model weights");
     assert_eq!(state.settings_snapshot().unwrap().model_profiles[0].id,profile.id);
     assert_eq!(state.runner.lock().unwrap().child.as_ref().unwrap().id(),pid);
-    eprintln!("Native runtime: discovered without autoload; public inference; API off preserves loaded model; private hChat inference; alias rename preserves chat; variant deletion preserves weights and provider PID");
+    let private_alias = state.settings_snapshot().unwrap().model_profiles[0].api_alias.clone();
+    crate::provider_control::change(state.clone(), private_alias, false).await.unwrap();
+    assert!(matches!(state.runner_status().await.phase, crate::tray::Phase::Ready),
+        "Releasing the private model must return the control/tray to Provider online");
+    eprintln!("Native runtime: discovered without autoload; public inference; API off preserves loaded model; private hChat inference; alias rename preserves chat; variant deletion preserves weights and provider PID; private unload restores Ready");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

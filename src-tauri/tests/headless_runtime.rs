@@ -78,20 +78,35 @@ async fn control<T: serde::de::DeserializeOwned>(data: &Path, method: &str, para
         .expect("Headless control socket missing")
         .unwrap()
 }
-async fn ready(client: &reqwest::Client, base: &str, data: &Path) {
+async fn ready(client: &reqwest::Client, base: &str, data: &Path) -> Value {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        if client
+        let health = client
             .get(format!("{base}/health"))
+            .timeout(Duration::from_secs(2))
             .send()
             .await
-            .is_ok_and(|response| response.status().is_success())
+            .map(|response| response.status().as_u16())
+            .map_err(|error| error.to_string());
+        let status = tokio::time::timeout(
+            Duration::from_secs(3),
+            control::<Value>(data, "get_runner_status", json!({})),
+        ).await.unwrap_or_else(|_| json!({"error":"Control status timed out"}));
+        // The gateway can listen before start_runner has committed the owned
+        // runtime and cleared its transition. HTTP health alone is not the
+        // readiness contract exposed to the desktop/tray control channel.
+        if health.as_ref().is_ok_and(|code| (200..300).contains(code))
+            && status["active"] == true
+            && status["phase"] == "ready"
         {
-            return;
+            return status;
         }
         if Instant::now() > deadline {
-            let snapshot: Value = control(data, "get_snapshot", json!({})).await;
-            panic!("Headless runner did not become ready: {snapshot}");
+            let snapshot = tokio::time::timeout(
+                Duration::from_secs(3),
+                control::<Value>(data, "get_snapshot", json!({})),
+            ).await.unwrap_or_else(|_| json!({"error":"Snapshot timed out"}));
+            panic!("Headless runner did not become ready: health={health:?}, control={status}, snapshot={snapshot}");
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
@@ -136,6 +151,9 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         // control test covers the new multi-resident default.
         max_loaded_models: 1,
         gpu_layers: "0".into(),
+        // This fixture exercises ownership/restart semantics. Dedicated real
+        // profile tests cover RAM admission under the host's current pressure.
+        memory_protection_mode: settings::MemoryProtectionMode::Off,
         download_directory: data.join("downloads").to_string_lossy().into(),
         model_directories: vec![model.parent().unwrap().to_string_lossy().into()],
         model_profiles: vec![
@@ -167,8 +185,7 @@ async fn headless_binary_controls_its_runner_and_swaps_api_profiles_without_a_di
         .build()
         .unwrap();
     let base = format!("http://127.0.0.1:{port}");
-    ready(&client, &base, &data).await;
-    let tray_status: Value = control(&data, "get_runner_status", json!({})).await;
+    let tray_status = ready(&client, &base, &data).await;
     assert_eq!(tray_status["active"], true);
     assert_eq!(tray_status["phase"], "ready");
     let saved: Settings = control(&data, "get_settings", json!({})).await;

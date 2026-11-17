@@ -330,8 +330,8 @@ impl CoreState {
                 },
             };
         }
-        let (active, endpoint, error, started, configuring) = match self.observe_runner() {
-            Ok(runner) => (runner.running, runner.endpoint, runner.error.is_some(), runner.started, runner.mutation["catalogUpdating"] == true),
+        let (active, endpoint, telemetry_endpoint, error, started, configuring) = match self.observe_runner() {
+            Ok(runner) => (runner.running, runner.endpoint, runner.telemetry_endpoint, runner.error.is_some(), runner.started, runner.mutation["catalogUpdating"] == true),
             Err(_) => {
                 return Status {
                     active: false,
@@ -352,29 +352,34 @@ impl CoreState {
                         if let Ok(mut probe) = self.provider_health.lock() {
                             probe.observe(started, Ok(response.status().as_u16()), configuring);
                         }
-                        let loaded = match self
-                            .client
-                            .get(format!("{endpoint}/models"))
-                            .timeout(Duration::from_secs(1))
-                            .send()
-                            .await
-                        {
-                            Ok(response) => {
-                                response.json::<serde_json::Value>().await.ok().is_some_and(
-                                    |catalog| {
-                                        catalog["data"].as_array().is_some_and(|models| {
-                                            models.iter().any(|model| {
-                                                matches!(
-                                                    model["status"]["value"].as_str(),
-                                                    Some("loaded" | "running")
-                                                )
+                        // The public gateway catalog intentionally omits native
+                        // status records and private profiles. Tray state must
+                        // observe the owner's native catalog, like Home does.
+                        let loaded = if let Some(telemetry_endpoint) = telemetry_endpoint {
+                            match self
+                                .client
+                                .get(format!("{telemetry_endpoint}/models"))
+                                .timeout(Duration::from_secs(1))
+                                .send()
+                                .await
+                            {
+                                Ok(response) => {
+                                    response.json::<serde_json::Value>().await.ok().is_some_and(
+                                        |catalog| {
+                                            catalog["data"].as_array().is_some_and(|models| {
+                                                models.iter().any(|model| {
+                                                    matches!(
+                                                        model["status"]["value"].as_str(),
+                                                        Some("loaded" | "running")
+                                                    )
+                                                })
                                             })
-                                        })
-                                    },
-                                )
+                                        },
+                                    )
+                                }
+                                Err(_) => false,
                             }
-                            Err(_) => false,
-                        };
+                        } else { false };
                         if loaded || self.image_active.load(std::sync::atomic::Ordering::Acquire) {
                             Phase::Loaded
                         } else {
