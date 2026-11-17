@@ -1,77 +1,64 @@
-import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, isNative } from "./lib/bridge";
 import { ChatArtifact } from "./ChatArtifact";
 import { useChatReferences } from "./ChatReferences";
 import { Icon } from "./icons";
-import { Spinner } from "./Spinner";
-import { Button, Modal, bytes } from "./ui";
-import type { ReactNode } from "react";
+import { Button } from "./ui";
+import { ActionMenu } from "./ActionMenu";
+import { showNativeActionMenu, type ActionMenuItem } from "./lib/actionMenu";
+import { fileManagerLabel, isFileRevealClick } from "./lib/chatAttachments";
 
 type Reference = Awaited<ReturnType<typeof api.agentOpenReference>>;
 export function pathReferenceIcon(path: string) {
   return /\.[a-z\d]{1,12}(?::\d+(?::\d+)?)?$/i.test(path) ? "file" as const : "folder" as const;
 }
-function referenceError(error: unknown) { return error instanceof Error ? error.message : String(error); }
+function report(error: unknown) {
+  window.dispatchEvent(new CustomEvent("hstudio-action-error", {detail: error instanceof Error ? error.message : String(error)}));
+}
 
-/** Reading a model-mentioned host path always starts with an explicit desktop click. */
+/** Only an explicit desktop action opens a host reference. Folders use the OS. */
 export function ChatPathReference({path, children}: {path: string; children: ReactNode}) {
   const {sessionId, remote} = useChatReferences();
-  const [reference, setReference] = useState<Reference | null>(null);
-  const [opened, setOpened] = useState(false);
+  const [reference, setReference] = useState<Extract<Reference, {kind: "file"}> | null>(null);
   const [reading, setReading] = useState(false);
-  const [error, setError] = useState("");
-  const [activePath, setActivePath] = useState(path);
-  const [history, setHistory] = useState<string[]>([]);
+  const [menu, setMenu] = useState<{x:number; y:number} | null>(null);
   const epoch = useRef(0);
   useEffect(() => {
-    setOpened(false); setReference(null); setHistory([]); setError(""); setReading(false);
+    setReference(null); setReading(false); setMenu(null);
     return () => { epoch.current++; };
-  }, [sessionId, path]);
-  const close = () => { epoch.current++; setOpened(false); setReference(null); setHistory([]); setError(""); };
-  async function open(value: string, previous?: string) {
+  }, [sessionId, path, remote]);
+  async function reveal() {
+    if (sessionId && !remote && isNative()) await api.agentRevealReference(sessionId, path);
+  }
+  async function open() {
     if (!sessionId || remote || !isNative()) return;
     const version = ++epoch.current;
-    setOpened(true); setReading(true); setError(""); setActivePath(value);
+    setReading(true);
     try {
-      const result = await api.agentOpenReference(sessionId, value);
+      const result = await api.agentOpenReference(sessionId, path);
       if (version !== epoch.current) return;
-      setReference(result);
-      if (previous) setHistory(items => [...items, previous]);
-    } catch (reason) { if (version === epoch.current) setError(referenceError(reason)); }
+      if (result.kind === "directory") await reveal();
+      else setReference(result);
+    } catch (reason) { if (version === epoch.current) report(reason); }
     finally { if (version === epoch.current) setReading(false); }
   }
   if (remote || !sessionId || !isNative()) return <>{children}</>;
-  const directory = reference?.kind === "directory" ? reference : undefined;
-  const file = reference?.kind === "file" ? reference : undefined;
-  const platform = typeof navigator === "undefined" ? "" : navigator.platform;
-  const revealLabel = platform.startsWith("Mac") ? "Show in Finder" : platform.startsWith("Win") ? "Show in File Explorer" : "Show in file manager";
-  const back = history.length > 0 && <Button small icon="arrowLeft" ariaLabel="Back to folder" disabled={reading} onClick={() => {
-    const previous = history.at(-1)!; setHistory(items => items.slice(0, -1)); void open(previous);
-  }}/>;
-  const reveal = !reading && <Button small icon="folder" ariaLabel={revealLabel} title={revealLabel} onClick={() => {
-    void api.agentRevealReference(sessionId, error ? activePath : reference?.path || activePath).catch(reason => setError(referenceError(reason)));
-  }}/>;
+  const revealLabel = fileManagerLabel();
+  const actions: ActionMenuItem[] = [{id:"reveal-reference",label:revealLabel,icon:"folder",action:reveal}];
   return <>
-    <button type="button" className="chat-inline-reference" onClick={() => void open(path)} title={path}>
+    <button type="button" className="chat-inline-reference" disabled={reading} aria-busy={reading || undefined} onClick={event => {
+      if (isFileRevealClick(event)) { event.preventDefault(); void reveal().catch(report); }
+      else void open();
+    }} onContextMenu={event => {
+      event.preventDefault(); event.stopPropagation();
+      const bounds=event.currentTarget.getBoundingClientRect();
+      const position={x:event.clientX || bounds.left+8,y:event.clientY || bounds.bottom};
+      void showNativeActionMenu(actions,position).then(shown=>{if(!shown)setMenu(position);}).catch(report);
+    }} title={path}>
       <Icon name={pathReferenceIcon(path)}/><span>{children}</span>
     </button>
-    {opened && !reading && !error && file ? <ChatArtifact key={file.artifact.id} {...file.artifact} previewOnly onPreviewClose={close} previewHeaderActions={<>{back}{reveal}</>}/>
-      : opened && createPortal(<Modal className="chat-path-dialog" title={reading || error ? activePath : directory?.path || path}
-        onClose={close} headerActions={<>
-          {back}
-          {reveal}
-        </>}>
-        {reading ? <div className="chat-path-loading"><Spinner label="Opening path"/></div>
-          : error ? <p className="form-help" role="alert">{error}</p>
-          : directory && <div className="chat-path-list">
-            {directory.entries.length === 0 && <p className="form-help">This folder is empty</p>}
-            {directory.entries.map(entry => <button type="button" key={entry.path} className="chat-path-entry" onClick={() => void open(entry.path, directory.path)}>
-              <Icon name={entry.isDirectory ? "folder" : "file"}/><span>{entry.name}</span>
-              {!entry.isDirectory && entry.sizeBytes != null && <small>{bytes(entry.sizeBytes)}</small>}
-            </button>)}
-            {directory.truncated && <p className="form-help">Only the first 300 items are shown</p>}
-          </div>}
-      </Modal>, document.body)}
+    {menu && <ActionMenu {...menu} items={actions} label="File actions" onClose={()=>setMenu(null)}/>}
+    {reference && <ChatArtifact key={reference.artifact.id} {...reference.artifact} previewOnly onPreviewClose={()=>{epoch.current++;setReference(null);}}
+      previewHeaderActions={<Button small icon="folder" ariaLabel={revealLabel} title={revealLabel} onClick={()=>void reveal().catch(report)}/>}/>}
   </>;
 }

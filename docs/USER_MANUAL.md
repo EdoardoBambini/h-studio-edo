@@ -65,6 +65,15 @@ preview an image, PDF or text file. Other formats show their type instead.
 Remove an unsent attachment with **×**. Sent and received attachments have a
 download button; the preview also includes it. On the desktop, right-click an
 attachment to reveal its original file in Finder or the system file manager.
+Command-click on macOS or Control-click on Windows/Linux does the same.
+An unsent file needs an original location supplied by the desktop file picker
+or file drop for this action to be available.
+
+Explicit links in a message can also open local files, folders or hStudio pages.
+File links open a preview; folder links open the system file manager. File links
+support the same right-click and Command/Control-click location shortcut as
+attachments. Plain mentions and paths are not converted to links. Chat sharing
+keeps references to the host's files and app controls as ordinary text.
 
 To receive a file, ask the agent to attach it to its reply. Its attachments appear
 after the response, above the date and copy controls. Your attachments appear

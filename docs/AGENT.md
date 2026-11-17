@@ -277,10 +277,11 @@ Historical generated images remain available in their conversations.
 
 Chat messages and reasoning can contain clickable web links, host file paths and
 references to hStudio pages, skills, plugins, models, conversations and projects.
-Each reference has an inline type icon, accent color and underline. Explicit
-Markdown links retain their label. The renderer also recognizes unambiguous
-app paths and formatted names from objects already known to the interface;
-ordinary words and fenced code remain text.
+Each explicit reference has an inline type icon, accent color and underline.
+Use Markdown links, for example `[report](./report.txt)` or
+`[Settings](hstudio://page/settings)`. Ordinary mentions, bold names, inline
+code and bare filesystem paths remain text. Literal web URLs use standard
+Markdown/GFM link recognition.
 
 References are resolved by the interface. The app does not add a destination
 catalog or formatting prompt to every model request. Unknown or ambiguous
@@ -289,7 +290,10 @@ dialog; displaying a link does not start setup, load a model or execute a tool.
 
 File references in desktop chat refer to the computer hosting the conversation.
 Files are read only when opened, under the provider account's OS access and the
-app's file safeguards. In Chat sharing, host paths, app pages and other host
+app's file safeguards. File links open a preview; folder links open the system
+file manager directly. Right-click a file link or attachment to reveal its
+location, or use Command-click on macOS and Control-click on Windows/Linux.
+In Chat sharing, host paths, app pages and other host
 references remain plain text. Only web links and the conversation's existing
 attachment previews and downloads remain interactive there. Web links open
 externally and model-supplied remote images are not fetched merely because they

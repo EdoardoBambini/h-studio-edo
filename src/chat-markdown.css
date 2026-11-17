@@ -79,15 +79,6 @@
 .chat-markdown .chat-inline-reference:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .chat-inline-reference > svg { display: inline-block; width: 1em; height: 1em; margin-right: .25em; vertical-align: -.13em; }
 .chat-reference-preview-host { display: none; }
-.chat-path-dialog { width: min(680px, calc(100vw - 32px)); }
-.chat-path-dialog .modal-header h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-path-loading { display: grid; min-height: 140px; place-items: center; }
-.chat-path-list { max-height: 60dvh; overflow: auto; }
-.chat-path-entry { display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-2); border: 0; background: transparent; color: var(--text); text-align: left; }
-.chat-path-entry:hover { background: var(--surface-hover); }
-.chat-path-entry > svg { flex: 0 0 18px; }
-.chat-path-entry > span { min-width: 0; overflow-wrap: anywhere; }
-.chat-path-entry > small { margin-left: auto; padding-left: var(--space-2); white-space: nowrap; color: var(--muted); }
 .chat-markdown :not(pre) > code {
   padding: 2px 5px;
   border: 0;

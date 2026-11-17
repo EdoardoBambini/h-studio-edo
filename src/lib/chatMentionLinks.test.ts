@@ -11,31 +11,33 @@ function render(text: string, remote = false, targets = [skill]) {
   return renderToStaticMarkup(createElement(ChatReferenceProvider, {remote, enabled: false, targets, onNotify: () => {},
     children: createElement(ChatMarkdown, {text, onCopy: () => {}})}));
 }
-describe("inline chat mentions", () => {
-  it("links complete UI paths without linking generic words in prose", () => {
-    const html = render("Open Extensions > Skills > Image generation, then Save changes. Models support image generation.");
-    expect(html).toContain('data-icon="layers"');
-    expect(html.match(/<button/g)).toHaveLength(1);
-    expect(html).toContain("Models support image generation");
-    expect(html.replace(/<[^>]+>/g, "")).toContain("Open Extensions &gt; Skills &gt; Image generation, then Save changes.");
+describe("explicit inline chat references", () => {
+  it("leaves ordinary, formatted and code mentions unlinked even when a target exists", () => {
+    const html = render("Open Extensions > Skills > Image generation. Vai su Extensions. Open Settings. **Settings** and `Settings`. **Image generation**. /tmp/test.txt and `~/Desktop/report.pdf`.");
+    expect(html).not.toContain("chat-inline-reference");
+    expect(html).not.toContain("<button");
+    expect(html).toContain("<strong>Settings</strong>");
+    expect(html).toContain("<code>Settings</code>");
+    expect(html).toContain("/tmp/test.txt");
   });
-  it("recognizes exact formatted labels, explicit links, and all breadcrumb separators", () => {
-    for (const text of ["**Settings**", "`Settings`", "[Preferences](hstudio://page/settings)", "Extensions → Skills", "Extensions › Skills", "Vai su Extensions", "Open Settings"]) {
-      expect(render(text)).toContain('class="chat-inline-reference"');
-    }
-    expect(render("[Skill](hstudio://skill/builtin%3Aimage-generation)")).toContain('data-icon="layers"');
-  });
-  it("does not link ambiguous names or rewrite code, existing links, and image alt text", () => {
+  it("links only explicit Markdown destinations, regardless of ordinary name collisions", () => {
     const targets = [skill, {...skill, href: "hstudio://model/other"}];
-    expect(render("**Image generation**", false, targets)).not.toContain("<button");
+    const html = render("**Image generation**. [Preferences](hstudio://page/settings). [Skill](hstudio://skill/builtin%3Aimage-generation). [Site](https://example.com/docs)", false, targets);
+    expect(html.match(/class="chat-inline-reference"/g)).toHaveLength(3);
+    expect(html.match(/<button/g)).toHaveLength(2);
+    expect(html).toContain('data-icon="layers"');
+    expect(html).toContain('data-icon="globe"');
+    expect(html).toContain("<strong>Image generation</strong>");
+  });
+  it("keeps code and image alt text literal and never rewrites explicit links", () => {
     const html = render("```txt\nExtensions > Skills > Image generation\n/tmp/test.txt\n```\n\n[Extensions > Skills](https://example.com)\n\n![Extensions > Skills](https://example.com/image.png)");
     expect(html.match(/<button/g)).toHaveLength(1); // Copy code only.
     expect(html.match(/data-icon="globe"/g)).toHaveLength(1);
     expect(html).not.toContain('href="hstudio:');
   });
-  it("keeps host references plain in chat sharing, with web links and conversation artifacts unchanged", () => {
-    const html = render("Extensions > Skills > Image generation. **Models**. [Settings](hstudio://page/settings). [File](/home/user/report.pdf). `/tmp/report.txt`. https://example.com\n\n![Report](hstudio-artifact:12345678-1234-1234-1234-123456789abc)", true);
-    expect(html).not.toContain("<button type=\"button\" class=\"chat-inline-reference\"");
+  it("keeps host references plain in chat sharing, with explicit web links and conversation artifacts unchanged", () => {
+    const html = render("Extensions > Skills > Image generation. **Models**. [Settings](hstudio://page/settings). [File](/home/user/report.pdf). `/tmp/report.txt`. [Site](https://example.com)\n\n![Report](hstudio-artifact:12345678-1234-1234-1234-123456789abc)", true);
+    expect(html).not.toContain('<button type="button" class="chat-inline-reference"');
     expect(html).not.toContain('href="hstudio:');
     expect(html).toContain('href="https://example.com/"');
     expect(html).toContain('data-icon="globe"');
@@ -47,10 +49,9 @@ describe("inline chat mentions", () => {
     expect(html).not.toContain("user:password");
     expect(html).not.toContain('href="');
   });
-  it("keeps paragraphs and source copy content intact while adding inline icons", () => {
+  it("keeps paragraphs, formatting and source text intact around explicit references", () => {
     const html = render("Before **Settings** after.\n\n[Documentation](https://example.com/docs)");
-    expect(html).toContain("Before <strong><button");
-    expect(html).toContain("</button></strong> after.");
+    expect(html).toContain("Before <strong>Settings</strong> after.");
     expect(html).toContain('data-icon="globe"');
     expect(html).not.toContain("<img");
   });

@@ -750,7 +750,14 @@ pub async fn agent_reveal_reference(manager: State<'_, Arc<AgentManager>>, sessi
     // desktop process may ask the signed-in user's file manager to reveal it.
     let path = if let Some(result) = forward_agent::<std::path::PathBuf>(&manager, "agent_reference_path", json!({"sessionId":session_id,"path":path})).await { result? }
         else { read_task(&manager, move |manager| manager.reference_path(&session_id, &path)).await? };
-    tauri::async_runtime::spawn_blocking(move || tauri_plugin_opener::reveal_item_in_dir(path).map_err(|error| error.to_string())).await.map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if path.is_dir() {
+            tauri_plugin_opener::open_path(path, None::<&str>)
+        } else {
+            // A file is selected in its parent folder, never executed.
+            tauri_plugin_opener::reveal_item_in_dir(path)
+        }.map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())?
 }
 
 

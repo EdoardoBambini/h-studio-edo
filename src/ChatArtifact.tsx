@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api, isNative } from "./lib/bridge";
-import { artifactDataFile, attachmentPath, attachmentPreviewKind, attachmentType } from "./lib/chatAttachments";
+import { artifactDataFile, attachmentPath, attachmentPreviewKind, attachmentType, fileManagerLabel, isFileRevealClick } from "./lib/chatAttachments";
 import { showNativeActionMenu, type ActionMenuItem } from "./lib/actionMenu";
 import { ActionMenu } from "./ActionMenu";
 import { Icon } from "./icons";
@@ -101,16 +101,22 @@ export function ChatArtifact({ id, alt, fileName, sizeBytes, mimeType, file, onR
       }
     } catch (reason) { report(reason); } finally { setSaving(false); }
   }
-  const platform = typeof navigator === "undefined" ? "" : navigator.platform;
-  const revealLabel = platform.startsWith("Mac") ? "Show in Finder" : platform.startsWith("Win") ? "Show in File Explorer" : "Show in file manager";
+  const revealLabel = fileManagerLabel();
   const original = file && attachmentPath(file);
+  async function reveal() {
+    if (!native) return;
+    if (draft) {
+      if (!original) throw new Error("Use the desktop file picker to reveal this file’s location");
+      await api.chatRevealAttachment(original);
+    } else if (id) await api.agentRevealArtifact(id);
+  }
   const actions: ActionMenuItem[] = [
     draft ? {id: "remove-attachment", label: "Remove attachment", icon: "close", disabled, action: onRemove}
       : {id: "download-attachment", label: "Download", icon: "download", action: save},
     {id: "reveal-attachment", label: revealLabel, icon: "folder", separatorBefore: true,
       disabled: !native || draft && !original,
       reason: !native ? "Available in the desktop app" : draft && !original ? "Use the desktop file picker to reveal this file’s location" : undefined,
-      action: () => draft ? api.chatRevealAttachment(original!) : api.agentRevealArtifact(id!)},
+      action: reveal},
   ];
   return <span ref={host} className={previewOnly ? "chat-reference-preview-host" : "chat-attachment"}>
     {!previewOnly && <span className="chat-attachment-card surface-inset" onContextMenu={event => {
@@ -119,7 +125,10 @@ export function ChatArtifact({ id, alt, fileName, sizeBytes, mimeType, file, onR
       const position = {x: event.clientX || bounds.left + 8, y: event.clientY || bounds.bottom};
       void showNativeActionMenu(actions, position).then(shown => { if (!shown) setMenu(position); }).catch(report);
     }}>
-      <button type="button" className="chat-attachment-open" aria-label={`Preview ${label}`} onClick={() => void open()}>
+      <button type="button" className="chat-attachment-open" aria-label={`Preview ${label}`} onClick={event => {
+        if (native && isFileRevealClick(event)) { event.preventDefault(); void reveal().catch(report); }
+        else void open();
+      }}>
         <span className="chat-attachment-thumbnail">{kind === "image" && url && !imageFailed ? <img src={url} alt="" onError={() => setImageFailed(true)} /> : <Icon name="attachment"/>}</span>
         <span className="chat-attachment-label"><strong title={label}>{label}</strong><span>{attachmentType(label, mime)}{size !== undefined && <> · {bytes(size)}</>}</span></span>
       </button>

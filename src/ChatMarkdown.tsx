@@ -15,7 +15,7 @@ import { ChatArtifact, artifactId } from "./ChatArtifact";
 import { ChatPathReference } from "./ChatPathReference";
 import { useChatReferences } from "./ChatReferences";
 import { parseChatReference } from "./lib/chatReferences";
-import { chatMentionPlugin, hostPathHref, markdownPath, pathFromHref } from "./lib/chatMentionLinks";
+import { hostPathHref, markdownPath, pathFromHref } from "./lib/chatMentionLinks";
 import { Icon, type IconName } from "./icons";
 import { Button } from "./ui";
 import { StreamingContext, StreamingSpan, rehypeStreamingText } from "./StreamingText";
@@ -66,8 +66,6 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const mounted = useRef(false);
   const copy = useRef(onCopy);
   copy.current = onCopy;
-  const references = useChatReferences();
-  const mentionPlugin = useMemo(() => chatMentionPlugin(references.targets), [references.targets]);
   const hasStreamed = useRef(streaming);
   if (streaming) hasStreamed.current = true;
   useEffect(() => { mounted.current = true; }, []);
@@ -126,7 +124,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     <StreamingContext.Provider value={{live: streaming, animateNewNodes: mounted.current || animateInitial}}>
       <div className="agent-markdown chat-markdown">
         <ReactMarkdown
-          remarkPlugins={references.remote ? [remarkGfm] : [remarkGfm, mentionPlugin]}
+          remarkPlugins={[remarkGfm]}
           rehypePlugins={hasStreamed.current
             ? [[rehypeHighlight, { detect: false }], rehypeStreamingText]
             : [[rehypeHighlight, { detect: false }]]}

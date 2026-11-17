@@ -1,7 +1,7 @@
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ChatModelMenuRow, ChatModelPicker, type ChatModelOption } from "./ChatModelPicker";
+import { ChatImageSizeOptions, ChatModelMenuRow, ChatModelPicker, type ChatModelOption } from "./ChatModelPicker";
 
 const external: ChatModelOption = {
   alias: "external:remote-qwen",
@@ -74,5 +74,37 @@ describe("model menu actions", () => {
     }));
     expect(html).toContain("Unavailable model");
     expect(html).not.toContain("configuration:removed-id");
+  });
+});
+
+
+describe("image model defaults in chat", () => {
+  const option: ChatModelOption = {alias:"configuration:image", label:"Image model", efforts:[], imageModel:true, defaultImageSize:{width:512,height:384}};
+  it("shows the saved model resolution in the closed model selector", () => {
+    const render=(imageSize?:{width:number;height:number}|null) => renderToStaticMarkup(createElement(ChatModelPicker,{
+      options:[option],value:option.alias,effort:null,imageSize,disabled:false,onSelect:()=>{},
+    }));
+    expect(render(null)).toContain("512 × 384");
+    expect(render({width:256,height:256})).toContain("256 × 256");
+    expect(render(null)).not.toContain("256 × 256");
+  });
+  it("opens on the inherited model ratio and keeps the model default explicitly identified", () => {
+    const html=renderToStaticMarkup(createElement(ChatImageSizeOptions,{option,imageSize:null,disabled:false,onChoose:()=>{}}));
+    expect(html).toMatch(/aria-checked="true">4:3<\/button>/);
+    expect(html).toContain("Model default<small>512 × 384</small>");
+    expect(html).not.toMatch(/aria-checked="true">1:1<\/button>/);
+  });
+  it("uses a chat override while retaining the saved default as a selectable alternative", () => {
+    const html=renderToStaticMarkup(createElement(ChatImageSizeOptions,{option,imageSize:{width:256,height:256},disabled:false,onChoose:()=>{}}));
+    expect(html).toMatch(/aria-checked="true">1:1<\/button>/);
+    expect(html).toContain("Model default<small>512 × 384</small>");
+    expect(html).toContain('aria-checked="true"><span>256 × 256</span>');
+  });
+  it("preserves a native resolution and ratio outside the standard presets", () => {
+    const native={...option,defaultImageSize:{width:640,height:512}};
+    const html=renderToStaticMarkup(createElement(ChatImageSizeOptions,{option:native,imageSize:null,disabled:false,onChoose:()=>{}}));
+    expect(html).toMatch(/aria-checked="true">5:4<\/button>/);
+    expect(html).toContain("Model default<small>640 × 512</small>");
+    expect(html).toContain("<span>640 × 512</span>");
   });
 });

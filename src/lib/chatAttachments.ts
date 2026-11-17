@@ -1,5 +1,12 @@
 /** Original paths stay in the desktop UI; never sent to models or remote clients. */
 const originalPaths = new WeakMap<File, string>();
+const currentPlatform = () => typeof navigator === "undefined" ? "" : navigator.platform;
+export function isFileRevealClick(event: {metaKey: boolean; ctrlKey: boolean}, platform = currentPlatform()) {
+  return platform.startsWith("Mac") ? event.metaKey : event.ctrlKey;
+}
+export function fileManagerLabel(platform = currentPlatform()) {
+  return platform.startsWith("Mac") ? "Show in Finder" : platform.startsWith("Win") ? "Show in File Explorer" : "Show in file manager";
+}
 export function rememberAttachmentPath(file: File, path: string) { originalPaths.set(file, path); }
 export function attachmentPath(file: File) { return originalPaths.get(file); }
 export function attachmentType(name: string, mime = "") {

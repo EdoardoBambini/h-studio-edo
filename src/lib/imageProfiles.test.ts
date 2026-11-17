@@ -1,7 +1,13 @@
 import {describe, expect, it} from "vitest";
-import {imageAspectRatios, imageRatioIndex, imageSizesForRatio, imageSizeForRatio, resolveImageProfile} from "./imageProfiles";
+import {imageAspectRatios, imageRatio, imageSizesForRatio, imageSizeForRatio, resolveImageProfile} from "./imageProfiles";
 
 describe("image generation dimensions", () => {
+  it("resolves both standard and custom native aspect ratios without falling back to square", () => {
+    expect(imageRatio({width:512,height:384})).toEqual([4,3]);
+    expect(imageRatio({width:640,height:512})).toEqual([5,4]);
+    expect(imageRatio()).toEqual([1,1]);
+    expect(imageRatio({width:0,height:512})).toEqual([1,1]);
+  });
   it("commits a supported explicit size immediately when its default ratio changes", () => {
     expect(imageSizeForRatio([4,3], {width:512,height:512})).toEqual({width:512,height:384});
     expect(imageSizeForRatio([3,4], {width:512,height:384})).toEqual({width:384,height:512});
@@ -15,11 +21,11 @@ describe("image generation dimensions", () => {
     expect(sizes).toContainEqual({width: 1024, height: 1024});
   });
   it("keeps both dimensions aligned and preserves the selected ratio", () => {
-    for (const [index, ratio] of imageAspectRatios.entries()) {
+    for (const ratio of imageAspectRatios) {
       const sizes = imageSizesForRatio(ratio);
       expect(sizes.length).toBeGreaterThan(0);
       for (const size of sizes) {
-        expect(imageRatioIndex(size)).toBe(index);
+        expect(imageRatio(size)).toEqual(ratio);
         for (const side of [size.width, size.height]) {
           expect(side % 64).toBe(0);
           expect(side).toBeGreaterThanOrEqual(256);

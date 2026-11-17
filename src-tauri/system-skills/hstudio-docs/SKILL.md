@@ -22,3 +22,5 @@ Load only the resource needed with `load_skill`, this skill ID and the relative 
 Start from the user's actual task and platform. Explain the relevant controls and steps. Distinguish documented behavior from measured machine state. Use existing diagnostic tools or ask for the exact error when the documentation alone cannot establish the cause. Do not claim a setting is active, a service is installed or a model is accessible merely because the guide describes it.
 
 For a task-specific answer, cite the document/section used. The user manual is available in the app's Help page. Use online sources only if the bundled guide does not cover the question or a current external service detail needs verification, and follow the chat's Internet permissions.
+
+When intentionally linking a control, use an explicit Markdown link such as `[Settings](hstudio://page/settings)` or `[Image generation](hstudio://skill/builtin%3Aimage-generation)`. See `references/agent.md` for reference syntax. Ordinary mentions stay plain text; do not invent object IDs.

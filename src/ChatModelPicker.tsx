@@ -1,4 +1,4 @@
-import { imageAspectRatios, imageRatioIndex, imageSizeLabel, imageSizesForRatio, sameImageSize, type ImageSize } from "./lib/imageProfiles";
+import { imageAspectRatios, imageRatio, imageSizeLabel, imageSizesForRatio, sameImageSize, type ImageSize } from "./lib/imageProfiles";
 import { Tooltip } from "./Tooltip";
 import { AUTO_CONTEXT_STATUS } from "./lib/modelContext";
 import { supportedReasoningEffort } from "./lib/modelReasoning";
@@ -67,9 +67,46 @@ export function ChatModelMenuRow({
   );
 }
 
+/** Defaults stay inherited until a chat explicitly chooses a resolution. */
+export function ChatImageSizeOptions({option, imageSize, disabled, onChoose}: {
+  option: ChatModelOption; imageSize?: ImageSize | null; disabled: boolean;
+  onChoose: (size: ImageSize | null) => void;
+}) {
+  const effective = imageSize ?? option.defaultImageSize;
+  const effectiveRatio = imageRatio(effective);
+  const [ratio, setRatio] = useState<readonly [number, number]>(effectiveRatio);
+  useEffect(() => setRatio(imageRatio(effective)), [effective?.width, effective?.height]);
+  const ratios: readonly (readonly [number, number])[] = imageAspectRatios.some(([w,h]) => w === effectiveRatio[0] && h === effectiveRatio[1])
+    ? imageAspectRatios : [...imageAspectRatios, effectiveRatio];
+  const sizes = imageSizesForRatio(ratio);
+  if (effective && effective.width * ratio[1] === effective.height * ratio[0] && !sizes.some(size => sameImageSize(size,effective))) sizes.unshift(effective);
+  return <>
+    <div className="chat-image-size-ratios" role="group" aria-label="Aspect ratio">
+      {ratios.map(([width,height]) => <button type="button" key={`${width}:${height}`} role="menuitemradio"
+        disabled={disabled} aria-checked={ratio[0] === width && ratio[1] === height} onClick={() => setRatio([width,height])}>
+        {width}:{height}
+      </button>)}
+    </div>
+    <div role="group" aria-label="Resolution">
+      <button type="button" role="menuitemradio" disabled={disabled} aria-checked={!imageSize}
+        onClick={() => onChoose(null)}>
+        <span>Model default{option.defaultImageSize && <small>{imageSizeLabel(option.defaultImageSize)}</small>}</span>
+        {!imageSize && <Icon name="check"/>}
+      </button>
+      {sizes.map(size => {
+        const checked = sameImageSize(size,imageSize);
+        return <button type="button" key={`${size.width}x${size.height}`} role="menuitemradio" disabled={disabled}
+          aria-checked={checked} onClick={() => onChoose(size)}>
+          <span>{imageSizeLabel(size)}</span>{checked && <Icon name="check"/>}
+        </button>;
+      })}
+    </div>
+  </>;
+}
+
 function ModelInfo({option, internalLabel, size}: {option: ChatModelOption; internalLabel: string; size?: ImageSize | null}) {
   const resolution = size ?? option.defaultImageSize;
-  const ratio = resolution && imageAspectRatios.find(([w, h]) => resolution.width * h === resolution.height * w);
+  const ratio = resolution && imageRatio(resolution);
   const context = option.contextSize && option.contextSize > 0 && Number.isFinite(option.contextSize)
     ? `${new Intl.NumberFormat(undefined, {notation: "compact", maximumFractionDigits: 1}).format(option.contextSize)} context`
     : option.autoContext ? AUTO_CONTEXT_STATUS : "Context limit not reported";
@@ -107,7 +144,6 @@ export function ChatModelPicker({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<"models" | "quick" | null>(null);
-  const [ratio, setRatio] = useState(0);
   const [optionsAlias, setOptionsAlias] = useState<string | null>(null);
   const previousModel = useRef<string | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -154,7 +190,6 @@ export function ChatModelPicker({
       choose(option.alias, null);
       return;
     }
-    setRatio(imageRatioIndex((option.alias === value ? imageSize : null) ?? option.defaultImageSize));
     previousModel.current = option.alias;
     setOptionsAlias(option.alias);
   };
@@ -297,7 +332,6 @@ export function ChatModelPicker({
           hoverTimer.current = setTimeout(() => {
             if (trigger.current?.disabled) return;
             focusQuick.current = false;
-            setRatio(imageRatioIndex(imageSize ?? selected.defaultImageSize));
             setView(current => current ?? "quick");
           }, 250);
         }}
@@ -312,7 +346,6 @@ export function ChatModelPicker({
             event.preventDefault();
             clearTimeout(hoverTimer.current);
             focusQuick.current = true;
-            setRatio(imageRatioIndex(imageSize ?? selected.defaultImageSize));
             if (view === "quick") menu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
             else setView("quick");
           } else if (view !== "models" && ["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)) {
@@ -368,29 +401,9 @@ export function ChatModelPicker({
                       <span>{submenuModel.label}</span>
                     </button>
                   </div>}
-                  {submenuModel.imageModel && <>
-                    <div className="chat-image-size-ratios" role="group" aria-label="Aspect ratio">
-                      {imageAspectRatios.map(([width, height], index) => <button type="button"
-                        key={index} role="menuitemradio" disabled={disabled} aria-checked={ratio === index} onClick={() => setRatio(index)}>
-                        {width}:{height}
-                      </button>)}
-                    </div>
-                    <div role="group" aria-label="Resolution">
-                      <button type="button" role="menuitemradio" disabled={disabled}
-                        aria-checked={submenuModel.alias === value && !imageSize}
-                        onClick={() => choose(submenuModel.alias, null, null)}>
-                        <span>Model default{submenuModel.defaultImageSize && <small>{imageSizeLabel(submenuModel.defaultImageSize)}</small>}</span>
-                        {submenuModel.alias === value && !imageSize && <Icon name="check" />}
-                      </button>
-                      {imageSizesForRatio(imageAspectRatios[ratio]).map(size => {
-                        const checked = submenuModel.alias === value && sameImageSize(size, imageSize);
-                        return <button type="button" key={size.width + "x" + size.height} role="menuitemradio"
-                          disabled={disabled} aria-checked={checked} onClick={() => choose(submenuModel.alias, null, size)}>
-                          <span>{imageSizeLabel(size)}</span>{checked && <Icon name="check" />}
-                        </button>;
-                      })}
-                    </div>
-                  </>}
+                  {submenuModel.imageModel && <ChatImageSizeOptions key={submenuModel.alias} option={submenuModel}
+                    imageSize={submenuModel.alias === value ? imageSize : null} disabled={disabled}
+                    onChoose={size => choose(submenuModel.alias,null,size)}/>}
                   {(!submenuModel.imageModel && submenuModel.efforts.length ? [null, ...submenuModel.efforts] : []).map((level) => (
                     <button
                       type="button"

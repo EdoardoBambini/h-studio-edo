@@ -1,8 +1,18 @@
 import {describe, expect, it} from 'vitest';
-import {attachmentPreviewKind, attachmentType} from './chatAttachments';
+import {attachmentPreviewKind, attachmentType, fileManagerLabel, isFileRevealClick} from './chatAttachments';
 import {messageArtifacts} from './messageArtifacts';
 const id = '12345678-1234-1234-1234-123456789abc';
 describe('attachment presentation', () => {
+  it('uses Command on macOS and Control on Windows/Linux to reveal files', () => {
+    for (const platform of ['MacIntel', 'Win32', 'Linux x86_64']) {
+      expect(isFileRevealClick({metaKey:true,ctrlKey:false}, platform)).toBe(platform === 'MacIntel');
+      expect(isFileRevealClick({metaKey:false,ctrlKey:true}, platform)).toBe(platform !== 'MacIntel');
+      expect(isFileRevealClick({metaKey:false,ctrlKey:false}, platform)).toBe(false);
+    }
+    expect(fileManagerLabel('MacIntel')).toBe('Show in Finder');
+    expect(fileManagerLabel('Win32')).toBe('Show in File Explorer');
+    expect(fileManagerLabel('Linux')).toBe('Show in file manager');
+  });
   it('uses concise extensions and MIME fallback', () => {
     expect(attachmentType('Photo.JPEG')).toBe('JPG'); expect(attachmentType('report.pdf')).toBe('PDF');
     expect(attachmentType('file', 'image/png')).toBe('PNG'); expect(attachmentType('file')).toBe('File');

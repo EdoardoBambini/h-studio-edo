@@ -15,8 +15,9 @@ export const LEGACY_IMAGE_MODEL_PREFIX = "image:";
 
 export const imageAspectRatios = [[1, 1], [4, 3], [3, 4], [3, 2], [2, 3], [16, 9], [9, 16], [2, 1], [1, 2]] as const;
 
-export function imageSizesForRatio([width, height]: (typeof imageAspectRatios)[number]): ImageSize[] {
+export function imageSizesForRatio([width, height]: readonly [number, number]): ImageSize[] {
   const sizes: ImageSize[] = [];
+  if (![width,height].every(side => Number.isSafeInteger(side) && side > 0)) return sizes;
   for (let unit = 64; unit * Math.max(width, height) <= 1536; unit += 64) {
     if (unit * Math.min(width, height) < 256) continue;
     if (width === height && unit % 256 !== 0) continue;
@@ -25,9 +26,12 @@ export function imageSizesForRatio([width, height]: (typeof imageAspectRatios)[n
   return sizes;
 }
 
-export function imageRatioIndex(size?: ImageSize | null) {
-  if (!size) return 0;
-  return Math.max(0, imageAspectRatios.findIndex(([w, h]) => size.width * h === size.height * w));
+/** Preserve native/default aspect ratios even when they are not a preset. */
+export function imageRatio(size?: ImageSize | null): readonly [number, number] {
+  if (!size || !Number.isSafeInteger(size.width) || !Number.isSafeInteger(size.height) || size.width <= 0 || size.height <= 0) return [1,1];
+  let a = size.width, b = size.height;
+  while (b) [a,b] = [b,a % b];
+  return [size.width / a,size.height / a];
 }
 
 export function imageSizeLabel(size: ImageSize) {

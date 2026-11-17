@@ -6,9 +6,6 @@ export interface ChatReferenceTarget {
   href: string;
   label: string;
   icon: IconName;
-  aliases?: string[];
-  /** Only unambiguous paths are linked in ordinary prose. */
-  autoLink?: boolean;
 }
 export type ChatReferenceDestination =
   | {kind: "page"; id: ManualAction}
@@ -43,12 +40,7 @@ export function parseChatReference(href: string): ChatReferenceDestination | und
 }
 export const PAGE_CHAT_REFERENCES: ChatReferenceTarget[] = pageLabels.map(([label, icon]) => ({
   href: chatReferenceHref("page", manualActionForLabel(label)!), label, icon,
-  aliases: label.includes(" → ") ? [label.replaceAll(" → ", " > "), label.replaceAll(" → ", " › ")] : undefined,
-  autoLink: label.includes(" → "),
 }));
 export function extensionChatReference(entry: {kind: "skill" | "plugin"; id: string; name: string}): ChatReferenceTarget {
-  const group = entry.kind === "skill" ? "Skills" : "Plugins";
-  const path = `Extensions → ${group} → ${entry.name}`;
-  return {href: chatReferenceHref(entry.kind, entry.id), label: entry.name, icon: entry.kind === "skill" ? "layers" : "plug",
-    aliases: [path, path.replaceAll(" → ", " > "), path.replaceAll(" → ", " › ")], autoLink: true};
+  return {href: chatReferenceHref(entry.kind, entry.id), label: entry.name, icon: entry.kind === "skill" ? "layers" : "plug"};
 }

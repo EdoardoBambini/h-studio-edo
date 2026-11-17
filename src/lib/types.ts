@@ -1,7 +1,7 @@
 import type { ImageProfile } from "./imageProfiles";
 export type OpenChatReference =
   | {kind: "file"; path: string; artifact: {id: string; fileName: string; mimeType: string; sizeBytes: number}}
-  | {kind: "directory"; path: string; entries: {name: string; path: string; isDirectory: boolean; sizeBytes?: number}[]; truncated: boolean};
+  | {kind: "directory"; path: string};
 export interface DraftProfile {
   modelPath: string;
   specType: "draft-dflash" | "draft-simple" | "draft-mtp" | "draft-eagle3" | "draft-dspark";

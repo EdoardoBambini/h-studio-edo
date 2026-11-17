@@ -2,8 +2,6 @@
 //! tools, execute files, fetch network paths, or change the conversation context.
 use super::*;
 
-const DIRECTORY_LIMIT: usize = 300;
-
 fn display_path(path: &Path) -> String {
     let value = path.to_string_lossy().into_owned();
     #[cfg(windows)]
@@ -18,16 +16,6 @@ fn display_path(path: &Path) -> String {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ReferenceEntry {
-    name: String,
-    path: String,
-    is_directory: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    size_bytes: Option<u64>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum OpenReference {
     File {
@@ -36,8 +24,6 @@ pub(crate) enum OpenReference {
     },
     Directory {
         path: String,
-        entries: Vec<ReferenceEntry>,
-        truncated: bool,
     },
 }
 
@@ -118,54 +104,12 @@ impl AgentManager {
             return Err("The file or folder changed while being opened".into());
         }
         if metadata.is_dir() {
-            let data = self
-                .data_dir()
-                .canonicalize()
-                .map_err(|_| "Chat storage is unavailable")?;
-            let mut entries = Vec::new();
-            let mut truncated = false;
-            for item in std::fs::read_dir(&path)
-                .map_err(|_| "This folder is not accessible to the provider account")?
-            {
-                let Ok(item) = item else { continue };
-                let candidate = item.path();
-                if permitted(&data, &candidate).is_err() {
-                    continue;
-                }
-                let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
-                    continue;
-                };
-                if meta.file_type().is_symlink()
-                    || is_reparse(&meta)
-                    || !(meta.is_dir() || meta.is_file())
-                {
-                    continue;
-                }
-                if entries.len() == DIRECTORY_LIMIT {
-                    truncated = true;
-                    break;
-                }
-                entries.push(ReferenceEntry {
-                    name: item.file_name().to_string_lossy().into_owned(),
-                    path: display_path(&candidate),
-                    is_directory: meta.is_dir(),
-                    size_bytes: meta.is_file().then_some(meta.len()),
-                });
-            }
-            entries.sort_by(|a, b| {
-                b.is_directory
-                    .cmp(&a.is_directory)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                    .then_with(|| a.name.cmp(&b.name))
-            });
             if path.canonicalize().ok().as_deref() != Some(path.as_path()) {
                 return Err("The folder changed while being opened".into());
             }
-            return Ok(OpenReference::Directory {
-                path: display,
-                entries,
-                truncated,
-            });
+            // Directory references are opened by the desktop file manager.
+            // Do not enumerate their contents or create preview artifacts.
+            return Ok(OpenReference::Directory { path: display });
         }
         let name = path
             .file_name()
@@ -336,34 +280,19 @@ mod tests {
         assert!(f.manager.open_reference(&f.chat.id, "huge.bin").is_err());
     }
     #[test]
-    fn folder_references_are_bounded_sorted_and_do_not_list_protected_entries() {
+    fn folder_references_return_only_the_resolved_path_without_preview_artifacts() {
         let f = Fixture::new();
         std::fs::create_dir(f.root.join("work/folder")).unwrap();
-        std::fs::create_dir(f.root.join("work/.ssh")).unwrap();
         std::fs::write(f.root.join("work/.env"), "secret").unwrap();
-        for i in 0..DIRECTORY_LIMIT + 2 {
-            std::fs::write(
-                f.root.join("work").join(format!("file-{i:03}.txt")),
-                "hello",
-            )
-            .unwrap();
-        }
-        let OpenReference::Directory {
-            entries, truncated, ..
-        } = f.manager.open_reference(&f.chat.id, ".").unwrap()
-        else {
-            panic!("directory expected")
-        };
-        assert!(truncated);
-        assert_eq!(entries.len(), DIRECTORY_LIMIT);
-        assert!(entries.iter().all(|entry| !entry.name.starts_with('.')));
-        assert!(entries
-            .windows(2)
-            .all(|pair| pair[0].is_directory || !pair[1].is_directory));
+        std::fs::write(f.root.join("work/report.txt"), "report").unwrap();
+        let opened = f.manager.open_reference(&f.chat.id, ".").unwrap();
+        let expected = display_path(&f.root.join("work").canonicalize().unwrap());
+        assert_eq!(serde_json::to_value(opened).unwrap(), json!({"kind":"directory","path":expected}));
+        assert!(!f.manager.data_dir().join("agent/artifacts").exists());
     }
     #[cfg(unix)]
     #[test]
-    fn symlinks_cannot_disguise_protected_paths_and_directory_listing_skips_links() {
+    fn symlinks_cannot_disguise_protected_paths() {
         let f = Fixture::new();
         let secret = f.root.join("work/.env");
         std::fs::write(&secret, "secret").unwrap();
@@ -372,11 +301,5 @@ mod tests {
             .manager
             .open_reference(&f.chat.id, "disguised.txt")
             .is_err());
-        let OpenReference::Directory { entries, .. } =
-            f.manager.open_reference(&f.chat.id, ".").unwrap()
-        else {
-            panic!("directory expected")
-        };
-        assert!(entries.is_empty());
     }
 }

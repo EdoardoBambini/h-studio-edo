@@ -21,13 +21,10 @@ describe("chat reference destinations", () => {
     for (const target of PAGE_CHAT_REFERENCES) {
       expect(parseChatReference(target.href)?.kind).toBe("page");
       expect(target.icon).toBeTruthy();
-      expect(target.autoLink).toBe(target.label.includes(" → "));
     }
   });
-  it("recognizes a full extension breadcrumb with readable labels and stable identity", () => {
+  it("keeps readable extension labels bound to an explicit stable destination", () => {
     const target = extensionChatReference({kind: "skill", id: "builtin:image-generation", name: "Image generation"});
-    expect(target.aliases).toContain("Extensions > Skills > Image generation");
-    expect(target.aliases).toContain("Extensions → Skills → Image generation");
     expect(target.label).toBe("Image generation");
     expect(parseChatReference(target.href)).toEqual({kind: "skill", id: "builtin:image-generation"});
   });
