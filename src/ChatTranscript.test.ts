@@ -294,6 +294,19 @@ describe("in-flow context compaction", () => {
 });
 
 
+describe("replacing the latest turn", () => {
+  it("is offered once, after the latest turn has finished, next to its generation speed", () => {
+    const chat = session("idle");
+    chat.messages.push({id: "u2", role: "user", content: "And now?"}, {id: "f2", role: "assistant", content: "Done", tokensPerSecond: 42});
+    const count = (label: string) => renderToStaticMarkup(createElement(ChatTranscript,
+      {session: {...chat}, workingLabel: "Working", onCopy: () => {}, onReplace: () => {}})).split(label).length - 1;
+    expect(count('aria-label="Edit your message"')).toBe(1);
+    expect(count('aria-label="Regenerate response"')).toBe(1);
+    expect(count("42 tok/s")).toBe(1);
+    chat.status = "running";
+    expect(count('aria-label="Regenerate response"')).toBe(0);
+  });
+});
 describe("chat failures in the transcript", () => {
   const render = (chat: AgentSession, failure?: string) => renderToStaticMarkup(
     createElement(ChatTranscript, {session: chat, failure, workingLabel: "Working", onCopy: () => {}}));

@@ -54,6 +54,7 @@ export function ChatTranscript({
   activeWork,
   failure,
   onCopy,
+  onReplace,
   children,
   scrollElementRef,
   scrollControlRef,
@@ -64,6 +65,8 @@ export function ChatTranscript({
   activeWork?: ActiveWork | null;
   failure?: string | null;
   onCopy: (text: string) => void;
+  /** Edit or regenerate the latest turn. */
+  onReplace?: (message: AgentMessage, edit: boolean) => void;
   children?: ReactNode;
   scrollElementRef?: RefObject<HTMLDivElement | null>;
   scrollControlRef?: RefObject<ChatTranscriptScrollControl | null>;
@@ -94,6 +97,7 @@ export function ChatTranscript({
       activeWork={latest ? activeWork : null}
       imageGeneration={latest ? session.imageGeneration : undefined}
       failure={(latest ? currentFailure : null) || turn.user?.turnError} onCopy={onCopy}
+      onReplace={latest && !agentIsWorking(session.status) ? onReplace : undefined}
       baseline={baseline.current!.messages} toolIcons={session.toolIcons}>{latest ? children : null}</Turn>;
   };
   const largeContent = session.messages.reduce((total, message) => total + message.content.length + (message.reasoning?.length || 0), 0) >= 64 * 1024;
@@ -349,6 +353,7 @@ const Turn = memo(function Turn({
   imageGeneration,
   failure,
   onCopy,
+  onReplace,
   children,
   baseline,
   toolIcons,
@@ -360,6 +365,7 @@ const Turn = memo(function Turn({
   imageGeneration?: ImageGenerationProgress;
   failure?: string | null;
   onCopy: (text: string) => void;
+  onReplace?: (message: AgentMessage, edit: boolean) => void;
   children?: ReactNode;
   baseline: ReadonlyMap<string, {content: boolean; reasoning: boolean}>;
   toolIcons?: Record<string, string>;
@@ -507,7 +513,7 @@ const Turn = memo(function Turn({
   }
   return (
     <div className={`agent-turn${final ? "" : " has-no-final"}`} data-turn-id={turn.id}>
-      {turn.user && <Message message={turn.user} onCopy={onCopy} />}
+      {turn.user && <Message message={turn.user} onCopy={onCopy} onReplace={onReplace} />}
       {(active || hasWork || elapsed != null) && (
         <Disclosure
           stateKey={`${turn.id}:work`}
@@ -701,10 +707,12 @@ function pretty(value: string): string {
 function Message({
   message,
   onCopy,
+  onReplace,
   extraAttachments = [],
 }: {
   message: AgentMessage;
   onCopy: (text: string) => void;
+  onReplace?: (message: AgentMessage, edit: boolean) => void;
   extraAttachments?: MessageArtifactReference[];
 }) {
   const parsed = useMemo(() => messageArtifacts(message.content), [message.content]);
@@ -734,6 +742,10 @@ function Message({
             title="Copy message"
             onClick={() => onCopy(message.content)}
           />}
+          {onReplace && <>
+            <Button small icon="edit" ariaLabel="Edit your message" title="Edit message" onClick={() => onReplace(message, true)} />
+            <Button small icon="refresh" ariaLabel="Regenerate response" title="Regenerate response" onClick={() => onReplace(message, false)} />
+          </>}
           {validDate && (
             <time
               className="agent-message-time"

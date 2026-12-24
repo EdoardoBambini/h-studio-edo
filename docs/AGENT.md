@@ -468,6 +468,15 @@ requests or token counts. Old transcripts without timing data remain readable;
 the app does not invent their duration. A crashed turn is marked interrupted,
 without assuming when it stopped or replaying its tools.
 
+Only the latest turn of an idle chat can be edited or regenerated. Its messages
+leave the transcript and the model's context in the same saved change that adds
+the new message, so a refused send keeps the previous answer. If the new turn
+fails, is stopped or loses the app before the model answers, the replaced turn
+returns above it. Files attached to the edited message are kept. A checkpoint
+written during the replaced turn is discarded, and the earlier history is sent
+in full again until the next compaction. Files produced by a replaced answer
+remain in chat storage until the chat is deleted.
+
 
 ## Model activation and memory
 

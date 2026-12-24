@@ -1498,6 +1498,7 @@ async fn dispatch_inner(owner: &Arc<ChatRemote>, command: &str, args: Value, des
                 field(&args, "id")?,
                 field(&args, "text")?,
                 optional(&args, "attachments")?,
+                optional(&args, "replace")?,
             )
             .await?,
         ),

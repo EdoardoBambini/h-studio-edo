@@ -373,6 +373,9 @@ pub struct AgentSession {
     pub context_start: usize,
     #[serde(default)]
     pub context_summary: String,
+    /// The turn being edited or regenerated, kept until the model answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced_turn: Vec<AgentMessage>,
     #[serde(default)]
     pub project_revision: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -418,9 +421,19 @@ impl AgentSession {
             messages: Vec::new(), status: self.status.clone(),
             created_at: self.created_at.clone(), updated_at: self.updated_at.clone(),
             usage: self.usage.clone(), last_error: self.last_error.clone(), send_error: self.send_error.clone(),
-            context_start: self.context_start, context_summary: String::new(), project_revision: self.project_revision,
+            context_start: self.context_start, context_summary: String::new(), replaced_turn: vec![], project_revision: self.project_revision,
             tool_icons: BTreeMap::new(),
             image_generation: None,
+        }
+    }
+    /// Put a replaced turn back above a new one that ended without an answer.
+    fn settle_replaced_turn(&mut self, failed: bool) {
+        let replaced = std::mem::take(&mut self.replaced_turn);
+        let turn = self.messages.iter().rposition(|m| m.role == "user").unwrap_or_default();
+        if failed && !self.messages[turn..].iter().any(|m| m.role == "assistant"
+            && !(m.content.is_empty() && m.reasoning.is_empty() && m.tool_calls.is_empty())) {
+            if self.context_start > turn { self.context_start += replaced.len(); }
+            self.messages.splice(turn..turn, replaced);
         }
     }
     pub fn draft() -> Self {
@@ -445,6 +458,7 @@ impl AgentSession {
             send_error: None,
             context_start: 0,
             context_summary: String::new(),
+            replaced_turn: vec![],
             project_revision: 0,
             tool_icons: BTreeMap::new(),
             image_generation: None,
@@ -848,6 +862,7 @@ impl AgentManager {
                 if let Some(user) = session.messages.iter_mut().rev().find(|m| m.role == "user") {
                     user.turn_error = session.last_error.clone();
                 }
+                session.settle_replaced_turn(true);
             }
             // A crash can leave a tool call without its matching result. Do not
             // replay the operation: explicitly mark its outcome as unknown.
@@ -1556,12 +1571,12 @@ impl AgentManager {
     pub(crate) fn send(
         self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, target: AgentTarget,
     ) -> Result<String, String> {
-        self.send_with_attachments(app, id, text, target, Vec::new())
+        self.send_with_attachments(app, id, text, target, Vec::new(), None)
     }
 
     pub(crate) fn send_with_attachments(
         self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, target: AgentTarget,
-        uploads: Vec<crate::agent_attachments::AttachmentUpload>,
+        uploads: Vec<crate::agent_attachments::AttachmentUpload>, replace: Option<String>,
     ) -> Result<String, String> {
         if target.is_internal() {
             validate_local_endpoint(&target.endpoint)?;
@@ -1571,7 +1586,7 @@ impl AgentManager {
         if target.context_tokens != 0 && target.context_tokens < 1024 {
             return Err("This model's context is too small for hChat (minimum 1024 tokens).".into());
         }
-        self.send_turn(app, id, text, TurnTarget::Chat(target), uploads)
+        self.send_turn(app, id, text, TurnTarget::Chat(target), uploads, replace)
     }
 
     pub(crate) fn send_image(
@@ -1589,18 +1604,20 @@ impl AgentManager {
         if !uploads.is_empty() && (!model.supports_edit || uploads.len() > 1) {
             return Err(if model.supports_edit { "Attach one image to edit." } else { "This model uses text prompts. Choose an image editing model to attach a photo." }.into());
         }
-        self.send_turn(app, id, text, TurnTarget::Image { core, selection, profile_alias, model, size }, uploads)
+        self.send_turn(app, id, text, TurnTarget::Image { core, selection, profile_alias, model, size }, uploads, None)
     }
 
+    /// `replace` names the latest user message. Its turn makes way for the new
+    /// one, and returns above it when that one ends before the model answers.
     fn send_turn(
         self: &Arc<Self>, app: Option<AppHandle>, id: String, text: String, target: TurnTarget,
-        uploads: Vec<crate::agent_attachments::AttachmentUpload>,
+        uploads: Vec<crate::agent_attachments::AttachmentUpload>, replace: Option<String>,
     ) -> Result<String, String> {
         if app.is_some() && (self.handoff_pending() || self.service_owned.load(Ordering::Acquire)) {
             return Err("Provider ownership is changing. Try sending again when setup finishes.".into(),
             );
         }
-        if (text.trim().is_empty() && uploads.is_empty()) || text.len() > 128 * 1024 {
+        if text.len() > 128 * 1024 {
             return Err("Enter a message smaller than 128 KiB".into());
         }
         let mut runs = self.active.lock().map_err(|_| "Agent state unavailable")?;
@@ -1611,6 +1628,24 @@ impl AgentManager {
             return Err("hStudio is preparing to quit".into());
         }
         let session = self.get(&id)?;
+        let replaced = match &replace {
+            Some(message) => Some(session.messages.iter().rposition(|m| m.role == "user")
+                .filter(|index| session.messages[*index].id == *message)
+                .ok_or("Only the latest message can be edited or sent again.")?),
+            None => None,
+        };
+        let kept = replaced.map(|index| session.messages[index].attachments.clone()).unwrap_or_default();
+        if text.trim().is_empty() && uploads.is_empty() && kept.is_empty() {
+            return Err("Enter a message smaller than 128 KiB".into());
+        }
+        if kept.len() + uploads.len() > crate::agent_attachments::MAX_ATTACHMENTS {
+            return Err("Attach up to six files per message.".into());
+        }
+        let bytes = kept.iter().map(|file| file.size_bytes).sum::<u64>()
+            + uploads.iter().map(|file| file.data_base64.len() as u64 / 4 * 3).sum::<u64>();
+        if !kept.is_empty() && bytes > crate::agent_attachments::MAX_UPLOAD_BYTES as u64 {
+            return Err("Attachments can total up to 10 MiB per message.".into());
+        }
         let selected = match &target {
             TurnTarget::Chat(target) => target.external_model_id == session.external_model_id
                 && (!target.is_internal() || match target.profile_id.as_ref() {
@@ -1644,8 +1679,16 @@ impl AgentManager {
             attachments.first().map(|file| file.file_name.as_str()).unwrap_or("New session")
         } else { text.trim() }.chars().take(64).collect();
         let mut message = AgentMessage::start_turn(text);
-        message.attachments = attachments.clone();
+        message.attachments = [kept, attachments.clone()].concat();
         if let Err(error) = self.update(&id, |s| {
+            if let Some(index) = replaced {
+                s.replaced_turn = s.messages.split_off(index);
+                // This checkpoint also covers work from the replaced turn.
+                if s.context_start > index {
+                    s.context_start = 0;
+                    s.context_summary.clear();
+                }
+            }
             if s.messages.is_empty() && s.title == "New session" {
                 s.title = title;
             }
@@ -1710,6 +1753,7 @@ impl AgentManager {
                     user.finish_turn(started.elapsed(), &s.status);
                     user.turn_error = error.clone().filter(|_| !cancelled);
                 }
+                s.settle_replaced_turn(error.is_some());
             });
             if let Ok(mut images) = this.image_progress.lock() {
                 images.remove(&id);
@@ -6736,6 +6780,48 @@ for line in sys.stdin:
         server.abort();
     }
     #[tokio::test]
+    async fn only_the_latest_turn_can_be_replaced_and_its_files_stay_attached() {
+        let data = Temp::new();
+        let manager = Arc::new(AgentManager::new(&data.0).unwrap());
+        let id = manager.create(String::new(), "test".into()).unwrap().id;
+        let [first, mut latest] = ["First", "Second"].map(|text| AgentMessage::text("user", text.into()));
+        latest.attachments = vec![crate::agent_images::store_artifact(&data.0, &id, "notes.txt", b"notes").unwrap()];
+        let ids = [first.id.clone(), latest.id.clone()];
+        manager.update(&id, |session| {
+            session.messages = vec![first, AgentMessage::text("assistant", "One".into()),
+                latest, AgentMessage::text("assistant", "Two".into())];
+            session.context_start = 3;
+            session.context_summary = "Work from the latest turn".into();
+        }).unwrap();
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // Never answers.
+        let endpoint = format!("http://{}", silent.local_addr().unwrap());
+        let replace = |message: &str| manager.send_with_attachments(None, id.clone(), "Again".into(),
+            AgentTarget::internal(endpoint.clone(), "test".into(), 8192), vec![], Some(message.into()));
+        let texts = || manager.get(&id).unwrap().messages.into_iter().map(|m| m.content).collect::<Vec<_>>();
+        assert!(replace(&ids[0]).is_err());
+        assert_eq!(texts(), ["First", "One", "Second", "Two"], "a refused send must keep the answer");
+        replace(&ids[1]).unwrap();
+        let saved = manager.get(&id).unwrap();
+        assert_eq!(texts(), ["First", "One", "Again"]);
+        assert_eq!(saved.messages[2].attachments[0].file_name, "notes.txt");
+        assert_eq!((saved.context_start, saved.context_summary.as_str()), (0, ""));
+        let after_a_crash = AgentManager::new(&data.0).unwrap().get(&id).unwrap();
+        assert_eq!(after_a_crash.messages.len(), 5, "closing the app must not lose the answer");
+        // Compacting during the new turn moves this past the new message.
+        manager.update(&id, |session| session.context_start = 3).unwrap();
+        manager.cancel(&id).unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while manager.get(&id).unwrap().status == "running" { tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.unwrap();
+        assert_eq!(texts(), ["First", "One", "Second", "Two", "Again"], "no new answer, so the old one stays");
+        assert_eq!(manager.get(&id).unwrap().context_start, 5);
+        manager.update(&id, |session| session.messages[4].attachments[0].size_bytes = 10 * 1024 * 1024).unwrap();
+        let upload = serde_json::from_value(json!({"fileName":"more.txt","dataBase64":"bW9yZQ=="})).unwrap();
+        let latest = manager.get(&id).unwrap().messages[4].id.clone();
+        assert!(manager.send_with_attachments(None, id.clone(), "Again".into(),
+            AgentTarget::internal(endpoint.clone(), "test".into(), 8192), vec![upload], Some(latest)).unwrap_err().contains("10 MiB"));
+    }
+    #[tokio::test]
     async fn cancelling_an_approval_never_executes_or_replays_the_operation() {
         let data = Temp::new();
         let project = Temp::new();
@@ -7091,7 +7177,7 @@ for line in sys.stdin:
         let upload = serde_json::from_value(json!({"fileName":"input.png",
             "dataBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="})).unwrap();
         manager.send_with_attachments(None, chat.id.clone(), "Resize the image to 2×2 and attach it.".into(),
-            AgentTarget::internal(format!("http://{address}"), "fixture".into(), 32768), vec![upload]).unwrap();
+            AgentTarget::internal(format!("http://{address}"), "fixture".into(), 32768), vec![upload], None).unwrap();
         let saved = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let saved = manager.get(&chat.id).unwrap();
