@@ -1063,7 +1063,7 @@ and 64 to 7 and 8, and their total from 7.7 and 4.7 s to 0.5 and 0.6 s.
   The composer's drafts were checked only there: unit tests here have no DOM.
 - Twelve unit tests cover replacing a turn. Each one fails when the code it
   checks is broken on purpose.
-- Native Windows tests pass (736, 33 ignored). 551 of 563 frontend tests pass;
+- Native Windows tests pass (736, 33 ignored). 552 of 564 frontend tests pass;
   the other 12 expect English number formats and also fail without this change
   on an Italian system. The same five script tests fail with and without it.
 - TypeScript and both production builds pass. Clippy reports no warning on a

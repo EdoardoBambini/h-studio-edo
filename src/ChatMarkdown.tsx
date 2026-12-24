@@ -69,8 +69,9 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, streamed, components }
   return <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={streamed ? streamedPlugins : settledPlugins}
     urlTransform={transformUrl} components={components}>{text}</ReactMarkdown>;
 });
-// Link definitions and footnotes, which apply to the whole message.
-const REFERENCES = /^ {0,3}\[[^\]\n]+\]:/m;
+// Link definitions and footnotes, which apply to the whole message even from
+// inside a quote or a list.
+const REFERENCES = /^[ \t>*+\-\d.)]*\[[^[\]]+\]:/m;
 
 /** CommonMark/GFM rendered as React nodes; model HTML never becomes DOM. */
 export const ChatMarkdown = memo(function ChatMarkdown({
