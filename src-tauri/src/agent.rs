@@ -175,6 +175,8 @@ pub struct AgentMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_finish_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_second: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_load_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_load_progress: Option<u32>,
@@ -209,6 +211,7 @@ impl AgentMessage {
             compaction_status: None,
             compaction_trigger: None,
             generation_finish_reason: None,
+            tokens_per_second: None,
             model_load_status: None,
             model_load_progress: None,
             model_load_stage: None,
@@ -2486,6 +2489,7 @@ impl AgentManager {
                     m.content = accumulator.content.clone();
                     m.reasoning = accumulator.reasoning.clone();
                     m.generation_finish_reason = accumulator.finish_reason.clone();
+                    m.tokens_per_second = accumulator.tokens_per_second;
                     m.tool_calls = if compact_output {
                         accumulator.tools.values().cloned().collect()
                     } else if completed {

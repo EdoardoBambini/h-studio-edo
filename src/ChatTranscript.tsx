@@ -749,6 +749,9 @@ function Message({
               })}
             </time>
           )}
+          {message.tokensPerSecond != null && <span className="agent-message-time" title="Generation speed">
+            · {message.tokensPerSecond.toLocaleString(undefined, {maximumFractionDigits: 1})} tok/s
+          </span>}
         </div>
       ) : null}
     </article>

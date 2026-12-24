@@ -461,7 +461,8 @@ as a turn failure, including when only reasoning was returned. Partial output
 and reported usage remain available. The app does not retry automatically or
 repeat tool actions to conceal an empty result.
 
-Turn start, elapsed duration and outcome are stored in the transcript. Elapsed
+Turn start, elapsed duration, outcome and the generation speed reported by the
+engine are stored in the transcript. Elapsed
 time includes tool execution and approval waits. These fields never enter model
 requests or token counts. Old transcripts without timing data remain readable;
 the app does not invent their duration. A crashed turn is marked interrupted,
