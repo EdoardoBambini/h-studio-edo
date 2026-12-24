@@ -430,9 +430,14 @@ impl AgentSession {
     fn settle_replaced_turn(&mut self, failed: bool) {
         let replaced = std::mem::take(&mut self.replaced_turn);
         let turn = self.messages.iter().rposition(|m| m.role == "user").unwrap_or_default();
-        if failed && !self.messages[turn..].iter().any(|m| m.role == "assistant"
+        if failed && !replaced.is_empty() && !self.messages[turn..].iter().any(|m| m.role == "assistant"
             && !(m.content.is_empty() && m.reasoning.is_empty() && m.tool_calls.is_empty())) {
-            if self.context_start > turn { self.context_start += replaced.len(); }
+            // The new turn measured, and maybe summarized, the chat without this one.
+            self.usage.context_usage_current = false;
+            if self.context_start > turn {
+                self.context_start = 0;
+                self.context_summary.clear();
+            }
             self.messages.splice(turn..turn, replaced);
         }
     }
@@ -6811,15 +6816,19 @@ for line in sys.stdin:
             session.messages.extend(reply);
             session.replaced_turn = vec![message("user", "Second"), message("assistant", "Two")];
             session.context_start = 2; // Everything before the new turn is summarized.
+            session.usage.context_usage_current = true;
             session.settle_replaced_turn(failed);
             assert_eq!(texts(&session.messages[..3]), ["First", "One", if returns { "Second" } else { "Edited" }], "{case}");
             assert_eq!(session.messages.iter().any(|m| m.content == "Two"), returns, "{case}");
             assert!(session.messages.iter().any(|m| m.content == "Edited"), "{case}");
             assert_eq!(session.context_start, 2, "{case}");
+            assert_eq!(session.usage.context_usage_current, !returns, "{case}: the size was measured without the old turn");
             assert!(session.replaced_turn.is_empty(), "{case}");
+            // An ordinary turn has nothing to put back, and keeps its checkpoint.
             let settled = session.messages.len();
-            session.settle_replaced_turn(true); // An ordinary turn has nothing to put back.
-            assert_eq!(session.messages.len(), settled, "{case}");
+            session.context_start = settled;
+            session.settle_replaced_turn(true);
+            assert_eq!((session.messages.len(), session.context_start), (settled, settled), "{case}");
         }
     }
     #[test]
@@ -6920,14 +6929,18 @@ for line in sys.stdin:
         assert_eq!((saved.context_start, saved.context_summary.as_str()), (0, ""));
         let after_a_crash = AgentManager::new(&data.0).unwrap().get(&id).unwrap();
         assert_eq!(after_a_crash.messages.len(), 5, "closing the app must not lose the answer");
-        // Compacting during the new turn moves this past the new message.
-        manager.update(&id, |session| session.context_start = 3).unwrap();
+        // Compacting during the new turn summarizes the chat without the old one.
+        manager.update(&id, |session| {
+            session.context_start = 3;
+            session.context_summary = "Nothing about the old turn".into();
+        }).unwrap();
         manager.cancel(&id).unwrap();
         tokio::time::timeout(Duration::from_secs(15), async {
             while manager.get(&id).unwrap().status == "running" { tokio::time::sleep(Duration::from_millis(20)).await; }
         }).await.unwrap();
         assert_eq!(texts(), ["First", "One", "Second", "Two", "Again"], "no new answer, so the old one stays");
-        assert_eq!(manager.get(&id).unwrap().context_start, 5);
+        let restored = manager.get(&id).unwrap();
+        assert_eq!((restored.context_start, restored.context_summary.as_str()), (0, ""));
         manager.update(&id, |session| session.messages[4].attachments[0].size_bytes = 10 * 1024 * 1024).unwrap();
         let upload = serde_json::from_value(json!({"fileName":"more.txt","dataBase64":"bW9yZQ=="})).unwrap();
         let latest = manager.get(&id).unwrap().messages[4].id.clone();
