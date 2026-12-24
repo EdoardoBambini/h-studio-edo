@@ -246,10 +246,9 @@ export function Harness({
   const draftSession = useRef<string | null>(null);
   const textRef = useRef(text);
   // The next send replaces this message. The interrupted draft waits in `drafts`,
-  // and its files under the chat's own key, until the edit ends.
+  // and its files under the chat's own key, until the edit ends. `draftSession` is
+  // null meanwhile, so leaving the chat or the page never saves the edit over it.
   const [editing, setEditing] = useState<string | null>(null);
-  const editingRef = useRef(editing);
-  editingRef.current = editing;
   textRef.current = text;
   const [activeWork, setActiveWork] = useState<ActiveWork | null>(null);
   const [workingLabel, setWorkingLabel] = useState("Working");
@@ -552,7 +551,7 @@ export function Harness({
     setSelected(navigationSessionId ?? null);
   }, [routeControlled, navigationSessionId]);
   useEffect(() => {
-    if (draftSession.current && !editingRef.current)
+    if (draftSession.current)
       drafts.current.set(draftSession.current, textRef.current);
     draftSession.current = selected || NEW_CHAT_KEY;
     setText(drafts.current.get(selected || NEW_CHAT_KEY) || "");
@@ -934,7 +933,7 @@ export function Harness({
   const create = () => {
     if (busy || !draftTemplate.current) return;
     draftMode.current = preferDraft = true;
-    if (draftSession.current && !editingRef.current) drafts.current.set(draftSession.current, textRef.current);
+    if (draftSession.current) drafts.current.set(draftSession.current, textRef.current);
     drafts.current.delete(NEW_CHAT_KEY);
     saveAttachments(NEW_CHAT_KEY, []);
     draftSession.current = NEW_CHAT_KEY;
@@ -1025,7 +1024,8 @@ export function Harness({
   /** Put the chat's own draft back in the composer. */
   const stopEditing = () => {
     if (editing) saveAttachments(attachmentKey, []);
-    textRef.current = drafts.current.get(selectedRef.current || NEW_CHAT_KEY) || "";
+    draftSession.current = selectedRef.current || NEW_CHAT_KEY;
+    textRef.current = drafts.current.get(draftSession.current) || "";
     setText(textRef.current);
     setEditing(null);
   };
@@ -1081,6 +1081,7 @@ export function Harness({
     if (!edit) { send(message); return; }
     if (!selected) return;
     drafts.current.set(selected, text);
+    draftSession.current = null;
     saveAttachments(`${selected}:edit`, []);
     setEditing(message.id);
     setText(message.content);
