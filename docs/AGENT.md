@@ -535,6 +535,9 @@ Toasts start below the full height of these notices, including when scrolling
 or navigating.
 
 Streaming Markdown fades only newly appended text; settled text remains unchanged.
+A growing reply is split into its top-level Markdown blocks, and only the last
+block is parsed and highlighted again. Footnotes and reference-style links apply
+to a whole reply, so they resolve when it is complete.
 Reasoning disclosures show a one-line content preview when collapsed and Reasoning
 when expanded. The active turn heading and currently streaming reasoning or
 executing tool heading share a moving shine with their chevrons. Completed and

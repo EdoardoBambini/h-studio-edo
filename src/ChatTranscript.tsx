@@ -680,8 +680,9 @@ function toolCategory(name: string): string {
   return ({shell: "Ran commands", read_file: "Read files", write_file: "Wrote files", edit_file: "Edited files", list_files: "Listed files", search_files: "Searched files", search_project_chats: "Searched project chats", search_web: "Searched the web", fetch_url: "Opened pages", load_skill: "Loaded skills", search_skills: "Found skills", import_skill: "Imported skills", install_skill: "Installed skills", search_skill_marketplace: "Searched skill marketplaces", generate_image: "Generated images", search_integrations: "Found plugins", list_integration_tools: "Found plugin tools", call_integration_tool: "Used plugins", request_integration_setup: "Requested plugin setup"} as Record<string, string>)[name] || humanTool(name);
 }
 function reasoningSummary(text: string): string {
+  // One clipped line. The full reasoning would be laid out again on every update.
   return (
-    text
+    text.slice(0, 1024)
       .replace(/```[^\n]*\n?/g, " ")
       .replace(/!?(?:\[([^\]]+)\])\([^)]*\)/g, "$1")
       .replace(/^[\s#>*_`~-]+/, "")
