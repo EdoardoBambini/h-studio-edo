@@ -1060,7 +1060,10 @@ and 64 to 7 and 8, and their total from 7.7 and 4.7 s to 0.5 and 0.6 s.
 
 - The same browser setup covered editing, stopping an edit, regenerating, an
   unreachable model, refused requests, kept drafts and files, and a phone layout.
-- Native Windows tests pass (730, 33 ignored). 547 of 559 frontend tests pass;
+  The composer's drafts were checked only there: unit tests here have no DOM.
+- Eleven unit tests cover replacing a turn. Each one fails when the code it
+  checks is broken on purpose.
+- Native Windows tests pass (735, 33 ignored). 551 of 563 frontend tests pass;
   the other 12 expect English number formats and also fail without this change
   on an Italian system. The same five script tests fail with and without it.
 - TypeScript and both production builds pass. Clippy reports no warning on a
